@@ -3,10 +3,11 @@ package com.davidlang.wifimapper
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal fun JSONObject.putValue(key: String, value: Any?) {
+internal fun JSONObject.putValue(key: String, value: Any?): JSONObject {
     if (value != null) {
         put(key, value)
     }
+    return this
 }
 
 internal fun jsonEquals(a: Any?, b: Any?): Boolean {
