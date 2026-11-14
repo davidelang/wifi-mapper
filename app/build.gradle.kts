@@ -85,12 +85,10 @@ dependencies {
 }
 
 // assembleDebug and assembleQa fail when the codec unit tests fail.
+// AGP creates the unit-test task for the debug variant only.
 tasks.configureEach {
-    if (name == "assembleDebug") {
+    if (name == "assembleDebug" || name == "assembleQa") {
         dependsOn("testDebugUnitTest")
-    }
-    if (name == "assembleQa") {
-        dependsOn("testQaUnitTest")
     }
 }
 
