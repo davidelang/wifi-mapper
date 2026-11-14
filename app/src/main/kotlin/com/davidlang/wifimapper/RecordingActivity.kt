@@ -56,7 +56,7 @@ class RecordingActivity : Activity() {
         }
         findViewById<Button>(R.id.start).apply {
             text = S("Start")
-            setOnClickListener { onStart() }
+            setOnClickListener { onStartClicked() }
         }
         findViewById<Button>(R.id.stop).apply {
             text = S("Stop")
@@ -113,7 +113,7 @@ class RecordingActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun onStart() {
+    private fun onStartClicked() {
         if (app.recorder.openRunId != null) {
             notice = S("A run is already open.")
             refresh()
