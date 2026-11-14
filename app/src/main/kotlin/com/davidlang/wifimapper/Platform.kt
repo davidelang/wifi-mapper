@@ -34,6 +34,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 fun readCapabilities(context: Context): RunInfo {
     val pm = context.packageManager
@@ -259,6 +260,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var scanCallback: WifiManager.ScanResultsCallback? = null
     private var bleCallback: ScanCallback? = null
     private var previousKey: List<Pair<String, Long>>? = null
+    private val scanGate = Object()
+    private var lineHeld = false
+    private var scanWaiting = false
     private var gps: Fix? = null
     private var network: Fix? = null
     private var fused: Fix? = null
@@ -327,8 +331,11 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     fun clocks(): Clocks = nowClocks(gpsUtcOffsetS)
 
     fun start() {
-        if (running) return
-        running = true
+        synchronized(scanGate) {
+            if (running) return
+            running = true
+            scanWaiting = false
+        }
         previousKey = null
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(scanReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION), Context.RECEIVER_NOT_EXPORTED)
@@ -358,8 +365,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     fun stop() {
-        if (!running) return
-        running = false
+        synchronized(scanGate) {
+            if (!running && !lineHeld) return
+            running = false
+        }
         main.removeCallbacks(scanLoop)
         try {
             context.unregisterReceiver(scanReceiver)
@@ -378,6 +387,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         stopGnss()
         stopBle()
         ble.clear()
+        // The held line is flushed before Stop or screen-off closes the run.
+        synchronized(scanGate) {
+            while (lineHeld) {
+                try {
+                    scanGate.wait()
+                } catch (_: InterruptedException) {
+                }
+            }
+        }
     }
 
     fun shutdown() {
@@ -418,36 +436,89 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     private fun deliverScan() {
-        if (!running || wifi == null) return
-        if (!granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return
-        val results = try {
-            wifi.scanResults
-        } catch (_: SecurityException) {
-            return
+        try {
+            executor.execute { handleScan() }
+        } catch (_: RejectedExecutionException) {
         }
-        val pairs = results.mapNotNull { result ->
-            val bssid = result.BSSID ?: return@mapNotNull null
-            bssid.lowercase() to result.timestamp
-        }
-        if (!isFreshResultList(previousKey, pairs)) return
-        previousKey = resultListKey(pairs)
-        val clocks = clocks()
-        val locationSnap = snapshot()
-        val pending = results.mapNotNull { toPending(it) }
-        val responders = pending.filter { it.responder != null }
-        if (!canRange() || responders.isEmpty()) {
-            recorder.addScan(clocks, pending.map { it.obs }, locationSnap)
-            onLine?.let { main.post(it) }
-            return
-        }
-        range(responders) { fixes ->
-            val merged = pending.map { item ->
-                val fix = fixes[item.obs.bssid]
-                if (fix == null) item.obs else item.obs.copy(rtt = fix)
+    }
+
+    /**
+     * One scan at a time, on [executor]. The fresh-list check and [previousKey] update
+     * happen before this returns, so the broadcast and the scan callback cannot both
+     * append the same list. The next list is not read until the held line is flushed.
+     */
+    private fun handleScan() {
+        synchronized(scanGate) {
+            if (!running) return
+            if (lineHeld) {
+                scanWaiting = true
+                return
             }
-            recorder.addScan(clocks, merged, locationSnap)
-            onLine?.let { main.post(it) }
+            lineHeld = true
         }
+        var handedOff = false
+        try {
+            if (wifi == null || !granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return
+            val results = try {
+                wifi.scanResults
+            } catch (_: SecurityException) {
+                return
+            }
+            val pairs = results.mapNotNull { result ->
+                val bssid = result.BSSID ?: return@mapNotNull null
+                bssid.lowercase() to result.timestamp
+            }
+            if (!isFreshResultList(previousKey, pairs)) return
+            previousKey = resultListKey(pairs)
+            val clocks = clocks()
+            val locationSnap = snapshot()
+            val pending = results.mapNotNull { toPending(it) }
+            val responders = pending.filter { it.responder != null }
+            if (!canRange() || responders.isEmpty()) {
+                publishScan(clocks, pending.map { it.obs }, locationSnap)
+                return
+            }
+            handedOff = true
+            try {
+                range(responders) { fixes ->
+                    val merged = pending.map { item ->
+                        val fix = fixes[item.obs.bssid]
+                        if (fix == null) item.obs else item.obs.copy(rtt = fix)
+                    }
+                    try {
+                        publishScan(clocks, merged, locationSnap)
+                    } finally {
+                        releaseHold()
+                    }
+                }
+            } catch (_: Throwable) {
+                handedOff = false
+                publishScan(clocks, pending.map { it.obs }, locationSnap)
+            }
+        } finally {
+            if (!handedOff) releaseHold()
+        }
+    }
+
+    private fun publishScan(clocks: Clocks, bssids: List<BssidObs>, location: LocationSnapshot?) {
+        if (recorder.openRunId == null) return
+        try {
+            recorder.addScan(clocks, bssids, location)
+        } catch (_: IllegalStateException) {
+            return
+        }
+        onLine?.let { main.post(it) }
+    }
+
+    private fun releaseHold() {
+        val again: Boolean
+        synchronized(scanGate) {
+            lineHeld = false
+            again = scanWaiting && running
+            scanWaiting = false
+            scanGate.notifyAll()
+        }
+        if (again) handleScan()
     }
 
     private fun canRange(): Boolean {
