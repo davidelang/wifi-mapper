@@ -1,0 +1,1593 @@
+#!/bin/bash
+
+# THE ONLY WAY TO BUILD OR COMPILE.
+# Authoritative copy: orchestration-example/build-examples/android-gradle/build_app
+#
+# Usage:
+#   ./build_app [-s|--standard] [-t|--test] [-p|--play|--bundle] [-T|--release-tag NAME]
+#               [-c|--signing-config FILE] [-K|--release-keystore V] [-A|--release-key-alias V]
+#               [-B|--release-bundle-task V] [-P|--release-bundle-path V] [-G|--release-gradle-args V]
+#               ["Commit Message" | "@msg_file.txt"] [file1 file2 ...] [-- gradle-flag ...]
+#
+#   Build selection (flags first, any order, combinable). No flag = standard, test (unless the
+#   app declares none) and, with a project.config, play. -T/--release-tag does not change that.
+#     -s, --standard    the app's standard build   ('- **Standard build:**' in project-facts.md)
+#     -t, --test        the app's test build       ('- **Test build:**': a build type such as qa,
+#                       a side-by-side app, and/or instrumentation:<variant> = that variant's app
+#                       plus its androidTest APK)
+#     -p, --play, --bundle
+#                       signed Play AAB   (release_* keys); needs a terminal for the passwords
+#     -T, --release-tag NAME
+#                       annotated tag on the commit these builds use, created before Gradle so
+#                       versionName is exactly NAME. No prompt. Absent: no release tag. With
+#                       --play the tag is on the versionCode bump; without it, on the commit
+#                       the builds use. A failed run deletes that tag. A bump commit stays.
+#   Single-user Play signing (no project.config; refused when one exists), passed explicitly:
+#     -c, --signing-config FILE   key=value lines: release_keystore, release_key_alias,
+#                             release_bundle_task, release_bundle_path, release_gradle_args
+#     -K, --release-keystore V  -A, --release-key-alias V  -B, --release-bundle-task V
+#     -P, --release-bundle-path V  -G, --release-gradle-args V
+#                       (each key once: file and flag together for one key is an error)
+#
+#   What to build is declared in the committed project-facts.md, section '## Build and commit',
+#   one line each (strict: missing, duplicate or malformed lines stop the build):
+#     - **Standard build:** debug
+#     - **Test build:** qa | instrumentation:x86_64Debug | none | a comma-separated list
+#   Which APKs came out is read from Gradle's output-metadata.json and recorded, with the commit
+#   and sha256, in app/build/outputs/build_app/<standard|test>.json for ./deploy
+#   (android-build-info, next to this script, does the parsing and recording).
+#
+#   project.config is optional. Without one (or with unsmudged @@TOKEN@@ values) build_app runs in
+#   single-user mode: no sudo re-exec, no group checks, no permission model, orch_root = this
+#   worktree, Gradle cache in ./.gradle-home. It says so when it starts.
+#
+#   Order of work:
+#     1. Check the config for every selected build. If the Play build is selected (also by
+#        default) and stdin is not a terminal, stop: pass --standard/--test explicitly.
+#     2. Commit phase: commit the named files (or nothing when no message is given).
+#        build_app never commits files it generates (GENERATED PATHS below), whatever the
+#        project's .gitignore says: named or pre-staged ones are unstaged (working files kept)
+#        with a stderr line per path, and already-tracked ones are reported with the
+#        'git rm --cached' command to untrack them (never run by build_app).
+#     3. Integrity check: the tree must be clean (generated paths aside); every build comes
+#        from that one commit.
+#     4. Play only. If a Play build is selected, query Play for the highest versionCode
+#        (all tracks and uploaded bundles, same service-account as deploy --play) as the
+#        invoking user, BEFORE any re-exec as coder_user (play_service_account_json is
+#        typically mode 640 and not readable by coder_user). The integer is passed to the
+#        coder_user phase; that phase must not open the key. If the query fails, or the
+#        value is missing after re-exec, nothing is built or committed (no fallback to the
+#        local file). After re-exec: testing-version y/N (only on a branch with a
+#        BRANCH-start tag); then password prompts.
+#     5. Play only, before any gradle work: app/versionCode.txt is set to Play's highest
+#        versionCode plus one (Play is the source of truth, even if the local file is higher)
+#        and committed alone as "versionCode N (play build)" when the file changed. Every
+#        selected build then comes from that commit (or from HEAD if the file was already N).
+#        Without --play nothing is changed. If a build fails, a bump commit stays (history is
+#        never rewritten); the next --play queries Play again (gaps are fine for Play).
+#     6. --release-tag only: an annotated tag of that name is created on the commit the builds
+#        will use (the bump commit when --play is selected). Refused when the name is missing,
+#        already exists, is 'builds' or '*/builds', is 'play' or '*/play', ends in '-start', contains '+', or this
+#        branch has a <branch>-start tag (that describe would hide the release name), or, without
+#        --play, when HEAD already has another annotated tag (describe could pick it). A failed
+#        run deletes the tag this run created. There is no prompt.
+#     7. Builds in sequence: standard, test, play. The first failure stops everything.
+#     8. The builds tag moves only after every selected build succeeded.
+#
+# Multi-user mode (a smudged project.config): every build, in every mode (--standard, --test,
+# --play, the default), runs as coder_user, so app/build, .gradle and the deliverables always have
+# one owner (the builder) and build_app only ever changes modes on paths it owns. Anyone else (root, primary_user, ...) is re-executed as coder_user through
+# 'sudo -n -u <coder_user> /usr/bin/env ...', carrying the invoker's git identity for commits.
+#
+# NEVER run gradlew, gradlew.bat, or direct gradle commands (forbidden; this is the enforced gateway).
+# It handles: git commit, tag update, forensic checks, local .gradle repair, umask (perm-model.tsv),
+# and makes the APKs/AAB readable by primary_user even without group membership (644).
+# Pass gradle options after -- (e.g. build_app "msg" file.kt -- --info --stacktrace).
+#
+# project.config keys (see project.config.example):
+#   coder_user          user every build runs as (required)
+#   java_home           JDK home for Gradle and keytool: absolute, with release file and bin/java, javac, keytool
+#                       (optional: unset = the OS default java on PATH, printed at start)
+#   planning_user       planning agent user, which must never build (required in multi-user mode)
+#   release_keystore    Play build: absolute path of the app's upload keystore (required)
+#   release_key_alias   Play build: key alias in that keystore (required)
+#   release_bundle_task Play build: gradle task, e.g. bundlePlayRelease (required)
+#   release_bundle_path Play build: AAB that task produces, relative to the worktree (required)
+#   The release_* keys have no default: a Play build whose keys are unset stops before the commit
+#   phase, naming each missing key (also in single-user mode: signing stays local to this machine).
+#   play_service_account_json  Play build and deploy --play: absolute path to the Play service-account
+#                       JSON (required; same file deploy --play uses).
+#   play_application_id Play build: applicationId on Play, used to query the next versionCode.
+#                       Optional when play-bundle.aab (or release_bundle_path) is already readable.
+#   release_gradle_args Play build: extra space-separated gradle args (e.g. -Pfuelsmoothing.official=true)
+#   fuelsmoothing_official  --standard only: 1 appends -Pfuelsmoothing.official=true;
+#                       absent or empty appends nothing; any other value is
+#                       -Pfuelsmoothing.official=<value>. Not applied to --play.
+
+# play-bundle.aab: a TRACKED relative symlink at the worktree top pointing at release_bundle_path,
+# so a file picker (Play Console filters *.aab) reaches the bundle without walking app/build/...
+# It is committed on the app branch (part of merges and new worktrees); build_app never creates
+# or rewrites it (that would dirty the tree). Required in both modes: a missing or wrong link is an
+# error with the fix, checked before the commit phase and again after the bundle is built.
+PLAY_LINK=play-bundle.aab
+play_link_fix() {
+  echo "  Fix (once, on the app branch): ln -sfn '$1' $PLAY_LINK && git add $PLAY_LINK && git commit -m 'Link $PLAY_LINK to the Play bundle' -- $PLAY_LINK" >&2
+}
+check_play_link() {  # check_play_link TARGET [built]
+  local target="$1" entry mode
+  case "$target" in
+    /*|../*) echo "ERROR: release_bundle_path must be relative and inside the worktree: $target" >&2; exit 1 ;;
+  esac
+  entry=$(git ls-files -s -- "$PLAY_LINK") || exit 1
+  mode="${entry%% *}"
+  if [ -z "$entry" ]; then
+    echo "ERROR: $PLAY_LINK is not tracked in this branch (the committed link to the Play bundle)." >&2
+    play_link_fix "$target"; exit 1
+  fi
+  if [ "$mode" != 120000 ]; then
+    echo "ERROR: tracked $PLAY_LINK is not a symlink (git mode $mode)." >&2
+    play_link_fix "$target"; exit 1
+  fi
+  if [ "$(git cat-file blob "HEAD:$PLAY_LINK")" != "$target" ]; then
+    echo "ERROR: committed $PLAY_LINK points at '$(git cat-file blob "HEAD:$PLAY_LINK")', not release_bundle_path '$target'." >&2
+    play_link_fix "$target"; exit 1
+  fi
+  if [ "${2:-}" = built ]; then
+    if [ "$(readlink -f -- "$PLAY_LINK")" != "$(readlink -f -- "$target")" ] || [ ! -r "$PLAY_LINK" ]; then
+      echo "ERROR: $(pwd)/$PLAY_LINK does not resolve to the readable bundle $target just built." >&2
+      exit 1
+    fi
+  fi
+}
+
+# Help before re-exec, JDK lookup, or any build. A failure here is left for the parser below.
+USAGE_LINE='usage: ./build_app [-h] [-s] [-t] [-p] [-T NAME] [signing options] ["MESSAGE" | @MSGFILE] [FILE ...] [-- GRADLE-FLAG ...]'
+_ba_usage() {
+  cat <<EOF
+$USAGE_LINE
+
+The only way to build: commit the named FILEs with MESSAGE, check the tree is clean,
+then build from that one commit and move the builds tag. No build flag selects
+standard, test (unless none) and, with a project.config, play.
+
+options:
+  -h, --help                   show this help message and exit
+  -s, --standard               the app's standard build
+  -t, --test                   the app's test build
+  -p, --play, --bundle         signed Play AAB (versionCode from Play; needs a terminal for the passwords)
+  -T, --release-tag NAME       annotated tag on the commit these builds use
+  -c, --signing-config FILE    single-user Play signing: key=value file
+  -K, --release-keystore V     single-user Play signing: release_keystore
+  -A, --release-key-alias V    single-user Play signing: release_key_alias
+  -B, --release-bundle-task V  single-user Play signing: release_bundle_task
+  -P, --release-bundle-path V  single-user Play signing: release_bundle_path
+  -G, --release-gradle-args V  single-user Play signing: release_gradle_args
+
+Flags come first: a non-option ends them (./build_app msg file --standard
+treats --standard as a file). Details: the comment at the top of ./build_app.
+EOF
+}
+_ba_bad_option() {
+  echo "$USAGE_LINE" >&2
+  echo "build_app: error: unrecognized option: $1" >&2
+  exit 2
+}
+# Help, and an unknown option, before re-exec, JDK lookup, or any build. A missing option
+# value is left for the parser below (it names the option).
+_ba_help_if_asked() {
+  local parsed err bad a pre=()
+  for a in "$@"; do
+    [ "$a" = "--" ] && break
+    pre+=("$a")
+  done
+  if ! err=$(getopt -o +hstpT:c:K:A:B:P:G: -l help,standard,test,play,bundle,release-tag:,signing-config:,release-keystore:,release-key-alias:,release-bundle-task:,release-bundle-path:,release-gradle-args: -- ${pre[@]+"${pre[@]}"} 2>&1 >/dev/null); then
+    if printf '%s\n' "$err" | grep -q 'requires an argument'; then
+      return 0
+    fi
+    bad=$(printf '%s\n' "$err" | sed -n "s/.*'\\([^']*\\)'.*/\\1/p" | head -1)
+    _ba_bad_option "${bad:-?}"
+  fi
+  parsed="$(getopt -o +hstpT:c:K:A:B:P:G: -l help,standard,test,play,bundle,release-tag:,signing-config:,release-keystore:,release-key-alias:,release-bundle-task:,release-bundle-path:,release-gradle-args: -- ${pre[@]+"${pre[@]}"})"
+  eval set -- "$parsed"
+  while true; do
+    case "$1" in
+      -h|--help) _ba_usage; exit 0 ;;
+      --) break ;;
+      *) shift ;;
+    esac
+  done
+}
+_ba_help_if_asked "$@"
+
+# Mode: multi-user when project.config exists and is smudged; single-user otherwise.
+SINGLE_USER=false
+SINGLE_USER_WHY=""
+if [ ! -f project.config ]; then
+  SINGLE_USER=true
+  SINGLE_USER_WHY="no project.config in $(pwd)"
+elif grep -Eq '^[A-Za-z_][A-Za-z0-9_]*=.*@@[A-Za-z_][A-Za-z0-9_]*@@' project.config; then
+  SINGLE_USER=true
+  SINGLE_USER_WHY="project.config has unsmudged @@TOKEN@@ values (not set up by setup-project)"
+fi
+
+# project.config value for key $1 (empty when unset or when there is no project.config).
+cfg() {
+  if [ ! -f project.config ]; then
+    return 0
+  fi
+  sed -n "s/^$1=//p" project.config | tr -d '\r' | head -1
+}
+
+# Script dir (needed before re-exec, so a Play versionCode query can run as the invoker).
+_BA_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# require_named_branch [WHAT]
+# git rev-parse --abbrev-ref HEAD is "HEAD" when the checkout is detached. Using that as
+# a branch name produced tags called HEAD/builds and HEAD/deployed. Refuse that.
+# Call this directly (not inside $()), so exit stops the script; build_app has no set -e.
+require_named_branch() {
+  local branch
+  branch=$(git rev-parse --abbrev-ref HEAD) || exit 1
+  if [ -z "$branch" ] || [ "$branch" = HEAD ]; then
+    echo "ERROR: this checkout is detached; ${1:-this} is only done on a named branch (master: the unprefixed tag; otherwise <branch>/...). Check out a branch and retry." >&2
+    exit 1
+  fi
+  printf '%s\n' "$branch"
+}
+
+# moving_tag_name BASE
+# Local moving tags: BASE on master, <branch>/BASE on any other branch (builds, deployed,
+# deployed-test). Keep in sync with deploy.
+moving_tag_name() {
+  local base="$1" branch
+  if [ -z "$base" ]; then
+    echo "ERROR: moving_tag_name needs a tag base (builds, deployed, deployed-test)." >&2
+    exit 1
+  fi
+  branch=$(git rev-parse --abbrev-ref HEAD) || exit 1
+  if [ -z "$branch" ] || [ "$branch" = HEAD ]; then
+    echo "ERROR: this checkout is detached; the '$base' / '<branch>/$base' tag is only used on a named branch. Check out a branch and retry." >&2
+    exit 1
+  fi
+  if [ "$branch" = master ]; then
+    printf '%s\n' "$base"
+  else
+    printf '%s/%s\n' "$branch" "$base"
+  fi
+}
+
+# _ba_play_will_run "$@"
+# True when this invocation will include a Play build (same rules as the later flag parse:
+# -p/--play/--bundle, or no build flags in multi-user mode). --release-tag and signing
+# options do not count as build-selection flags.
+_ba_play_will_run() {
+  local parsed a pre=() flag_seen=0 play=0
+  for a in "$@"; do
+    [ "$a" = "--" ] && break
+    pre+=("$a")
+  done
+  if ! parsed=$(getopt -o +hstpT:c:K:A:B:P:G: -l help,standard,test,play,bundle,release-tag:,signing-config:,release-keystore:,release-key-alias:,release-bundle-task:,release-bundle-path:,release-gradle-args: -- ${pre[@]+"${pre[@]}"} 2>/dev/null); then
+    return 1
+  fi
+  eval set -- "$parsed"
+  while true; do
+    case "$1" in
+      -s|--standard|-t|--test) flag_seen=1; shift ;;
+      -p|--play|--bundle) play=1; flag_seen=1; shift ;;
+      -h|--help) return 1 ;;
+      -T|--release-tag|-c|--signing-config|-K|--release-keystore|-A|--release-key-alias|-B|--release-bundle-task|-P|--release-bundle-path|-G|--release-gradle-args) shift 2 ;;
+      --) shift; break ;;
+      *) shift ;;
+    esac
+  done
+  if [ "$play" -eq 1 ]; then
+    return 0
+  fi
+  if [ "$flag_seen" -eq 0 ] && [ "$SINGLE_USER" = false ]; then
+    return 0
+  fi
+  return 1
+}
+
+# query_play_upstream_version_code
+# Talks to Play (play-publish --max-version-code) as the current user and sets
+# UPSTREAM_VERSION_CODE. No fallback to the local versionCode file. Needs a readable
+# play_service_account_json and either play_application_id or a readable Play bundle.
+query_play_upstream_version_code() {
+  local sa pkg aab play_query_aab line aapt2 work _bin
+  local -a _pp_query
+  sa="${PLAY_SA_JSON:-$(cfg play_service_account_json)}"
+  pkg="${PLAY_APP_ID:-$(cfg play_application_id)}"
+  aab="${AAB:-$(cfg release_bundle_path)}"
+  if [ -z "$sa" ]; then
+    echo "ERROR: play_service_account_json is not set (needed to query Play for the next versionCode). Nothing built or committed." >&2
+    exit 1
+  fi
+  if [[ "$sa" != /* ]]; then
+    echo "ERROR: play_service_account_json must be an absolute path: $sa" >&2
+    exit 1
+  fi
+  if [ ! -f "$sa" ] || [ ! -r "$sa" ]; then
+    echo "ERROR: play_service_account_json=$sa is missing or not readable by $(id -un). Nothing built or committed." >&2
+    exit 1
+  fi
+  if [ ! -x "$_BA_DIR/play-publish" ]; then
+    echo "ERROR: $_BA_DIR/play-publish missing (ships with the android-gradle build type; used to query Play for the next versionCode)." >&2
+    exit 1
+  fi
+  for _bin in python3 openssl; do
+    if ! command -v "$_bin" >/dev/null; then
+      echo "ERROR: the Play build needs $_bin on PATH (to query Play for the next versionCode)." >&2
+      exit 1
+    fi
+  done
+  play_query_aab=""
+  if [ -r "$PLAY_LINK" ]; then
+    play_query_aab="$PLAY_LINK"
+  elif [ -n "$aab" ] && [ -r "$aab" ]; then
+    play_query_aab="$aab"
+  fi
+  if [ -z "$pkg" ] && [ -z "$play_query_aab" ]; then
+    echo "ERROR: cannot determine the Play applicationId to query the latest versionCode (set play_application_id= in project.config, or leave a readable Play bundle at $PLAY_LINK). Nothing built or committed." >&2
+    exit 1
+  fi
+  _pp_query=("$_BA_DIR/play-publish" --max-version-code --key "$sa")
+  [ -n "$pkg" ] && _pp_query+=(--package "$pkg")
+  if [ -n "$play_query_aab" ]; then
+    if [ ! -f "$_BA_DIR/orch/ve-resolve-orch" ]; then
+      echo "ERROR: missing $_BA_DIR/orch/ve-resolve-orch (needed to locate the SDK aapt2 to read $play_query_aab)." >&2
+      exit 1
+    fi
+    # shellcheck source=/dev/null
+    . "$_BA_DIR/orch/ve-resolve-orch"
+    if ! aapt2=$(ve_aapt2_from_sdk "$_BA_DIR"); then
+      echo "ERROR: cannot locate the SDK aapt2 (sdk.dir in local.properties, or ANDROID_HOME) to read $play_query_aab. Nothing built or committed." >&2
+      exit 1
+    fi
+    work="$(pwd)/app/build/outputs/build_app"
+    if [ ! -d "$work" ]; then
+      mkdir -p "$work" || {
+        echo "ERROR: could not create $work (scratch for reading the Play bundle; never /tmp). Nothing built or committed." >&2
+        exit 1
+      }
+    fi
+    if [ ! -w "$work" ]; then
+      echo "ERROR: $work is not writable by $(id -un) (scratch for reading the Play bundle). Nothing built or committed." >&2
+      exit 1
+    fi
+    _pp_query+=(--aab "$play_query_aab" --aapt2 "$aapt2" --work-dir "$work")
+  fi
+  echo "Querying Play for the highest versionCode as $(id -un)..."
+  if ! line=$("${_pp_query[@]}"); then
+    echo "ERROR: could not query Play for the latest versionCode (see above). The Play build was not started; nothing built or committed." >&2
+    exit 1
+  fi
+  if ! [[ "$line" =~ ^max-version-code[[:space:]]+([0-9]+)$ ]]; then
+    echo "ERROR: play-publish --max-version-code printed '$line', not 'max-version-code N'. The Play build was not started; nothing built or committed." >&2
+    exit 1
+  fi
+  UPSTREAM_VERSION_CODE="${BASH_REMATCH[1]}"
+  if [ -z "$pkg" ]; then
+    pkg="(from $play_query_aab)"
+  fi
+  echo "Play upstream highest versionCode is $UPSTREAM_VERSION_CODE ($pkg); this build will use $((UPSTREAM_VERSION_CODE + 1))."
+}
+
+# Accept a Play upstream versionCode already queried by the invoking user. Dies if the
+# value is missing or not an integer. The child must not open play_service_account_json.
+accept_play_upstream_version_code() {
+  if ! [[ "${1:-}" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: BUILD_APP_PLAY_UPSTREAM_VERSION_CODE is missing or not an integer (got '${1:-}'). The Play versionCode query must run as $PRIMARY_USER before the re-exec as $CODER_USER; $CODER_USER must not read play_service_account_json. Nothing built or committed." >&2
+    exit 1
+  fi
+  UPSTREAM_VERSION_CODE="$1"
+}
+
+if [ "$SINGLE_USER" = true ]; then
+  echo "NOTICE: single-user mode: $SINGLE_USER_WHY."
+  echo "  Building as $(id -un) in this worktree: no sudo re-exec, no group checks, no permission"
+  echo "  model; orch_root is this worktree and the Gradle cache is ./.gradle-home."
+  PRIMARY_USER=$(id -un)
+  require_named_branch "the builds tag (builds / <branch>/builds)" >/dev/null
+else
+PRIMARY_USER=$(cfg primary_user)
+if [ -z "$PRIMARY_USER" ]; then
+  echo "ERROR: primary_user unset in project.config" >&2
+  echo "  Stamp project.config from project.config.example (or source ./orch/env after setup)." >&2
+  exit 1
+fi
+
+# All builds run as coder_user: one owner for app/build and .gradle-home, one gradle/user
+# environment. sudoers grants primary_user NOPASSWD (coder_user) /usr/bin/env; root needs nothing.
+# sudo resets the environment, so the invoker's git identity is passed explicitly for the commit.
+CODER_USER=$(cfg coder_user)
+if [ -z "$CODER_USER" ]; then
+  echo "ERROR: coder_user unset in project.config" >&2
+  exit 1
+fi
+# Refuse a detached checkout early: the builds tag would otherwise be named HEAD/builds.
+require_named_branch "the builds tag (builds / <branch>/builds)" >/dev/null
+
+# If a Play build is selected, query Play as the invoking user BEFORE re-exec as
+# coder_user. play_service_account_json is typically owned by primary_user (mode 640)
+# and is not readable by coder_user; that is intentional. The integer is passed to
+# the child in BUILD_APP_PLAY_UPSTREAM_VERSION_CODE. The child validates it and
+# must not open the key. No fallback to the local versionCode file.
+if _ba_play_will_run "$@"; then
+  if [ "$(id -un)" != "$CODER_USER" ]; then
+    query_play_upstream_version_code
+  elif [ -n "${BUILD_APP_INVOKER:-}" ]; then
+    accept_play_upstream_version_code "${BUILD_APP_PLAY_UPSTREAM_VERSION_CODE:-}"
+  else
+    _sa=$(cfg play_service_account_json)
+    if [ -z "$_sa" ] || [ ! -r "$_sa" ]; then
+      echo "ERROR: play_service_account_json${_sa:+ ($_sa)} is not readable by $CODER_USER. Run ./build_app as $PRIMARY_USER so the Play versionCode query can run before the re-exec as $CODER_USER. Nothing built or committed." >&2
+      exit 1
+    fi
+    query_play_upstream_version_code
+  fi
+fi
+
+if [ "$(id -un)" != "$CODER_USER" ]; then
+  INVOKER_NAME=$(git config user.name)
+  INVOKER_EMAIL=$(git config user.email)
+  if [ -z "$INVOKER_NAME" ] || [ -z "$INVOKER_EMAIL" ]; then
+    echo "ERROR: git user.name/user.email unset for $(id -un); commits made as $CODER_USER would lose your identity." >&2
+    echo "  Fix: git config --global user.name '...'; git config --global user.email '...'" >&2
+    exit 1
+  fi
+  echo "Re-executing as $CODER_USER (invoked by $(id -un); commits as $INVOKER_NAME <$INVOKER_EMAIL>)..."
+  exec sudo -n -u "$CODER_USER" /usr/bin/env \
+    GIT_AUTHOR_NAME="$INVOKER_NAME" GIT_AUTHOR_EMAIL="$INVOKER_EMAIL" \
+    GIT_COMMITTER_NAME="$INVOKER_NAME" GIT_COMMITTER_EMAIL="$INVOKER_EMAIL" \
+    BUILD_APP_INVOKER="$(id -un)" \
+    ${UPSTREAM_VERSION_CODE:+BUILD_APP_PLAY_UPSTREAM_VERSION_CODE="$UPSTREAM_VERSION_CODE"} \
+    "$0" "$@"
+fi
+fi
+
+# Owners, groups, modes and umasks come from perm-model.tsv through perm-lib.sh (next to this
+# script). One Gradle daemon serves every gradle call of this run (see GRADLE_BASE). It is
+# started by the first call, inside the build umask, and keeps that umask; every call uses the
+# same umask, so the outputs get it too. The daemon is stopped when build_app exits.
+_BA_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ "$SINGLE_USER" = true ]; then
+  BUILD_UMASK=$(umask)
+else
+if [ ! -f "$_BA_DIR/orch/perm-lib.sh" ]; then
+  echo "ERROR: missing $_BA_DIR/orch/perm-lib.sh (ships with the orchestration rules)." >&2
+  exit 1
+fi
+# shellcheck source=/dev/null
+. "$_BA_DIR/orch/perm-lib.sh"
+perm_init "$_BA_DIR/project.config" || exit 1
+WORKTREE_UMASK=$(perm_umask worktree) || exit 1
+BUILD_UMASK=$(perm_umask build-intermediates) || exit 1
+umask "$WORKTREE_UMASK"
+fi
+_BA_INFO="$_BA_DIR/android-build-info"
+if [ ! -x "$_BA_INFO" ]; then
+  echo "ERROR: missing $_BA_INFO (ships with the android-gradle build type)." >&2
+  exit 1
+fi
+
+# The JDK running Gradle and keytool: java_home= from project.config when set (strict), else the
+# OS default java on PATH (resolved through its symlinks; printed).
+JAVA_HOME_CFG=$(cfg java_home)
+if [ -z "$JAVA_HOME_CFG" ]; then
+  if ! _ba_java=$(command -v java); then
+    echo "ERROR: java_home is not set in project.config and there is no java on PATH." >&2
+    echo "  Install a JDK, or set java_home=/absolute/jdk/home in project.config." >&2
+    exit 1
+  fi
+  _ba_java=$(readlink -f "$_ba_java") || exit 1
+  JAVA_HOME_CFG=$(dirname "$(dirname "$_ba_java")")
+  echo "java_home not set: using the OS default java $_ba_java (JAVA_HOME=$JAVA_HOME_CFG)"
+fi
+if [[ "$JAVA_HOME_CFG" != /* ]]; then
+  echo "ERROR: java_home must be an absolute path: $JAVA_HOME_CFG" >&2
+  exit 1
+fi
+for _jdk_tool in java javac keytool; do
+  if [ ! -x "$JAVA_HOME_CFG/bin/$_jdk_tool" ]; then
+    echo "ERROR: $JAVA_HOME_CFG is not a JDK (no executable bin/$_jdk_tool)." >&2
+    exit 1
+  fi
+done
+# Every JDK home has a 'release' file; /usr (alternatives symlinks) does not, so it is rejected.
+if [ ! -f "$JAVA_HOME_CFG/release" ]; then
+  echo "ERROR: $JAVA_HOME_CFG is not a JDK home (no 'release' file)." >&2
+  exit 1
+fi
+JDK_VERSION=$(sed -n 's/^JAVA_VERSION="\(.*\)"$/\1/p' "$JAVA_HOME_CFG/release")
+if [ -z "$JDK_VERSION" ]; then
+  echo "ERROR: no JAVA_VERSION in $JAVA_HOME_CFG/release" >&2
+  exit 1
+fi
+export JAVA_HOME="$JAVA_HOME_CFG"
+export PATH="$JAVA_HOME/bin:$PATH"
+echo "Gradle JDK: $JAVA_HOME ($JDK_VERSION)"
+
+# Build-selection flags come first, before the commit message. No flag selects all three.
+BUILD_STANDARD=false
+BUILD_TEST=false
+BUILD_PLAY=false
+FLAG_SEEN=false
+RELEASE_TAG=""
+RELEASE_TAG_CREATED=false
+# Single-user Play signing, given explicitly (no implicit lookup): --signing-config FILE and/or
+# --release-keystore/--release-key-alias/--release-bundle-task/--release-bundle-path/
+# --release-gradle-args VALUE. Stored as SIGN_<key>; a key given twice is an error.
+# play_service_account_json and play_application_id are also accepted in the signing-config
+# file (no short flags): needed to query Play for the next versionCode.
+declare -A SIGN=()
+SIGN_KEYS="release_keystore release_key_alias release_bundle_task release_bundle_path release_gradle_args play_service_account_json play_application_id"
+SIGN_SOURCE=""
+sign_set() {  # sign_set KEY VALUE ORIGIN
+  if [ -n "${SIGN[$1]+x}" ]; then
+    echo "ERROR: $1 given twice (${SIGN_FROM[$1]} and $3)." >&2
+    exit 1
+  fi
+  if [ -z "$2" ]; then
+    echo "ERROR: $1 is empty ($3)." >&2
+    exit 1
+  fi
+  SIGN[$1]="$2"
+  SIGN_FROM[$1]="$3"
+}
+declare -A SIGN_FROM=()
+read_signing_config() {  # strict key=value file: comments and blank lines allowed, nothing else
+  local f="$1" line n=0 k v
+  if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+    echo "ERROR: --signing-config $f: not a readable file." >&2
+    exit 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    if ! [[ "$line" =~ ^([a-z_]+)=(.*)$ ]]; then
+      echo "ERROR: $f line $n is not key=value: $line" >&2
+      exit 1
+    fi
+    k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+    if [[ " $SIGN_KEYS " != *" $k "* ]]; then
+      echo "ERROR: $f line $n: unknown key '$k' (signing keys: $SIGN_KEYS)." >&2
+      exit 1
+    fi
+    sign_set "$k" "$v" "$f line $n"
+  done < "$f"
+}
+# Leading + stops at the first non-option. Split on the user's -- first so gradle
+# flags after it stay gradle flags (getopt would otherwise drop that --).
+_ba_opt=()
+_ba_gradle=()
+_ba_dd=0
+for _ba_a in "$@"; do
+  if [ "$_ba_dd" -eq 1 ]; then
+    _ba_gradle+=("$_ba_a")
+  elif [ "$_ba_a" = "--" ]; then
+    _ba_dd=1
+  else
+    _ba_opt+=("$_ba_a")
+  fi
+done
+# getopt errors go to a variable, not a temp file (stdout is discarded only here; the parse below keeps it).
+if ! _ba_err=$(getopt -o +hstpT:c:K:A:B:P:G: -l help,standard,test,play,bundle,release-tag:,signing-config:,release-keystore:,release-key-alias:,release-bundle-task:,release-bundle-path:,release-gradle-args: -- ${_ba_opt[@]+"${_ba_opt[@]}"} 2>&1 >/dev/null); then
+  if printf '%s\n' "$_ba_err" | grep -q 'requires an argument'; then
+    _ba_optname=$(printf '%s\n' "$_ba_err" | sed -n "s/.*'\\(--[^']*\\)'.*/\\1/p; s/.*option requires an argument -- '\\([^']*\\)'.*/-\\1/p" | head -1)
+    echo "ERROR: ${_ba_optname:-option} needs a value." >&2
+  else
+    _ba_bad=$(printf '%s\n' "$_ba_err" | sed -n "s/.*'\\([^']*\\)'.*/\\1/p" | head -1)
+    _ba_bad_option "${_ba_bad:-?}"
+  fi
+  exit 1
+fi
+parsed=$(getopt -o +hstpT:c:K:A:B:P:G: -l help,standard,test,play,bundle,release-tag:,signing-config:,release-keystore:,release-key-alias:,release-bundle-task:,release-bundle-path:,release-gradle-args: -- ${_ba_opt[@]+"${_ba_opt[@]}"})
+eval set -- "$parsed"
+_ba_need() {
+  if [ -z "${2:-}" ]; then
+    echo "ERROR: $1 needs a value." >&2
+    exit 1
+  fi
+}
+while true; do
+  case "$1" in
+    -h|--help) _ba_usage; exit 0 ;;
+    -c|--signing-config)
+      _ba_need "$1" "${2:-}"; SIGN_SOURCE="$SIGN_SOURCE $1"; read_signing_config "$2"; shift 2 ;;
+    -K|--release-keystore)
+      _ba_need "$1" "${2:-}"; SIGN_SOURCE="$SIGN_SOURCE $1"; sign_set release_keystore "$2" "$1"; shift 2 ;;
+    -A|--release-key-alias)
+      _ba_need "$1" "${2:-}"; SIGN_SOURCE="$SIGN_SOURCE $1"; sign_set release_key_alias "$2" "$1"; shift 2 ;;
+    -B|--release-bundle-task)
+      _ba_need "$1" "${2:-}"; SIGN_SOURCE="$SIGN_SOURCE $1"; sign_set release_bundle_task "$2" "$1"; shift 2 ;;
+    -P|--release-bundle-path)
+      _ba_need "$1" "${2:-}"; SIGN_SOURCE="$SIGN_SOURCE $1"; sign_set release_bundle_path "$2" "$1"; shift 2 ;;
+    -G|--release-gradle-args)
+      _ba_need "$1" "${2:-}"; SIGN_SOURCE="$SIGN_SOURCE $1"; sign_set release_gradle_args "$2" "$1"; shift 2 ;;
+    -s|--standard) BUILD_STANDARD=true; FLAG_SEEN=true; shift ;;
+    -t|--test) BUILD_TEST=true; FLAG_SEEN=true; shift ;;
+    -p|--play|--bundle) BUILD_PLAY=true; FLAG_SEEN=true; shift ;;
+    -T|--release-tag)
+      _ba_need "$1" "${2:-}"
+      if [ -n "$RELEASE_TAG" ]; then
+        echo "ERROR: --release-tag given twice." >&2
+        exit 1
+      fi
+      RELEASE_TAG=$2
+      shift 2 ;;
+    --) shift; break ;;
+    *) _ba_bad_option "$1" ;;
+  esac
+done
+if [ "$_ba_dd" -eq 1 ]; then
+  set -- "$@" -- ${_ba_gradle[@]+"${_ba_gradle[@]}"}
+fi
+if [ -n "$SIGN_SOURCE" ]; then
+  if [ "$SINGLE_USER" = false ]; then
+    echo "ERROR:$SIGN_SOURCE given, but this worktree has a project.config: the Play keys come from it." >&2
+    echo "  Explicit signing options are for single-user mode (no project.config) only." >&2
+    exit 1
+  fi
+  if [ "$BUILD_PLAY" != true ]; then
+    echo "ERROR:$SIGN_SOURCE given without --play." >&2
+    exit 1
+  fi
+fi
+# Play key $1: project.config in multi-user mode; in single-user mode only what was passed explicitly.
+play_key() {
+  if [ "$SINGLE_USER" = true ]; then
+    printf '%s' "${SIGN[$1]:-}"
+  else
+    cfg "$1"
+  fi
+}
+
+# The declaration (strict) is read before anything else happens.
+_BA_DECL=$("$_BA_INFO" decl) || exit 1
+TEST_DECL=$(printf '%s\n' "$_BA_DECL" | sed -n 's/^test=//p')
+if [ "$FLAG_SEEN" = false ]; then
+  BUILD_STANDARD=true
+  [ "$TEST_DECL" != none ] && BUILD_TEST=true
+  [ "$SINGLE_USER" = false ] && BUILD_PLAY=true
+fi
+if [ "$BUILD_TEST" = true ] && [ "$TEST_DECL" = none ]; then
+  echo "ERROR: --test, but this app declares '- **Test build:** none' in project-facts.md." >&2
+  exit 1
+fi
+SELECTED=""
+[ "$BUILD_STANDARD" = true ] && SELECTED="$SELECTED standard"
+[ "$BUILD_TEST" = true ] && SELECTED="$SELECTED test"
+[ "$BUILD_PLAY" = true ] && SELECTED="$SELECTED play"
+echo "Selected builds:$SELECTED"
+
+in_own_group() {  # in_own_group GROUP: is the current user a member of GROUP
+  local g
+  for g in $(id -nG); do [ "$g" = "$1" ] && return 0; done
+  return 1
+}
+
+# keystore_access_report KEYSTORE: show every step of the path with its real owner, group and
+# mode, mark the first one the current user can't pass (directories need x, the keystore needs
+# r), then list the ways to grant access, narrowest first. It reports facts and options only;
+# which one fits is the machine owner's choice, so it never names a group or changes anything.
+keystore_access_report() {
+  local ks="$1" me cur="" comp path need line i last g b add_note=false
+  local -a comps paths=(/) blocked=()
+  me=$(id -un)
+  IFS=/ read -r -a comps <<< "${ks#/}"
+  for comp in "${comps[@]}"; do [ -n "$comp" ] && { cur="$cur/$comp"; paths+=("$cur"); }; done
+  last=$(( ${#paths[@]} - 1 ))
+  echo "  Each step of the path, as $me (groups: $(id -nG)):" >&2
+  for i in "${!paths[@]}"; do
+    path=${paths[$i]}
+    if [ ! -e "$path" ]; then
+      echo "    $path  does not exist" >&2
+      return 0
+    fi
+    line=$(stat -L -c '%A %U:%G' -- "$path") || exit 1
+    if (( i < last )); then need=x; else need=r; fi
+    if { [ "$need" = x ] && [ -x "$path" ]; } || { [ "$need" = r ] && [ -r "$path" ]; }; then
+      echo "    $line  $path" >&2
+    else
+      echo "    $line  $path  <- $me lacks $need" >&2
+      blocked+=("$need:$path")
+      [ "$need" = x ] && break
+    fi
+  done
+  (( ${#blocked[@]} )) || return 0
+  echo "  Ways to give $me access, narrowest first (choose what fits this machine):" >&2
+  echo "    ACL for $me only:" >&2
+  for b in "${blocked[@]}"; do echo "      setfacl -m u:$me:${b%%:*} '${b#*:}'" >&2; done
+  echo "    Through the owner or group each path already has:" >&2
+  for b in "${blocked[@]}"; do
+    path=${b#*:}; need=${b%%:*}
+    g=$(stat -L -c %G -- "$path") || exit 1
+    if [ "$(stat -L -c %U -- "$path")" = "$me" ]; then
+      echo "      chmod u+$need '$path'   ($me owns it)" >&2
+    elif in_own_group "$g"; then
+      echo "      chmod g+$need '$path'   ($me is already in group $g)" >&2
+    else
+      echo "      add $me to group $g, then chmod g+$need '$path' if the group lacks it" >&2
+      add_note=true
+    fi
+  done
+  for b in "${blocked[@]}"; do
+    if [ "${b%%:*}" = x ]; then
+      echo "    For everyone (directory traversal only; the keystore itself must not be world-readable):" >&2
+      echo "      chmod o+x '${b#*:}'" >&2
+    fi
+  done
+  if [ "$add_note" = true ]; then
+    echo "  A new group membership takes effect for $me at its next login." >&2
+  fi
+}
+
+# Resolve every selected build's config before the commit, so a bad config commits nothing.
+if [ "$BUILD_STANDARD" = true ]; then
+  read -r -a STD_TASKS <<< "$("$_BA_INFO" tasks standard)" || exit 1
+fi
+if [ "$BUILD_TEST" = true ]; then
+  read -r -a TEST_TASKS <<< "$("$_BA_INFO" tasks test)" || exit 1
+fi
+if [ "$BUILD_PLAY" = true ]; then
+  if [ ! -t 0 ]; then
+    if [ "$FLAG_SEEN" = false ]; then
+      echo "ERROR: no build flags given, so all three builds are selected, including Play; stdin is not a terminal," >&2
+    else
+      echo "ERROR: the Play build is selected but stdin is not a terminal," >&2
+    fi
+    echo "  and it must prompt for the upload keystore passwords." >&2
+    echo "  Unattended or agent runs: select builds explicitly, e.g. ./build_app --standard --test ..." >&2
+    exit 1
+  fi
+  RELEASE_KEYSTORE=$(play_key release_keystore)
+  RELEASE_KEY_ALIAS=$(play_key release_key_alias)
+  RELEASE_BUNDLE_TASK=$(play_key release_bundle_task)
+  AAB=$(play_key release_bundle_path)
+  _ba_missing=""
+  [ -z "$RELEASE_KEYSTORE" ] && _ba_missing="$_ba_missing release_keystore"
+  [ -z "$RELEASE_KEY_ALIAS" ] && _ba_missing="$_ba_missing release_key_alias"
+  [ -z "$RELEASE_BUNDLE_TASK" ] && _ba_missing="$_ba_missing release_bundle_task"
+  [ -z "$AAB" ] && _ba_missing="$_ba_missing release_bundle_path"
+  PLAY_SA_JSON=$(play_key play_service_account_json)
+  PLAY_APP_ID=$(play_key play_application_id)
+  [ -z "$PLAY_SA_JSON" ] && _ba_missing="$_ba_missing play_service_account_json"
+  if [ -n "$_ba_missing" ]; then
+    if [ "$SINGLE_USER" = false ]; then
+      echo "ERROR: the Play build is selected but these keys are unset in $(pwd)/project.config:$_ba_missing" >&2
+    else
+      echo "ERROR: the Play build is selected in single-user mode; these signing keys were not given:$_ba_missing" >&2
+      echo "  Pass them with --signing-config FILE (key=value lines) or --release-keystore, --release-key-alias," >&2
+      echo "  --release-bundle-task, --release-bundle-path (no project.config is read for them)." >&2
+    fi
+    echo "  Example: release_keystore=/home/$PRIMARY_USER/keys/<app>-upload.jks" >&2
+    echo "           release_key_alias=upload" >&2
+    echo "           release_bundle_task=bundlePlayRelease" >&2
+    echo "           release_bundle_path=app/build/outputs/bundle/playRelease/app-play-release.aab" >&2
+    echo "           play_service_account_json=/home/$PRIMARY_USER/keys/play-service-account.json" >&2
+    echo "  The keystore and passwords stay on this machine. Or select builds explicitly (e.g. --standard --test)." >&2
+    exit 1
+  fi
+  if [[ "$RELEASE_KEYSTORE" != /* ]]; then
+    echo "ERROR: release_keystore must be an absolute path: $RELEASE_KEYSTORE" >&2
+    exit 1
+  fi
+  if [ ! -r "$RELEASE_KEYSTORE" ]; then
+    echo "ERROR: $(id -un) cannot read release_keystore $RELEASE_KEYSTORE." >&2
+    keystore_access_report "$RELEASE_KEYSTORE"
+    exit 1
+  fi
+  if [ ! -f "$RELEASE_KEYSTORE" ]; then
+    echo "ERROR: release_keystore is not a regular file: $RELEASE_KEYSTORE" >&2
+    exit 1
+  fi
+  KS_MODE=$(stat -L -c %a "$RELEASE_KEYSTORE") || exit 1
+  if [ "${KS_MODE: -1}" != "0" ]; then
+    echo "WARNING: $RELEASE_KEYSTORE is mode $KS_MODE (world-accessible). Fix: chmod o= '$RELEASE_KEYSTORE'" >&2
+  fi
+  read -r -a RELEASE_GRADLE_ARGS <<< "$(play_key release_gradle_args)"
+  check_play_link "$AAB"
+  if [ -n "$PLAY_APP_ID" ] && ! [[ "$PLAY_APP_ID" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]]; then
+    echo "ERROR: play_application_id='$PLAY_APP_ID' is not an applicationId." >&2
+    exit 1
+  fi
+  # The service-account JSON is queried as the invoker (before re-exec). When the
+  # upstream versionCode is already in hand, coder_user must not open the key.
+  if [ -z "${UPSTREAM_VERSION_CODE:-}" ]; then
+    if [[ "$PLAY_SA_JSON" != /* ]]; then
+      echo "ERROR: play_service_account_json must be an absolute path: $PLAY_SA_JSON" >&2
+      exit 1
+    fi
+    if [ ! -f "$PLAY_SA_JSON" ] || [ ! -r "$PLAY_SA_JSON" ]; then
+      echo "ERROR: play_service_account_json=$PLAY_SA_JSON is missing or not readable by $(id -un). Nothing built or committed." >&2
+      exit 1
+    fi
+    if [ ! -x "$_BA_DIR/play-publish" ]; then
+      echo "ERROR: $_BA_DIR/play-publish missing (ships with the android-gradle build type; used to query Play for the next versionCode)." >&2
+      exit 1
+    fi
+    for _bin in python3 openssl; do
+      if ! command -v "$_bin" >/dev/null; then
+        echo "ERROR: the Play build needs $_bin on PATH (to query Play for the next versionCode)." >&2
+        exit 1
+      fi
+    done
+  fi
+fi
+
+# ai-shared + ai-code required (agent caches are ai-coder:ai-code). Do not sg one group.
+if [ "$SINGLE_USER" = false ]; then
+MISSING=""
+for grp in ai-shared ai-code; do
+  if ! id -nG | grep -qw "$grp"; then MISSING="$MISSING $grp"; fi
+done
+if [ -n "$MISSING" ]; then
+  echo "ERROR: this shell is missing project group(s):$MISSING" >&2
+  echo "  Fix:  source ./orch/env   (refreshes this shell's groups)" >&2
+  exit 1
+fi
+fi
+
+# Build outputs belong to the builder (perm-model.tsv build-intermediates: coder_user). Paths
+# under app/build or .gradle that this user cannot bring to the model (another owner, e.g. left
+# by an old build or fix-perms run as someone else) would stop the post-build repair or the
+# deliverable chmod after a long gradle run: refuse now, before the commit, naming them.
+if [ "$SINGLE_USER" = false ]; then
+  # The deliverable chain above app/build (the worktree and app/) is not the builder's: it must
+  # already be o+rx (fix-perms' worktree area), since only its owner could change it.
+  for _d in . app; do
+    if [ -d "$_d" ]; then
+      perm_preflight deliverable-dirs "$_d" --top-only || {
+        echo "ERROR: $(cd "$_d" && pwd) must be searchable by everyone (o+rx) so $PRIMARY_USER can reach the APK/AAB," >&2
+        echo "  and $(id -un) does not own it. Fix once: run ./fix-perms from the orchestration root (it must run as root); nothing was committed or built." >&2
+        exit 1
+      }
+    fi
+  done
+  for _d in .gradle app/build; do
+    if [ -d "$_d" ]; then
+      perm_preflight build-intermediates "$_d" || {
+        echo "ERROR: $(pwd)/$_d has paths $(id -un) cannot fix (CANNOT-FIX above); nothing was committed or built." >&2
+        echo "  Fix once: run ./fix-perms from the orchestration root (it must run as root; it makes app/build and .gradle $(cfg coder_user)-owned)" >&2
+        exit 1
+      }
+    fi
+  done
+fi
+
+# GENERATED PATHS: everything build_app (and ve-resolve-orch) writes in the worktree. Never
+# committed, independent of .gitignore. A path is generated when it lies under:
+#   - a top-level .gradle-home/ (GRADLE_USER_HOME: caches, daemon registry daemon-run.<pid>),
+#     .android-shared/ (ANDROID_USER_HOME, incl. the copied debug.keystore), .gradle-shared/,
+#     or build/ (root project build dir);
+#   - a .gradle/ or .cxx/ directory at any depth (Gradle project dir, CMake/ndk output);
+#   - a build/ directory whose parent holds build.gradle or build.gradle.kts (a Gradle
+#     module's output, e.g. app/build incl. app/build/outputs/build_app/*.json). A source
+#     directory merely named build/ elsewhere is not matched.
+# Not generated: play-bundle.aab (tracked link) and app/versionCode.txt (--play bump commit).
+GENERATED_TOP_DIRS=(.gradle-home .android-shared .gradle-shared build)
+GENERATED_ANY_DEPTH_DIRS=(.gradle .cxx)
+GENERATED_MODULE_DIR=build
+GENERATED_PREFILTER='(^|/)(\.gradle-home|\.android-shared|\.gradle-shared|\.gradle|\.cxx|build)/'
+
+generated_root() {  # generated_root PATH: print the generated dir (with /) PATH lies under, or return 1
+  local path="$1" pre="" seg rest t
+  rest="$path"
+  while [[ "$rest" == */* ]]; do
+    seg="${rest%%/*}"; rest="${rest#*/}"
+    if [ -z "$pre" ]; then
+      for t in "${GENERATED_TOP_DIRS[@]}"; do
+        if [ "$seg" = "$t" ]; then printf '%s/\n' "$seg"; return 0; fi
+      done
+    fi
+    for t in "${GENERATED_ANY_DEPTH_DIRS[@]}"; do
+      if [ "$seg" = "$t" ]; then printf '%s%s/\n' "$pre" "$seg"; return 0; fi
+    done
+    if [ "$seg" = "$GENERATED_MODULE_DIR" ] && { [ -f "${pre}build.gradle" ] || [ -f "${pre}build.gradle.kts" ]; }; then
+      printf '%s%s/\n' "$pre" "$seg"; return 0
+    fi
+    pre="$pre$seg/"
+  done
+  return 1
+}
+
+# generated_counts: read NUL-separated paths on stdin, print '<count> <root>' per generated root.
+generated_counts() {
+  local f r
+  declare -A n=()
+  while IFS= read -r -d '' f; do
+    if r=$(generated_root "$f"); then n["$r"]=$(( ${n["$r"]:-0} + 1 )); fi
+  done
+  for r in "${!n[@]}"; do printf '%s %s\n' "${n[$r]}" "$r"; done | sort -k2
+}
+
+# list_prefiltered CMD...: run a NUL-output git command, keep paths with a generated-looking segment.
+list_prefiltered() {
+  local out rc
+  out=$(set -o pipefail; "$@" | tr '\0' '\n') || { echo "ERROR: '$*' failed." >&2; exit 1; }
+  # grep: 0 = matches, 1 = none (fine), anything else is an error.
+  printf '%s\n' "$out" | grep -E "$GENERATED_PREFILTER" | tr '\n' '\0'
+  rc=${PIPESTATUS[1]}
+  if [ "$rc" -gt 1 ]; then echo "ERROR: grep failed ($rc) filtering '$*'." >&2; exit 1; fi
+}
+
+# Already-tracked generated files (an old accident): report and give the untrack command.
+warn_tracked_generated() {
+  local counts c r roots=""
+  counts=$(set -o pipefail; list_prefiltered git ls-files -z | generated_counts) || exit 1
+  [ -n "$counts" ] || return 0
+  echo "WARNING: generated files are tracked in git (build_app never commits these; untrack them once):" >&2
+  while read -r c r; do
+    echo "  $c tracked file(s) under $r" >&2
+    roots="$roots '$r'"
+  done <<<"$counts"
+  echo "  Untrack (keeps the files on disk), then commit the removal:  git rm --cached -r --$roots" >&2
+}
+
+# Unstage every staged generated path (new, modified or deleted). Index only; working files kept.
+unstage_generated() {
+  local counts c r
+  counts=$(set -o pipefail; list_prefiltered git diff --cached --name-only -z --no-renames | generated_counts) || exit 1
+  [ -n "$counts" ] || return 0
+  while read -r c r; do
+    git reset -q -- ":(literal)$r" || { echo "ERROR: could not unstage $r" >&2; exit 1; }
+    echo "build_app: not committing $c generated file(s) under $r" >&2
+  done <<<"$counts"
+}
+
+warn_tracked_generated
+
+if [ "$#" -ge 1 ]; then
+    MSG_ARG="$1"
+    shift
+
+    if [ "$MSG_ARG" = "--" ]; then
+        set -- -- "$@"
+        COMMIT_MSG=""
+        ADDED_COUNT=0
+    else
+        # 1. Parse Message Content
+        if [[ "$MSG_ARG" == @* ]]; then
+            MSG_FILE="${MSG_ARG#@}"
+            if [ -f "$MSG_FILE" ]; then
+                COMMIT_MSG=$(cat "$MSG_FILE")
+            else
+                echo "Error: Message file '$MSG_FILE' not found."
+                exit 1
+            fi
+        else
+            COMMIT_MSG="$MSG_ARG"
+        fi
+
+        # 2. Add Specified Files Explicitly (no implicit adds or wildcards).
+        # A tracked file that was deleted is staged as a deletion.
+        ADDED_COUNT=0
+        for file in "$@"; do
+            if [ "$file" = "--" ]; then
+                break
+            fi
+            if [ -e "$file" ]; then
+                git add "$file"
+                ADDED_COUNT=$((ADDED_COUNT + 1))
+            elif git ls-files --error-unmatch "$file" >/dev/null 2>&1; then
+                git add -u -- "$file"
+                ADDED_COUNT=$((ADDED_COUNT + 1))
+            else
+                echo "Warning: File '$file' not found. Skipping."
+            fi
+        done
+    fi
+
+    # 3. Commit Phase (staged changes from args above or pre-staged), generated paths left out
+    unstage_generated
+    STAGED_CHANGES=$(git diff --cached --name-only) || { echo "ERROR: git diff --cached failed." >&2; exit 1; }
+    if [ -n "$STAGED_CHANGES" ]; then
+        if [ -n "$COMMIT_MSG" ]; then
+            git commit -m "$COMMIT_MSG"
+            if [ $? -ne 0 ]; then
+                echo "Error: Git commit failed."
+                exit 1
+            fi
+        else
+            echo "Error: Staged changes exist but no commit message provided."
+            exit 1
+        fi
+    else
+        if [ "$ADDED_COUNT" -gt 0 ]; then
+            echo "Error: Files provided but nothing to commit (already matches repo?)."
+            exit 1
+        fi
+        echo "Info: No new changes to commit. Proceeding to integrity check."
+    fi
+else
+    echo "Info: No arguments provided. Skipping commit phase."
+fi
+
+# 4. Integrity Barrier: everything MUST be in git for accurate 'git describe' versioning.
+# Generated paths are left out (an already-tracked one was reported above; it stays uncommitted).
+DIRTY_FILES=$(git status --porcelain -uno) || { echo "ERROR: git status failed." >&2; exit 1; }
+if [ -n "$DIRTY_FILES" ]; then
+    _dirty_kept=""
+    while IFS= read -r _line; do
+        _p="${_line:3}"; _p="${_p##* -> }"
+        generated_root "$_p" >/dev/null || _dirty_kept="$_dirty_kept$_line"$'\n'
+    done <<<"$DIRTY_FILES"
+    DIRTY_FILES="${_dirty_kept%$'\n'}"
+fi
+if [ -n "$DIRTY_FILES" ]; then
+    echo "CRITICAL ERROR: Uncommitted tracked files detected:"
+    echo "$DIRTY_FILES"
+    echo "------------------------------------------------------------------"
+    echo "Every modified file MUST be explicitly added to the build command."
+    echo "Compile aborted to ensure accurate 'git describe' versioning."
+    exit 1
+fi
+
+# 5. Build Phase
+if [ ! -x ./gradlew ]; then
+    echo "ERROR: ./gradlew not found or not executable (this tree is an Android app; compile is required)." >&2
+    exit 1
+fi
+
+GRADLE_ARGS=()
+SEEN_DASHDASH=false
+for arg in "$@"; do
+  if [ "$SEEN_DASHDASH" = true ]; then
+    GRADLE_ARGS+=("$arg")
+  elif [ "$arg" = "--" ]; then
+    SEEN_DASHDASH=true
+  fi
+done
+# --standard only. Args after -- stay Gradle args; this property is added as well.
+# 1 -> -Pfuelsmoothing.official=true. Absent or empty adds nothing. Any other value
+# is passed through, so Gradle's existing check fires. No error of our own. Not --play.
+STANDARD_OFFICIAL=()
+if [ "$BUILD_STANDARD" = true ]; then
+  _fs_off=$(cfg fuelsmoothing_official)
+  if [ -n "$_fs_off" ]; then
+    if [ "$_fs_off" = 1 ]; then
+      STANDARD_OFFICIAL+=(-Pfuelsmoothing.official=true)
+    else
+      STANDARD_OFFICIAL+=(-Pfuelsmoothing.official="$_fs_off")
+    fi
+  fi
+fi
+if [ ${#GRADLE_ARGS[@]} -gt 0 ]; then
+  echo "Passing gradle flags: ${GRADLE_ARGS[*]}"
+fi
+
+# On a failed run after the --play bump: say that the bump commit stays.
+# A release tag this run created is deleted on any failed exit. The commit stays.
+PLAY_BUMPED=false
+drop_release_tag() {
+  local rc=$1
+  if [ "$RELEASE_TAG_CREATED" = true ] && [ "$rc" -ne 0 ]; then
+    if git tag -d "$RELEASE_TAG"; then
+      echo "NOTE: release tag $RELEASE_TAG removed because the build failed. The commit stays." >&2
+    else
+      echo "ERROR: the build failed and release tag $RELEASE_TAG could not be deleted." >&2
+    fi
+    RELEASE_TAG_CREATED=false
+  fi
+}
+play_bump_note() {
+  local rc=${1:-$?}
+  drop_release_tag "$rc"
+  if [ "$PLAY_BUMPED" = true ] && [ "$rc" -ne 0 ]; then
+    echo "NOTE: the build failed after versionCode $NEW_VERSION_CODE was committed ($(git rev-parse --short "$BUILT_COMMIT")). That commit stays; the next --play queries Play again for the next versionCode (gaps are fine for Play)." >&2
+  fi
+}
+# Refuse a name that git describe would not use as versionName. Nothing is committed.
+validate_release_tag() {
+  [ -n "$RELEASE_TAG" ] || return 0
+  local branch
+  branch=$(git rev-parse --abbrev-ref HEAD) || exit 1
+  if [ "$branch" = HEAD ]; then
+    echo "ERROR: --release-tag needs a branch; this checkout is detached." >&2
+    exit 1
+  fi
+  if ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
+    echo "ERROR: --release-tag '$RELEASE_TAG' is not a valid tag name." >&2
+    exit 1
+  fi
+  case "$RELEASE_TAG" in
+    *+*)
+      echo "ERROR: --release-tag '$RELEASE_TAG' contains '+'; git describe excludes those tags, so it would not be the versionName." >&2
+      exit 1
+      ;;
+    builds|*/builds)
+      echo "ERROR: --release-tag '$RELEASE_TAG' is a moving builds tag, not a release name." >&2
+      exit 1
+      ;;
+    play|*/play)
+      echo "ERROR: --release-tag '$RELEASE_TAG' is a moving Play-upload tag, not a release name." >&2
+      exit 1
+      ;;
+    *-start)
+      echo "ERROR: --release-tag '$RELEASE_TAG' is a branch-start tag, not a release name." >&2
+      exit 1
+      ;;
+  esac
+  if git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null; then
+    echo "ERROR: tag '$RELEASE_TAG' already exists." >&2
+    exit 1
+  fi
+  if git rev-parse -q --verify "refs/tags/${branch}-start" >/dev/null; then
+    echo "ERROR: branch '$branch' has tag ${branch}-start, so versionName is that testing describe, not '$RELEASE_TAG'." >&2
+    echo "  Release tags are for a branch without a -start tag (e.g. master)." >&2
+    exit 1
+  fi
+  # Without --play the tag goes on HEAD itself; another annotated tag there would tie with it
+  # in git describe (same commit, often the same second), so versionName could be the old name.
+  if [ "$BUILD_PLAY" != true ]; then
+    local others
+    others=$(git for-each-ref --points-at HEAD --format='%(objecttype) %(refname:short)' refs/tags | awk '$1 == "tag" && $2 !~ /\+/ {print $2}') || exit 1
+    if [ -n "$others" ]; then
+      echo "ERROR: HEAD already has annotated tag(s): $(printf '%s ' $others)so git describe may not return '$RELEASE_TAG' as versionName." >&2
+      echo "  Commit something first, or use --play (the tag then goes on the new versionCode commit)." >&2
+      exit 1
+    fi
+  fi
+}
+create_release_tag() {
+  [ -n "$RELEASE_TAG" ] || return 0
+  git tag -a "$RELEASE_TAG" -m "$RELEASE_TAG" || {
+    echo "ERROR: could not create annotated tag '$RELEASE_TAG'." >&2
+    exit 1
+  }
+  RELEASE_TAG_CREATED=true
+  trap play_bump_note EXIT
+  local desc
+  desc=$(git describe --always --exclude '*+*') || exit 1
+  if [ "$desc" != "$RELEASE_TAG" ]; then
+    echo "ERROR: after tagging, git describe gives '$desc', not '$RELEASE_TAG'; versionName would be wrong." >&2
+    exit 1
+  fi
+  echo "Release tag $RELEASE_TAG on $(git rev-parse --short HEAD) (annotated)"
+}
+
+# Before the Play bump, so a refused name commits nothing and asks for no passwords.
+validate_release_tag
+
+# Play preflight on the committed HEAD: testing-version check and passwords, all before
+# any gradle work, so an unattended run never stops part-way waiting for input. The Play
+# versionCode query already ran as the invoker before re-exec (or runs here in single-user
+# mode), still before the password prompts.
+if [ "$BUILD_PLAY" = true ]; then
+  # Runs as coder_user like every build. The upload keystore must be readable by coder_user
+  # (how is the machine owner's choice; see keystore_access_report); what protects it is the password, which only the person at this terminal types.
+  # Same version string the gradle files compute for versionName: the BRANCH-start describe
+  # when that tag exists, otherwise 'git describe --always --exclude '*+*''. A Play
+  # versionCode is not versionName. A --release-tag, when given, is an annotated tag on
+  # the bump commit and is what that describe returns. Only the BRANCH-start case is a
+  # testing version.
+  BRANCH=$(git rev-parse --abbrev-ref HEAD) || exit 1
+  if [ ! -f app/versionCode.txt ]; then
+    echo "ERROR: --play needs app/versionCode.txt (one integer; gradle reads versionCode from it)." >&2
+    exit 1
+  fi
+  OLD_VERSION_CODE=$(tr -d '[:space:]' < app/versionCode.txt)
+  if ! [[ "$OLD_VERSION_CODE" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: app/versionCode.txt is '$OLD_VERSION_CODE', not an integer." >&2
+    exit 1
+  fi
+  if ! git ls-files --error-unmatch app/versionCode.txt >/dev/null; then
+    echo "ERROR: app/versionCode.txt is not tracked; --play commits each bump." >&2
+    exit 1
+  fi
+  if git rev-parse -q --verify "refs/tags/${BRANCH}-start" >/dev/null; then
+    echo "==================================================================" >&2
+    echo "WARNING: branch '$BRANCH' has tag ${BRANCH}-start, so its versionName is" >&2
+    echo "  '${BRANCH}-start-<n>-g<hash>': a TESTING version, not a release." >&2
+    echo "  Release builds come from a branch without a -start tag (e.g. master)." >&2
+    echo "==================================================================" >&2
+    read -r -p "Build a release bundle from this testing version anyway? [y/N] " ANSWER
+    case "$ANSWER" in
+      y|Y|yes|YES) ;;
+      *) echo "Aborted: testing version (nothing built or committed)." >&2; exit 1 ;;
+    esac
+  fi
+
+  # Next versionCode from Play (source of truth), not from the local file. In multi-user
+  # mode the invoker already queried (before re-exec) and passed
+  # BUILD_APP_PLAY_UPSTREAM_VERSION_CODE; do not open the service-account JSON here.
+  # Single-user (no re-exec) queries now, still before the password prompts.
+  if [ -z "${UPSTREAM_VERSION_CODE:-}" ]; then
+    query_play_upstream_version_code
+  elif ! [[ "$UPSTREAM_VERSION_CODE" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: UPSTREAM_VERSION_CODE is not an integer (got '$UPSTREAM_VERSION_CODE'). Nothing built or committed." >&2
+    exit 1
+  else
+    echo "Using Play upstream versionCode $UPSTREAM_VERSION_CODE (queried before re-exec${BUILD_APP_INVOKER:+ as $BUILD_APP_INVOKER}); this build will use $((UPSTREAM_VERSION_CODE + 1))."
+  fi
+  NEW_VERSION_CODE=$((UPSTREAM_VERSION_CODE + 1))
+  if [ "$OLD_VERSION_CODE" -gt "$NEW_VERSION_CODE" ]; then
+    echo "NOTE: local app/versionCode.txt is $OLD_VERSION_CODE, higher than Play upstream $UPSTREAM_VERSION_CODE; using Play as truth ($NEW_VERSION_CODE)."
+  fi
+
+  # Passwords live only in this process's environment and gradle's; never on a command line or disk.
+  # Both are checked here the way the signer uses them (KeyStore load with the store password,
+  # getKey with the key password), so a wrong one is named now, before the bump and before any
+  # gradle work, instead of failing signPlayReleaseBundle at the end. keytool -list checks only
+  # the store password, and for PKCS12 keytool ignores -keypass, so the check uses jshell
+  # (same JDK as keytool). Three tries, then exit with nothing built or committed.
+  if ! command -v jshell >/dev/null; then
+    echo "ERROR: --play needs jshell (JDK) on PATH to check the keystore and key passwords." >&2
+    exit 1
+  fi
+  _pw_try=0
+  while :; do
+    read -r -s -p "Upload keystore password ($RELEASE_KEYSTORE): " BA_STORE_PASSWORD
+    echo
+    read -r -s -p "Key password for alias '$RELEASE_KEY_ALIAS' (Enter = same as keystore password): " BA_KEY_PASSWORD
+    echo
+    if [ -z "$BA_KEY_PASSWORD" ]; then
+      BA_KEY_PASSWORD="$BA_STORE_PASSWORD"
+    fi
+    if [ -z "$BA_STORE_PASSWORD" ]; then
+      echo "ERROR: empty keystore password." >&2
+    else
+      _ks_out=$(BA_KS_FILE="$RELEASE_KEYSTORE" BA_KS_ALIAS="$RELEASE_KEY_ALIAS" \
+        BA_KS_STORE_PW="$BA_STORE_PASSWORD" BA_KS_KEY_PW="$BA_KEY_PASSWORD" jshell -q - <<'JSH' 2>&1
+String r;
+try {
+  var ks = java.security.KeyStore.getInstance(new java.io.File(System.getenv("BA_KS_FILE")), System.getenv("BA_KS_STORE_PW").toCharArray());
+  if (!ks.isKeyEntry(System.getenv("BA_KS_ALIAS"))) r = "alias";
+  else { ks.getKey(System.getenv("BA_KS_ALIAS"), System.getenv("BA_KS_KEY_PW").toCharArray()); r = "ok"; }
+} catch (java.security.UnrecoverableKeyException e) { r = "key";
+} catch (java.io.IOException e) {
+  r = (e.getCause() instanceof java.security.UnrecoverableKeyException || String.valueOf(e.getMessage()).contains("password")) ? "store" : "error " + e;
+} catch (Exception e) { r = "error " + e; }
+System.out.println("KSCHECK " + r);
+/exit
+JSH
+)
+      _ks_res=$(printf '%s\n' "$_ks_out" | sed -n 's/^KSCHECK //p' | tail -1)
+      case "$_ks_res" in
+        ok) break ;;
+        store) echo "ERROR: wrong keystore password for $RELEASE_KEYSTORE." >&2 ;;
+        key) echo "ERROR: wrong key password for alias '$RELEASE_KEY_ALIAS' (the keystore password was right; Enter at the key prompt reuses it)." >&2 ;;
+        alias) echo "ERROR: $RELEASE_KEYSTORE has no key entry '$RELEASE_KEY_ALIAS' (release_key_alias). Nothing built or committed." >&2; exit 1 ;;
+        *) echo "ERROR: could not check $RELEASE_KEYSTORE alias '$RELEASE_KEY_ALIAS':" >&2; printf '%s\n' "$_ks_out" >&2; exit 1 ;;
+      esac
+    fi
+    _pw_try=$((_pw_try + 1))
+    if [ "$_pw_try" -ge 3 ]; then
+      echo "ERROR: 3 failed password attempts. Nothing built or committed." >&2
+      exit 1
+    fi
+    echo "Try again ($_pw_try of 3 used)." >&2
+  done
+  unset _ks_out _ks_res _pw_try
+
+  # Check the store password and alias now, and record the upload cert to compare with the AAB.
+  if ! KS_LIST=$(BA_STORE_PASSWORD="$BA_STORE_PASSWORD" keytool -list -v -keystore "$RELEASE_KEYSTORE" -alias "$RELEASE_KEY_ALIAS" -storepass:env BA_STORE_PASSWORD 2>&1); then
+    echo "ERROR: keytool could not open alias '$RELEASE_KEY_ALIAS' in $RELEASE_KEYSTORE:" >&2
+    echo "$KS_LIST" >&2
+    exit 1
+  fi
+  UPLOAD_SHA256=$(printf '%s\n' "$KS_LIST" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -1)
+  if [ -z "$UPLOAD_SHA256" ]; then
+    echo "ERROR: no SHA256 fingerprint in keytool output for $RELEASE_KEYSTORE." >&2
+    exit 1
+  fi
+  echo "Upload key: $RELEASE_KEYSTORE alias $RELEASE_KEY_ALIAS (SHA256 $UPLOAD_SHA256)"
+
+  # versionCode from Play, before any gradle work (header, step 5): every build comes from it.
+  if [ "$OLD_VERSION_CODE" -eq "$NEW_VERSION_CODE" ]; then
+    echo "app/versionCode.txt is already $NEW_VERSION_CODE; no bump commit."
+    BUILT_COMMIT=$(git rev-parse HEAD) || exit 1
+  else
+    printf '%s\n' "$NEW_VERSION_CODE" > app/versionCode.txt
+    git commit -q --only -m "versionCode $NEW_VERSION_CODE (play build)" -- app/versionCode.txt || {
+      echo "ERROR: could not commit app/versionCode.txt ($NEW_VERSION_CODE)." >&2
+      exit 1
+    }
+    BUILT_COMMIT=$(git rev-parse HEAD) || exit 1
+    PLAY_BUMPED=true
+    trap play_bump_note EXIT
+  fi
+fi
+
+# After the bump when there is one, so the tag is on the commit Gradle is about to build.
+create_release_tag
+
+if [ "$BUILD_PLAY" = true ]; then
+  if git rev-parse -q --verify "refs/tags/${BRANCH}-start" >/dev/null; then
+    VERSION_DESC=$(git describe --tags --match "${BRANCH}-start") || exit 1
+  else
+    VERSION_DESC=$(git describe --always --exclude '*+*') || exit 1
+  fi
+  if [ "$PLAY_BUMPED" = true ]; then
+    echo "versionCode $OLD_VERSION_CODE -> $NEW_VERSION_CODE, committed $(git rev-parse --short HEAD); every build comes from it (versionName $VERSION_DESC)"
+  else
+    echo "versionCode $NEW_VERSION_CODE (already in app/versionCode.txt, no bump commit); every build comes from $(git rev-parse --short HEAD) (versionName $VERSION_DESC)"
+  fi
+fi
+
+# Homes under this worktree. orch_root is read/seed only (keystore copy).
+_BA_HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ ! -f "$_BA_HERE/orch/ve-resolve-orch" ]; then
+  echo "ERROR: missing $_BA_HERE/orch/ve-resolve-orch (run ./update-rules.sh from orchestration root)." >&2
+  exit 1
+fi
+# shellcheck source=/dev/null
+. "$_BA_HERE/orch/ve-resolve-orch"
+if [ "$SINGLE_USER" = true ]; then
+  ORCH_ROOT="$_BA_HERE"
+  mkdir -p "$_BA_HERE/.gradle-home" || exit 1
+  export GRADLE_USER_HOME="$_BA_HERE/.gradle-home"
+else
+  ve_resolve_orch "$_BA_HERE" || exit 1
+  ve_setup_worktree_build_homes "$_BA_HERE" || exit 1
+fi
+_AAPT2=$(ve_aapt2_from_sdk "$_BA_HERE") || exit 1
+# Extracted Maven aapt2 copies lose +x (see ve_aapt2_from_sdk); restore it where missing.
+# A copy this user cannot chmod stops the build with chmod's own error.
+if [ -n "${GRADLE_USER_HOME:-}" ] && [ -d "$GRADLE_USER_HOME" ]; then
+  find "$GRADLE_USER_HOME" -type f -name aapt2 ! -perm -u+rx,g+rx -exec chmod u+rx,g+rx {} + || exit 1
+fi
+ve_reset_gradle_daemon_dir || exit 1
+unset GRADLE_OPTS
+if [ "$SINGLE_USER" = false ]; then
+  ve_wipe_foreign_app_build_outputs || exit 1
+  PLANNING_USER=$(cfg planning_user)
+  if [ -z "$PLANNING_USER" ]; then
+    echo "ERROR: planning_user unset in project.config (the user that must never build)." >&2
+    echo "  Example: planning_user=ai-planner" >&2
+    exit 1
+  fi
+  if [ "$(id -un)" = "$PLANNING_USER" ]; then
+    echo "ERROR: Planning agents must not run Gradle builds. Policy violation."
+    exit 1
+  fi
+fi
+
+# One daemon per build_app run, shared by its standard/test/play gradle calls (warm JVM and
+# in-memory caches after the first). Its registry is private to this run:
+# $GRADLE_USER_HOME/daemon-run.<pid>. 'gradlew --stop' with the same registry stops only this
+# run's daemon, not another build_app in this worktree, and not other worktrees (their
+# GRADLE_USER_HOME differs). The EXIT trap (also on INT/TERM) stops it, success or failure. The
+# idle timeout (10 min) is the backstop only for a build_app killed with SIGKILL.
+# org.gradle.daemon=false in gradle.properties is overridden by --daemon.
+DAEMON_REGISTRY="$GRADLE_USER_HOME/daemon-run.$$"
+if [ -e "$DAEMON_REGISTRY" ]; then
+  echo "ERROR: $DAEMON_REGISTRY already exists (a stale run with this pid); remove it." >&2
+  exit 1
+fi
+mkdir "$DAEMON_REGISTRY" || exit 1
+DAEMON_PROPS=( -Dorg.gradle.daemon.registry.base="$DAEMON_REGISTRY" -Dorg.gradle.daemon.idletimeout=600000 )
+stop_gradle_daemon() {
+  local rc=$? out
+  trap - EXIT INT TERM
+  play_bump_note "$rc"
+  if [ -n "$(find "$DAEMON_REGISTRY" -name registry.bin)" ]; then
+    if ! out=$( (umask "$BUILD_UMASK"; ./gradlew "${DAEMON_PROPS[@]}" --stop) 2>&1); then
+      echo "ERROR: could not stop this run's Gradle daemon (registry $DAEMON_REGISTRY):" >&2
+      printf '%s\n' "$out" >&2
+      if [ "$rc" -eq 0 ]; then
+        exit 1
+      fi
+      echo "ERROR: (the build had already failed, exit $rc)" >&2
+      exit "$rc"
+    fi
+    echo "Gradle daemon stopped (this run's only)."
+  fi
+  if ! rm -rf "$DAEMON_REGISTRY"; then
+    echo "ERROR: cannot remove $DAEMON_REGISTRY" >&2
+    if [ "$rc" -eq 0 ]; then exit 1; fi
+  fi
+  exit "$rc"
+}
+trap stop_gradle_daemon EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+GRADLE_BASE=( ./gradlew --daemon "${DAEMON_PROPS[@]}" --no-configuration-cache
+  -Pandroid.aapt2FromMavenOverride="$_AAPT2"
+  -Pkotlin.compiler.execution.strategy=in-process
+  -Dkotlin.compiler.execution.strategy=in-process )
+
+# Post-build permission repair for this worktree only (not orch caches). Runs after every
+# gradle invocation, successful or not, on what the build produces and nothing else:
+# app/build and .gradle get the build-intermediates area (group ai-code, group rw, setgid dirs;
+# 'other' bits are left as the umask made them). The source tree (app/src) is never walked: it
+# holds everyone's files (sources, an editor's swap file) and the build writes nothing there
+# (generated sources go to app/build). A path in app/build or .gradle owned by someone else whose
+# mode differs makes chmod fail, and the build stops naming the path, its owner and the fix.
+repair_build_perms() {
+  local d
+  [ "$SINGLE_USER" = true ] && return 0
+  for d in .gradle app/build; do
+    if [ -d "$d" ]; then
+      perm_apply build-intermediates "$d" || exit 1
+    fi
+  done
+}
+
+# Deliverables (the files someone uploads or sideloads, possibly from a desktop session that
+# predates a group change): each named file gets the deliverables area (644), every directory
+# from the worktree down to it the deliverable-dirs area (o+rx), and then the result is checked
+# from the primary user's point of view with no supplementary groups. Not readable = exit 1.
+publish_deliverables() {
+  local f d files=()
+  [ "$SINGLE_USER" = true ] && return 0
+  for f in "$@"; do
+    case "$f" in
+      /*) echo "ERROR: deliverable path must be relative to the worktree: $f" >&2; exit 1 ;;
+    esac
+    if [ ! -f "$f" ]; then
+      echo "ERROR: deliverable missing: $f" >&2
+      exit 1
+    fi
+    files+=("$f")
+    if [ -f "$(dirname "$f")/output-metadata.json" ]; then
+      files+=("$(dirname "$f")/output-metadata.json")
+    fi
+  done
+  for f in "${files[@]}"; do
+    perm_apply deliverables "$f" --top-only || exit 1
+    d=$(dirname "$f")
+    while [ "$d" != "." ]; do
+      perm_apply deliverable-dirs "$d" --top-only || exit 1
+      d=$(dirname "$d")
+    done
+  done
+  for f in "${files[@]}"; do
+    perm_verify deliverables "$f" --top-only || exit 1
+  done
+  perm_readable_nogroups "$PRIMARY_USER" "${files[@]/#/$(pwd)/}" || {
+    echo "ERROR: deliverables are not readable by $PRIMARY_USER without group membership (see NOT-READABLE above)." >&2
+    exit 1
+  }
+  echo "Deliverables readable by $PRIMARY_USER without group membership: ${files[*]}"
+}
+
+# APK build: $1 = standard|test; remaining args = gradle tasks. Previous outputs of that build's
+# variants are removed first, so the recorded APKs (android-build-info stamp, from Gradle's
+# output-metadata.json) are this run's; the stamp ties them to this commit for ./deploy.
+build_apks() {
+  local label="$1"
+  shift
+  local tasks=( "$@" ) ret apks=() stamped extra=()
+  if [ "$label" = standard ]; then
+    extra=("${STANDARD_OFFICIAL[@]}")
+  fi
+  if [ ${#extra[@]} -gt 0 ]; then
+    echo "=== $label build: ${extra[*]} ${tasks[*]} ==="
+  else
+    echo "=== $label build: ${tasks[*]} ==="
+  fi
+  rm -f "app/build/outputs/build_app/$label.json" || exit 1
+  "$_BA_INFO" clean "$label" || exit 1
+  # This run's daemon (GRADLE_BASE); stopped by the EXIT trap.
+  (umask "$BUILD_UMASK"; "${GRADLE_BASE[@]}" "${GRADLE_ARGS[@]}" "${extra[@]}" "${tasks[@]}")
+  ret=$?
+  ve_reset_gradle_daemon_dir || exit 1
+  repair_build_perms
+  if [ "$ret" -ne 0 ]; then
+    echo "Build failed ($label)."
+    exit 1
+  fi
+  stamped=$("$_BA_INFO" stamp "$label") || exit 1
+  printf '%s\n' "$stamped"
+  mapfile -t apks < <(printf '%s\n' "$stamped" | awk '{print $3}')
+  if [ "${#apks[@]}" -eq 0 ]; then
+    echo "ERROR: the $label build recorded no APKs." >&2
+    exit 1
+  fi
+  check_recorded_apk_assets "$stamped" || exit 1
+  publish_deliverables "${apks[@]}"
+  echo "=== $label build OK ==="
+}
+
+# Optional project hook: when app/packaged-assets.py exists, every recorded APK must pass
+# its `check-apk ROLE APK` (role app or instrumentation); any failure stops the build.
+check_recorded_apk_assets() {
+  local stamped="$1" line role apk
+  [ -f app/packaged-assets.py ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    role=$(printf '%s\n' "$line" | awk '{print $2}')
+    apk=$(printf '%s\n' "$line" | awk '{print $3}')
+    case "$role" in
+      app|instrumentation)
+        PYTHONDONTWRITEBYTECODE=1 python3 app/packaged-assets.py check-apk "$role" "$apk" || return 1
+        ;;
+      *)
+        echo "ERROR: recorded APK line has unknown role: $line" >&2
+        return 1
+        ;;
+    esac
+  done <<EOF
+$stamped
+EOF
+}
+
+build_play() {
+  local ret cert aab_sha256 version_code
+  echo "=== play build: $RELEASE_BUNDLE_TASK ${RELEASE_GRADLE_ARGS[*]} ==="
+  rm -f app/build/outputs/build_app/play.json || exit 1
+  # Signing via AGP's injected-signing properties (android.injected.signing.*), which override
+  # the build's own release signingConfig with no per-app gradle code. They are passed as
+  # ORG_GRADLE_PROJECT_* environment variables rather than -P so the passwords never appear in
+  # ps. Bash cannot export names containing '.', so python3 renames them and execs gradlew.
+  # gradlew is '#!/usr/bin/env sh' and dash silently drops such variables, so it runs under bash.
+  (umask "$BUILD_UMASK"
+   export BA_STORE_FILE="$RELEASE_KEYSTORE" BA_KEY_ALIAS="$RELEASE_KEY_ALIAS" BA_STORE_PASSWORD BA_KEY_PASSWORD
+   exec python3 -c '
+import os, sys
+e = os.environ
+for src, name in (("BA_STORE_FILE", "store.file"), ("BA_STORE_PASSWORD", "store.password"),
+                  ("BA_KEY_ALIAS", "key.alias"), ("BA_KEY_PASSWORD", "key.password")):
+    e["ORG_GRADLE_PROJECT_android.injected.signing." + name] = e.pop(src)
+os.execvp(sys.argv[1], sys.argv[1:])
+' bash "${GRADLE_BASE[@]}" "${GRADLE_ARGS[@]}" "${RELEASE_GRADLE_ARGS[@]}" "$RELEASE_BUNDLE_TASK")
+  ret=$?
+  unset BA_STORE_PASSWORD BA_KEY_PASSWORD
+  ve_reset_gradle_daemon_dir || exit 1
+  repair_build_perms
+  if [ "$ret" -ne 0 ]; then
+    echo "Build failed (play)."
+    exit 1
+  fi
+  if [ ! -f "$AAB" ]; then
+    echo "ERROR: Gradle succeeded but expected bundle missing: $AAB" >&2
+    exit 1
+  fi
+  cert=$(keytool -printcert -jarfile "$AAB" 2>&1) || { echo "ERROR: keytool -printcert failed on $AAB:" >&2; echo "$cert" >&2; exit 1; }
+  if printf '%s\n' "$cert" | grep -q "Not a signed jar file"; then
+    echo "ERROR: $AAB is NOT signed. Play will reject it." >&2
+    exit 1
+  fi
+  aab_sha256=$(printf '%s\n' "$cert" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -1)
+  if [ "$aab_sha256" != "$UPLOAD_SHA256" ]; then
+    echo "ERROR: $AAB is signed with SHA256 '$aab_sha256', not the upload key ($UPLOAD_SHA256)." >&2
+    exit 1
+  fi
+  publish_deliverables "$AAB"
+  check_play_link "$AAB" built
+  # Record the bundle for deploy --play (app/build/outputs/build_app/play.json).
+  (umask "$BUILD_UMASK"; "$_BA_INFO" stamp-play "$AAB" "$NEW_VERSION_CODE") || exit 1
+  version_code="$NEW_VERSION_CODE"
+  PLAY_SUMMARY="Play bundle ready for upload:
+  Path:        $(pwd)/$AAB
+  Link:        $(pwd)/$PLAY_LINK
+  File SHA256: $(sha256sum "$AAB" | cut -d' ' -f1)
+  Signed by:   SHA256 $aab_sha256 (upload key)
+  versionName: $VERSION_DESC
+  versionCode: $version_code
+  Commit:      $BUILT_COMMIT"
+  echo "=== play build OK ==="
+}
+
+# Builds in a fixed sequence; any failure exits before the tag moves.
+PLAY_SUMMARY=""
+if [ "$BUILD_STANDARD" = true ]; then
+  build_apks standard "${STD_TASKS[@]}"
+fi
+if [ "$BUILD_TEST" = true ]; then
+  build_apks test "${TEST_TASKS[@]}"
+fi
+if [ "$BUILD_PLAY" = true ]; then
+  build_play
+fi
+
+CURRENT_BRANCH=$(require_named_branch "the builds tag (builds / <branch>/builds)") || exit 1
+TAG_NAME=$(moving_tag_name builds) || exit 1
+echo "All selected builds succeeded:$SELECTED. Updating '$TAG_NAME' tag."
+git tag -f "$TAG_NAME"
+# Same version string as the gradle versionName: BRANCH-start tag when it exists, else 'git describe --always --exclude '*+*''.
+if git rev-parse -q --verify "refs/tags/${CURRENT_BRANCH}-start" >/dev/null; then
+  git describe --tags --match "${CURRENT_BRANCH}-start"
+else
+  git describe --always --exclude '*+*'
+fi
+if [ -n "$PLAY_SUMMARY" ]; then
+  echo "=================================================================="
+  echo "$PLAY_SUMMARY"
+  echo "=================================================================="
+fi
+exit 0

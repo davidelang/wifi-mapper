@@ -1,0 +1,699 @@
+#!/bin/bash
+# Install the last-built APKs on connected devices. Human-only: agents must not run this.
+# Authoritative copy: orchestration-example/build-examples/android-gradle/deploy
+#
+# Usage: ./deploy [-h|--help] [-t|--test] [-c|--clean] [-r|--rebuild] [-l|--launch] [device...] [-- gradle-flag...]
+#        ./deploy -p|--play [-n|--dry-run] [-N|--notes-file FILE | -B|--notes-base REV]
+#
+# Which APKs: the ones the last ./build_app --standard (default) or --test recorded in
+# app/build/outputs/build_app/<standard|test>.json (from Gradle's output-metadata.json; see
+# android-build-info). Never anything else: --test never falls back to the standard APKs.
+# Each device gets the APK whose native code matches the device's ro.product.cpu.abilist
+# (first match in the device's preference order). --test also installs the test build's
+# instrumentation (androidTest) APKs (adb install -r -t) on every device, each verified by
+# its own package id.
+# The app id comes from one place: the APKs themselves (SDK aapt2 dump packagename). Nothing
+# is hard-coded. Everything about the APKs is checked before the first adb call.
+#
+# Full option reference (formerly --help):
+#   Install the last-built APKs with adb install -r. The default path does not compile.
+#
+#     -t, --test   Install the test build ('- **Test build:**' in project-facts.md) instead of the
+#                  standard build. Its app id is read from the APKs (e.g. a .test suffix).
+#                  Refused when the test build is missing, not from HEAD, from an earlier commit
+#                  than the standard build, or (a test build type) has the standard app's id.
+#     -c, --clean  Uninstall the APKs' own app id before install (UNINSTALL_FIRST=1). That
+#                  removes that app's data; no other package is touched. An app that is not
+#                  installed is reported and skipped; a failed uninstall stops that device.
+#     -r, --rebuild
+#                  Run ./build_app --standard (or --test) first (REBUILD=1). Gradle flags after
+#                  -- go to build_app.
+#     -l, --launch Start the app's launcher activity after a successful install.
+#     -p, --play   Upload the Play bundle the last ./build_app --play recorded and release it to
+#                  Internal testing and alpha (closed testing) in one commit, sent for review.
+#                  Refused when the bundle is missing, not from HEAD, changed since the build, or
+#                  its versionCode is already on Play. Needs play_service_account_json= in
+#                  project.config. No adb, devices, or gradle flags. Notes are finalized before
+#                  any Play auth. After a successful Play edit commit, the local play tag
+#                  (play / <branch>/play; lightweight, never pushed) moves to the bundle's build
+#                  commit, like the deployed tag after a device install.
+#     -n, --dry-run
+#                  With --play: finalize the notes, then read the tracks with a short-lived
+#                  edit and delete it. Nothing is uploaded or committed; the play tag is not moved.
+#     -N, --notes-file FILE
+#                  With --play: release notes from FILE instead of $EDITOR (vi when unset) on the git log
+#                  since the local play / <branch>/play tag, minus subjects matching
+#                  play-notes-exclude(.local) (en-US, max 500 characters; over it, Enter re-edits).
+#                  No base commit is needed with FILE.
+#     -B, --notes-base REV
+#                  With --play: start the git-log notes after REV instead of the local
+#                  play / <branch>/play tag. REV must be an ancestor of HEAD. Not with --notes-file.
+#                  A missing play tag is an error unless --notes-base or --notes-file is given;
+#                  seed it with git tag play <commit> (lightweight, do not push) or pass -B once
+#                  (a successful upload creates the tag).
+#     -h, --help   Print this usage and exit.
+#
+#   Devices: tablet, emulator -> emulator-5554; phone -> deploy_serial= in project.config;
+#   anything else is an adb serial. With no device arguments, every online device.
+#   Flags may follow a device (deploy tablet --clean). -- ends options; the rest are gradle flags.
+#
+#   deploy stops before any adb call if aapt2 is missing or fails, if the APKs name different
+#   apps, or if they mix ABI-specific and universal APKs. After each install it checks
+#   (pm list packages, exact match) that the app id is installed. The deployed tag
+#   (deployed / <branch>/deployed; deployed-test for --test) moves only when every device
+#   succeeded. With --test, the test build's instrumentation (androidTest) APKs are installed on
+#   every device (adb install -r -t) after the app, each verified by its own package id; a
+#   missing, unreadable or not-installed one fails that device.
+
+set -euo pipefail
+
+USAGE_LINE="usage: ./deploy [-h] [-t] [-c] [-r] [-l] [DEVICE ...] [-- GRADLE-FLAG ...] | -p [-n] [-N FILE | -B REV]"
+usage() {
+  cat <<USAGE
+$USAGE_LINE
+
+Install the last-built APKs with adb install -r (no compile), or with -p upload the
+last Play bundle. DEVICE: tablet, emulator, phone, or an adb serial (default: all online).
+
+options:
+  -h, --help             show this help message and exit
+  -t, --test             install the test build instead of the standard build
+  -c, --clean            uninstall the APKs' own app id first (removes that app's data)
+  -r, --rebuild          run ./build_app --standard (or --test) first
+  -l, --launch           start the app's launcher activity after the install
+  -p, --play             upload the recorded Play bundle to Internal testing and alpha
+  -n, --dry-run          with --play: show everything, upload and commit nothing
+  -N, --notes-file FILE  with --play: release notes from FILE instead of the editor
+  -B, --notes-base REV   with --play: notes from REV..HEAD (override the local play tag)
+
+Details: the comment at the top of ./deploy.
+USAGE
+}
+
+# Help before re-exec or group checks. Other arguments stay for the parser below.
+_deploy_help_if_asked() {
+  local parsed pre=() a seen=0
+  for a in "$@"; do
+    if [ "$seen" -eq 1 ]; then
+      continue
+    elif [ "$a" = "--" ]; then
+      seen=1
+    else
+      pre+=("$a")
+    fi
+  done
+  # An unknown option is rejected here too, before any re-exec or group check:
+  # getopt's one-line error, then the usage line, exit 2.
+  if ! parsed="$(getopt -n deploy -o htcrlpnN:B: -l help,test,clean,rebuild,launch,play,dry-run,notes-file:,notes-base: -- ${pre[@]+"${pre[@]}"})"; then
+    echo "$USAGE_LINE" >&2
+    exit 2
+  fi
+  eval set -- "$parsed"
+  while true; do
+    case "$1" in
+      -h|--help) usage; exit 0 ;;
+      --) break ;;
+      *) shift ;;
+    esac
+  done
+}
+_deploy_help_if_asked "$@"
+
+# Mode: multi-user when project.config exists and is smudged; single-user otherwise (no
+# re-exec, no role or group checks; it must not run as root, which would own the adb server).
+SINGLE_USER=false
+if [ ! -f project.config ]; then
+  SINGLE_USER=true
+  SINGLE_USER_WHY="no project.config in $(pwd)"
+elif grep -q '@@' project.config; then
+  SINGLE_USER=true
+  SINGLE_USER_WHY="project.config has unsmudged @@TOKEN@@ values (not set up by setup-project)"
+fi
+# project.config value for key $1 (empty when unset or when there is no project.config).
+cfg() {
+  if [ ! -f project.config ]; then
+    return 0
+  fi
+  sed -n "/^$1=/{s/^$1=//;p;q}" project.config | tr -d '\r'
+}
+
+# require_named_branch / moving_tag_name: keep in sync with build_app.
+# git rev-parse --abbrev-ref HEAD is "HEAD" when the checkout is detached. Using that as
+# a branch name produced tags called HEAD/builds and HEAD/deployed. Refuse that.
+require_named_branch() {
+  local branch
+  branch=$(git rev-parse --abbrev-ref HEAD) || exit 1
+  if [ -z "$branch" ] || [ "$branch" = HEAD ]; then
+    echo "ERROR: this checkout is detached; ${1:-this} is only done on a named branch (master: the unprefixed tag; otherwise <branch>/...). Check out a branch and retry." >&2
+    exit 1
+  fi
+  printf '%s\n' "$branch"
+}
+
+moving_tag_name() {
+  local base="$1" branch
+  if [ -z "$base" ]; then
+    echo "ERROR: moving_tag_name needs a tag base (builds, deployed, deployed-test)." >&2
+    exit 1
+  fi
+  branch=$(git rev-parse --abbrev-ref HEAD) || exit 1
+  if [ -z "$branch" ] || [ "$branch" = HEAD ]; then
+    echo "ERROR: this checkout is detached; the '$base' / '<branch>/$base' tag is only used on a named branch. Check out a branch and retry." >&2
+    exit 1
+  fi
+  if [ "$branch" = master ]; then
+    printf '%s\n' "$base"
+  else
+    printf '%s/%s\n' "$branch" "$base"
+  fi
+}
+
+if [ "$SINGLE_USER" = true ]; then
+  echo "NOTICE: single-user mode: $SINGLE_USER_WHY."
+  echo "  Deploying as $(id -un): no re-exec, no role or group checks."
+  if [ "$EUID" -eq 0 ]; then
+    echo "ERROR: single-user mode does not run as root (adb keys and server belong to you); run it as your own user." >&2
+    exit 1
+  fi
+  umask 002
+else
+PRIMARY_USER=$(cfg primary_user)
+if [ -z "$PRIMARY_USER" ]; then
+  echo "ERROR: primary_user unset in project.config" >&2
+  exit 1
+fi
+# adb keys and the adb server belong to the human user, not root.
+if [ "$EUID" -eq 0 ]; then
+  echo "Re-executing as $PRIMARY_USER (not root)..."
+  exec sudo -E -u "$PRIMARY_USER" "$0" "$@"
+fi
+
+umask 002
+
+for _role in planning_user coder_user; do
+  _u=$(cfg "$_role")
+  if [ -z "$_u" ]; then
+    echo "ERROR: $_role unset in project.config" >&2
+    exit 1
+  fi
+  if [ "$(id -un)" = "$_u" ]; then
+    echo "ERROR: deploy is human-only; $_role ($_u) must not run it." >&2
+    exit 1
+  fi
+done
+
+# app/build is ai-code 2770 (build_app runs as coder_user); reading it needs the groups.
+MISSING=""
+for grp in ai-shared ai-code; do
+  if ! id -nG | grep -qw "$grp"; then MISSING="$MISSING $grp"; fi
+done
+if [ -n "$MISSING" ]; then
+  echo "ERROR: this shell is missing project group(s):$MISSING" >&2
+  echo "  Fix:  source ./orch/env   (refreshes this shell's groups)" >&2
+  exit 1
+fi
+fi
+
+# Refuse a detached checkout early: the deployed tag would otherwise be named HEAD/deployed
+# (and play-publish already refuses detached for the play tag).
+require_named_branch "the deployed tag (deployed / <branch>/deployed)" >/dev/null
+
+rebuild=0
+if [ "${REBUILD:-0}" = "1" ]; then rebuild=1; fi
+uninstall_first=0
+if [ "${UNINSTALL_FIRST:-0}" = "1" ]; then uninstall_first=1; fi
+mode="standard"
+launch=0
+play=0
+dry_run=0
+notes_file=""
+notes_base=""
+device_args=()
+gradle_flags=()
+# Permuting getopt: deploy tablet --clean is valid. Split on the user's -- first so
+# gradle flags after it are not parsed and the separator is not dropped.
+_dep_pre=()
+_dep_gradle=()
+_dep_dd=0
+for _dep_a in "$@"; do
+  if [ "$_dep_dd" -eq 1 ]; then
+    _dep_gradle+=("$_dep_a")
+  elif [ "$_dep_a" = "--" ]; then
+    _dep_dd=1
+  else
+    _dep_pre+=("$_dep_a")
+  fi
+done
+# getopt errors go to a variable, not a temp file (stdout is discarded only here; the parse below keeps it).
+if ! _dep_err=$(getopt -o htcrlpnN:B: -l help,test,clean,rebuild,launch,play,dry-run,notes-file:,notes-base: -- ${_dep_pre[@]+"${_dep_pre[@]}"} 2>&1 >/dev/null); then
+  printf '%s\n' "$_dep_err" >&2
+  echo "$USAGE_LINE" >&2
+  exit 2
+fi
+parsed=$(getopt -o htcrlpnN:B: -l help,test,clean,rebuild,launch,play,dry-run,notes-file:,notes-base: -- ${_dep_pre[@]+"${_dep_pre[@]}"})
+eval set -- "$parsed"
+while true; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    -t|--test) mode="test"; shift ;;
+    -c|--clean) uninstall_first=1; shift ;;
+    -r|--rebuild) rebuild=1; shift ;;
+    -l|--launch) launch=1; shift ;;
+    -p|--play) play=1; shift ;;
+    -n|--dry-run) dry_run=1; shift ;;
+    -N|--notes-file) notes_file="$2"; shift 2 ;;
+    -B|--notes-base) notes_base="$2"; shift 2 ;;
+    --) shift; break ;;
+    *)
+      echo "$USAGE_LINE" >&2
+      echo "deploy: error: unrecognized option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+device_args=("$@")
+if [ "$_dep_dd" -eq 1 ]; then
+  gradle_flags=("${_dep_gradle[@]+"${_dep_gradle[@]}"}")
+fi
+if [ "$rebuild" -ne 1 ] && [ "${#gradle_flags[@]}" -gt 0 ]; then
+  echo "ERROR: gradle flags require --rebuild" >&2
+  exit 1
+fi
+
+if [ "$play" -ne 1 ] && { [ "$dry_run" -eq 1 ] || [ -n "$notes_file" ] || [ -n "$notes_base" ]; }; then
+  echo "ERROR: --dry-run, --notes-file and --notes-base need --play" >&2
+  exit 1
+fi
+if [ -n "$notes_file" ] && [ -n "$notes_base" ]; then
+  echo "ERROR: give --notes-file or --notes-base, not both" >&2
+  exit 1
+fi
+if [ "$play" -eq 1 ]; then
+  _play_bad=""
+  [ "$mode" = "test" ] && _play_bad="$_play_bad --test"
+  [ "$uninstall_first" -eq 1 ] && _play_bad="$_play_bad --clean"
+  [ "$rebuild" -eq 1 ] && _play_bad="$_play_bad --rebuild"
+  [ "$launch" -eq 1 ] && _play_bad="$_play_bad --launch"
+  [ "${#device_args[@]}" -gt 0 ] && _play_bad="$_play_bad devices(${device_args[*]})"
+  [ "${#gradle_flags[@]}" -gt 0 ] && _play_bad="$_play_bad gradle-flags"
+  if [ -n "$_play_bad" ]; then
+    echo "ERROR: --play takes only --dry-run, --notes-file and --notes-base; also given:$_play_bad" >&2
+    exit 1
+  fi
+  if [ -n "$notes_file" ] && [ ! -r "$notes_file" ]; then
+    echo "ERROR: --notes-file $notes_file is missing or unreadable" >&2
+    exit 1
+  fi
+  _DEPLOY_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  for _f in android-build-info play-publish; do
+    if [ ! -x "$_DEPLOY_HERE/$_f" ]; then
+      echo "ERROR: $_DEPLOY_HERE/$_f missing (ships with the android-gradle build type)" >&2
+      exit 1
+    fi
+  done
+  for _bin in python3 openssl; do
+    if ! command -v "$_bin" >/dev/null; then
+      echo "ERROR: deploy --play needs $_bin on PATH" >&2
+      exit 1
+    fi
+  done
+  if [ ! -f project.config ]; then
+    echo "ERROR: deploy --play needs play_service_account_json= in project.config, and $(pwd) has none" >&2
+    exit 1
+  fi
+  PLAY_KEY=$(cfg play_service_account_json)
+  if [ -z "$PLAY_KEY" ]; then
+    echo "ERROR: play_service_account_json unset in project.config (absolute path to the Play service-account JSON)" >&2
+    exit 1
+  fi
+  if [ ! -f "$PLAY_KEY" ] || [ ! -r "$PLAY_KEY" ]; then
+    echo "ERROR: play_service_account_json=$PLAY_KEY is missing or not readable by $(id -un)" >&2
+    exit 1
+  fi
+  read -r _kw PLAY_AAB PLAY_VC PLAY_COMMIT _rest <<< "$("$_DEPLOY_HERE/android-build-info" select play)"
+  if [ "$_kw" != "bundle" ] || [ -z "$PLAY_VC" ] || [ -z "$PLAY_COMMIT" ] || [ -n "$_rest" ]; then
+    echo "ERROR: android-build-info select play printed '$_kw $PLAY_AAB $PLAY_VC $PLAY_COMMIT $_rest'" >&2
+    exit 1
+  fi
+  if [ ! -f "$_DEPLOY_HERE/orch/ve-resolve-orch" ]; then
+    echo "ERROR: $_DEPLOY_HERE/orch/ve-resolve-orch missing (needed to locate the SDK aapt2)" >&2
+    exit 1
+  fi
+  # shellcheck source=/dev/null
+  . "$_DEPLOY_HERE/orch/ve-resolve-orch"
+  if ! AAPT2=$(ve_aapt2_from_sdk "$_DEPLOY_HERE"); then
+    echo "ERROR: cannot locate the SDK aapt2 (sdk.dir in local.properties, or ANDROID_HOME) to read the bundle" >&2
+    exit 1
+  fi
+  # Scratch files (release-notes edit file, manifest copy for aapt2) stay in the worktree's build
+  # output next to play.json, never in /tmp.
+  PLAY_WORK="$(pwd)/app/build/outputs/build_app"
+  if [ ! -d "$PLAY_WORK" ] || [ ! -w "$PLAY_WORK" ]; then
+    echo "ERROR: $PLAY_WORK is missing or not writable by $(id -un) (build_app --play creates it)" >&2
+    exit 1
+  fi
+  _pp=(--aab "$PLAY_AAB" --version-code "$PLAY_VC" --build-commit "$PLAY_COMMIT" --aapt2 "$AAPT2" --key "$PLAY_KEY" --work-dir "$PLAY_WORK")
+  [ -n "$notes_file" ] && _pp+=(--notes-file "$notes_file")
+  [ -n "$notes_base" ] && _pp+=(--notes-base "$notes_base")
+  [ "$dry_run" -eq 1 ] && _pp+=(--dry-run)
+  exec "$_DEPLOY_HERE/play-publish" "${_pp[@]}"
+fi
+
+if [ "$rebuild" -eq 1 ]; then
+  if [ "${#gradle_flags[@]}" -gt 0 ]; then
+    ./build_app "--$mode" -- "${gradle_flags[@]}"
+  else
+    ./build_app "--$mode"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# APK analysis (no adb yet). The APKs come from the build's record only (android-build-info
+# select: stamp present, files unchanged, --test checks against HEAD and the standard build).
+_DEPLOY_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ ! -x "$_DEPLOY_HERE/android-build-info" ]; then
+  echo "ERROR: $_DEPLOY_HERE/android-build-info missing (ships with the android-gradle build type)" >&2
+  exit 1
+fi
+selected=$("$_DEPLOY_HERE/android-build-info" select "$mode")
+outputs=()
+instr_paths=()
+while read -r _role _apk _rest; do
+  case "$_role" in
+    app) outputs+=("$_apk") ;;
+    instr) instr_paths+=("$_apk") ;;
+    *) echo "ERROR: android-build-info select printed '$_role $_apk $_rest'" >&2; exit 1 ;;
+  esac
+done <<< "$selected"
+if [ ! -f "$_DEPLOY_HERE/orch/ve-resolve-orch" ]; then
+  echo "ERROR: $_DEPLOY_HERE/orch/ve-resolve-orch missing (needed to locate the SDK aapt2)" >&2
+  exit 1
+fi
+# shellcheck source=/dev/null
+. "$_DEPLOY_HERE/orch/ve-resolve-orch"
+if ! AAPT2=$(ve_aapt2_from_sdk "$_DEPLOY_HERE"); then
+  echo "ERROR: cannot locate the SDK aapt2 (sdk.dir in local.properties, or ANDROID_HOME) to read the APKs" >&2
+  exit 1
+fi
+
+apk_package() {
+  local apk="$1" out
+  if ! out=$("$AAPT2" dump packagename "$apk"); then
+    echo "ERROR: $AAPT2 dump packagename $apk failed; cannot determine the app id" >&2
+    return 1
+  fi
+  if ! [[ "$out" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]]; then
+    echo "ERROR: $AAPT2 dump packagename $apk printed '$out', not one application id" >&2
+    return 1
+  fi
+  printf '%s\n' "$out"
+}
+
+apk_paths=()      # installable app APKs (androidTest excluded)
+test_paths=()     # --test: androidTest APKs, installed on every device after the app
+test_pkgs=()      # their package ids (from the APKs), one APK per package
+apk_abis=()       # space-separated native ABIs per APK; empty = universal (no native code)
+PKG=""
+PKG_FROM=""
+VERSION_NAME=""
+for apk in "${instr_paths[@]}"; do
+  if [ ! -f "$apk" ]; then
+    echo "ERROR: missing instrumentation APK $apk; run ./build_app --test first, or pass --rebuild" >&2
+    exit 1
+  fi
+  tpkg=$(apk_package "$apk")
+  for i in "${!test_pkgs[@]}"; do
+    if [ "${test_pkgs[$i]}" = "$tpkg" ]; then
+      echo "ERROR: ${test_paths[$i]} and $apk are both $tpkg; one instrumentation APK per test package" >&2
+      exit 1
+    fi
+  done
+  test_paths+=("$apk")
+  test_pkgs+=("$tpkg")
+done
+for apk in "${outputs[@]}"; do
+  if [ ! -f "$apk" ]; then
+    echo "ERROR: missing $apk; run ./build_app --$mode first, or pass --rebuild" >&2
+    exit 1
+  fi
+  pkg=$(apk_package "$apk")
+  if [ -z "$PKG" ]; then
+    PKG="$pkg"
+    PKG_FROM="$apk"
+  elif [ "$pkg" != "$PKG" ]; then
+    echo "ERROR: $PKG_FROM is $PKG but $apk is $pkg; rebuild so all APKs name the same app" >&2
+    exit 1
+  fi
+  if ! badging=$("$AAPT2" dump badging "$apk"); then
+    echo "ERROR: $AAPT2 dump badging $apk failed" >&2
+    exit 1
+  fi
+  abis=$(printf '%s\n' "$badging" | sed -n "s/^native-code: //p" | tr -d "'")
+  vname=$(printf '%s\n' "$badging" | sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p")
+  if [ -z "$VERSION_NAME" ]; then
+    VERSION_NAME="$vname"
+  elif [ "$vname" != "$VERSION_NAME" ]; then
+    echo "ERROR: $apk has versionName '$vname' but $PKG_FROM has '$VERSION_NAME'; rebuild" >&2
+    exit 1
+  fi
+  apk_paths+=("$apk")
+  apk_abis+=("$abis")
+done
+if [ "${#apk_paths[@]}" -eq 0 ]; then
+  echo "ERROR: no installable APK in the $mode outputs (${outputs[*]})" >&2
+  exit 1
+fi
+n_universal=0
+for abis in "${apk_abis[@]}"; do
+  if [ -z "$abis" ]; then n_universal=$((n_universal + 1)); fi
+done
+if [ "$n_universal" -gt 0 ] && [ "$n_universal" -ne "${#apk_paths[@]}" ]; then
+  echo "ERROR: the $mode build recorded both universal and ABI-specific APKs; declare one kind" >&2
+  exit 1
+fi
+if [ "$n_universal" -gt 1 ]; then
+  echo "ERROR: the $mode build recorded $n_universal universal APKs; need exactly one" >&2
+  exit 1
+fi
+echo "App id: $PKG  versionName: $VERSION_NAME  ($mode build, from $PKG_FROM)"
+for i in "${!test_paths[@]}"; do
+  if [ "${test_pkgs[$i]}" = "$PKG" ]; then
+    echo "ERROR: androidTest APK ${test_paths[$i]} has the app's own id $PKG" >&2
+    exit 1
+  fi
+  echo "androidTest id: ${test_pkgs[$i]}  (from ${test_paths[$i]})"
+done
+
+# APK for a device: $1 = comma-separated abilist in preference order.
+apk_for_abilist() {
+  local abilist="$1" abi i match n
+  if [ "$n_universal" -eq 1 ]; then
+    printf '%s\n' "${apk_paths[0]}"
+    return 0
+  fi
+  IFS=',' read -r -a dev_abis <<< "$abilist"
+  for abi in "${dev_abis[@]}"; do
+    match=""
+    n=0
+    for i in "${!apk_paths[@]}"; do
+      if [[ " ${apk_abis[$i]} " == *" $abi "* ]]; then
+        match="${apk_paths[$i]}"
+        n=$((n + 1))
+      fi
+    done
+    if [ "$n" -gt 1 ]; then
+      echo "ERROR: more than one APK contains ABI $abi; cannot choose" >&2
+      return 1
+    fi
+    if [ "$n" -eq 1 ]; then
+      printf '%s\n' "$match"
+      return 0
+    fi
+  done
+  echo "ERROR: no APK matches device ABIs '$abilist' (APK ABIs: ${apk_abis[*]})" >&2
+  return 1
+}
+
+# True when package $2 is installed on device $1 (exact name; pm list filters by substring).
+pkg_installed() {
+  local list
+  if ! list=$(adb -s "$1" shell pm list packages "$2"); then
+    echo "ERROR: adb -s $1 shell pm list packages $2 failed" >&2
+    return 2
+  fi
+  printf '%s\n' "$list" | tr -d '\r' | grep -qx -- "package:$2"
+}
+
+# ---------------------------------------------------------------------------
+# Devices.
+if ! devices_text=$(adb devices); then
+  echo "ERROR: adb devices failed" >&2
+  exit 1
+fi
+connected=()
+while read -r serial state _; do
+  serial=${serial//$'\r'/}
+  state=${state//$'\r'/}
+  if [ "$state" = "device" ]; then
+    connected+=("$serial")
+  fi
+done <<< "$devices_text"
+
+map_serial() {
+  local s
+  case "$1" in
+    tablet|emulator) printf '%s\n' "emulator-5554" ;;
+    phone)
+      s=$(cfg deploy_serial)
+      if [ -z "$s" ]; then
+        echo "ERROR: alias 'phone' requires deploy_serial= in project.config" >&2
+        return 1
+      fi
+      printf '%s\n' "$s"
+      ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+selected=()
+add_selected() {
+  local s
+  for s in "${selected[@]}"; do
+    [ "$s" = "$1" ] && return 0
+  done
+  selected+=("$1")
+}
+if [ "${#device_args[@]}" -eq 0 ]; then
+  for serial in "${connected[@]}"; do
+    add_selected "$serial"
+  done
+else
+  for name in "${device_args[@]}"; do
+    mapped=$(map_serial "$name")
+    add_selected "$mapped"
+  done
+fi
+if [ "${#selected[@]}" -eq 0 ]; then
+  echo "ERROR: no online adb devices. Pass a serial or alias (tablet/emulator/phone)." >&2
+  exit 1
+fi
+
+is_connected() {
+  local s
+  for s in "${connected[@]}"; do
+    [ "$s" = "$1" ] && return 0
+  done
+  return 1
+}
+
+failed=0
+for serial in "${selected[@]}"; do
+  if ! is_connected "$serial"; then
+    echo "ERROR: $serial is not an online adb device" >&2
+    failed=1
+    continue
+  fi
+  if ! abilist=$(adb -s "$serial" shell getprop ro.product.cpu.abilist); then
+    echo "ERROR: could not read ro.product.cpu.abilist on $serial" >&2
+    failed=1
+    continue
+  fi
+  abilist=$(printf '%s' "$abilist" | tr -d '[:space:]')
+  if [ -z "$abilist" ]; then
+    echo "ERROR: $serial reports an empty ro.product.cpu.abilist" >&2
+    failed=1
+    continue
+  fi
+  if ! apk=$(apk_for_abilist "$abilist"); then
+    echo "ERROR: no APK for $serial" >&2
+    failed=1
+    continue
+  fi
+  echo "== $serial ($abilist): $apk"
+
+  if [ "$uninstall_first" -eq 1 ]; then
+    if pkg_installed "$serial" "$PKG"; then
+      if ! adb -s "$serial" uninstall "$PKG"; then
+        echo "ERROR: adb uninstall $PKG failed on $serial" >&2
+        failed=1
+        continue
+      fi
+    else
+      rc=$?
+      if [ "$rc" -ne 1 ]; then failed=1; continue; fi
+      echo "$PKG is not installed on $serial; nothing to uninstall"
+    fi
+  fi
+
+  if ! adb -s "$serial" install -r "$apk"; then
+    echo "ERROR: adb install -r failed on $serial" >&2
+    failed=1
+    continue
+  fi
+  if ! pkg_installed "$serial" "$PKG"; then
+    echo "ERROR: after installing $apk, $PKG is not installed on $serial (app id mismatch)" >&2
+    failed=1
+    continue
+  fi
+  test_ok=1
+  for i in "${!test_paths[@]}"; do
+    if ! adb -s "$serial" install -r -t "${test_paths[$i]}"; then
+      echo "ERROR: adb install -r -t ${test_paths[$i]} failed on $serial" >&2
+      test_ok=0
+      break
+    fi
+    if ! pkg_installed "$serial" "${test_pkgs[$i]}"; then
+      echo "ERROR: after installing ${test_paths[$i]}, ${test_pkgs[$i]} is not installed on $serial" >&2
+      test_ok=0
+      break
+    fi
+    echo "Installed androidTest ${test_pkgs[$i]} on $serial"
+  done
+  if [ "$test_ok" -ne 1 ]; then
+    failed=1
+    continue
+  fi
+
+  if ! adb -s "$serial" logcat -c; then
+    echo "WARNING: adb logcat -c failed on $serial" >&2
+  fi
+  if [ "$launch" -eq 1 ]; then
+    if ! resolved=$(adb -s "$serial" shell cmd package resolve-activity --brief \
+        -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$PKG"); then
+      echo "ERROR: resolve-activity for $PKG failed on $serial" >&2
+      failed=1
+      continue
+    fi
+    component=$(printf '%s\n' "$resolved" | tr -d '\r' | sed -n '$p')
+    if [[ "$component" != "$PKG/"* ]]; then
+      echo "ERROR: no launcher activity for $PKG on $serial (got: $component)" >&2
+      failed=1
+      continue
+    fi
+    if ! started=$(adb -s "$serial" shell am start -n "$component"); then
+      echo "ERROR: am start -n $component failed on $serial" >&2
+      failed=1
+      continue
+    fi
+    printf '%s\n' "$started"
+    if printf '%s\n' "$started" | grep -q '^Error'; then
+      echo "ERROR: am start -n $component reported an error on $serial" >&2
+      failed=1
+      continue
+    fi
+    echo "Launched $component on $serial"
+  fi
+done
+
+if [ "$failed" -ne 0 ]; then
+  echo "ERROR: one or more devices failed; deployed tag left unchanged" >&2
+  exit 1
+fi
+
+TAG_BASE="deployed"
+if [ "$mode" = test ]; then TAG_BASE="deployed-test"; fi
+TAG_NAME=$(moving_tag_name "$TAG_BASE") || exit 1
+echo "Install successful ($PKG $VERSION_NAME). Updating '$TAG_NAME' tag."
+git tag -f "$TAG_NAME"
+git describe --tags --always
+exit 0
