@@ -261,8 +261,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var bleCallback: ScanCallback? = null
     private var previousKey: List<Pair<String, Long>>? = null
     private val scanGate = Object()
+    private val arrived = ArrayDeque<ArrivedScan>()
     private var lineHeld = false
-    private var scanWaiting = false
+    private var accepting = false
     private var gps: Fix? = null
     private var network: Fix? = null
     private var fused: Fix? = null
@@ -334,7 +335,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         synchronized(scanGate) {
             if (running) return
             running = true
-            scanWaiting = false
         }
         previousKey = null
         if (Build.VERSION.SDK_INT >= 33) {
@@ -366,7 +366,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     fun stop() {
         synchronized(scanGate) {
-            if (!running && !lineHeld) return
+            if (!running && !lineHeld && arrived.isEmpty() && !accepting) return
             running = false
         }
         main.removeCallbacks(scanLoop)
@@ -386,16 +386,17 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         location?.removeUpdates(locationListener)
         stopGnss()
         stopBle()
-        ble.clear()
-        // The held line is flushed before Stop or screen-off closes the run.
+        // Captured lists, and the line in RTT, flush before Stop or screen-off closes the run.
+        // The in-flight read still takes its location snapshot, including these ads.
         synchronized(scanGate) {
-            while (lineHeld) {
+            while (lineHeld || arrived.isNotEmpty() || accepting) {
                 try {
                     scanGate.wait()
                 } catch (_: InterruptedException) {
                 }
             }
         }
+        ble.clear()
     }
 
     fun shutdown() {
@@ -443,60 +444,84 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     /**
-     * One scan at a time, on [executor]. The fresh-list check and [previousKey] update
-     * happen before this returns, so the broadcast and the scan callback cannot both
-     * append the same list. The next list is not read until the held line is flushed.
+     * One delivery at a time, on [executor]. A fresh result list is copied here, with
+     * clocks and the location snapshot, even while a line is held. The fresh-list check
+     * and [previousKey] update happen before this returns, so the broadcast and the scan
+     * callback cannot both append the same list. The next line is written and ranged
+     * only after the previous line has been flushed.
      */
     private fun handleScan() {
         synchronized(scanGate) {
             if (!running) return
-            if (lineHeld) {
-                scanWaiting = true
-                return
-            }
-            lineHeld = true
+            accepting = true
         }
-        var handedOff = false
+        var captured: ArrivedScan? = null
         try {
-            if (wifi == null || !granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return
-            val results = try {
-                wifi.scanResults
-            } catch (_: SecurityException) {
-                return
-            }
-            val pairs = results.mapNotNull { result ->
-                val bssid = result.BSSID ?: return@mapNotNull null
-                bssid.lowercase() to result.timestamp
-            }
-            if (!isFreshResultList(previousKey, pairs)) return
-            previousKey = resultListKey(pairs)
-            val clocks = clocks()
-            val locationSnap = snapshot()
-            val pending = results.mapNotNull { toPending(it) }
-            val responders = pending.filter { it.responder != null }
-            if (!canRange() || responders.isEmpty()) {
-                publishScan(clocks, pending.map { it.obs }, locationSnap)
-                return
-            }
-            handedOff = true
-            try {
-                range(responders) { fixes ->
-                    val merged = pending.map { item ->
-                        val fix = fixes[item.obs.bssid]
-                        if (fix == null) item.obs else item.obs.copy(rtt = fix)
-                    }
-                    try {
-                        publishScan(clocks, merged, locationSnap)
-                    } finally {
-                        releaseHold()
-                    }
-                }
-            } catch (_: Throwable) {
-                handedOff = false
-                publishScan(clocks, pending.map { it.obs }, locationSnap)
-            }
+            captured = captureArrived()
         } finally {
-            if (!handedOff) releaseHold()
+            synchronized(scanGate) {
+                accepting = false
+                if (captured != null) arrived.addLast(captured)
+                scanGate.notifyAll()
+            }
+        }
+        pump()
+    }
+
+    /** Read [WifiManager.scanResults] now. A later read is a different list. */
+    private fun captureArrived(): ArrivedScan? {
+        if (wifi == null || !granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return null
+        val results = try {
+            wifi.scanResults
+        } catch (_: SecurityException) {
+            return null
+        }
+        val pairs = results.mapNotNull { result ->
+            val bssid = result.BSSID ?: return@mapNotNull null
+            bssid.lowercase() to result.timestamp
+        }
+        if (!isFreshResultList(previousKey, pairs)) return null
+        previousKey = resultListKey(pairs)
+        return ArrivedScan(clocks(), snapshot(), results.mapNotNull { toPending(it) })
+    }
+
+    private fun pump() {
+        val item = synchronized(scanGate) {
+            if (lineHeld || arrived.isEmpty()) return
+            lineHeld = true
+            arrived.removeFirst()
+        }
+        val pending = item.pending
+        val responders = pending.filter { it.responder != null }
+        if (!canRange() || responders.isEmpty()) {
+            try {
+                publishScan(item.clocks, pending.map { it.obs }, item.location)
+            } finally {
+                releaseHold()
+            }
+            return
+        }
+        var callbackRan = false
+        try {
+            range(responders) { fixes ->
+                callbackRan = true
+                val merged = pending.map { pendingAp ->
+                    val fix = fixes[pendingAp.obs.bssid]
+                    if (fix == null) pendingAp.obs else pendingAp.obs.copy(rtt = fix)
+                }
+                try {
+                    publishScan(item.clocks, merged, item.location)
+                } finally {
+                    releaseHold()
+                }
+            }
+        } catch (_: Throwable) {
+            if (callbackRan) return
+            try {
+                publishScan(item.clocks, pending.map { it.obs }, item.location)
+            } finally {
+                releaseHold()
+            }
         }
     }
 
@@ -511,15 +536,18 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     private fun releaseHold() {
-        val again: Boolean
         synchronized(scanGate) {
             lineHeld = false
-            again = scanWaiting && running
-            scanWaiting = false
             scanGate.notifyAll()
         }
-        if (again) handleScan()
+        pump()
     }
+
+    private class ArrivedScan(
+        val clocks: Clocks,
+        val location: LocationSnapshot,
+        val pending: List<PendingAp>,
+    )
 
     private fun canRange(): Boolean {
         if (Build.VERSION.SDK_INT < 28 || rtt == null) return false
