@@ -49,13 +49,31 @@ def git(*a):
 def cap(s):
     return s[:1].upper() + s[1:]
 
-def decl():
-    """{'standard': bt, 'test': [('buildtype', bt) | ('instrumentation', variant)]} (test [] = none)."""
-    p = subprocess.run(["git", "show", "HEAD:" + FACTS], capture_output=True, text=True)
-    if p.returncode:
+def _read_facts():
+    """Committed facts, or the worktree file when it first adds the declaration.
+
+    build_app reads the declaration before it commits. The commit that adds these two
+    lines is that same run, so the worktree file is the declaration until HEAD has it.
+    """
+    shown = subprocess.run(["git", "show", "HEAD:" + FACTS], capture_output=True, text=True)
+    blob = shown.stdout if shown.returncode == 0 else ""
+    try:
+        with open(FACTS, encoding="utf-8") as fh:
+            disk = fh.read()
+    except OSError:
+        disk = ""
+    mark = "- **Standard build:**"
+    test = "- **Test build:**"
+    if mark in disk and test in disk and not (mark in blob and test in blob):
+        return disk
+    if shown.returncode:
         die("%s is not committed in this worktree (needs '%s' with '- **Standard build:** <type>' and "
             "'- **Test build:** <type>|instrumentation:<variant>|none')" % (FACTS, SECTION))
-    lines = p.stdout.split("\n")
+    return blob
+
+def decl():
+    """{'standard': bt, 'test': [('buildtype', bt) | ('instrumentation', variant)]} (test [] = none)."""
+    lines = _read_facts().split("\n")
     heads = [i for i, l in enumerate(lines) if l.rstrip() == SECTION]
     if len(heads) != 1:
         die("%s has %d '%s' sections (need exactly 1)" % (FACTS, len(heads), SECTION))

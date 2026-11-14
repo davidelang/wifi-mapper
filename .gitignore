@@ -34,3 +34,6 @@ app/src/main/res/values-*/strings.xml
 # Python bytecode (never commit or publish).
 __pycache__/
 *.pyc
+
+# Machine SDK path. Not a source file.
+local.properties

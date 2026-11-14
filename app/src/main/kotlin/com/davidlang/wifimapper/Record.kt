@@ -1,0 +1,611 @@
+package com.davidlang.wifimapper
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Clocks(val utcMs: Long, val monoUs: Long, val gpsUtcOffsetS: Int? = null)
+
+data class RunInfo(
+    val sdk: Int? = null,
+    val model: String? = null,
+    val manufacturer: String? = null,
+    val wifi: Boolean? = null,
+    val wifi6ghz: Boolean? = null,
+    val rtt: Boolean? = null,
+    val uwb: Boolean? = null,
+    val bleScan: Boolean? = null,
+    val gnssMeasurements: Boolean? = null,
+    val barometer: Boolean? = null,
+    val stepCounter: Boolean? = null,
+    val rotationVector: Boolean? = null,
+    val arcore: String? = null,
+    val locationServices: Boolean? = null,
+    val deviceLabel: String? = null,
+) {
+    companion object
+}
+
+data class ChainRssi(val id: Int, val rssi: Int)
+
+data class RttFix(
+    val status: String,
+    val distanceM: Double? = null,
+    val distanceStddevM: Double? = null,
+    val attempts: Int? = null,
+    val successes: Int? = null,
+    val mc: Boolean? = null,
+    val az: Boolean? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val altitudeM: Double? = null,
+) {
+    companion object
+}
+
+data class BssidObs(
+    val bssid: String,
+    val rssi: Int,
+    val freqMhz: Int,
+    val heardUs: Long,
+    val ssid: String? = null,
+    val channelWidth: String? = null,
+    val centerFreq0Mhz: Int? = null,
+    val centerFreq1Mhz: Int? = null,
+    val standard: String? = null,
+    val capabilities: String? = null,
+    val chains: List<ChainRssi>? = null,
+    val rnr: List<RnrNeighbor>? = null,
+    val mbssid: List<MbssidProfile>? = null,
+    val mld: String? = null,
+    val rtt: RttFix? = null,
+) {
+    companion object
+}
+
+data class Fix(
+    val lat: Double,
+    val lon: Double,
+    val accuracyM: Double? = null,
+    val altitudeM: Double? = null,
+    val speedMps: Double? = null,
+    val bearingDeg: Double? = null,
+    val timeMs: Long? = null,
+) {
+    companion object
+}
+
+data class GnssSat(
+    val svid: Int,
+    val signalDbhz: Double,
+    val pseudorangeM: Double,
+    val pseudorangeRateMps: Double,
+    val receivedSvTimeNs: Long,
+    val receivedSvTimeUncertaintyNs: Long,
+    val state: Int,
+    val timeOffsetNs: Double,
+    val used: Boolean? = null,
+) {
+    companion object
+}
+
+data class GnssFix(
+    val timeNanos: Long,
+    val fullBiasNanos: Long? = null,
+    val biasNanos: Double? = null,
+    val byConstellation: Map<String, List<GnssSat>>,
+) {
+    companion object
+}
+
+data class ArPose(val tx: Double, val ty: Double, val tz: Double, val qx: Double, val qy: Double, val qz: Double, val qw: Double)
+
+data class ArFix(val tracking: String, val generation: Int, val pose: ArPose) {
+    companion object
+}
+
+data class UwbSighting(val address: String, val distanceM: Double? = null, val rssi: Int? = null)
+
+data class NanSighting(val address: String, val distanceM: Double? = null, val rssi: Int? = null)
+
+data class LocationSnapshot(
+    val gps: Fix? = null,
+    val network: Fix? = null,
+    val fused: Fix? = null,
+    val gnss: GnssFix? = null,
+    val arcore: ArFix? = null,
+    val steps: StepSample? = null,
+    val baroHpa: Double? = null,
+    val uwb: List<UwbSighting>? = null,
+    val ble: List<BleSighting>? = null,
+    val nan: List<NanSighting>? = null,
+) {
+    companion object
+}
+
+data class RecordedLine(
+    val seq: Int,
+    val type: String,
+    val device: String,
+    val run: String,
+    val level: String,
+    val clocks: Clocks,
+    val levelPrompt: Boolean? = null,
+    val runInfo: RunInfo? = null,
+    val levelLabel: String? = null,
+    val markLabel: String? = null,
+    val bssids: List<BssidObs>? = null,
+    val location: LocationSnapshot? = null,
+) {
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+        o.put("v", WalkConstants.VERSION)
+        o.put("seq", seq)
+        o.put("type", type)
+        o.put("device", device)
+        o.put("run", run)
+        o.put("level", level)
+        o.put("utc_ms", clocks.utcMs)
+        o.put("mono_us", clocks.monoUs)
+        o.putValue("gps_utc_offset_s", clocks.gpsUtcOffsetS)
+        if (levelPrompt == true) o.put("level_prompt", true)
+        runInfo?.write(o)
+        o.putValue("level_label", levelLabel)
+        o.putValue("mark_label", markLabel)
+        if (bssids != null) o.put("bssids", JSONArray().apply { bssids.forEach { put(it.toJson()) } })
+        location?.write(o)
+        return o
+    }
+
+    fun text(): String = toJson().toString()
+
+    companion object {
+        fun parse(text: String): RecordedLine {
+            val o = JSONObject(text)
+            val type = o.getString("type")
+            val bssids = if (o.has("bssids")) {
+                val arr = o.getJSONArray("bssids")
+                (0 until arr.length()).map { BssidObs.parse(arr.getJSONObject(it)) }
+            } else {
+                null
+            }
+            return RecordedLine(
+                seq = o.getInt("seq"),
+                type = type,
+                device = o.getString("device"),
+                run = o.getString("run"),
+                level = o.getString("level"),
+                clocks = Clocks(o.getLong("utc_ms"), o.getLong("mono_us"), o.optIntOrNull("gps_utc_offset_s")),
+                levelPrompt = if (o.optBoolOrNull("level_prompt") == true) true else null,
+                runInfo = if (type == "run") RunInfo.parse(o) else null,
+                levelLabel = o.optStringOrNull("level_label"),
+                markLabel = o.optStringOrNull("mark_label"),
+                bssids = bssids,
+                location = LocationSnapshot.parse(o),
+            )
+        }
+    }
+}
+
+private fun RunInfo.write(o: JSONObject) {
+    o.putValue("sdk", sdk)
+    o.putValue("model", model)
+    o.putValue("manufacturer", manufacturer)
+    o.putValue("wifi", wifi)
+    o.putValue("wifi_6ghz", wifi6ghz)
+    o.putValue("rtt", rtt)
+    o.putValue("uwb", uwb)
+    o.putValue("ble_scan", bleScan)
+    o.putValue("gnss_measurements", gnssMeasurements)
+    o.putValue("barometer", barometer)
+    o.putValue("step_counter", stepCounter)
+    o.putValue("rotation_vector", rotationVector)
+    o.putValue("arcore", arcore)
+    o.putValue("location_services", locationServices)
+    o.putValue("device_label", deviceLabel)
+}
+
+private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
+    sdk = o.optIntOrNull("sdk"),
+    model = o.optStringOrNull("model"),
+    manufacturer = o.optStringOrNull("manufacturer"),
+    wifi = o.optBoolOrNull("wifi"),
+    wifi6ghz = o.optBoolOrNull("wifi_6ghz"),
+    rtt = o.optBoolOrNull("rtt"),
+    uwb = o.optBoolOrNull("uwb"),
+    bleScan = o.optBoolOrNull("ble_scan"),
+    gnssMeasurements = o.optBoolOrNull("gnss_measurements"),
+    barometer = o.optBoolOrNull("barometer"),
+    stepCounter = o.optBoolOrNull("step_counter"),
+    rotationVector = o.optBoolOrNull("rotation_vector"),
+    arcore = o.optStringOrNull("arcore"),
+    locationServices = o.optBoolOrNull("location_services"),
+    deviceLabel = o.optStringOrNull("device_label"),
+)
+
+private fun BssidObs.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("bssid", bssid)
+    o.put("rssi", rssi)
+    o.put("freq_mhz", freqMhz)
+    o.put("heard_us", heardUs)
+    o.putValue("ssid", ssid)
+    o.putValue("channel_width", channelWidth)
+    o.putValue("center_freq0_mhz", centerFreq0Mhz)
+    o.putValue("center_freq1_mhz", centerFreq1Mhz)
+    o.putValue("standard", standard)
+    o.putValue("capabilities", capabilities)
+    if (chains != null) {
+        o.put("chains", JSONArray().apply {
+            chains.forEach { put(JSONObject().put("id", it.id).put("rssi", it.rssi)) }
+        })
+    }
+    if (rnr != null) {
+        o.put("rnr", JSONArray().apply { rnr.forEach { put(it.toJson()) } })
+    }
+    if (mbssid != null) {
+        o.put("mbssid", JSONArray().apply {
+            mbssid.forEach {
+                put(JSONObject().put("bssid", it.bssid).putValue("ssid", it.ssid))
+            }
+        })
+    }
+    o.putValue("mld", mld)
+    rtt?.let { o.put("rtt", it.toJson()) }
+    return o
+}
+
+private fun BssidObs.Companion.parse(o: JSONObject): BssidObs {
+    val chains = if (o.has("chains")) {
+        val arr = o.getJSONArray("chains")
+        (0 until arr.length()).map {
+            val c = arr.getJSONObject(it)
+            ChainRssi(c.getInt("id"), c.getInt("rssi"))
+        }
+    } else {
+        null
+    }
+    val rnr = if (o.has("rnr")) {
+        val arr = o.getJSONArray("rnr")
+        (0 until arr.length()).map { RnrNeighbor.parse(arr.getJSONObject(it)) }
+    } else {
+        null
+    }
+    val mbssid = if (o.has("mbssid")) {
+        val arr = o.getJSONArray("mbssid")
+        (0 until arr.length()).map {
+            val m = arr.getJSONObject(it)
+            MbssidProfile(m.getString("bssid"), m.optStringOrNull("ssid"))
+        }
+    } else {
+        null
+    }
+    return BssidObs(
+        bssid = o.getString("bssid"),
+        rssi = o.getInt("rssi"),
+        freqMhz = o.getInt("freq_mhz"),
+        heardUs = o.getLong("heard_us"),
+        ssid = o.optStringOrNull("ssid"),
+        channelWidth = o.optStringOrNull("channel_width"),
+        centerFreq0Mhz = o.optIntOrNull("center_freq0_mhz"),
+        centerFreq1Mhz = o.optIntOrNull("center_freq1_mhz"),
+        standard = o.optStringOrNull("standard"),
+        capabilities = o.optStringOrNull("capabilities"),
+        chains = chains,
+        rnr = rnr,
+        mbssid = mbssid,
+        mld = o.optStringOrNull("mld"),
+        rtt = if (o.has("rtt")) RttFix.parse(o.getJSONObject("rtt")) else null,
+    )
+}
+
+private fun RnrNeighbor.toJson(): JSONObject {
+    val o = JSONObject()
+    o.putValue("bssid", bssid)
+    o.putValue("short_ssid", shortSsid)
+    o.put("op_class", opClass)
+    o.put("channel", channel)
+    o.putValue("colocated", colocated)
+    o.putValue("same_ssid", sameSsid)
+    return o
+}
+
+private fun RnrNeighbor.Companion.parse(o: JSONObject) = RnrNeighbor(
+    bssid = o.optStringOrNull("bssid"),
+    shortSsid = o.optLongOrNull("short_ssid"),
+    opClass = o.getInt("op_class"),
+    channel = o.getInt("channel"),
+    colocated = o.optBoolOrNull("colocated"),
+    sameSsid = o.optBoolOrNull("same_ssid"),
+)
+
+private fun RttFix.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("status", status)
+    o.putValue("distance_m", distanceM)
+    o.putValue("distance_stddev_m", distanceStddevM)
+    o.putValue("attempts", attempts)
+    o.putValue("successes", successes)
+    o.putValue("11mc", mc)
+    o.putValue("11az", az)
+    if (latitude != null && longitude != null) {
+        val loc = JSONObject().put("latitude", latitude).put("longitude", longitude)
+        loc.putValue("altitude_m", altitudeM)
+        o.put("responder_location", loc)
+    }
+    return o
+}
+
+private fun RttFix.Companion.parse(o: JSONObject): RttFix {
+    val loc = if (o.has("responder_location")) o.getJSONObject("responder_location") else null
+    return RttFix(
+        status = o.getString("status"),
+        distanceM = o.optDoubleOrNull("distance_m"),
+        distanceStddevM = o.optDoubleOrNull("distance_stddev_m"),
+        attempts = o.optIntOrNull("attempts"),
+        successes = o.optIntOrNull("successes"),
+        mc = o.optBoolOrNull("11mc"),
+        az = o.optBoolOrNull("11az"),
+        latitude = loc?.optDoubleOrNull("latitude"),
+        longitude = loc?.optDoubleOrNull("longitude"),
+        altitudeM = loc?.optDoubleOrNull("altitude_m"),
+    )
+}
+
+private fun Fix.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("lat", lat)
+    o.put("lon", lon)
+    o.putValue("accuracy_m", accuracyM)
+    o.putValue("altitude_m", altitudeM)
+    o.putValue("speed_mps", speedMps)
+    o.putValue("bearing_deg", bearingDeg)
+    o.putValue("time_ms", timeMs)
+    return o
+}
+
+private fun Fix.Companion.parse(o: JSONObject) = Fix(
+    lat = o.getDouble("lat"),
+    lon = o.getDouble("lon"),
+    accuracyM = o.optDoubleOrNull("accuracy_m"),
+    altitudeM = o.optDoubleOrNull("altitude_m"),
+    speedMps = o.optDoubleOrNull("speed_mps"),
+    bearingDeg = o.optDoubleOrNull("bearing_deg"),
+    timeMs = o.optLongOrNull("time_ms"),
+)
+
+private fun GnssFix.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("time_nanos", timeNanos)
+    o.putValue("full_bias_nanos", fullBiasNanos)
+    o.putValue("bias_nanos", biasNanos)
+    for ((name, sats) in byConstellation) {
+        o.put(name, JSONArray().apply { sats.forEach { put(it.toJson()) } })
+    }
+    return o
+}
+
+private fun GnssSat.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("svid", svid)
+    o.put("signal_dbhz", signalDbhz)
+    o.put("pseudorange_m", pseudorangeM)
+    o.put("pseudorange_rate_mps", pseudorangeRateMps)
+    o.put("received_sv_time_ns", receivedSvTimeNs)
+    o.put("received_sv_time_uncertainty_ns", receivedSvTimeUncertaintyNs)
+    o.put("state", state)
+    o.put("time_offset_ns", timeOffsetNs)
+    o.putValue("used", used)
+    return o
+}
+
+private val CONSTELLATIONS = listOf("gps", "glonass", "galileo", "beidou", "qzss", "sbas", "irnss")
+
+private fun GnssFix.Companion.parse(o: JSONObject): GnssFix {
+    val map = linkedMapOf<String, List<GnssSat>>()
+    for (name in CONSTELLATIONS) {
+        if (!o.has(name)) continue
+        val arr = o.getJSONArray(name)
+        map[name] = (0 until arr.length()).map { GnssSat.parse(arr.getJSONObject(it)) }
+    }
+    return GnssFix(
+        timeNanos = o.getLong("time_nanos"),
+        fullBiasNanos = o.optLongOrNull("full_bias_nanos"),
+        biasNanos = o.optDoubleOrNull("bias_nanos"),
+        byConstellation = map,
+    )
+}
+
+private fun GnssSat.Companion.parse(o: JSONObject) = GnssSat(
+    svid = o.getInt("svid"),
+    signalDbhz = o.getDouble("signal_dbhz"),
+    pseudorangeM = o.getDouble("pseudorange_m"),
+    pseudorangeRateMps = o.getDouble("pseudorange_rate_mps"),
+    receivedSvTimeNs = o.getLong("received_sv_time_ns"),
+    receivedSvTimeUncertaintyNs = o.getLong("received_sv_time_uncertainty_ns"),
+    state = o.getInt("state"),
+    timeOffsetNs = o.getDouble("time_offset_ns"),
+    used = o.optBoolOrNull("used"),
+)
+
+private fun ArFix.toJson(): JSONObject {
+    val poseJson = JSONObject()
+        .put("tx", pose.tx).put("ty", pose.ty).put("tz", pose.tz)
+        .put("qx", pose.qx).put("qy", pose.qy).put("qz", pose.qz).put("qw", pose.qw)
+    return JSONObject().put("tracking", tracking).put("generation", generation).put("pose", poseJson)
+}
+
+private fun ArFix.Companion.parse(o: JSONObject): ArFix {
+    val p = o.getJSONObject("pose")
+    return ArFix(
+        o.getString("tracking"),
+        o.getInt("generation"),
+        ArPose(
+            p.getDouble("tx"), p.getDouble("ty"), p.getDouble("tz"),
+            p.getDouble("qx"), p.getDouble("qy"), p.getDouble("qz"), p.getDouble("qw"),
+        ),
+    )
+}
+
+private fun StepSample.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("raw", raw)
+    o.putValue("heading", heading)
+    o.put("step_length_m", stepLengthM)
+    o.put("x", x)
+    o.put("y", y)
+    return o
+}
+
+private fun StepSample.Companion.parse(o: JSONObject) = StepSample(
+    raw = o.getLong("raw"),
+    heading = o.optDoubleOrNull("heading"),
+    stepLengthM = o.getDouble("step_length_m"),
+    x = o.getDouble("x"),
+    y = o.getDouble("y"),
+)
+
+private fun BlePlacement.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("kind", kind)
+    o.putValue("uuid", uuid)
+    o.putValue("major", major)
+    o.putValue("minor", minor)
+    o.putValue("measured_power", measuredPower)
+    o.putValue("namespace", namespace)
+    o.putValue("instance", instance)
+    o.putValue("latitude", latitude)
+    o.putValue("longitude", longitude)
+    o.putValue("north_m", northM)
+    o.putValue("east_m", eastM)
+    o.putValue("tx_power", txPower)
+    o.putValue("floor", floor)
+    o.putValue("altitude_m", altitudeM)
+    o.putValue("stationary", stationary)
+    o.putValue("precision", precision)
+    return o
+}
+
+private fun BlePlacement.Companion.parse(o: JSONObject) = BlePlacement(
+    kind = o.getString("kind"),
+    uuid = o.optStringOrNull("uuid"),
+    major = o.optIntOrNull("major"),
+    minor = o.optIntOrNull("minor"),
+    measuredPower = o.optIntOrNull("measured_power"),
+    namespace = o.optStringOrNull("namespace"),
+    instance = o.optStringOrNull("instance"),
+    latitude = o.optDoubleOrNull("latitude"),
+    longitude = o.optDoubleOrNull("longitude"),
+    northM = o.optDoubleOrNull("north_m"),
+    eastM = o.optDoubleOrNull("east_m"),
+    txPower = o.optIntOrNull("tx_power"),
+    floor = o.optIntOrNull("floor"),
+    altitudeM = o.optDoubleOrNull("altitude_m"),
+    stationary = o.optBoolOrNull("stationary"),
+    precision = o.optIntOrNull("precision"),
+)
+
+private fun BleSighting.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("address", address)
+    o.put("rssi", rssi)
+    o.putValue("tx_power", txPower)
+    o.put("placement", placement.toJson())
+    return o
+}
+
+private fun BleSighting.Companion.parse(o: JSONObject) = BleSighting(
+    address = o.getString("address"),
+    rssi = o.getInt("rssi"),
+    txPower = o.optIntOrNull("tx_power"),
+    placement = BlePlacement.parse(o.getJSONObject("placement")),
+)
+
+private fun UwbSighting.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("address", address)
+    o.putValue("distance_m", distanceM)
+    o.putValue("rssi", rssi)
+    return o
+}
+
+private fun NanSighting.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("address", address)
+    o.putValue("distance_m", distanceM)
+    o.putValue("rssi", rssi)
+    return o
+}
+
+private fun LocationSnapshot.write(o: JSONObject) {
+    gps?.let { o.put("gps", it.toJson()) }
+    network?.let { o.put("network", it.toJson()) }
+    fused?.let { o.put("fused", it.toJson()) }
+    gnss?.let { o.put("gnss", it.toJson()) }
+    arcore?.let { o.put("arcore", it.toJson()) }
+    steps?.let { o.put("steps", it.toJson()) }
+    o.putValue("baro", baroHpa)
+    if (uwb != null) o.put("uwb", JSONArray().apply { uwb.forEach { put(it.toJson()) } })
+    if (ble != null) o.put("ble", JSONArray().apply { ble.forEach { put(it.toJson()) } })
+    if (nan != null) o.put("nan", JSONArray().apply { nan.forEach { put(it.toJson()) } })
+}
+
+private fun LocationSnapshot.Companion.parse(o: JSONObject): LocationSnapshot? {
+    val gnss = if (o.has("gnss")) GnssFix.parse(o.getJSONObject("gnss")) else null
+    val uwb = if (o.has("uwb")) {
+        val arr = o.getJSONArray("uwb")
+        (0 until arr.length()).map {
+            val u = arr.getJSONObject(it)
+            UwbSighting(u.getString("address"), u.optDoubleOrNull("distance_m"), u.optIntOrNull("rssi"))
+        }
+    } else {
+        null
+    }
+    val ble = if (o.has("ble")) {
+        val arr = o.getJSONArray("ble")
+        (0 until arr.length()).map { BleSighting.parse(arr.getJSONObject(it)) }
+    } else {
+        null
+    }
+    val nan = if (o.has("nan")) {
+        val arr = o.getJSONArray("nan")
+        (0 until arr.length()).map {
+            val n = arr.getJSONObject(it)
+            NanSighting(n.getString("address"), n.optDoubleOrNull("distance_m"), n.optIntOrNull("rssi"))
+        }
+    } else {
+        null
+    }
+    val snap = LocationSnapshot(
+        gps = if (o.has("gps")) Fix.parse(o.getJSONObject("gps")) else null,
+        network = if (o.has("network")) Fix.parse(o.getJSONObject("network")) else null,
+        fused = if (o.has("fused")) Fix.parse(o.getJSONObject("fused")) else null,
+        gnss = gnss,
+        arcore = if (o.has("arcore")) ArFix.parse(o.getJSONObject("arcore")) else null,
+        steps = if (o.has("steps")) StepSample.parse(o.getJSONObject("steps")) else null,
+        baroHpa = o.optDoubleOrNull("baro"),
+        uwb = uwb,
+        ble = ble,
+        nan = nan,
+    )
+    val empty = snap.gps == null && snap.network == null && snap.fused == null && snap.gnss == null &&
+        snap.arcore == null && snap.steps == null && snap.baroHpa == null && snap.uwb == null &&
+        snap.ble == null && snap.nan == null
+    return if (empty) null else snap
+}
+
+/** A delivery is fresh when its (bssid, heard_us) list differs from the previous one. The first list is fresh. */
+fun isFreshResultList(previous: List<Pair<String, Long>>?, next: List<Pair<String, Long>>): Boolean {
+    if (previous == null) return true
+    return previous != next.sortedWith(compareBy({ it.first }, { it.second }))
+}
+
+fun resultListKey(next: List<Pair<String, Long>>): List<Pair<String, Long>> {
+    return next.sortedWith(compareBy({ it.first }, { it.second }))
+}
+
+/** Holds the scan line until ranging finishes. When the device cannot range, writes immediately. */
+class ScanHold {
+    fun submit(canRange: Boolean, writeNow: () -> Unit, startRanging: (onDone: () -> Unit) -> Unit) {
+        if (!canRange) writeNow() else startRanging(writeNow)
+    }
+}

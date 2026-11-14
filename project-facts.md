@@ -10,5 +10,7 @@
 
 ## Build and commit
 - **Build type:** android-gradle
+- **Standard build:** debug
+- **Test build:** qa
 - Build: `./build_app --standard --test`. Never `--play`: it needs David at a terminal.
 - Commit: `./build_app --standard --test "<message>"|@<msg_file> <paths...>` (commits exactly the named paths, builds, and tags builds). Do not push.

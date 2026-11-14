@@ -46,3 +46,9 @@
 - .gitignore un-ignores third_party/VERSION so the kit stamp can be tracked.
 - example pin: source_kind=seed-src, default=false, required artifact sha256.
 - Kit tests: libpin/kit/tests/run.sh passed 134 / failed 0 at 1a98c91.
+
+## 2026-11-14 - wifi walk collection execution start
+
+- Approved plan: sandbox/plans/wifi-walk-collection-20261114-0026-plan.md
+- Work: append-only JSONL walk recorder, collectors, codec tests, and the recording screen
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
