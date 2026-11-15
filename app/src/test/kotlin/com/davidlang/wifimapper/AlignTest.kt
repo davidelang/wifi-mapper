@@ -651,9 +651,10 @@ class AlignTest {
         assertFalse(floorShownInPicture("walk-a", FloorPicture.OWN, "walk-b"))
         assertFalse(floorNudgeWrites("walk-a", FloorPicture.OWN, "walk-b"))
         assertFalse(floorPinWrites("walk-a", FloorPicture.OWN, "walk-b"))
-        assertFalse(floorShownInPicture("walk-a", FloorPicture.VENUE, "walk-b"))
-        assertFalse(floorNudgeWrites("walk-a", FloorPicture.VENUE, "walk-b"))
+        assertTrue(floorShownInPicture("walk-a", FloorPicture.VENUE, "walk-b"))
+        assertTrue(floorNudgeWrites("walk-a", FloorPicture.VENUE, "walk-b"))
         assertTrue(floorPinWrites("walk-a", FloorPicture.VENUE, "walk-b"))
+        assertNull(floorSourceRunForPicture(FloorPicture.VENUE, "walk-b"))
         assertFalse(floorShownInPicture("", FloorPicture.OWN, "walk-a"))
         assertTrue(floorShownInPicture("", FloorPicture.VENUE, "walk-a"))
     }

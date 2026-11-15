@@ -61,15 +61,14 @@ data class FloorMeta(
 enum class FloorPicture { OWN, VENUE }
 
 /**
- * The stored transform is drawn only when this picture is the frame it was saved in.
- * The walk similarity is not applied to it.
+ * A venue similarity shows the stored transform, including a floor saved from another walk.
+ * The walk's own picture shows it only when source_run is that walk.
+ * The walk similarity is not applied to the image.
  */
 fun floorShownInPicture(sourceRun: String?, picture: FloorPicture, walkRunId: String): Boolean {
+    if (picture == FloorPicture.VENUE) return true
     val saved = sourceRun?.takeIf { it.isNotEmpty() }
-    return when (picture) {
-        FloorPicture.VENUE -> saved == null
-        FloorPicture.OWN -> saved != null && saved == walkRunId
-    }
+    return saved != null && saved == walkRunId
 }
 
 /** A nudge rewrites the file only when the image is already in this picture. */
