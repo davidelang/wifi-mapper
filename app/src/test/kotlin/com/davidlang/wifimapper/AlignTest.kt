@@ -187,6 +187,15 @@ class AlignTest {
         assertNotNullFit(fit)
         assertEquals(-10.0, fit!!.tx, 0.05)
         assertEquals(0.0, fit.ty, 0.05)
+        val tick = scanAt(6, 0.0, 0.0, origin).copy(
+            type = "position",
+            location = LocationSnapshot(gps = origin),
+        )
+        val stepped = scanAt(7, 10.0, 0.0, origin)
+        val afterTick = gpsAnchors(reference, listOf(tick, stepped), "L", "L", 15.0)
+        assertEquals(1, afterTick.size)
+        assertEquals(10.0, afterTick[0].fromX, 0.05)
+        assertEquals(0.0, afterTick[0].fromY, 0.05)
     }
 
     @Test
