@@ -110,3 +110,9 @@
 - Approved plan: sandbox/plans/manual-matches-map-20261115-0351-plan.md
 - Work: describe the level map, dB difference, and mark alignment in the manual and Help, and translate those changed sentences
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - design note compares walks execution start
+
+- Approved plan: sandbox/plans/design-compares-walks-20261115-0420-plan.md
+- Work: the design note opening says the app draws one level and compares two walks of a level, and does not score a change
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

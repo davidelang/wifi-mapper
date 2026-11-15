@@ -2,7 +2,7 @@
 
 Developer notes. This file stays English. It is not a user manual and it is not translated.
 
-The phone records a walk and draws one level of it. Another device can import the file and draw that level the same way. Other work joins the file to AP logs. This app does not compare walks or score a change.
+The phone records a walk and draws one level of it. Another device can import the file and draw that level the same way. Other work joins the file to AP logs. This app draws one level and compares two walks of a level. It does not score a change.
 
 ## Three records
 
