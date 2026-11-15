@@ -3,7 +3,9 @@ package com.davidlang.wifimapper
 import android.Manifest
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult as BleScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -41,6 +43,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 fun readCapabilities(context: Context): RunInfo {
     val pm = context.packageManager
@@ -275,6 +278,7 @@ fun toPending(result: ScanResult): PendingAp? {
         rnr = ies.rnr,
         mbssid = ies.mbssid,
         mld = mld,
+        vendor = ies.vendor,
     )
     val responder = if ((mc || az) && Build.VERSION.SDK_INT >= 28) {
         try {
@@ -412,6 +416,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val sensors = context.getSystemService(SensorManager::class.java)
     private var scanner: BluetoothLeScanner? = null
     private var bleCallback: ScanCallback? = null
+    private val bleRestart = Runnable {
+        if (!running) return@Runnable
+        haltBleScan()
+        startBle()
+    }
+    private val lldpLock = Object()
+    private var lldpProcess: Process? = null
+    private val heardLldp = HashSet<String>()
     private var previousKey: List<Pair<String, Long>>? = null
     private val gate = ScanAttemptGate()
     private val sleepLock = Object()
@@ -540,6 +552,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (gpsOn) startLocation()
         startGnss()
         startBle()
+        startLldp()
         try {
             RecordingService.start(context)
         } catch (_: Throwable) {
@@ -663,6 +676,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         location?.removeUpdates(locationListener)
         stopGnss()
         stopBle()
+        stopLldp()
     }
 
     fun shutdown() {
@@ -1096,6 +1110,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     private fun startBle() {
+        if (!running) return
         if (Build.VERSION.SDK_INT >= 31 && !granted(context, Manifest.permission.BLUETOOTH_SCAN)) return
         if (!granted(context, Manifest.permission.ACCESS_FINE_LOCATION) && Build.VERSION.SDK_INT <= 30) return
         val adapter = try {
@@ -1112,32 +1127,137 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         scanner = le
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: BleScanResult) {
-                val record = result.scanRecord ?: return
                 val address = result.device?.address ?: return
-                val sightings = parseBleAdvertisement(address, result.rssi, record.bytes)
-                if (sightings.isEmpty()) return
-                val snap = trailSnapshot()
+                val payload = result.scanRecord?.bytes ?: ByteArray(0)
+                val sightings = bleSightings(address, result.rssi, payload)
+                val stamp = bleMonoUs(result.timestampNanos)
                 val now = clocks()
+                val whenClocks = if (stamp != null) Clocks(now.utcMs, stamp, now.gpsUtcOffsetS) else now
+                val snap = if (stamp != null) recorder.bracketSnapshot(stamp) ?: trailSnapshot() else trailSnapshot()
                 for (sighting in sightings) {
-                    writeLine { recorder.addBle(now, sighting, snap) }
+                    writeLine { recorder.addBle(whenClocks, sighting, snap) }
                 }
             }
         }
         bleCallback = callback
+        val noFilter: List<ScanFilter>? = null
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         try {
-            le.startScan(callback)
-        } catch (_: SecurityException) {
+            le.startScan(noFilter, settings, callback)
+        } catch (_: Throwable) {
             bleCallback = null
+            return
         }
+        main.removeCallbacks(bleRestart)
+        main.postDelayed(bleRestart, WalkConstants.BLE_SCAN_RESTART_MS)
     }
 
-    private fun stopBle() {
+    private fun haltBleScan() {
         val callback = bleCallback ?: return
         try {
             scanner?.stopScan(callback)
         } catch (_: Throwable) {
         }
         bleCallback = null
+    }
+
+    private fun stopBle() {
+        main.removeCallbacks(bleRestart)
+        haltBleScan()
+        scanner = null
+    }
+
+    /** Rooted listen. No packet socket in this process. A missing su or helper leaves nothing running. */
+    private fun startLldp() {
+        synchronized(lldpLock) { heardLldp.clear() }
+        val thread = Thread({
+            if (!running) return@Thread
+            val proc = try {
+                openLldpProcess()
+            } catch (_: Throwable) {
+                null
+            } ?: return@Thread
+            synchronized(lldpLock) {
+                if (!running) {
+                    endLldp(proc)
+                    return@Thread
+                }
+                lldpProcess = proc
+            }
+            try {
+                proc.inputStream.bufferedReader(Charsets.US_ASCII).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (!running) break
+                        onLldpLine(line)
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                endLldp(proc)
+                synchronized(lldpLock) {
+                    if (lldpProcess === proc) lldpProcess = null
+                }
+            }
+        }, "lldp-listen")
+        thread.isDaemon = true
+        thread.start()
+    }
+
+    private fun openLldpProcess(): Process? {
+        val helper = lldpHelperPath(context.applicationInfo.nativeLibraryDir) ?: return null
+        val su = suBinary()
+        return ProcessBuilder(su, "-c", helper)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .start()
+    }
+
+    private fun onLldpLine(line: String) {
+        if (!running) return
+        val bytes = hexToBytes(line) ?: return
+        val id = parseLldpPdu(bytes) ?: return
+        val assoc = try {
+            sampleAssociation(context)
+        } catch (_: Throwable) {
+            return
+        }
+        val bssid = associatedListenBssid(assoc) ?: return
+        synchronized(lldpLock) {
+            if (lldpListenSeen(heardLldp, id, bssid)) return
+        }
+        if (!running) return
+        val snap = trailSnapshot()
+        val seq = writeSeq { recorder.addHeardLldp(clocks(), bssid, id, snap) ?: error("empty lldp") }
+        if (seq != null) synchronized(lldpLock) { rememberLldpListen(heardLldp, id, bssid) }
+    }
+
+    private fun stopLldp() {
+        val proc = synchronized(lldpLock) {
+            val current = lldpProcess
+            lldpProcess = null
+            current
+        }
+        endLldp(proc)
+    }
+
+    private fun endLldp(proc: Process?) {
+        if (proc == null) return
+        try {
+            proc.outputStream.close()
+        } catch (_: Throwable) {
+        }
+        try {
+            proc.destroy()
+        } catch (_: Throwable) {
+        }
+        try {
+            if (!proc.waitFor(200, TimeUnit.MILLISECONDS)) proc.destroyForcibly()
+        } catch (_: Throwable) {
+            try {
+                proc.destroyForcibly()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     /**

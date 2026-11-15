@@ -1,6 +1,6 @@
 package com.davidlang.wifimapper
 
-/** Pressure prompt, step length, scan-loop timers, and the position-trail interval and source age. */
+/** Pressure prompt, step length, scan-loop timers, the position trail, and the BLE scan restart. */
 object WalkConstants {
     const val VERSION = 1
     const val LEVEL_PROMPT_WINDOW_S = 10.0
@@ -13,6 +13,9 @@ object WalkConstants {
     const val GPS_ANCHOR_ACCURACY_M = 15.0
     const val POSITION_INTERVAL_MS = 500L
     const val SOURCE_MAX_AGE_NS = 2_000_000_000L
+
+    /** Restart the unfiltered walk scan before Android downgrades one that runs 30 minutes. */
+    const val BLE_SCAN_RESTART_MS = 25L * 60L * 1000L
 }
 
 /** True when [on] and the sample is not more than [WalkConstants.SOURCE_MAX_AGE_NS] older than the line. */

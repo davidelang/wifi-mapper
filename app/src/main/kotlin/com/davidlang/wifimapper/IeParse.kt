@@ -9,6 +9,26 @@ const val IE_MULTIPLE_BSSID = 71
 const val IE_SSID = 0
 const val IE_MULTIPLE_BSSID_INDEX = 85
 
+/** Vendor Specific element. */
+const val IE_VENDOR = 221
+
+/** Cisco CCX vendor element. */
+const val IE_CISCO = 133
+
+data class VendorIe(val id: Int, val hex: String)
+
+internal fun hexBytes(bytes: ByteArray): String {
+    val out = StringBuilder(bytes.size * 2)
+    for (b in bytes) {
+        val v = b.toInt() and 0xff
+        out.append(HEX_DIGITS[v ushr 4])
+        out.append(HEX_DIGITS[v and 0x0f])
+    }
+    return out.toString()
+}
+
+private const val HEX_DIGITS = "0123456789abcdef"
+
 data class RnrNeighbor(
     val bssid: String?,
     val shortSsid: Long?,
@@ -29,6 +49,7 @@ data class MbssidProfile(
 data class ParsedIe(
     val rnr: List<RnrNeighbor>?,
     val mbssid: List<MbssidProfile>?,
+    val vendor: List<VendorIe>? = null,
 )
 
 fun parseInformationElements(transmittedBssid: String, elements: List<Pair<Int, ByteArray>>): ParsedIe {
@@ -38,6 +59,7 @@ fun parseInformationElements(transmittedBssid: String, elements: List<Pair<Int, 
     var sawMbssid = false
     val neighbors = mutableListOf<RnrNeighbor>()
     val profiles = mutableListOf<MbssidProfile>()
+    val vendor = mutableListOf<VendorIe>()
     for ((id, body) in elements) {
         if (id == IE_RNR) {
             sawRnr = true
@@ -45,11 +67,13 @@ fun parseInformationElements(transmittedBssid: String, elements: List<Pair<Int, 
         } else if (id == IE_MULTIPLE_BSSID) {
             sawMbssid = true
             profiles += parseMbssid(transmittedBssid, body)
+        } else if (id == IE_VENDOR || id == IE_CISCO) {
+            vendor += VendorIe(id, hexBytes(body))
         }
     }
     if (sawRnr && neighbors.isNotEmpty()) rnr = neighbors
     if (sawMbssid && profiles.isNotEmpty()) mbssid = profiles
-    return ParsedIe(rnr, mbssid)
+    return ParsedIe(rnr, mbssid, vendor.takeIf { it.isNotEmpty() })
 }
 
 fun parseRnr(body: ByteArray): List<RnrNeighbor> {

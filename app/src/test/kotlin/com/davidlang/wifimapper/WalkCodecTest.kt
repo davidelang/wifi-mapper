@@ -321,7 +321,25 @@ class WalkCodecTest {
         val absent = parseInformationElements(transmitted, emptyList())
         assertNull(absent.rnr)
         assertNull(absent.mbssid)
-        val present = parseInformationElements(transmitted, listOf(IE_RNR to rnr, IE_MULTIPLE_BSSID to mbssid))
+        assertNull(absent.vendor)
+        val vendorA = byteArrayOf(0x00, 0x50, 0xF2.toByte(), 0x0A)
+        val vendorB = byteArrayOf(0x00, 0x40, 0x96.toByte())
+        val vendorC = byteArrayOf(0xFF.toByte())
+        val present = parseInformationElements(
+            transmitted,
+            listOf(
+                IE_VENDOR to vendorA,
+                IE_RNR to rnr,
+                IE_CISCO to vendorB,
+                IE_SSID to byteArrayOf(1),
+                IE_VENDOR to vendorC,
+                IE_MULTIPLE_BSSID to mbssid,
+            ),
+        )
+        assertEquals(listOf(IE_VENDOR, IE_CISCO, IE_VENDOR), present.vendor!!.map { it.id })
+        assertEquals("0050f20a", present.vendor!![0].hex)
+        assertEquals("004096", present.vendor!![1].hex)
+        assertEquals("ff", present.vendor!![2].hex)
         val line = scanLine(
             BssidObs(
                 bssid = transmitted,
@@ -331,6 +349,7 @@ class WalkCodecTest {
                 rnr = present.rnr,
                 mbssid = present.mbssid,
                 mld = "11:22:33:44:55:66",
+                vendor = present.vendor,
             ),
         )
         val text = line.text()
@@ -343,6 +362,9 @@ class WalkCodecTest {
         assertEquals(false, obs.rnr!![1].sameSsid)
         assertEquals("00:00:00:00:00:03", obs.mbssid!![0].bssid)
         assertEquals("11:22:33:44:55:66", obs.mld)
+        assertEquals(listOf(IE_VENDOR, IE_CISCO, IE_VENDOR), obs.vendor!!.map { it.id })
+        assertEquals("0050f20a", obs.vendor!![0].hex)
+        assertFalse(text.contains("\"beacon\""))
         assertNull(obs.rtt)
         val omitted = scanLine(BssidObs(transmitted, -33, 5180, 70L, rnr = absent.rnr, mbssid = absent.mbssid))
         val omittedBssid = omitted.toJson().getJSONArray("bssids").getJSONObject(0)
@@ -350,6 +372,7 @@ class WalkCodecTest {
         assertFalse(omittedBssid.has("mbssid"))
         assertFalse(omittedBssid.has("mld"))
         assertFalse(omittedBssid.has("rtt"))
+        assertFalse(omittedBssid.has("vendor"))
     }
 
     @Test
@@ -639,6 +662,10 @@ class WalkCodecTest {
     fun positionTrailBracketsAtTheRangingTime() {
         assertEquals(500L, WalkConstants.POSITION_INTERVAL_MS)
         assertEquals(2_000_000_000L, WalkConstants.SOURCE_MAX_AGE_NS)
+        assertEquals(25L * 60L * 1000L, WalkConstants.BLE_SCAN_RESTART_MS)
+        assertEquals(15L, bleMonoUs(15_000L))
+        assertNull(bleMonoUs(0L))
+        assertNull(bleMonoUs(-1L))
         assertTrue(sourceSampleFresh(true, 1_000L, 1_000L + WalkConstants.SOURCE_MAX_AGE_NS))
         assertFalse(sourceSampleFresh(true, 1_000L, 1_000L + WalkConstants.SOURCE_MAX_AGE_NS + 1L))
         assertFalse(sourceSampleFresh(false, 5_000L, 5_000L))
@@ -891,6 +918,95 @@ class WalkCodecTest {
     }
 
     @Test
+    fun everyAdvertisementIsStoredAndAListenLldpLineIsNotAMark() {
+        val unknown = byteArrayOf(0x02, 0x01, 0x06)
+        val once = bleSightings("aa:bb:cc:dd:ee:10", -40, unknown)
+        val again = bleSightings("aa:bb:cc:dd:ee:10", -40, unknown)
+        assertEquals(1, once.size)
+        assertEquals(1, again.size)
+        assertNull(once[0].placement)
+        assertNull(once[0].txPower)
+        assertEquals("020106", once[0].adv)
+        assertEquals(once[0], again[0])
+        val powered = bleSightings("aa:bb:cc:dd:ee:11", -55, byteArrayOf(0x02, 0x0A, 0xCE.toByte(), 0x02, 0x01, 0x06))
+        assertEquals(1, powered.size)
+        assertEquals(-50, powered[0].txPower!!)
+        assertNull(powered[0].placement)
+        val both = ibeaconAd() + byteArrayOf(0x01, 0x25)
+        val rows = bleSightings("aa:00:00:00:00:02", -20, both)
+        assertEquals(2, rows.size)
+        assertEquals("ibeacon", rows[0].placement!!.kind)
+        assertEquals(1, rows[0].placement!!.major)
+        assertEquals("indoor", rows[1].placement!!.kind)
+        assertEquals(hexBytes(both), rows[0].adv)
+        assertEquals(rows[0].adv, rows[1].adv)
+        assertNull(rows[0].txPower)
+        assertNull(rows[1].txPower)
+
+        val chassis = byteArrayOf(0x04, 0xaa.toByte(), 0xbb.toByte(), 0xcc.toByte(), 0xdd.toByte(), 0xee.toByte(), 0xff.toByte())
+        val port = byteArrayOf(0x07, 'G'.code.toByte(), 'i'.code.toByte(), '1'.code.toByte())
+        val pdu = lldpTlv(1, chassis) + lldpTlv(2, port) + lldpTlv(3, byteArrayOf(0, 120)) + lldpTlv(5, "core".toByteArray()) + lldpTlv(0, byteArrayOf())
+        val id = parseLldpPdu(pdu)
+        assertEquals("aa:bb:cc:dd:ee:ff", id!!.chassis)
+        assertEquals("Gi1", id.port)
+        assertEquals("core", id.system)
+        assertNull(parseLldpPdu(lldpTlv(3, byteArrayOf(0, 120))))
+        assertNull(hexToBytes(""))
+        assertNull(hexToBytes("zz"))
+        assertArrayEquals(pdu, hexToBytes(hexBytes(pdu)))
+
+        val seen = HashSet<String>()
+        assertNull(associatedListenBssid(Association(associated = false, bssid = "aa:aa:aa:aa:aa:01")))
+        assertNull(associatedListenBssid(Association(associated = true, bssid = REDACTED_BSSID)))
+        assertNull(associatedListenBssid(Association(associated = true)))
+        assertEquals("aa:aa:aa:aa:aa:01", associatedListenBssid(Association(associated = true, bssid = "AA:AA:AA:AA:AA:01")))
+        assertTrue(rememberLldpListen(seen, id, "aa:aa:aa:aa:aa:01"))
+        assertTrue(lldpListenSeen(seen, id, "aa:aa:aa:aa:aa:01"))
+        assertFalse(rememberLldpListen(seen, id, "aa:aa:aa:aa:aa:01"))
+        assertTrue(rememberLldpListen(seen, LldpId(id.chassis, id.port, "other"), "aa:aa:aa:aa:aa:01"))
+        assertFalse(rememberLldpListen(seen, LldpId(" ", null, null), "aa:aa:aa:aa:aa:01"))
+
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        val heard = h.recorder.addHeardLldp(
+            clocks(),
+            "AA:AA:AA:AA:AA:09",
+            id,
+            LocationSnapshot(steps = StepSample(1L, 0.0, 0.7, 3.0, 4.0)),
+        )
+        assertNull(h.recorder.addHeardLldp(clocks(), REDACTED_BSSID, id, null))
+        assertNull(h.recorder.addHeardLldp(clocks(), "aa:aa:aa:aa:aa:09", LldpId(" ", " ", " "), null))
+        val bleSeq = h.recorder.addBle(clocks(), once[0], null)
+        val lines = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }
+        val lldp = lines.first { it.seq == heard }
+        assertEquals("lldp", lldp.type)
+        assertNull(lldp.markSeq)
+        assertFalse(lldp.toJson().has("mark_seq"))
+        assertEquals("aa:aa:aa:aa:aa:09", lldp.markBssid)
+        assertEquals("aa:bb:cc:dd:ee:ff", lldp.lldpChassis)
+        assertEquals("Gi1", lldp.lldpPort)
+        assertEquals("core", lldp.lldpSystem)
+        assertEquals(4.0, lldp.location!!.steps!!.y, 0.0)
+        val ble = lines.first { it.seq == bleSeq }
+        assertEquals("ble", ble.type)
+        assertEquals("020106", ble.bleSighting!!.adv)
+        assertNull(ble.bleSighting!!.placement)
+        assertFalse(ble.toJson().has("placement"))
+        val old = RecordedLine.parse(
+            """{"v":1,"seq":1,"type":"ble","device":"d","run":"r","level":"L","utc_ms":1,"mono_us":2,"address":"aa","rssi":-5,"placement":{"kind":"indoor"}}""",
+        )
+        assertEquals("indoor", old.bleSighting!!.placement!!.kind)
+        assertNull(old.bleSighting!!.adv)
+        val bare = RecordedLine.parse(
+            """{"v":1,"seq":2,"type":"ble","device":"d","run":"r","level":"L","utc_ms":1,"mono_us":3,"address":"bb","rssi":-9,"adv":"ab"}""",
+        )
+        assertNull(bare.bleSighting!!.placement)
+        assertEquals("ab", bare.bleSighting!!.adv)
+        assertEquals(-9, bare.bleSighting!!.rssi)
+    }
+
+    @Test
     fun fileFormatNamesEveryKeyOnASampleOfEachLine() {
         val doc = fileFormatDoc().readText()
         assertTrue(doc.contains("not a translation source"))
@@ -915,6 +1031,26 @@ class WalkCodecTest {
         assertFalse(doc.contains("deployment-plan"))
         assertFalse(doc.lowercase().contains("venue map"))
         assertFalse(doc.lowercase().contains("csv"))
+        assertTrue(doc.contains("`vendor`"))
+        assertTrue(doc.contains("`hex`"))
+        assertTrue(doc.contains("`adv`"))
+        assertTrue(doc.contains("without a mark"))
+        assertFalse(doc.contains("Advertisements the parser drops are not written"))
+        val design = repoFile("docs/wifi-mapper-design.md").readText()
+        assertFalse(design.contains("No beacon hex is stored"))
+        assertTrue(design.contains("element 221 and element 133"))
+        assertTrue(design.contains("unfiltered BLE scan while the screen is off"))
+        assertTrue(design.contains("does not add a filter or a second scan"))
+        assertTrue(design.contains("blank mode does not promise BLE sightings"))
+        val helper = repoFile("app/src/main/lldp-listen/lldp-listen.c").readText()
+        assertTrue(helper.contains("0x88cc"))
+        assertFalse(helper.contains("ETH_P_ALL"))
+        assertFalse(helper.contains("SOCK_RAW"))
+        for (abi in listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")) {
+            val bin = repoFile("app/src/main/jniLibs/$abi/liblldp_listen.so")
+            assertTrue(bin.isFile)
+            assertTrue(bin.length() > 0L)
+        }
 
         val lines = sampleLinesOfEachType()
         assertEquals(
@@ -998,6 +1134,7 @@ class WalkCodecTest {
             LldpId("chassis", "Gi1/0/1", "switch"),
         )
         h.recorder.addLldp(clocks(), markSeq, LldpId("chassis-2", "Gi1/0/2", "core"))
+        h.recorder.addHeardLldp(clocks(), "aa:bb:cc:dd:ee:02", LldpId("chassis-3", "Te1/0/1", "edge"), trailLocation())
         val written = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }
         return written + combinedSamples()
     }
@@ -1089,6 +1226,7 @@ class WalkCodecTest {
         mbssid = listOf(MbssidProfile("aa:bb:cc:dd:ee:04", "guest")),
         mld = "aa:bb:cc:dd:ee:05",
         rtt = fix,
+        vendor = listOf(VendorIe(221, "0050f20a"), VendorIe(133, "00")),
     )
 
     private fun trailLocation(): LocationSnapshot {
@@ -1159,6 +1297,7 @@ class WalkCodecTest {
                         stationary = true,
                         precision = 2,
                     ),
+                    adv = "020106",
                 ),
             ),
             nan = listOf(NanSighting("nan-1", 4.0, -55)),
@@ -1168,8 +1307,9 @@ class WalkCodecTest {
         )
     }
 
-    private fun fileFormatDoc(): File {
-        val name = "docs/wifi-mapper-file-format.md"
+    private fun fileFormatDoc(): File = repoFile("docs/wifi-mapper-file-format.md")
+
+    private fun repoFile(name: String): File {
         var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
         while (true) {
             val candidate = File(dir, name)
@@ -1237,6 +1377,19 @@ class WalkCodecTest {
             timeOffsetNs = 0.0,
             used = used,
         )
+    }
+
+    private fun ibeaconAd(): ByteArray {
+        val company = byteArrayOf(0x4c, 0x00, 0x02, 0x15)
+        val uuid = ByteArray(16) { (it + 1).toByte() }
+        val rest = byteArrayOf(0x00, 0x01, 0x00, 0x02, (-59).toByte())
+        val data = company + uuid + rest
+        return byteArrayOf((data.size + 1).toByte(), 0xFF.toByte()) + data
+    }
+
+    private fun lldpTlv(type: Int, body: ByteArray): ByteArray {
+        val header = (type shl 9) or body.size
+        return byteArrayOf((header ushr 8).toByte(), (header and 0xff).toByte()) + body
     }
 
     private fun ap(bssid: String, rssi: Int, heard: Long): BssidObs {

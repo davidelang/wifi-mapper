@@ -328,6 +328,26 @@ class WalkRecorder(
         )
     }
 
+    /**
+     * A listen result, not a mark. [bssid] is the associated BSSID.
+     * [location] is the trail snapshot. Omits mark_seq.
+     */
+    @Synchronized
+    fun addHeardLldp(clocks: Clocks, bssid: String, lldp: LldpId, location: LocationSnapshot?): Int? {
+        val id = lldp.stored() ?: return null
+        val mac = realMac(bssid) ?: return null
+        check(sink != null) { "no open run" }
+        return append(
+            "lldp",
+            clocks,
+            markBssid = mac,
+            location = location,
+            lldpChassis = id.chassis,
+            lldpPort = id.port,
+            lldpSystem = id.system,
+        )
+    }
+
     /** A later LLDP result for [markSeq]. Copies that mark's place and BSSID. Omits [markSeq]. */
     @Synchronized
     fun addLldp(clocks: Clocks, markSeq: Int, lldp: LldpId): Int? {

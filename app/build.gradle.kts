@@ -83,6 +83,12 @@ android {
     androidResources {
         localeFilters += listOf("en") + shippedLocales
     }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/liblldp_listen.so"
+        }
+    }
 }
 
 kotlin {

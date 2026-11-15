@@ -25,7 +25,8 @@ data class BleSighting(
     val address: String,
     val rssi: Int,
     val txPower: Int?,
-    val placement: BlePlacement,
+    val placement: BlePlacement? = null,
+    val adv: String? = null,
 ) {
     companion object
 }
@@ -36,8 +37,10 @@ private const val AD_INDOOR = 0x25
 private const val AD_MANUFACTURER = 0xFF
 private const val EDDYSTONE = 0xFEAA
 
-/** Advertisements that carry a placement or ranging payload. Others are dropped. */
-fun parseBleAdvertisement(address: String, rssi: Int, payload: ByteArray): List<BleSighting> {
+data class ParsedAdvertisement(val txPower: Int?, val placements: List<BlePlacement>)
+
+/** Placement and tx-power fields. An empty placement list is still an advertisement. */
+fun parseBleAdvertisement(address: String, rssi: Int, payload: ByteArray): ParsedAdvertisement {
     var txPower: Int? = null
     val placements = mutableListOf<BlePlacement>()
     var i = 0
@@ -55,8 +58,21 @@ fun parseBleAdvertisement(address: String, rssi: Int, payload: ByteArray): List<
         }
         i += 1 + len
     }
-    return placements.map { BleSighting(address, rssi, txPower, it) }
+    return ParsedAdvertisement(txPower, placements)
 }
+
+/** One sighting per placement. An unrecognized advertisement is one sighting with no placement. */
+fun bleSightings(address: String, rssi: Int, payload: ByteArray): List<BleSighting> {
+    val parsed = parseBleAdvertisement(address, rssi, payload)
+    val adv = hexBytes(payload)
+    if (parsed.placements.isEmpty()) {
+        return listOf(BleSighting(address, rssi, parsed.txPower, adv = adv))
+    }
+    return parsed.placements.map { BleSighting(address, rssi, parsed.txPower, it, adv) }
+}
+
+/** Elapsed-realtime microseconds from a positive BLE timestamp, otherwise null. */
+fun bleMonoUs(timestampNanos: Long): Long? = if (timestampNanos > 0L) timestampNanos / 1_000L else null
 
 private fun parseManufacturer(data: ByteArray): BlePlacement? {
     if (data.size < 2) return null

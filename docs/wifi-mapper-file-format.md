@@ -75,11 +75,11 @@ The result is flat on the line: `address`, `distance_m`, `azimuth_deg`, `elevati
 
 ### `lldp`
 
-`mark_bssid`, a location snapshot copied from the mark being completed, `lldp_chassis`, `lldp_port`, and `lldp_system`. The line omits `mark_seq`. LLDP already known at the press stays on the mark. An empty LLDP value writes no line. A reader still loads `mark_seq` when an older line has it.
+`mark_bssid`, a location snapshot, `lldp_chassis`, `lldp_port`, and `lldp_system`. The line omits `mark_seq`. An empty LLDP value writes no line. A reader still loads `mark_seq` when an older line has it. LLDP already known at the press stays on the mark. A later result for that mark copies the mark's place and `mark_bssid`. A listen can write an `lldp` line without a mark. That line sets `mark_bssid` to the associated BSSID and stores a trail snapshot. A phone that is not associated writes no listen line.
 
 ### `ble`
 
-One kept sighting: `address`, `rssi`, `tx_power`, `placement`, the clocks, and a phone snapshot under the same 2 second rule as `position`. The map does not draw this line. Scan and mark snapshots do not take these sightings.
+One advertisement that has an address: `address`, `rssi`, `adv`, and `tx_power` and `placement` when the parser has them, the clocks, and a phone snapshot. `adv` is the advertising bytes, lowercase, with no separators. `mono_us` is the advertisement timestamp in microseconds when that timestamp is positive, and the snapshot is the trail position at that time when one exists, otherwise the current trail snapshot. A line with no `placement` still parses when it has `address` and `adv`. An old line with `placement` and no `adv` still parses. Duplicates are not collapsed. The map does not draw this line. Scan and mark snapshots do not take these sightings.
 
 ## `association` object
 
@@ -87,9 +87,11 @@ One kept sighting: `address`, `rssi`, `tx_power`, `placement`, the clocks, and a
 
 ## `bssids`
 
-Each entry has `bssid`, `rssi`, `freq_mhz`, `heard_us`, `ssid`, `channel_width`, `center_freq0_mhz`, `center_freq1_mhz`, `standard`, `capabilities`, `chains`, `rnr`, `mbssid`, `mld`, and `rtt`.
+Each entry has `bssid`, `rssi`, `freq_mhz`, `heard_us`, `ssid`, `channel_width`, `center_freq0_mhz`, `center_freq1_mhz`, `standard`, `capabilities`, `chains`, `rnr`, `mbssid`, `mld`, `rtt`, and `vendor`.
 
 A `chains` entry has `id` and `rssi`. An `rnr` entry has `bssid`, `short_ssid`, `op_class`, `channel`, `colocated`, and `same_ssid`. An `mbssid` entry has `bssid` and `ssid`.
+
+`vendor` is written on API 30 and newer, one entry per element id 221 and per element id 133, in beacon order. Each entry has `id` and `hex`. `hex` is the element body, lowercase, with no separators. An empty list omits `vendor`. Below API 30 the key is omitted. Other element ids are not added. The whole beacon frame is not stored.
 
 ## `rtt` object
 
@@ -111,6 +113,6 @@ A fix (`gps`, and the same shape for `network` and `fused`) has `lat`, `lon`, `a
 
 Each entry in the snapshot's `uwb` array has `address`, `distance_m`, `rssi`, `azimuth_deg`, `elevation_deg`, `heading`, and `map_azimuth_deg`. That array is not the `uwb` line.
 
-A kept BLE sighting is its own `ble` line. An old snapshot may still carry a `ble` array, and a reader still loads that array. Each sighting has `address`, `rssi`, `tx_power`, and `placement`. `placement` has `kind`, `uuid`, `major`, `minor`, `measured_power`, `namespace`, `instance`, `latitude`, `longitude`, `north_m`, `east_m`, `tx_power`, `floor`, `altitude_m`, `stationary`, and `precision`. `kind` is `ibeacon`, `altbeacon`, `eddystone-uid`, or `indoor`. Advertisements the parser drops are not written.
+A BLE advertisement with an address is its own `ble` line, including one the placement parser does not recognize. An old snapshot may still carry a `ble` array, and a reader still loads that array. Each sighting has `address`, `rssi`, `tx_power`, `placement`, and `adv` when the advertisement bytes were stored. `placement` has `kind`, `uuid`, `major`, `minor`, `measured_power`, `namespace`, `instance`, `latitude`, `longitude`, `north_m`, `east_m`, `tx_power`, `floor`, `altitude_m`, `stationary`, and `precision`. `kind` is `ibeacon`, `altbeacon`, `eddystone-uid`, or `indoor`. An old line with `placement` and no `adv` still parses. A line with no `placement` still parses when it has `address` and `adv`.
 
 Each `nan` entry has `address`, `distance_m`, and `rssi`. Collection does not add NAN sightings, so a recorded line omits `nan`. The writer emits the array when the snapshot has one.

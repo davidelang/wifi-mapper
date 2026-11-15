@@ -98,6 +98,7 @@ data class BssidObs(
     val mbssid: List<MbssidProfile>? = null,
     val mld: String? = null,
     val rtt: RttFix? = null,
+    val vendor: List<VendorIe>? = null,
 ) {
     companion object
 }
@@ -320,11 +321,7 @@ data class RecordedLine(
                 lldpSystem = o.optStringOrNull("lldp_system"),
                 markSeq = o.optIntOrNull("mark_seq"),
                 requestedUs = o.optLongOrNull("requested_us"),
-                bleSighting = if (type == "ble" && o.has("address") && o.has("placement")) {
-                    BleSighting.parse(o)
-                } else {
-                    null
-                },
+                bleSighting = if (type == "ble") BleSighting.parse(o) else null,
             )
         }
     }
@@ -413,6 +410,11 @@ private fun BssidObs.toJson(): JSONObject {
     }
     o.putValue("mld", mld)
     rtt?.let { o.put("rtt", it.toJson()) }
+    if (!vendor.isNullOrEmpty()) {
+        o.put("vendor", JSONArray().apply {
+            vendor.forEach { put(JSONObject().put("id", it.id).put("hex", it.hex)) }
+        })
+    }
     return o
 }
 
@@ -457,6 +459,15 @@ private fun BssidObs.Companion.parse(o: JSONObject): BssidObs {
         mbssid = mbssid,
         mld = o.optStringOrNull("mld"),
         rtt = if (o.has("rtt")) RttFix.parse(o.getJSONObject("rtt")) else null,
+        vendor = if (o.has("vendor")) {
+            val arr = o.getJSONArray("vendor")
+            (0 until arr.length()).map {
+                val v = arr.getJSONObject(it)
+                VendorIe(v.getInt("id"), v.getString("hex"))
+            }.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        },
     )
 }
 
@@ -679,16 +690,24 @@ private fun BleSighting.toJson(): JSONObject {
     o.put("address", address)
     o.put("rssi", rssi)
     o.putValue("tx_power", txPower)
-    o.put("placement", placement.toJson())
+    if (placement != null) o.put("placement", placement.toJson())
+    o.putValue("adv", adv)
     return o
 }
 
-private fun BleSighting.Companion.parse(o: JSONObject) = BleSighting(
-    address = o.getString("address"),
-    rssi = o.getInt("rssi"),
-    txPower = o.optIntOrNull("tx_power"),
-    placement = BlePlacement.parse(o.getJSONObject("placement")),
-)
+private fun BleSighting.Companion.parse(o: JSONObject): BleSighting? {
+    if (!o.has("address") || !o.has("rssi")) return null
+    val placement = if (o.has("placement")) BlePlacement.parse(o.getJSONObject("placement")) else null
+    val adv = o.optStringOrNull("adv")
+    if (placement == null && adv == null) return null
+    return BleSighting(
+        address = o.getString("address"),
+        rssi = o.getInt("rssi"),
+        txPower = o.optIntOrNull("tx_power"),
+        placement = placement,
+        adv = adv,
+    )
+}
 
 private fun UwbSighting.toJson(): JSONObject {
     val o = JSONObject()
@@ -765,7 +784,7 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject): LocationSnapshot? {
     }
     val ble = if (o.has("ble")) {
         val arr = o.getJSONArray("ble")
-        (0 until arr.length()).map { BleSighting.parse(arr.getJSONObject(it)) }
+        (0 until arr.length()).mapNotNull { BleSighting.parse(arr.getJSONObject(it)) }.takeIf { it.isNotEmpty() }
     } else {
         null
     }

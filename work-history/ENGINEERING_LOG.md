@@ -162,3 +162,9 @@
 - Approved plan: sandbox/plans/position-trail-20261115-0925-plan.md
 - Work: write a position trail while a run is open, put position on rtt, lldp, and ble lines, and place the path from that trail
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - beacon elements, BLE ads, rooted LLDP execution start
+
+- Approved plan: sandbox/plans/beacon-ble-lldp-20261115-1014-plan.md
+- Work: store beacon elements 221 and 133, write every BLE advertisement, restart the unfiltered scan every 25 minutes, and listen for LLDP only through a helper started with su
+- First action per STANDARD BLOCK
