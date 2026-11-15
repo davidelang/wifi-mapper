@@ -1008,14 +1008,20 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             try {
                 while (running) {
                     val group = synchronized(lock) {
-                        if (closed || pending.isEmpty()) null else pending.removeFirst()
+                        if (closed || pending.isEmpty() || inflight.isNotEmpty()) {
+                            null
+                        } else {
+                            val next = pending.removeFirst()
+                            inflight[next.id] = next
+                            next
+                        }
                     } ?: break
                     launch(group)
                 }
             } finally {
                 val again = synchronized(lock) {
                     pumping = false
-                    !closed && pending.isNotEmpty() && running
+                    !closed && pending.isNotEmpty() && inflight.isEmpty() && running
                 }
                 if (again) pump()
             }
@@ -1023,6 +1029,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
         private fun launch(group: Group) {
             val manager = rtt ?: run {
+                synchronized(lock) { inflight.remove(group.id) }
                 record(group, "fail")
                 return
             }
@@ -1033,7 +1040,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     val config = item.responder ?: continue
                     builder.addResponder(config)
                 }
-                synchronized(lock) { inflight[id] = group }
                 scheduleTimeout(id)
                 manager.startRanging(builder.build(), rangeExecutor, object : RangingResultCallback() {
                     override fun onRangingFailure(code: Int) = finished(id, code, null)
@@ -1067,6 +1073,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
 
         private fun retryOrFail(group: Group) {
+            val held = synchronized(lock) { !closed && running && inflight.isNotEmpty() }
+            if (held) {
+                record(group, "busy")
+                synchronized(lock) { pending.addFirst(group) }
+                return
+            }
             val again = synchronized(lock) { !closed && group.tries < 2 && running }
             if (again) {
                 record(group, "busy")
