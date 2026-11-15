@@ -458,8 +458,8 @@ class WalkCodecTest {
         h.recorder.addScanAttempt(clocks(utc = 11L, mono = 12L), "timeout", true, linked, 15_000L)
         h.recorder.addScanAttempt(clocks(utc = 13L, mono = 14L), "refused", false, linked)
         val lines = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }
-        val timeout = lines.first { it.getString("outcome") == "timeout" }
-        val refused = lines.first { it.getString("outcome") == "refused" }
+        val timeout = lines.first { it.optString("outcome") == "timeout" }
+        val refused = lines.first { it.optString("outcome") == "refused" }
         assertEquals("scan_attempt", timeout.getString("type"))
         assertEquals(true, timeout.getBoolean("throttled"))
         assertEquals(15_000L, timeout.getLong("scan_timeout_ms"))
