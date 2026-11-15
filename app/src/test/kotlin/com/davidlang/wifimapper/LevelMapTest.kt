@@ -1,5 +1,6 @@
 package com.davidlang.wifimapper
 
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -502,10 +503,82 @@ class LevelMapTest {
         assertEquals(1, past.reports.single().moved)
     }
 
+    @Test
+    fun testSsidsDoNotSetTheAlignmentWhenOneIsUnchanged() {
+        val reference = listOf(
+            heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "venue"),
+            heardPin(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "venue"),
+            heardPin(5, 0.0, 0.0, "cc:cc:cc:cc:cc:03", "guest"),
+            heardPin(7, 0.0, 10.0, "dd:dd:dd:dd:dd:04", "guest"),
+        ).flatten()
+        val moving = listOf(
+            heardPin(1, 10.0, 0.0, "aa:aa:aa:aa:aa:01", "venue"),
+            heardPin(3, 10.0, 10.0, "bb:bb:bb:bb:bb:02", "venue"),
+            heardPin(5, 10.0, 1.0, "cc:cc:cc:cc:cc:03", "guest"),
+            heardPin(7, 10.0, 11.0, "dd:dd:dd:dd:dd:04", "guest"),
+        ).flatten()
+        val query = MapQuery(ShowMode.STRONGEST)
+        val current = Similarity(-10.0, 0.0, 0.0, 1.0)
+        val mixed = ssidGroupFit(
+            reference,
+            moving,
+            "L",
+            "L",
+            query,
+            query,
+            mapOf("venue" to SsidRole.UNCHANGED),
+            current,
+            lockScale = true,
+        )
+        val guest = mixed.reports.single { it.ssid == "guest" }
+        assertEquals(2, guest.agree)
+        assertFalse(guest.anythingMoved)
+        assertNotNull(mixed.similarity)
+        assertEquals(-10.0, mixed.similarity!!.tx, 0.05)
+        assertEquals(0.0, mixed.similarity!!.ty, 0.05)
+        val onlyTest = ssidGroupFit(
+            reference,
+            moving,
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            current,
+            lockScale = true,
+        )
+        assertNotNull(onlyTest.similarity)
+        assertTrue(abs(onlyTest.similarity!!.ty) > 0.2)
+        val oneUnchanged = ssidGroupFit(
+            heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "venue") +
+                heardPin(3, 0.0, 10.0, "cc:cc:cc:cc:cc:03", "guest") +
+                heardPin(5, 0.0, 20.0, "dd:dd:dd:dd:dd:04", "guest"),
+            heardPin(1, 10.0, 0.0, "aa:aa:aa:aa:aa:01", "venue") +
+                heardPin(3, 10.0, 11.0, "cc:cc:cc:cc:cc:03", "guest") +
+                heardPin(5, 10.0, 21.0, "dd:dd:dd:dd:dd:04", "guest"),
+            "L",
+            "L",
+            query,
+            query,
+            mapOf("venue" to SsidRole.UNCHANGED),
+            current,
+            lockScale = true,
+        )
+        assertEquals(2, oneUnchanged.reports.single { it.ssid == "guest" }.agree)
+        assertNull(oneUnchanged.similarity)
+    }
+
     private fun step(seq: Int, x: Double, y: Double) = StepSample(seq.toLong(), null, 0.7, x, y)
 
     private fun pinLine(seq: Int, x: Double, y: Double, bssid: String): RecordedLine {
         return line(seq, steps = step(seq, x, y)).copy(type = "mark", bssids = null, markBssid = bssid)
+    }
+
+    private fun heardPin(seq: Int, x: Double, y: Double, bssid: String, ssid: String): List<RecordedLine> {
+        return listOf(
+            line(seq, steps = step(seq, x, y), bssids = listOf(obs(bssid, -40, 2412, ssid = ssid))),
+            pinLine(seq + 1, x, y, bssid),
+        )
     }
 
     private fun rttLine(seq: Int, scanSeq: Int, bssid: String, distance: Double): RecordedLine {

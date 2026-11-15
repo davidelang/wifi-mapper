@@ -383,6 +383,7 @@ fun ssidGroupFit(
         if (agree == 0 && moved == 0 && onlyOne == 0) continue
         reports += SsidGroupReport(ssid, agree, moved, onlyOne, added, removed, moved > 0)
     }
+    val unchangedPresent = ssids.any { (roles[it] ?: SsidRole.TEST) == SsidRole.UNCHANGED }
     val anchors = ArrayList<AnchorPair>()
     for (pair in shared) {
         if (pair.moved) continue
@@ -390,7 +391,10 @@ fun ssidGroupFit(
         val y1 = pair.ref.y ?: continue
         val x0 = pair.mov.x ?: continue
         val y0 = pair.mov.y ?: continue
-        if (anchorRole(pair.ref.ssids + pair.mov.ssids, roles) == SsidRole.EXCLUDE) continue
+        val role = anchorRole(pair.ref.ssids + pair.mov.ssids, roles)
+        if (role == SsidRole.EXCLUDE) continue
+        // Test radios are the fallback only when no SSID is unchanged.
+        if (unchangedPresent && role != SsidRole.UNCHANGED) continue
         val radius = pair.radiusM.coerceAtLeast(0.5)
         anchors += AnchorPair(pair.ref.bssid, x0, y0, x1, y1, 1.0 / (radius * radius), "ap")
     }
