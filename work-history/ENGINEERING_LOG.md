@@ -134,3 +134,7 @@
 - Approved plan: sandbox/plans/uwb-heading-20261115-0500-plan.md
 - Work: record the rotation-vector heading on each UWB line, including when steps are off
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - Combine only after each stretch is lined up
+
+- Alignment stays in memory per frame key. Save map points does not write the walk. Combine writes a new file only when every positioned stretch is in the first walk's frame.

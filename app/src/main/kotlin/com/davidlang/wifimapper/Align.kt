@@ -209,9 +209,11 @@ fun tagAnchors(
     moving: List<RecordedLine>,
     referenceLevel: String,
     movingLevel: String,
+    movingFrame: String? = null,
+    referenceFrame: String? = null,
 ): List<AnchorPair> {
-    val to = firstMarks(reference, referenceLevel)
-    val from = firstMarks(moving, movingLevel)
+    val to = firstMarks(reference, referenceLevel, referenceFrame)
+    val from = firstMarks(moving, movingLevel, movingFrame)
     val pairs = ArrayList<AnchorPair>()
     for ((label, src) in from) {
         val dst = to[label] ?: continue
@@ -231,10 +233,12 @@ fun gpsAnchors(
     referenceLevel: String,
     movingLevel: String,
     limitM: Double,
+    movingFrame: String? = null,
+    referenceFrame: String? = null,
 ): List<AnchorPair> {
     if (limitM <= 0.0) return emptyList()
-    val refPts = gpsPlaced(reference, referenceLevel, limitM)
-    val movPts = gpsPlaced(moving, movingLevel, limitM)
+    val refPts = gpsPlaced(reference, referenceLevel, limitM, referenceFrame)
+    val movPts = gpsPlaced(moving, movingLevel, limitM, movingFrame)
     if (refPts.size < 2 || movPts.isEmpty()) return emptyList()
     val origin = refPts[0].fix
     val framePairs = refPts.map { point ->
@@ -358,18 +362,21 @@ fun initialImageSimilarity(widthPx: Int): Similarity {
 
 /**
  * Placed points after [sim], keyed by sequence. Identity returns nothing.
- * The caller writes these beside the original pose. It does not replace it.
+ * [frameKey] limits the result to that stretch. One similarity is not applied to another frame key.
+ * The caller does not replace the recorded pose.
  */
 fun transformedMapPoints(
     lines: List<RecordedLine>,
     levelId: String,
     sim: Similarity,
+    frameKey: String? = null,
 ): Map<Int, Pair<Double, Double>> {
     if (!sim.isApplied()) return emptyMap()
     val out = LinkedHashMap<Int, Pair<Double, Double>>()
     for (line in lines) {
         if (line.level != levelId) continue
         val placed = placeSample(line) ?: continue
+        if (frameKey != null && placed.key != frameKey) continue
         out[line.seq] = sim.apply(placed.x, placed.y)
     }
     return out
@@ -412,64 +419,83 @@ fun applyMapPoints(text: String, updates: Map<Int, Pair<Double, Double>>): Strin
 
 enum class FrameRole { FIRST, MOVING, MAPPED }
 
-data class CombinePart(val text: String, val role: FrameRole)
+/** One frame key on one level. An ARCore generation, or the step frame. */
+data class StretchKey(val levelId: String, val frameKey: String)
 
-/**
- * The first run and the moving walk are in the base frame.
- * Another run is in that frame when the level being combined has map points.
- * A different level id than the opened walk is still that level when the opened id has no samples.
- */
-fun partInBaseFrame(lines: List<RecordedLine>, levelId: String, role: FrameRole): Boolean {
-    if (role == FrameRole.FIRST || role == FrameRole.MOVING) return true
-    if (samplesOnLevel(lines, levelId)) return samplesMappedOnLevel(lines, levelId)
-    return lines.map { it.level }.distinct().any { samplesMappedOnLevel(lines, it) }
+data class CombinePart(
+    val text: String,
+    val role: FrameRole,
+    val fits: Map<StretchKey, Similarity> = emptyMap(),
+)
+
+/** Positioned stretches in file order. A record with no placeable pose is not a stretch. */
+fun positionedStretches(lines: List<RecordedLine>): List<StretchKey> {
+    val out = LinkedHashSet<StretchKey>()
+    for (line in lines) {
+        val placed = placeSample(line) ?: continue
+        out += StretchKey(line.level, placed.key)
+    }
+    return out.toList()
 }
 
-private fun samplesOnLevel(lines: List<RecordedLine>, levelId: String): Boolean {
+/** The first walk's frame for [levelId]: the first positioned frame key on that level. */
+fun baseFrameKey(lines: List<RecordedLine>, levelId: String): String? {
     for (line in lines) {
         if (line.level != levelId) continue
-        if (placeSample(line) != null || (line.mapX != null && line.mapY != null)) return true
+        val placed = placeSample(line) ?: continue
+        return placed.key
     }
-    return false
-}
-
-fun samplesMappedOnLevel(lines: List<RecordedLine>, levelId: String): Boolean {
-    var any = false
-    for (line in lines) {
-        if (line.level != levelId) continue
-        val placed = placeSample(line) != null
-        val mapped = line.mapX != null && line.mapY != null
-        if (!placed && !mapped) continue
-        any = true
-        if (!mapped) return false
-    }
-    return any
+    return null
 }
 
 /**
- * One JSONL walk whose map points are in the first run's frame.
- * Null when fewer than two parts are given or a part is not in that frame.
- * An applied [movingSim] is written through [transformedMapPoints] on [movingLevelId], the level on screen.
- * Recorded poses and step points are copied as they are.
+ * True when every positioned stretch is in the first walk's frame.
+ * The first walk's own base frame on a level needs no fit.
+ * Any other stretch needs its own similarity. A fit is not reused for another frame key.
  */
-fun combineWalkText(
-    parts: List<CombinePart>,
-    levelId: String,
-    newRunId: String,
-    movingSim: Similarity,
-    movingLevelId: String = levelId,
-): String? {
+fun partInBaseFrame(
+    lines: List<RecordedLine>,
+    role: FrameRole,
+    fits: Map<StretchKey, Similarity>,
+    baseLines: List<RecordedLine>,
+): Boolean {
+    for (stretch in positionedStretches(lines)) {
+        val base = baseFrameKey(baseLines, stretch.levelId)
+        if (role == FrameRole.FIRST && stretch.frameKey == base) continue
+        if (stretch !in fits) return false
+    }
+    return true
+}
+
+/** The first positioned stretch that still needs to be lined up, or null. */
+fun unlinedStretch(parts: List<CombinePart>): StretchKey? {
+    if (parts.isEmpty() || parts.first().role != FrameRole.FIRST) return null
+    val baseLines = parseWalkText(parts.first().text)
+    for (part in parts) {
+        val lines = parseWalkText(part.text)
+        if (partInBaseFrame(lines, part.role, part.fits, baseLines)) continue
+        for (stretch in positionedStretches(lines)) {
+            val base = baseFrameKey(baseLines, stretch.levelId)
+            if (part.role == FrameRole.FIRST && stretch.frameKey == base) continue
+            if (stretch !in part.fits) return stretch
+        }
+    }
+    return null
+}
+
+/**
+ * One JSONL walk whose positioned points are in the first run's frame for each level.
+ * Null when fewer than two parts are given or any positioned stretch is not lined up.
+ * Every record is copied. A record with no position keeps its fields.
+ * Recorded poses and step points stay. The source text is not rewritten here.
+ */
+fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
     if (parts.size < 2 || parts.first().role != FrameRole.FIRST) return null
-    val movingPoints = HashMap<Int, Map<Int, Pair<Double, Double>>>()
-    for (i in parts.indices) {
-        val lines = parseWalkText(parts[i].text)
-        if (!partInBaseFrame(lines, levelId, parts[i].role)) return null
-        if (parts[i].role == FrameRole.MOVING) movingPoints[i] = movingFramePoints(lines, movingLevelId, movingSim)
-    }
+    if (unlinedStretch(parts) != null) return null
+    val baseLines = parseWalkText(parts.first().text)
     val out = ArrayList<String>()
-    for (i in parts.indices) {
-        val points = movingPoints[i] ?: emptyMap()
-        for (row in parts[i].text.split('\n')) {
+    for (part in parts) {
+        for (row in part.text.split('\n')) {
             if (row.isBlank()) {
                 out += row
                 continue
@@ -480,52 +506,26 @@ fun combineWalkText(
                 out += row
                 continue
             }
-            val point = combinedPoint(line, movingLevelId, parts[i].role, points)
-            if (positioned(line) && point == null) continue
-            out += rewriteCombinedRow(row, newRunId, point)
+            out += rewriteCombinedRow(row, newRunId, sharedPoint(line, part, baseLines))
         }
     }
     if (out.none { it.isNotBlank() }) return null
     return out.joinToString("\n").trimEnd('\n') + "\n"
 }
 
-/** Identity stores nothing, so a saved map point or the placed point is already in this frame. */
-fun movingFramePoints(
-    lines: List<RecordedLine>,
-    levelId: String,
-    sim: Similarity,
-): Map<Int, Pair<Double, Double>> {
-    val transformed = transformedMapPoints(lines, levelId, sim)
-    if (sim.isApplied()) return transformed
-    val out = LinkedHashMap<Int, Pair<Double, Double>>()
-    for (line in lines) {
-        if (line.level != levelId) continue
-        val stored = if (line.mapX != null && line.mapY != null) line.mapX!! to line.mapY!! else null
-        val raw = placeSample(line)?.let { it.x to it.y }
-        val point = stored ?: raw ?: continue
-        out[line.seq] = point
-    }
-    return out
-}
-
-private fun positioned(line: RecordedLine): Boolean {
-    if (line.mapX != null && line.mapY != null) return true
-    return placeSample(line) != null
-}
-
-private fun combinedPoint(
+private fun sharedPoint(
     line: RecordedLine,
-    levelId: String,
-    role: FrameRole,
-    movingPoints: Map<Int, Pair<Double, Double>>,
+    part: CombinePart,
+    baseLines: List<RecordedLine>,
 ): Pair<Double, Double>? {
-    val stored = if (line.mapX != null && line.mapY != null) line.mapX!! to line.mapY!! else null
-    val raw = placeSample(line)?.let { it.x to it.y }
-    return when (role) {
-        FrameRole.FIRST -> stored ?: raw
-        FrameRole.MAPPED -> stored
-        FrameRole.MOVING -> if (line.level == levelId) movingPoints[line.seq] else stored
+    val placed = placeSample(line) ?: return null
+    val stretch = StretchKey(line.level, placed.key)
+    val sim = if (part.role == FrameRole.FIRST && placed.key == baseFrameKey(baseLines, line.level)) {
+        Similarity.IDENTITY
+    } else {
+        part.fits[stretch] ?: return null
     }
+    return sim.apply(placed.x, placed.y)
 }
 
 private fun rewriteCombinedRow(row: String, newRunId: String, point: Pair<Double, Double>?): String {
@@ -558,24 +558,35 @@ internal fun freshSatellite(line: RecordedLine, limitM: Double): Fix? {
     return gps
 }
 
-private fun gpsPlaced(lines: List<RecordedLine>, levelId: String, limitM: Double): List<GpsPoint> {
+private fun gpsPlaced(
+    lines: List<RecordedLine>,
+    levelId: String,
+    limitM: Double,
+    frameKey: String?,
+): List<GpsPoint> {
     val out = ArrayList<GpsPoint>()
     for (line in lines) {
         if (line.level != levelId || line.type != "scan") continue
         val gps = freshSatellite(line, limitM) ?: continue
         val placed = placeSample(line) ?: continue
+        if (frameKey != null && placed.key != frameKey) continue
         out += GpsPoint(placed.x, placed.y, placed.frame, gps)
     }
     return out
 }
 
-private fun firstMarks(lines: List<RecordedLine>, levelId: String): LinkedHashMap<String, Placed> {
+private fun firstMarks(
+    lines: List<RecordedLine>,
+    levelId: String,
+    frameKey: String?,
+): LinkedHashMap<String, Placed> {
     val marks = LinkedHashMap<String, Placed>()
     for (line in lines) {
         if (line.level != levelId || line.type != "mark") continue
         val label = line.markLabel ?: continue
         if (label.isEmpty() || label in marks) continue
         val placed = placeSample(line) ?: continue
+        if (frameKey != null && placed.key != frameKey) continue
         marks[label] = placed
     }
     return marks

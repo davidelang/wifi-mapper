@@ -85,6 +85,7 @@ data class ApPin(
     val y: Double,
     val bssid: String,
     val lldp: String?,
+    val frameKey: String = "",
 )
 
 data class LevelDrawing(
@@ -350,7 +351,7 @@ internal fun apPins(lines: List<RecordedLine>, levelId: String, query: MapQuery)
             extra?.lldpPort?.takeIf { it.isNotBlank() } ?: line.lldpPort,
             extra?.lldpSystem?.takeIf { it.isNotBlank() } ?: line.lldpSystem,
         )
-        pins += ApPin(placed.x, placed.y, bssid, text)
+        pins += ApPin(placed.x, placed.y, bssid, text, placed.key)
     }
     return pins
 }

@@ -18,7 +18,6 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
-import java.io.File
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -70,6 +69,14 @@ class LevelMapActivity : Activity() {
     private var movingLevels: List<LevelChoice> = emptyList()
     private var movingItem: WalkItem? = null
     private var similarity = Similarity.IDENTITY
+    private val openFits = HashMap<StretchKey, Similarity>()
+    private val movingFits = HashMap<StretchKey, Similarity>()
+    private val rememberedFits = HashMap<String, HashMap<StretchKey, Similarity>>()
+    private var stretchBind = false
+    private var stretchChoices: List<StretchChoice> = emptyList()
+    private var stretchListKey = ""
+    private var selectedStretch: StretchChoice? = null
+    private lateinit var stretchPick: Spinner
     private var alignBind = false
     private var floorBitmap: Bitmap? = null
     private var floorSim = Similarity.IDENTITY
@@ -241,6 +248,7 @@ class LevelMapActivity : Activity() {
 
     private fun render() {
         if (!ready) return
+        syncStretches()
         val level = selectedLevel()
         val thresholds = WalkSettings.thresholds(this)
         legend.text = legendText(thresholds)
@@ -259,11 +267,7 @@ class LevelMapActivity : Activity() {
             span = timeSpan(lines, level)
             timeFrom.progress = 0
             timeTo.progress = 1000
-            if (switched) {
-                map.resetGesture()
-                similarity = Similarity.IDENTITY
-                writeMoveFields()
-            }
+            if (switched) map.resetGesture()
         }
         ensureFloor(level)
         val filters = query()
@@ -271,7 +275,16 @@ class LevelMapActivity : Activity() {
         val contention = showContention.isChecked && compare != CompareMode.DIFFERENCE
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
-        val drawing = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = true)
+        val openLevelFits = fitsOnLevel(openFits, level)
+        val drawing = presentWalk(
+            lines,
+            level,
+            filters,
+            contention,
+            floorDbm,
+            marginDb,
+            useStoredMap = openLevelFits.isEmpty(),
+        ).underFrames(openLevelFits)
         // The time slider is this walk's clock. The other walk uses the same signal filter.
         val otherFilters = filters.copy(fromUtcMs = null, toUtcMs = null)
         val otherShared = otherWalk(otherFilters)
@@ -632,22 +645,30 @@ class LevelMapActivity : Activity() {
         parent.addView(button(S("Pin a point")) { setGesture(LevelMapView.Gesture.PIN) }, 5)
         parent.addView(button(S("Align another walk")) { pickWalk() }, 6)
         movingLevelPick = spinnerView(emptyList())
-        movingLevelPick.onItemSelectedListener = changeListener { render() }
+        movingLevelPick.onItemSelectedListener = changeListener {
+            if (!stretchBind) render()
+        }
         parent.addView(movingLevelPick, 7)
-        parent.addView(caption(S("East")), 8)
+        parent.addView(caption(S("Stretch")), 8)
+        stretchPick = spinnerView(emptyList())
+        stretchPick.onItemSelectedListener = changeListener {
+            if (!stretchBind) onStretchPicked()
+        }
+        parent.addView(stretchPick, 9)
+        parent.addView(caption(S("East")), 10)
         moveEast = decimalField()
-        parent.addView(moveEast, 9)
-        parent.addView(caption(S("North")), 10)
+        parent.addView(moveEast, 11)
+        parent.addView(caption(S("North")), 12)
         moveNorth = decimalField()
-        parent.addView(moveNorth, 11)
-        parent.addView(caption(S("Degrees")), 12)
+        parent.addView(moveNorth, 13)
+        parent.addView(caption(S("Degrees")), 14)
         moveDegrees = decimalField()
-        parent.addView(moveDegrees, 13)
-        parent.addView(caption(S("Scale")), 14)
+        parent.addView(moveDegrees, 15)
+        parent.addView(caption(S("Scale")), 16)
         moveScale = decimalField()
-        parent.addView(moveScale, 15)
+        parent.addView(moveScale, 17)
         scaleNote = caption("")
-        parent.addView(scaleNote, 16)
+        parent.addView(scaleNote, 18)
         val watcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -660,9 +681,9 @@ class LevelMapActivity : Activity() {
         moveDegrees.addTextChangedListener(watcher)
         moveScale.addTextChangedListener(watcher)
         writeMoveFields()
-        parent.addView(button(S("Propose from anchors")) { propose() }, 17)
-        parent.addView(button(S("Save map points")) { saveMapPoints() }, 18)
-        parent.addView(caption(S("Use a GPS fix within")), 19)
+        parent.addView(button(S("Propose from anchors")) { propose() }, 19)
+        parent.addView(button(S("Save map points")) { saveMapPoints() }, 20)
+        parent.addView(caption(S("Use a GPS fix within")), 21)
         gpsAccuracy = decimalField()
         gpsAccuracy.setText(trimNumber(WalkSettings.gpsAnchorAccuracyM(this)))
         gpsAccuracy.addTextChangedListener(object : TextWatcher {
@@ -675,9 +696,9 @@ class LevelMapActivity : Activity() {
                 if (ready) render()
             }
         })
-        parent.addView(gpsAccuracy, 20)
-        parent.addView(caption(S("meters")), 21)
-        parent.addView(button(S("Import floor plan")) { importFloor() }, 22)
+        parent.addView(gpsAccuracy, 22)
+        parent.addView(caption(S("meters")), 23)
+        parent.addView(button(S("Import floor plan")) { importFloor() }, 24)
         hideFloor = CheckBox(this)
         hideFloor.text = S("Hide floor plan")
         hideFloor.setOnCheckedChangeListener { _, checked ->
@@ -686,17 +707,17 @@ class LevelMapActivity : Activity() {
             saveFloor()
             if (ready) render()
         }
-        parent.addView(hideFloor, 23)
+        parent.addView(hideFloor, 25)
         parent.addView(button(S("Clear pins")) {
             floorPins.clear()
             saveFloor()
             render()
-        }, 24)
+        }, 26)
         parent.addView(
             caption(S("The first pin is one corner. The second is the next corner. The third is optional.")),
-            25,
+            27,
         )
-        parent.addView(caption(S("Compare")), 26)
+        parent.addView(caption(S("Compare")), 28)
         comparePick = spinnerView(
             listOf(
                 S("Together"),
@@ -707,8 +728,8 @@ class LevelMapActivity : Activity() {
             ),
         )
         comparePick.onItemSelectedListener = changeListener { render() }
-        parent.addView(comparePick, 27)
-        parent.addView(button(S("Same conditions")) { markSameConditions() }, 28)
+        parent.addView(comparePick, 29)
+        parent.addView(button(S("Same conditions")) { markSameConditions() }, 30)
         parent.addView(caption(S("SSID group")))
         groupSsidPick = spinnerView(emptyList())
         groupRolePick = spinnerView(listOf(S("Unchanged"), S("Test"), S("Exclude")))
@@ -750,23 +771,14 @@ class LevelMapActivity : Activity() {
         val contention = showContention.isChecked && compareMode() != CompareMode.DIFFERENCE
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
-        if (!similarity.isApplied()) {
-            return presentWalk(movingLines, movingLevel, filters, contention, floorDbm, marginDb, useStoredMap = true)
-        }
         val raw = presentWalk(movingLines, movingLevel, filters, contention, floorDbm, marginDb, useStoredMap = false)
-        return raw.under(similarity)
+        return raw.underFrames(fitsOnLevel(liveMovingFits(), movingLevel))
     }
 
-    /** Raw pose plus the similarity while it is applied, so the overlay matches transformedMapPoints. */
+    /** Each stretch is already in the shared frame. The overlay similarity stays identity. */
     private fun otherOverlay(filters: MapQuery): Pair<LevelDrawing, Similarity> {
-        val movingLevel = movingLevelId() ?: return LevelDrawing.EMPTY to Similarity.IDENTITY
-        if (movingLines.isEmpty()) return LevelDrawing.EMPTY to Similarity.IDENTITY
-        if (!similarity.isApplied()) return otherWalk(filters) to Similarity.IDENTITY
-        val contention = showContention.isChecked && compareMode() != CompareMode.DIFFERENCE
-        val floorDbm = WalkSettings.contentionFloor(this)
-        val marginDb = WalkSettings.contentionMargin(this)
-        val raw = presentWalk(movingLines, movingLevel, filters, contention, floorDbm, marginDb, useStoredMap = false)
-        return raw to similarity
+        if (movingLevelId() == null || movingLines.isEmpty()) return LevelDrawing.EMPTY to Similarity.IDENTITY
+        return otherWalk(filters) to Similarity.IDENTITY
     }
 
     private fun presentWalk(
@@ -813,13 +825,25 @@ class LevelMapActivity : Activity() {
         if (movingLines.isEmpty()) return
         val fit = currentGroupFit(level, movingLevel)
         groupReport.text = formatGroupReport(fit.reports)
+        if (selectedStretch?.walk != WalkSide.MOVING) return
         val next = fit.similarity ?: return
         showSimilarity(next)
     }
 
     private fun currentGroupFit(level: String, movingLevel: String): SsidGroupFit {
         val filters = query()
-        val locked = scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
+        val pick = selectedStretch
+        val anchor = if (pick != null && pick.walk == WalkSide.MOVING && pick.key.levelId == movingLevel) {
+            pick.key.frameKey
+        } else {
+            null
+        }
+        val baseKey = if (anchor != null) baseFrameKey(lines, level) else null
+        val locked = if (anchor != null && baseKey != null) {
+            scaleStartsLocked(listOfNotNull(frameKind(baseKey)), listOfNotNull(frameKind(anchor)))
+        } else {
+            scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
+        }
         return ssidGroupFit(
             lines,
             movingLines,
@@ -830,6 +854,9 @@ class LevelMapActivity : Activity() {
             ssidRoles,
             similarity,
             locked,
+            frameFits = fitsOnLevel(liveMovingFits(), movingLevel),
+            anchorFrame = anchor,
+            referenceFits = fitsOnLevel(openFits, level),
         )
     }
 
@@ -911,7 +938,8 @@ class LevelMapActivity : Activity() {
     }
 
     private fun showSimilarity(next: Similarity) {
-        similarity = next
+        val pick = selectedStretch
+        if (pick != null) storeFit(pick, next) else similarity = next
         writeMoveFields()
         render()
     }
@@ -922,7 +950,9 @@ class LevelMapActivity : Activity() {
         val degrees = moveDegrees.text?.toString()?.trim()?.toDoubleOrNull() ?: return
         val scale = moveScale.text?.toString()?.trim()?.toDoubleOrNull() ?: return
         if (!scale.isFinite() || scale <= 0.0) return
-        similarity = Similarity(tx, ty, Math.toRadians(degrees), scale)
+        val next = Similarity(tx, ty, Math.toRadians(degrees), scale)
+        val pick = selectedStretch
+        if (pick != null) storeFit(pick, next) else similarity = next
         render()
     }
 
@@ -942,18 +972,40 @@ class LevelMapActivity : Activity() {
     }
 
     private fun scaleCaption(level: String, movingLevel: String?): String {
-        if (movingLines.isEmpty() || movingLevel == null) return ""
-        val locked = scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
+        val pick = selectedStretch
+        if (pick == null) {
+            if (movingLines.isEmpty() || movingLevel == null) return ""
+            val locked = scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
+            return if (locked) S("Scale starts at 1.") else S("Scale starts free.")
+        }
+        val baseKey = baseFrameKey(lines, pick.key.levelId) ?: return ""
+        val locked = scaleStartsLocked(listOfNotNull(frameKind(baseKey)), listOfNotNull(frameKind(pick.key.frameKey)))
         return if (locked) S("Scale starts at 1.") else S("Scale starts free.")
     }
 
     private fun refreshResidual(level: String, movingLevel: String?) {
-        if (movingLines.isEmpty() || movingLevel == null) {
-            residualView.text = ""
+        val pick = selectedStretch
+        if (pick == null) {
+            if (movingLines.isEmpty() || movingLevel == null) residualView.text = ""
             return
         }
-        val pairs = tagAnchors(lines, movingLines, level, movingLevel) +
-            gpsAnchors(lines, movingLines, level, movingLevel, gpsLimit())
+        val ends = stretchEnds(pick) ?: return
+        val pairs = tagAnchors(
+            lines,
+            ends.moving,
+            ends.referenceLevel,
+            ends.movingLevel,
+            ends.movingFrame,
+            ends.referenceFrame,
+        ) + gpsAnchors(
+            lines,
+            ends.moving,
+            ends.referenceLevel,
+            ends.movingLevel,
+            gpsLimit(),
+            ends.movingFrame,
+            ends.referenceFrame,
+        )
         if (pairs.isEmpty()) {
             residualView.text = S("No shared anchors.")
             return
@@ -964,15 +1016,33 @@ class LevelMapActivity : Activity() {
     }
 
     private fun propose() {
-        val level = selectedLevel() ?: return
-        val movingLevel = movingLevelId()
-        if (movingLines.isEmpty() || movingLevel == null) {
+        val pick = selectedStretch
+        if (pick == null) {
             residualView.text = S("Align another walk to propose a fit.")
             return
         }
-        val locked = scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
-        val pairs = tagAnchors(lines, movingLines, level, movingLevel) +
-            gpsAnchors(lines, movingLines, level, movingLevel, gpsLimit())
+        val ends = stretchEnds(pick) ?: return
+        val referenceKind = ends.referenceFrame?.let { frameKind(it) }
+        val locked = scaleStartsLocked(
+            listOfNotNull(referenceKind),
+            listOfNotNull(frameKind(ends.movingFrame)),
+        )
+        val pairs = tagAnchors(
+            lines,
+            ends.moving,
+            ends.referenceLevel,
+            ends.movingLevel,
+            ends.movingFrame,
+            ends.referenceFrame,
+        ) + gpsAnchors(
+            lines,
+            ends.moving,
+            ends.referenceLevel,
+            ends.movingLevel,
+            gpsLimit(),
+            ends.movingFrame,
+            ends.referenceFrame,
+        )
         val fit = fitSimilarity(pairs, locked)
         if (fit == null) {
             residualView.text = S("Not enough anchors.")
@@ -1023,6 +1093,10 @@ class LevelMapActivity : Activity() {
                 movingText = text
                 movingLines = parsed
                 movingLevels = levelsOf(parsed)
+                movingFits.clear()
+                rememberedFits[item.key]?.let { movingFits.putAll(it) }
+                stretchListKey = ""
+                selectedStretch = null
                 similarity = Similarity.IDENTITY
                 writeMoveFields()
                 val labels = movingLevels.map { levelCaption(it) }
@@ -1036,46 +1110,13 @@ class LevelMapActivity : Activity() {
     }
 
     private fun saveMapPoints() {
-        val item = movingItem
-        val level = movingLevelId()
-        val file = item?.appFile
-        if (item == null || level == null) {
+        val pick = selectedStretch
+        if (pick == null) {
             residualView.text = S("Align another walk to propose a fit.")
             return
         }
-        val updates = transformedMapPoints(movingLines, level, similarity)
-        if (updates.isEmpty()) {
-            residualView.text = S("Nothing has been moved.")
-            return
-        }
-        if (file == null) {
-            residualView.text = S("That walk is not stored in the app, so its map points were not written.")
-            return
-        }
-        val open = (application as WifiMapperApp).recorder.openRunId
-        if (open != null && (application as WifiMapperApp).runs.file(open).absolutePath == file.absolutePath) {
-            residualView.text = S("Stop the run before saving map points.")
-            return
-        }
-        io.execute {
-            val wrote = try {
-                val text = file.readText(Charsets.UTF_8)
-                val next = applyMapPoints(text, updates)
-                val tmp = File(file.parentFile, file.name + ".map-tmp")
-                tmp.writeText(next, Charsets.UTF_8)
-                if (!tmp.renameTo(file)) {
-                    file.writeText(next, Charsets.UTF_8)
-                    tmp.delete()
-                }
-                true
-            } catch (_: Exception) {
-                false
-            }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                residualView.text = if (wrote) S("Map points saved.") else S("Could not save map points.")
-            }
-        }
+        storeFit(pick, similarity)
+        residualView.text = S("Map points stay on this screen. The walk file was not changed.")
     }
 
     private fun importFloor() {
@@ -1122,7 +1163,7 @@ class LevelMapActivity : Activity() {
     }
 
     private fun markSameConditions() {
-        val level = selectedLevel() ?: return
+        if (selectedLevel() == null) return
         if (linesText.isBlank()) return
         val current = intent.getStringExtra(EXTRA_KEY) ?: return
         io.execute {
@@ -1142,14 +1183,14 @@ class LevelMapActivity : Activity() {
                 AlertDialog.Builder(this)
                     .setTitle(S("The open walk is first. Mark the others."))
                     .setMultiChoiceItems(labels, checked) { _, which, on -> checked[which] = on }
-                    .setPositiveButton(S("Continue")) { _, _ -> askKeepOrReplace(items, checked.copyOf(), level) }
+                    .setPositiveButton(S("Continue")) { _, _ -> askKeepOrReplace(items, checked.copyOf()) }
                     .setNegativeButton(S("Cancel"), null)
                     .show()
             }
         }
     }
 
-    private fun askKeepOrReplace(items: List<WalkItem>, checked: BooleanArray, level: String) {
+    private fun askKeepOrReplace(items: List<WalkItem>, checked: BooleanArray) {
         if (checked.none { it }) {
             residualView.text = S("Pick at least one other walk.")
             return
@@ -1157,21 +1198,21 @@ class LevelMapActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle(S("Same conditions"))
             .setMessage(S("Keep the source files, or replace them with one combined walk?"))
-            .setPositiveButton(S("Keep")) { _, _ -> combineMarked(items, checked, level, replace = false) }
-            .setNegativeButton(S("Replace")) { _, _ -> confirmReplace(items, checked, level) }
+            .setPositiveButton(S("Keep")) { _, _ -> combineMarked(items, checked, replace = false) }
+            .setNegativeButton(S("Replace")) { _, _ -> confirmReplace(items, checked) }
             .show()
     }
 
-    private fun confirmReplace(items: List<WalkItem>, checked: BooleanArray, level: String) {
+    private fun confirmReplace(items: List<WalkItem>, checked: BooleanArray) {
         AlertDialog.Builder(this)
             .setTitle(S("Replace"))
             .setMessage(S("Replace the source files? They are removed from this list."))
-            .setPositiveButton(S("Replace")) { _, _ -> combineMarked(items, checked, level, replace = true) }
+            .setPositiveButton(S("Replace")) { _, _ -> combineMarked(items, checked, replace = true) }
             .setNegativeButton(S("Cancel"), null)
             .show()
     }
 
-    private fun combineMarked(items: List<WalkItem>, checked: BooleanArray, level: String, replace: Boolean) {
+    private fun combineMarked(items: List<WalkItem>, checked: BooleanArray, replace: Boolean) {
         val chosen = items.filterIndexed { index, _ -> checked[index] }
         if (chosen.isEmpty()) {
             residualView.text = S("Pick at least one other walk.")
@@ -1181,8 +1222,11 @@ class LevelMapActivity : Activity() {
         val text = linesText
         val movingKey = movingItem?.key
         val movingBody = movingText
-        val sim = similarity
-        val shownMovingLevel = movingLevelId() ?: level
+        val openCopy = HashMap(openFits)
+        val movingCopy = HashMap(movingFits)
+        val rememberedCopy = HashMap<String, Map<StretchKey, Similarity>>()
+        for ((key, fits) in rememberedFits) rememberedCopy[key] = HashMap(fits)
+        if (movingKey != null) rememberedCopy[movingKey] = HashMap(movingCopy)
         io.execute {
             val library = WalkLibrary(this)
             val openItem = try {
@@ -1203,7 +1247,7 @@ class LevelMapActivity : Activity() {
                 return@execute
             }
             val parts = ArrayList<CombinePart>()
-            parts += CombinePart(text, FrameRole.FIRST)
+            parts += CombinePart(text, FrameRole.FIRST, openCopy)
             for (item in chosen) {
                 val body = if (item.key == movingKey) {
                     movingBody
@@ -1221,9 +1265,17 @@ class LevelMapActivity : Activity() {
                     return@execute
                 }
                 val role = if (item.key == movingKey) FrameRole.MOVING else FrameRole.MAPPED
-                parts += CombinePart(body, role)
+                val fits = if (item.key == movingKey) movingCopy else rememberedCopy[item.key].orEmpty()
+                parts += CombinePart(body, role, fits)
             }
-            val combined = combineWalkText(parts, level, UUID.randomUUID().toString(), sim, shownMovingLevel)
+            val missing = unlinedStretch(parts)
+            if (missing != null) {
+                runOnUiThread {
+                    if (!isDestroyed) residualView.text = S("Line up %1\$s.", stretchName(missing))
+                }
+                return@execute
+            }
+            val combined = combineWalkText(parts, UUID.randomUUID().toString())
             if (combined == null) {
                 runOnUiThread {
                     if (!isDestroyed) residualView.text = S("Align the other walks to this level before combining.")
@@ -1251,6 +1303,144 @@ class LevelMapActivity : Activity() {
     private fun levelCaption(choice: LevelChoice): String {
         val name = choice.label?.takeIf { it.isNotBlank() } ?: choice.id
         return S("Level %1\$s", name)
+    }
+
+    private enum class WalkSide { OPEN, MOVING }
+
+    private data class StretchChoice(val walk: WalkSide, val key: StretchKey, val label: String)
+
+    private data class StretchEnds(
+        val moving: List<RecordedLine>,
+        val referenceLevel: String,
+        val movingLevel: String,
+        val movingFrame: String,
+        val referenceFrame: String?,
+    )
+
+    private fun syncStretches() {
+        if (!this::stretchPick.isInitialized) return
+        val choices = stretchOptions()
+        val key = choices.joinToString("\n") { "${it.walk}:${it.key.levelId}:${it.key.frameKey}" }
+        if (key == stretchListKey && choices.isNotEmpty() && selectedStretch != null) return
+        if (key == stretchListKey && choices.isEmpty() && selectedStretch == null && stretchPick.visibility == View.GONE) {
+            return
+        }
+        stretchListKey = key
+        stretchChoices = choices
+        val previous = selectedStretch
+        val keep = choices.indexOfFirst { it.walk == previous?.walk && it.key == previous.key }
+        stretchBind = true
+        stretchPick.adapter = spinner(choices.map { it.label })
+        if (choices.isEmpty()) {
+            stretchPick.visibility = View.GONE
+            selectedStretch = null
+            stretchBind = false
+            return
+        }
+        stretchPick.visibility = View.VISIBLE
+        val index = if (keep >= 0) keep else 0
+        stretchPick.setSelection(index)
+        val choice = choices[index]
+        selectedStretch = choice
+        loadStretchSimilarity(choice)
+        showStretchLevel(choice)
+        stretchBind = false
+    }
+
+    private fun onStretchPicked() {
+        val choice = stretchChoices.getOrNull(stretchPick.selectedItemPosition) ?: return
+        if (choice.walk == selectedStretch?.walk && choice.key == selectedStretch?.key) return
+        selectedStretch = choice
+        loadStretchSimilarity(choice)
+        showStretchLevel(choice)
+        render()
+    }
+
+    private fun loadStretchSimilarity(choice: StretchChoice) {
+        similarity = fitsOf(choice)[choice.key] ?: Similarity.IDENTITY
+        if (this::moveEast.isInitialized) writeMoveFields()
+    }
+
+    private fun showStretchLevel(choice: StretchChoice) {
+        stretchBind = true
+        if (choice.walk == WalkSide.MOVING) {
+            val index = movingLevels.indexOfFirst { it.id == choice.key.levelId }
+            if (index >= 0 && movingLevelPick.selectedItemPosition != index) movingLevelPick.setSelection(index)
+        }
+        if (levels.size > 1) {
+            val index = levels.indexOfFirst { it.id == choice.key.levelId }
+            if (index >= 0 && levelPick.selectedItemPosition != index) levelPick.setSelection(index)
+        }
+        stretchBind = false
+    }
+
+    private fun stretchOptions(): List<StretchChoice> {
+        val out = ArrayList<StretchChoice>()
+        for (stretch in positionedStretches(movingLines)) {
+            out += StretchChoice(WalkSide.MOVING, stretch, stretchChoiceLabel(WalkSide.MOVING, stretch))
+        }
+        for (stretch in positionedStretches(lines)) {
+            if (stretch.frameKey == baseFrameKey(lines, stretch.levelId)) continue
+            out += StretchChoice(WalkSide.OPEN, stretch, stretchChoiceLabel(WalkSide.OPEN, stretch))
+        }
+        return out
+    }
+
+    private fun stretchChoiceLabel(walk: WalkSide, key: StretchKey): String {
+        val who = if (walk == WalkSide.OPEN) S("This walk") else S("Other walk")
+        val choices = if (walk == WalkSide.OPEN) levels else movingLevels
+        return S("%1\$s, %2\$s, %3\$s", who, levelName(key.levelId, choices), frameName(key.frameKey))
+    }
+
+    private fun stretchName(key: StretchKey): String {
+        val choices = if (movingLevels.any { it.id == key.levelId }) movingLevels else levels
+        return S("%1\$s, %2\$s", levelName(key.levelId, choices), frameName(key.frameKey))
+    }
+
+    private fun levelName(id: String, choices: List<LevelChoice>): String {
+        val choice = choices.firstOrNull { it.id == id } ?: return id
+        return choice.label?.takeIf { it.isNotBlank() } ?: id
+    }
+
+    private fun frameName(frameKey: String): String {
+        return if (frameKey == "steps") S("Steps") else S("ARCore %1\$s", frameKey.removePrefix("ar:"))
+    }
+
+    private fun frameKind(frameKey: String): PlaceFrame? = when {
+        frameKey == "steps" -> PlaceFrame.STEPS
+        frameKey.startsWith("ar:") -> PlaceFrame.CAMERA
+        else -> null
+    }
+
+    private fun fitsOf(choice: StretchChoice): MutableMap<StretchKey, Similarity> {
+        return if (choice.walk == WalkSide.OPEN) openFits else movingFits
+    }
+
+    private fun storeFit(choice: StretchChoice, sim: Similarity) {
+        fitsOf(choice)[choice.key] = sim
+        similarity = sim
+        if (choice.walk != WalkSide.MOVING) return
+        val id = movingItem?.key ?: return
+        rememberedFits.getOrPut(id) { HashMap() }[choice.key] = sim
+    }
+
+    private fun liveMovingFits(): Map<StretchKey, Similarity> {
+        val live = HashMap(movingFits)
+        val pick = selectedStretch
+        if (pick != null && pick.walk == WalkSide.MOVING) live[pick.key] = similarity
+        return live
+    }
+
+    private fun fitsOnLevel(fits: Map<StretchKey, Similarity>, levelId: String): Map<String, Similarity> {
+        val out = LinkedHashMap<String, Similarity>()
+        for ((key, sim) in fits) if (key.levelId == levelId) out[key.frameKey] = sim
+        return out
+    }
+
+    private fun stretchEnds(choice: StretchChoice): StretchEnds? {
+        val referenceFrame = baseFrameKey(lines, choice.key.levelId)
+        val moving = if (choice.walk == WalkSide.OPEN) lines else movingLines
+        return StretchEnds(moving, choice.key.levelId, choice.key.levelId, choice.key.frameKey, referenceFrame)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
