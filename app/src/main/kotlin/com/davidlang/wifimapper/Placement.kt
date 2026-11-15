@@ -854,7 +854,7 @@ private fun rangesByScan(
     return out
 }
 
-private class RadioGroups(
+internal class RadioGroups(
     private val rootOf: Map<String, String>,
     private val members: Map<String, Set<String>>,
 ) {
@@ -867,7 +867,7 @@ private class RadioGroups(
     }
 }
 
-private fun radioIndex(lines: List<RecordedLine>): RadioGroups {
+internal fun radioIndex(lines: List<RecordedLine>): RadioGroups {
     val parent = HashMap<String, String>()
     fun add(mac: String) {
         parent.putIfAbsent(mac, mac)

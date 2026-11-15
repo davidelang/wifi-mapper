@@ -12,6 +12,8 @@ A recorded walk is `filesDir/runs/<run id>.jsonl`. Each line is one JSON object.
 
 A floor-plan image is `filesDir/floorplans/<level>.img`. A floor-plan image is not inside the walk file. The matching `filesDir/floorplans/<level>.json` has `tx`, `ty`, `radians`, `scale`, `hidden`, and `pins`. Each pin has `x` and `y`. Characters in the level id outside `A-Za-z0-9._-` are replaced with `_` in those two file names.
 
+A level's marked SSIDs and saved radio positions are `filesDir/venue/<level>.json`. That file is not inside the walk and not inside `floorplans/`. Characters in the level id outside `A-Za-z0-9._-` are replaced with `_`. A missing file means no SSID is marked. `ssids` is the marked names. Each `radios` entry is one radio and has `bssid`, `members`, `ssids`, `x`, `y`, `radius_m`, `estimate`, and `source_run`. `estimate` false is a surveyed pin. `estimate` true is a saved estimate. Each `gps` entry is one fresh satellite fix and has `time_ms`, `lat`, `lon`, `accuracy_m`, `x`, and `y`. The same `time_ms` is stored once. Saving this file does not write `map_x`, `map_y`, or any other key into a walk.
+
 These are preference files, not walk lines:
 
 - `walk_settings` stores `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `gps`, `steps`, `arcore`, `gps_anchor_m`, `green_dbm`, `yellow_dbm`, `orange_dbm`, `contention_floor_dbm`, `contention_margin_db`, `contention_tint`, `hidden_ssids`, and `hidden_bssids`. A missing `gps`, `steps`, or `arcore` value follows the phone.

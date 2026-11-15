@@ -1,6 +1,9 @@
 package com.davidlang.wifimapper
 
+import java.io.File
+import java.nio.file.Files
 import kotlin.math.abs
+import kotlin.math.cos
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -745,6 +748,268 @@ class LevelMapTest {
         assertNotNull(solved.similarity)
         assertEquals(-10.0, solved.similarity!!.tx, 0.05)
         assertEquals(0.0, solved.similarity!!.ty, 0.05)
+    }
+
+    @Test
+    fun venueFileIsOneLevelAndDoesNotRewriteTheWalk() {
+        assertEquals("Level_A_1.json", venueFileName("Level A/1"))
+        assertEquals("Ok.1.json", venueFileName("Ok.1"))
+        val lines = listOf(
+            line(1, level = "L", steps = step(1, 0.0, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby"))),
+            line(2, level = "M", steps = step(2, 3.0, 4.0), bssids = listOf(obs("bb:bb:bb:bb:bb:02", -40, 2412, ssid = "lobby"))),
+        )
+        val before = lines.map { it.toJson().toString() }
+        val built = buildVenue(lines, "L", strong(), listOf("lobby"), pictureOf(lines, "L"), 15.0, ::storedPoint)
+        assertEquals(before, lines.map { it.toJson().toString() })
+        assertTrue(lines.all { it.mapX == null && it.mapY == null })
+        assertTrue(built.map.radios.none { it.bssid == "bb:bb:bb:bb:bb:02" })
+        assertEquals(listOf("lobby"), built.map.ssids)
+        val dir = Files.createTempDirectory("venue-ssid").toFile()
+        try {
+            VenueFiles.save(dir, "L", built.map)
+            VenueFiles.save(dir, "M", VenueMap(listOf("other"), emptyList(), emptyList()))
+            assertEquals(listOf("lobby"), VenueFiles.load(dir, "L").ssids)
+            assertEquals(listOf("other"), VenueFiles.load(dir, "M").ssids)
+            assertTrue(VenueFiles.load(dir, "missing").ssids.isEmpty())
+            val replacement = VenueMap(listOf("hall"), emptyList(), emptyList())
+            VenueFiles.save(dir, "L", replacement)
+            assertEquals(listOf("hall"), VenueFiles.load(dir, "L").ssids)
+            assertEquals(listOf("L.json", "M.json"), dir.list()?.sorted())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun saveStoresPinsEstimatesMarksAndGps() {
+        val linked = obs(
+            "aa:aa:aa:aa:aa:01",
+            -40,
+            2412,
+            ssid = "lobby",
+            mbssid = listOf(MbssidProfile("aa:aa:aa:aa:aa:02", "lobby")),
+        )
+        val lines = listOf(
+            line(1, steps = step(1, 0.0, 0.0), bssids = listOf(linked)),
+            pinLine(2, 0.0, 0.0, "aa:aa:aa:aa:aa:01"),
+            pinLine(3, 2.0, 0.0, "aa:aa:aa:aa:aa:02"),
+            line(4, steps = step(4, 0.0, 0.0), bssids = listOf(obs("cc:cc:cc:cc:cc:03", -40, 2412, ssid = "lobby"))),
+            line(5, steps = step(5, 10.0, 0.0), bssids = listOf(obs("cc:cc:cc:cc:cc:03", -40, 2412, ssid = "lobby"))),
+            withGps(6, 1.0, 2.0, 37.0, -122.0, 10L),
+            withGps(7, 9.0, 9.0, 37.0, -122.1, 10L),
+            withGps(8, 4.0, 5.0, 37.1, -122.0, 11L),
+            withGps(9, 8.0, 8.0, 37.2, -122.0, 12L, acc = 40.0),
+        )
+        val sim = Similarity(5.0, 0.0, 0.0, 1.0)
+        val picture = pictureOf(lines).under(sim)
+        val before = lines.map { it.toJson().toString() }
+        val built = buildVenue(lines, "L", strong(), listOf("quiet", "lobby"), picture, 15.0) { line ->
+            val placed = placeSample(line) ?: return@buildVenue null
+            sim.apply(placed.x, placed.y)
+        }
+        assertEquals(before, lines.map { it.toJson().toString() })
+        assertEquals(listOf("quiet", "lobby"), built.map.ssids)
+        assertTrue(built.omitted.isEmpty())
+        assertEquals(2, built.map.radios.size)
+        val pinned = built.map.radios.first { it.bssid == "aa:aa:aa:aa:aa:02" }
+        assertFalse(pinned.estimate)
+        assertEquals(listOf("aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02"), pinned.members)
+        assertEquals(listOf("lobby"), pinned.ssids)
+        assertEquals(7.0, pinned.x, 0.01)
+        assertEquals(0.0, pinned.y, 0.01)
+        assertEquals(PIN_AGREE_M, pinned.radiusM, 0.0)
+        assertEquals("r", pinned.sourceRun)
+        val estimated = built.map.radios.first { it.bssid == "cc:cc:cc:cc:cc:03" }
+        assertTrue(estimated.estimate)
+        assertEquals(10.0, estimated.x, 0.05)
+        assertTrue(estimated.radiusM >= RSSI_ONLY_MIN_RADIUS_M)
+        assertEquals(2, built.map.gps.size)
+        assertEquals(10L, built.map.gps[0].timeMs)
+        assertEquals(6.0, built.map.gps[0].x, 0.01)
+        assertEquals(2.0, built.map.gps[0].y, 0.01)
+        assertEquals(5.0, built.map.gps[0].accuracyM, 0.0)
+        assertEquals(11L, built.map.gps[1].timeMs)
+        val text = built.map.toJson().toString()
+        assertTrue(text.contains("\"estimate\":false"))
+        assertTrue(text.contains("\"estimate\":true"))
+        assertTrue(text.contains("\"radius_m\""))
+        assertTrue(text.contains("\"source_run\""))
+        assertTrue(text.contains("\"time_ms\""))
+        assertTrue(text.contains("\"accuracy_m\""))
+        assertTrue(text.contains("\"members\""))
+        assertFalse(text.contains("map_x"))
+        assertFalse(text.contains("map_y"))
+        val parsed = VenueMap.parse(text)
+        assertFalse(parsed.radios.first { it.bssid == "aa:aa:aa:aa:aa:02" }.estimate)
+        assertEquals(10L, parsed.gps[0].timeMs)
+        val apart = listOf(
+            line(1, steps = step(1, 0.0, 0.0), bssids = listOf(obs("dd:dd:dd:dd:dd:04", -40, 2412, ssid = "lobby"))),
+            pinLine(2, 0.0, 0.0, "dd:dd:dd:dd:dd:04"),
+            pinLine(3, 2.1, 0.0, "dd:dd:dd:dd:dd:04"),
+        )
+        val omitted = buildVenue(apart, "L", strong(), listOf("lobby"), pictureOf(apart), 15.0, ::storedPoint)
+        assertTrue(omitted.map.radios.isEmpty())
+        assertEquals(listOf("dd:dd:dd:dd:dd:04"), omitted.omitted)
+    }
+
+    @Test
+    fun venueFitUsesPinsAndGpsNotSavedEstimates() {
+        val query = strong()
+        val venueLines = heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+            heardPin(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby")
+        val venue = buildVenue(venueLines, "L", query, listOf("lobby"), pictureOf(venueLines), 15.0, ::storedPoint).map
+        val one = heardPin(1, 10.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby")
+        assertNull(venueFit(venue, one, "L", query, 15.0))
+        val shifted = heardPin(1, 10.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+            heardPin(3, 10.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby")
+        val fit = venueFit(venue, shifted, "L", query, 15.0)
+        assertNotNull(fit)
+        assertEquals(-10.0, fit!!.tx, 0.05)
+        assertEquals(0.0, fit.ty, 0.05)
+        val pinWinsVenue = buildVenue(
+            heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+                heardPin(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby"),
+            "L",
+            query,
+            listOf("lobby"),
+            pictureOf(
+                heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+                    heardPin(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby"),
+            ),
+            15.0,
+            ::storedPoint,
+        ).map
+        val pinNotEstimate = listOf(
+            line(1, steps = step(1, 10.0, 5.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby"))),
+            pinLine(2, 10.0, 0.0, "aa:aa:aa:aa:aa:01"),
+            line(3, steps = step(3, 10.0, 10.0), bssids = listOf(obs("bb:bb:bb:bb:bb:02", -40, 2412, ssid = "lobby"))),
+            pinLine(4, 10.0, 10.0, "bb:bb:bb:bb:bb:02"),
+        )
+        val won = venueFit(pinWinsVenue, pinNotEstimate, "L", query, 15.0)
+        assertNotNull(won)
+        assertEquals(-10.0, won!!.tx, 0.05)
+        assertEquals(0.0, won.ty, 0.05)
+        val mixed = VenueMap(
+            listOf("lobby"),
+            listOf(
+                VenueRadio("aa:aa:aa:aa:aa:01", listOf("aa:aa:aa:aa:aa:01"), listOf("lobby"), 0.0, 0.0, PIN_AGREE_M, false, "r"),
+                VenueRadio("bb:bb:bb:bb:bb:02", listOf("bb:bb:bb:bb:bb:02"), listOf("lobby"), 0.0, 10.0, 4.0, true, "r"),
+            ),
+            emptyList(),
+        )
+        assertNull(
+            venueFit(
+                mixed,
+                heardPin(1, 10.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+                    heardPin(3, 10.0, 50.0, "bb:bb:bb:bb:bb:02", "lobby"),
+                "L",
+                query,
+                15.0,
+            ),
+        )
+        val gpsVenue = VenueMap(
+            listOf("lobby"),
+            listOf(VenueRadio("aa:aa:aa:aa:aa:01", listOf("aa:aa:aa:aa:aa:01"), listOf("lobby"), 0.0, 0.0, PIN_AGREE_M, false, "r")),
+            listOf(VenueGps(1L, 37.0, -122.0, 5.0, 0.0, 20.0)),
+        )
+        val gpsWalk = heardPin(1, 10.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+            listOf(withGps(8, 10.0, 20.0, 37.0, -122.0, 9L))
+        val gpsFit = venueFit(gpsVenue, gpsWalk, "L", query, 15.0)
+        assertNotNull(gpsFit)
+        assertEquals(-10.0, gpsFit!!.tx, 0.05)
+        assertEquals(0.0, gpsFit.ty, 0.05)
+        val loose = withGps(8, 10.0, 20.0, 37.0, -122.0, 9L, acc = 40.0)
+        assertNull(venueFit(gpsVenue, heardPin(1, 10.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") + listOf(loose), "L", query, 15.0))
+        val east = lonEast(37.0, -122.0, 100.0)
+        val twoGps = VenueMap(
+            emptyList(),
+            emptyList(),
+            listOf(
+                VenueGps(1L, 37.0, -122.0, 5.0, 0.0, 0.0),
+                VenueGps(2L, 37.0, east, 5.0, 100.0, 0.0),
+            ),
+        )
+        val movedGps = listOf(
+            withGps(1, 10.0, 0.0, 37.0, -122.0, 3L),
+            withGps(2, 110.0, 0.0, 37.0, east, 4L),
+        )
+        val gpsOnly = venueFit(twoGps, movedGps, "L", query, 15.0)
+        assertNotNull(gpsOnly)
+        assertEquals(-10.0, gpsOnly!!.tx, 0.5)
+        assertEquals(0.0, gpsOnly.ty, 0.5)
+        assertNull(venueFit(VenueMap(emptyList(), emptyList(), listOf(twoGps.gps[0])), movedGps, "L", query, 15.0))
+    }
+
+    @Test
+    fun savedPlacesDrawOnlyAfterASimilarity() {
+        val lines = listOf(
+            line(1, steps = step(1, 1.0, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby"))),
+            pinLine(2, 1.0, 0.0, "aa:aa:aa:aa:aa:01"),
+        )
+        val drawing = drawLevel(lines, "L", strong())
+        val estimateOnly = listOf(
+            line(1, steps = step(1, 0.0, 0.0), bssids = listOf(obs("bb:bb:bb:bb:bb:02", -40, 2412, ssid = "lobby"))),
+            line(2, steps = step(2, 10.0, 0.0), bssids = listOf(obs("bb:bb:bb:bb:bb:02", -40, 2412, ssid = "lobby"))),
+        )
+        val estimated = pictureOf(estimateOnly)
+        val venue = VenueMap(
+            listOf("lobby"),
+            listOf(
+                VenueRadio("aa:aa:aa:aa:aa:01", listOf("aa:aa:aa:aa:aa:01"), listOf("lobby"), 40.0, 40.0, 4.0, true, "old"),
+                VenueRadio("bb:bb:bb:bb:bb:02", listOf("bb:bb:bb:bb:bb:02"), listOf("lobby"), 80.0, 80.0, PIN_AGREE_M, false, "old"),
+            ),
+            emptyList(),
+        )
+        val hidden = placeVenue(drawing, venue, null)
+        assertEquals(drawing.samples.map { it.x to it.y }, hidden.samples.map { it.x to it.y })
+        assertEquals(drawing.paths, hidden.paths)
+        assertTrue(hidden.pins.none { it.x == 40.0 || it.x == 80.0 })
+        assertTrue(hidden.samples.none { it.x == 40.0 || it.x == 80.0 })
+        val shown = placeVenue(drawing, venue, Similarity(2.0, 0.0, 0.0, 1.0))
+        assertEquals(3.0, shown.pins.first { it.bssid == "aa:aa:aa:aa:aa:01" }.x, 0.01)
+        assertTrue(shown.estimates.any { it.x == 40.0 && it.y == 40.0 && it.estimateLooksSaved() })
+        assertTrue(shown.pins.none { it.x == 40.0 && it.y == 40.0 })
+        assertEquals(drawing.paths, shown.paths)
+        assertTrue(shown.samples.none { it.x == 40.0 && it.y == 40.0 })
+        val covered = placeVenue(estimated, venue, Similarity.IDENTITY)
+        assertTrue(covered.estimates.none { it.bssid == "bb:bb:bb:bb:bb:02" })
+        assertTrue(covered.pins.any { it.bssid == "bb:bb:bb:bb:bb:02" && it.x == 80.0 && it.y == 80.0 })
+        assertEquals(estimated.paths, covered.paths)
+        assertTrue(covered.samples.none { it.x == 80.0 && it.y == 80.0 })
+    }
+
+    private fun RadioEstimate.estimateLooksSaved(): Boolean = samples.isEmpty()
+
+    private fun strong() = MapQuery(ShowMode.STRONGEST)
+
+    private fun pictureOf(lines: List<RecordedLine>, level: String = "L"): LevelDrawing {
+        val drawn = drawLevel(lines, level, strong())
+        return drawn.copy(estimates = radioEstimates(lines, level, strong(), drawn.pins, useStoredMap = true))
+    }
+
+    private fun storedPoint(line: RecordedLine): Pair<Double, Double>? {
+        val placed = drawPlace(line) ?: return null
+        return placed.x to placed.y
+    }
+
+    private fun withGps(
+        seq: Int,
+        x: Double,
+        y: Double,
+        lat: Double,
+        lon: Double,
+        time: Long,
+        acc: Double = 5.0,
+    ): RecordedLine {
+        val steps = step(seq, x, y)
+        return line(seq, steps = steps).copy(
+            location = LocationSnapshot(steps = steps, gps = Fix(lat, lon, accuracyM = acc, timeMs = time)),
+        )
+    }
+
+    private fun lonEast(lat: Double, lon: Double, eastM: Double): Double {
+        val radius = 6378137.0
+        return lon + Math.toDegrees(eastM / (radius * cos(Math.toRadians(lat))))
     }
 
     private fun position(seq: Int, mono: Long, x: Double): RecordedLine {

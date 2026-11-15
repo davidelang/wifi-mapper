@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,6 +103,14 @@ class LevelMapActivity : Activity() {
     private val ssidRoles = HashMap<String, SsidRole>()
     private var groupBind = false
     private var groupSsidKey = ""
+    private lateinit var buildingSsidPick: Spinner
+    private lateinit var buildingBox: CheckBox
+    private var buildingBind = false
+    private var buildingSsidKey = ""
+    private val markedSsids = LinkedHashSet<String>()
+    private val venueByLevel = HashMap<String, VenueMap>()
+    private val venueSimByLevel = HashMap<String, Similarity>()
+    private var venueLevel: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -270,35 +279,13 @@ class LevelMapActivity : Activity() {
             if (switched) map.resetGesture()
         }
         ensureFloor(level)
+        ensureVenue(level)
         val filters = query()
         val compare = compareMode()
         val contention = showContention.isChecked && compare != CompareMode.DIFFERENCE
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
-        val openLevelFits = fitsOnLevel(openFits, level)
-        val storedOpen = presentWalk(
-            lines,
-            level,
-            filters,
-            contention,
-            floorDbm,
-            marginDb,
-            useStoredMap = true,
-        )
-        val drawing = if (openLevelFits.isEmpty()) {
-            storedOpen
-        } else {
-            val rawOpen = presentWalk(
-                lines,
-                level,
-                filters,
-                contention,
-                floorDbm,
-                marginDb,
-                useStoredMap = false,
-            )
-            storedOpen.placedByFits(rawOpen, openLevelFits)
-        }
+        val (plain, aligned) = openWalk(level, filters, contention, floorDbm, marginDb)
         // The time slider is this walk's clock. The other walk uses the same signal filter.
         val otherFilters = filters.copy(fromUtcMs = null, toUtcMs = null)
         val otherShared = otherWalk(otherFilters)
@@ -307,8 +294,8 @@ class LevelMapActivity : Activity() {
         }
         val shown = when (compare) {
             CompareMode.OTHER -> otherShared
-            CompareMode.DIFFERENCE -> differenceDrawing(drawing, otherShared)
-            else -> drawing
+            CompareMode.DIFFERENCE -> differenceDrawing(plain, otherShared)
+            else -> aligned
         }
         val tintContention = contention && filters.mode == ShowMode.SSID && !filters.ssid.isNullOrEmpty()
         legend.text = when {
@@ -339,6 +326,7 @@ class LevelMapActivity : Activity() {
             residualView.text = S("Align another walk to compare.")
         }
         updateGroupReport()
+        syncBuildingSsids()
         timeFromLabel.text = clockLabel(timeFrom.progress)
         timeToLabel.text = clockLabel(timeTo.progress)
     }
@@ -767,6 +755,22 @@ class LevelMapActivity : Activity() {
         parent.addView(button(S("Refit")) { refitGroups() })
         groupReport = caption("")
         parent.addView(groupReport)
+        parent.addView(caption(S("Building SSID")))
+        buildingSsidPick = spinnerView(emptyList())
+        buildingSsidPick.onItemSelectedListener = changeListener {
+            if (!buildingBind) syncBuildingBox()
+        }
+        parent.addView(buildingSsidPick)
+        buildingBox = CheckBox(this)
+        buildingBox.text = S("This SSID belongs to the building")
+        buildingBox.setOnCheckedChangeListener { _, checked ->
+            if (buildingBind) return@setOnCheckedChangeListener
+            val ssid = selectedBuildingSsid() ?: return@setOnCheckedChangeListener
+            if (checked) markedSsids.add(ssid) else markedSsids.remove(ssid)
+            persistMarks()
+        }
+        parent.addView(buildingBox)
+        parent.addView(button(S("Save building radios")) { saveBuilding() })
     }
 
     private enum class CompareMode { TOGETHER, BASE, OTHER, BESIDE, DIFFERENCE }
@@ -945,16 +949,22 @@ class LevelMapActivity : Activity() {
 
     private fun writeMoveFields() {
         alignBind = true
-        moveEast.setText(trimNumber(similarity.tx))
-        moveNorth.setText(trimNumber(similarity.ty))
-        moveDegrees.setText(trimNumber(Math.toDegrees(similarity.radians)))
-        moveScale.setText(trimNumber(similarity.scale))
+        val shown = displayedSimilarity()
+        moveEast.setText(trimNumber(shown.tx))
+        moveNorth.setText(trimNumber(shown.ty))
+        moveDegrees.setText(trimNumber(Math.toDegrees(shown.radians)))
+        moveScale.setText(trimNumber(shown.scale))
         alignBind = false
     }
 
     private fun showSimilarity(next: Similarity) {
         val pick = selectedStretch
-        if (pick != null) storeFit(pick, next) else similarity = next
+        if (pick != null) {
+            storeFit(pick, next)
+        } else {
+            rememberVenueSimilarity(next)
+            similarity = next
+        }
         writeMoveFields()
         render()
     }
@@ -967,7 +977,12 @@ class LevelMapActivity : Activity() {
         if (!scale.isFinite() || scale <= 0.0) return
         val next = Similarity(tx, ty, Math.toRadians(degrees), scale)
         val pick = selectedStretch
-        if (pick != null) storeFit(pick, next) else similarity = next
+        if (pick != null) {
+            storeFit(pick, next)
+        } else {
+            rememberVenueSimilarity(next)
+            similarity = next
+        }
         render()
     }
 
@@ -1033,7 +1048,7 @@ class LevelMapActivity : Activity() {
     private fun propose() {
         val pick = selectedStretch
         if (pick == null) {
-            residualView.text = S("Align another walk to propose a fit.")
+            proposeVenue()
             return
         }
         val ends = stretchEnds(pick) ?: return
@@ -1150,6 +1165,191 @@ class LevelMapActivity : Activity() {
         if (fit != null) floorSim = fit
         saveFloor()
         render()
+    }
+
+    private fun openWalk(
+        level: String,
+        filters: MapQuery,
+        contention: Boolean,
+        floorDbm: Int,
+        marginDb: Int,
+    ): Pair<LevelDrawing, LevelDrawing> {
+        val venueSim = venueSimByLevel[level]
+        val venue = venueByLevel[level]
+        if (venueSim != null && venue != null && venue.hasPlaces()) {
+            val raw = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = false)
+            return raw.under(venueSim) to placeVenue(raw, venue, venueSim)
+        }
+        val stored = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = true)
+        val fits = fitsOnLevel(openFits, level)
+        if (fits.isEmpty()) return stored to stored
+        val raw = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = false)
+        val placed = stored.placedByFits(raw, fits)
+        return placed to placed
+    }
+
+    private fun anchorQuery(): MapQuery {
+        val filters = query()
+        return MapQuery(
+            mode = ShowMode.STRONGEST,
+            fromUtcMs = filters.fromUtcMs,
+            toUtcMs = filters.toUtcMs,
+            hiddenSsids = filters.hiddenSsids,
+            hiddenBssids = filters.hiddenBssids,
+        )
+    }
+
+    private fun screenPoint(line: RecordedLine): Pair<Double, Double>? {
+        val venue = venueByLevel[line.level]
+        val sim = venueSimByLevel[line.level]
+        if (sim != null && venue != null && venue.hasPlaces()) {
+            val raw = placeSample(line) ?: return null
+            return sim.apply(raw.x, raw.y)
+        }
+        val raw = placeSample(line)
+        val fit = if (raw == null) null else fitsOnLevel(openFits, line.level)[raw.key]
+        if (fit != null && raw != null) return fit.apply(raw.x, raw.y)
+        val drawn = drawPlace(line) ?: return null
+        return drawn.x to drawn.y
+    }
+
+    private fun displayedSimilarity(): Similarity {
+        if (selectedStretch != null) return similarity
+        val level = selectedLevel() ?: return similarity
+        return venueSimByLevel[level] ?: similarity
+    }
+
+    private fun rememberVenueSimilarity(next: Similarity) {
+        val level = selectedLevel() ?: return
+        val venue = venueByLevel[level] ?: return
+        if (!venue.hasPlaces()) return
+        venueSimByLevel[level] = next
+    }
+
+    private fun venueDir(): File = File(filesDir, "venue")
+
+    private fun ensureVenue(level: String) {
+        if (venueLevel == level) return
+        venueLevel = level
+        buildingSsidKey = ""
+        val loaded = VenueFiles.load(venueDir(), level)
+        venueByLevel[level] = loaded
+        markedSsids.clear()
+        markedSsids.addAll(loaded.ssids)
+        if (selectedStretch == null) {
+            similarity = venueSimByLevel[level] ?: Similarity.IDENTITY
+            if (this::moveEast.isInitialized) writeMoveFields()
+        }
+    }
+
+    private fun persistMarks() {
+        val level = selectedLevel() ?: return
+        val current = venueByLevel[level] ?: VenueMap.empty()
+        val next = current.copy(ssids = markedSsids.toList())
+        venueByLevel[level] = next
+        if (!writeVenue(level, next) && this::residualView.isInitialized) {
+            residualView.text = S("Could not save the building radios.")
+        }
+    }
+
+    private fun saveBuilding() {
+        val level = selectedLevel() ?: return
+        val filters = query()
+        val contention = showContention.isChecked && compareMode() != CompareMode.DIFFERENCE
+        val floorDbm = WalkSettings.contentionFloor(this)
+        val marginDb = WalkSettings.contentionMargin(this)
+        val (plain, _) = openWalk(level, filters, contention, floorDbm, marginDb)
+        val built = buildVenue(
+            lines,
+            level,
+            filters,
+            markedSsids.toList(),
+            plain,
+            gpsLimit(),
+        ) { screenPoint(it) }
+        if (!writeVenue(level, built.map)) {
+            residualView.text = S("Could not save the building radios.")
+            return
+        }
+        venueByLevel[level] = built.map
+        residualView.text = if (built.omitted.isEmpty()) {
+            S("Saved for this level.")
+        } else {
+            S("These radios were left out because their pins disagree: %1\$s", built.omitted.joinToString(", "))
+        }
+    }
+
+    private fun writeVenue(level: String, map: VenueMap): Boolean {
+        return try {
+            VenueFiles.save(venueDir(), level, map)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun proposeVenue() {
+        val level = selectedLevel()
+        val venue = level?.let { venueByLevel[it] }
+        if (level == null || venue == null || !venue.hasPlaces()) {
+            residualView.text = S("Align another walk to propose a fit.")
+            return
+        }
+        val fit = venueFit(venue, lines, level, anchorQuery(), gpsLimit())
+        if (fit == null) {
+            residualView.text = S("Not enough anchors.")
+            return
+        }
+        venueSimByLevel[level] = fit
+        similarity = fit
+        writeMoveFields()
+        render()
+    }
+
+    private fun syncBuildingSsids() {
+        if (!this::buildingSsidPick.isInitialized) return
+        val level = selectedLevel() ?: return
+        val hidden = WalkSettings.hiddenSsids(this)
+        val names = LinkedHashSet<String>()
+        for (ssid in markedSsids) if (ssid.isNotEmpty()) names += ssid
+        for (line in lines) {
+            if (line.level != level) continue
+            for (obs in line.bssids.orEmpty()) {
+                val ssid = obs.ssid ?: continue
+                if (ssid.isEmpty() || ssid in hidden) continue
+                names += ssid
+            }
+        }
+        val list = names.toList()
+        val key = level + "\u0000" + list.joinToString("\u0000")
+        if (key == buildingSsidKey) {
+            syncBuildingBox()
+            return
+        }
+        buildingSsidKey = key
+        val previous = buildingSsidPick.selectedItem as? String
+        buildingBind = true
+        buildingSsidPick.adapter = spinner(list)
+        val keep = list.indexOf(previous)
+        if (keep >= 0) buildingSsidPick.setSelection(keep)
+        buildingBind = false
+        syncBuildingBox()
+    }
+
+    private fun syncBuildingBox() {
+        if (!this::buildingBox.isInitialized) return
+        val ssid = selectedBuildingSsid() ?: return
+        val on = ssid in markedSsids
+        if (buildingBox.isChecked == on) return
+        buildingBind = true
+        buildingBox.isChecked = on
+        buildingBind = false
+    }
+
+    private fun selectedBuildingSsid(): String? {
+        if (!this::buildingSsidPick.isInitialized) return null
+        val item = buildingSsidPick.selectedItem as? String ?: return null
+        return item.takeIf { it.isNotEmpty() }
     }
 
     private fun ensureFloor(level: String) {

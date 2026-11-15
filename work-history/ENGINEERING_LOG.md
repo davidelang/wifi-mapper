@@ -168,3 +168,9 @@
 - Approved plan: sandbox/plans/beacon-ble-lldp-20261115-1014-plan.md
 - Work: store beacon elements 221 and 133, write every BLE advertisement, restart the unfiltered scan every 25 minutes, and listen for LLDP only through a helper started with su
 - First action per STANDARD BLOCK
+
+## 2026-11-15 - venue SSID map execution start
+
+- Approved plan: sandbox/plans/venue-ssid-map-20261115-1055-plan.md
+- Work: save marked building SSIDs and radio positions per level, and load them as the reference frame on a later walk
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
