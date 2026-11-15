@@ -253,6 +253,271 @@ class LevelMapTest {
         assertTrue(nowhere.paths.isEmpty())
     }
 
+    @Test
+    fun twentyMegahertzOverlapOn24() {
+        val ch1 = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "a")
+        val ch5 = obs("bb:bb:bb:bb:bb:05", -40, 2432, ssid = "b")
+        val ch6 = obs("cc:cc:cc:cc:cc:06", -40, 2437, ssid = "c")
+        assertTrue(spectraOverlap(ch1, ch5))
+        assertFalse(spectraOverlap(ch1, ch6))
+        val missing = ch1.copy(channelWidth = null)
+        assertNull(missing.channelWidth)
+        assertEquals(2412.0 - 10.0, spectrumSpans(missing).single().lowMhz, 0.0)
+        assertEquals(2412.0 + 10.0, spectrumSpans(missing).single().highMhz, 0.0)
+        assertNull(missing.channelWidth)
+    }
+
+    @Test
+    fun widerSpanAndEightyPlusEighty() {
+        val wide = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "a", width = "40", center0 = 2432)
+        val ch6 = obs("bb:bb:bb:bb:bb:06", -40, 2437, ssid = "b")
+        val ch13 = obs("cc:cc:cc:cc:cc:0d", -40, 2472, ssid = "c")
+        assertTrue(spectraOverlap(wide, ch6))
+        assertFalse(spectraOverlap(wide, ch13))
+        val split = obs("dd:dd:dd:dd:dd:0e", -40, 5180, ssid = "d", width = "80+80", center0 = 5210)
+        val inside = obs("ee:ee:ee:ee:ee:0f", -40, 5180, ssid = "e")
+        val far = obs("ff:ff:ff:ff:ff:10", -40, 5610, ssid = "f")
+        assertEquals(1, spectrumSpans(split).size)
+        assertTrue(spectraOverlap(split, inside))
+        assertFalse(spectraOverlap(split, far))
+        assertEquals("80+80", split.channelWidth)
+        val touch = obs("11:11:11:11:11:11", -40, 5180, ssid = "g")
+        val next = obs("22:22:22:22:22:22", -40, 5200, ssid = "h")
+        val skip = obs("33:33:33:33:33:33", -40, 5220, ssid = "i")
+        assertTrue(spectraOverlap(touch, next))
+        assertFalse(spectraOverlap(touch, skip))
+    }
+
+    @Test
+    fun sameRadioIsNotContention() {
+        val primary = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby", mbssid = listOf(MbssidProfile("aa:aa:aa:aa:aa:02", "guest")))
+        val profile = obs("aa:aa:aa:aa:aa:02", -45, 2412, ssid = "guest")
+        val lines = listOf(line(1, steps = step(1, 0.0, 0.0), bssids = listOf(primary, profile)))
+        assertNull(contentionOf(lines, lines[0].bssids!!, -82, 10))
+        val linked = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby", mld = "dd:dd:dd:dd:dd:01")
+        val otherBand = obs("bb:bb:bb:bb:bb:02", -42, 2412, ssid = "other", mld = "dd:dd:dd:dd:dd:01")
+        val mldLines = listOf(line(1, steps = step(1, 0.0, 0.0), bssids = listOf(linked, otherBand)))
+        assertNull(contentionOf(mldLines, mldLines[0].bssids!!, -82, 10))
+    }
+
+    @Test
+    fun sequentialMacIsNotALink() {
+        val left = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "one")
+        val right = obs("aa:aa:aa:aa:aa:02", -50, 2412, ssid = "two")
+        val scan = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(left, right))
+        val hit = contentionOf(listOf(scan), scan.bssids!!, -82, 10)
+        assertNotNull(hit)
+        assertEquals(2, hit!!.radios.size)
+        assertTrue(hit.close)
+        val far = contentionOf(listOf(scan), scan.bssids!!, -82, 4)
+        assertNotNull(far)
+        assertFalse(far!!.close)
+        val below = contentionOf(listOf(scan), scan.bssids!!, -45, 10)
+        assertNull(below)
+        val hidden = contentionOf(listOf(scan), scan.bssids!!, -82, 10, hiddenSsids = setOf("two"))
+        assertNull(hidden)
+        val drawing = highlightContention(
+            drawLevel(listOf(scan), "L", MapQuery(ShowMode.STRONGEST)),
+            listOf(scan),
+            -82,
+            10,
+            null,
+            emptySet(),
+            emptySet(),
+        )
+        assertEquals(CONTEND_MARGIN, drawing.samples[0].colorName)
+        assertEquals(2, drawing.samples[0].contenders.size)
+        assertTrue(drawing.samples[0].contenders.none { it.ssid == "secret" })
+    }
+
+    @Test
+    fun focusSsidAndHiddenName() {
+        val selected = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby")
+        val other = obs("bb:bb:bb:bb:bb:02", -48, 2412, ssid = "secret")
+        val third = obs("cc:cc:cc:cc:cc:03", -70, 5180, ssid = "far")
+        val scan = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(selected, other, third))
+        val lines = listOf(scan)
+        assertNotNull(contentionOf(lines, scan.bssids!!, -82, 10, ssidFocus = "lobby"))
+        assertNull(contentionOf(lines, scan.bssids!!, -82, 10, ssidFocus = "far"))
+        val hidden = contentionOf(lines, scan.bssids!!, -82, 10, hiddenSsids = setOf("secret"))
+        assertNull(hidden)
+    }
+
+    @Test
+    fun estimateSkipsAPinnedRadio() {
+        val scan = line(
+            1,
+            steps = step(1, 3.0, 4.0),
+            bssids = listOf(
+                obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby", mbssid = listOf(MbssidProfile("aa:aa:aa:aa:aa:02", "guest"))),
+                obs("aa:aa:aa:aa:aa:02", -42, 2412, ssid = "guest"),
+                obs("cc:cc:cc:cc:cc:03", -30, 5180, ssid = "guest"),
+            ),
+        )
+        val pin = line(2, steps = step(2, 1.0, 2.0)).copy(type = "mark", bssids = null, markBssid = "aa:aa:aa:aa:aa:01")
+        val lines = listOf(scan, pin)
+        val drawing = drawLevel(lines, "L", MapQuery(ShowMode.STRONGEST))
+        assertTrue(drawing.estimates.isEmpty())
+        assertEquals(1.0, drawing.pins[0].x, 0.0)
+        assertEquals(2.0, drawing.pins[0].y, 0.0)
+        val estimates = radioEstimates(lines, "L", MapQuery(ShowMode.STRONGEST), drawing.pins, useStoredMap = true)
+        assertEquals(listOf("cc:cc:cc:cc:cc:03"), estimates.map { it.bssid })
+        assertTrue(estimates[0].rssiOnly)
+        assertTrue(estimates[0].radiusM >= RSSI_ONLY_MIN_RADIUS_M)
+    }
+
+    @Test
+    fun estimateUsesOneFrameAndASuccessfulRange() {
+        val strong = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby")
+        val weaker = obs("aa:aa:aa:aa:aa:01", -50, 2412, ssid = "lobby")
+        val atZero = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(strong))
+        val atTen = line(2, steps = step(2, 10.0, 0.0), bssids = listOf(weaker))
+        val query = MapQuery(ShowMode.STRONGEST)
+        val mixed = radioEstimates(listOf(atZero, atTen), "L", query, emptyList(), useStoredMap = true).single()
+        assertEquals(true, mixed.rssiOnly)
+        assertTrue(mixed.x > 0.5)
+        val narrow = MapQuery(ShowMode.STRONGEST, rssiMin = -45)
+        val kept = radioEstimates(listOf(atZero, atTen), "L", narrow, emptyList(), useStoredMap = true).single()
+        assertEquals(0.0, kept.x, 0.0)
+        val camera = line(3, ar = tracking(1, 1.0, 9.0, 2.0), bssids = listOf(strong))
+        val stepped = line(4, steps = step(4, 9.0, 8.0), bssids = listOf(strong))
+        val framed = radioEstimates(listOf(camera, stepped), "L", query, emptyList(), useStoredMap = true).single()
+        assertEquals("ar:1", framed.frameKey)
+        assertEquals(1.0, framed.x, 0.0)
+        assertEquals(2.0, framed.y, 0.0)
+        val fail = atZero.copy(
+            seq = 5,
+            type = "rtt",
+            bssids = null,
+            scanSeq = 1,
+            rttBssid = "aa:aa:aa:aa:aa:01",
+            rtt = RttFix(status = "fail"),
+        )
+        val failed = radioEstimates(listOf(atZero, fail), "L", query, emptyList(), useStoredMap = true).single()
+        assertTrue(failed.rssiOnly)
+        assertTrue(failed.samples[0].ranges.isEmpty())
+        val left = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(strong))
+        val right = line(2, steps = step(2, 10.0, 0.0), bssids = listOf(strong))
+        val rangeLeft = rttLine(3, 1, "aa:aa:aa:aa:aa:01", 5.0)
+        val rangeRight = rttLine(4, 2, "aa:aa:aa:aa:aa:01", 5.0)
+        val ranged = radioEstimates(listOf(left, right, rangeLeft, rangeRight), "L", query, emptyList(), useStoredMap = true).single()
+        assertFalse(ranged.rssiOnly)
+        assertEquals(5.0, ranged.x, 0.2)
+        assertEquals(0.0, ranged.y, 0.2)
+        assertTrue(ranged.radiusM < RSSI_ONLY_MIN_RADIUS_M)
+        assertEquals(2, ranged.samples.size)
+        assertEquals(5.0, ranged.samples[0].ranges.single().distanceM, 0.0)
+    }
+
+    @Test
+    fun ssidGroupRefitUsesPinsAndSkipsOutliers() {
+        val reference = listOf(
+            line(1, steps = step(1, 0.0, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "venue"))),
+            pinLine(2, 0.0, 0.0, "aa:aa:aa:aa:aa:01"),
+            line(3, steps = step(3, 0.0, 10.0), bssids = listOf(obs("bb:bb:bb:bb:bb:02", -40, 2412, ssid = "venue"))),
+            pinLine(4, 0.0, 10.0, "bb:bb:bb:bb:bb:02"),
+            line(5, steps = step(5, 1.0, 1.0), bssids = listOf(obs("cc:cc:cc:cc:cc:03", -40, 2412, ssid = "venue"))),
+            pinLine(6, 1.0, 1.0, "cc:cc:cc:cc:cc:03"),
+        )
+        val moving = listOf(
+            line(1, steps = step(1, 10.0, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "venue"))),
+            pinLine(2, 10.0, 0.0, "aa:aa:aa:aa:aa:01"),
+            line(3, steps = step(3, 10.0, 10.0), bssids = listOf(obs("bb:bb:bb:bb:bb:02", -40, 2412, ssid = "venue"))),
+            pinLine(4, 10.0, 10.0, "bb:bb:bb:bb:bb:02"),
+            line(7, steps = step(7, 4.0, 4.0), bssids = listOf(obs("dd:dd:dd:dd:dd:04", -40, 5180, ssid = "venue"))),
+        )
+        val query = MapQuery(ShowMode.STRONGEST)
+        val unaligned = ssidGroupFit(
+            reference,
+            moving,
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            Similarity.IDENTITY,
+            lockScale = false,
+        )
+        val venue = unaligned.reports.single { it.ssid == "venue" }
+        assertTrue(venue.anythingMoved)
+        assertEquals(0, venue.agree)
+        assertNull(unaligned.similarity)
+        val aligned = ssidGroupFit(
+            reference,
+            moving,
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            Similarity(-10.0, 0.0, 0.0, 1.0),
+            lockScale = false,
+        )
+        val after = aligned.reports.single { it.ssid == "venue" }
+        assertFalse(after.anythingMoved)
+        assertEquals(2, after.agree)
+        assertEquals(1, after.removed)
+        assertEquals(1, after.added)
+        assertEquals(2, after.onlyOne)
+        assertNotNull(aligned.similarity)
+        assertEquals(-10.0, aligned.similarity!!.tx, 0.05)
+        assertEquals(1.0, aligned.similarity!!.scale, 0.05)
+        val excluded = ssidGroupFit(
+            reference,
+            moving,
+            "L",
+            "L",
+            query,
+            query,
+            mapOf("venue" to SsidRole.EXCLUDE),
+            Similarity(-10.0, 0.0, 0.0, 1.0),
+            lockScale = false,
+        )
+        assertNull(excluded.similarity)
+        assertEquals(2, excluded.reports.single().agree)
+        val barely = ssidGroupFit(
+            listOf(pinLine(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01"), line(2, steps = step(2, 0.0, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "venue"))), pinLine(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02"), line(4, steps = step(4, 0.0, 10.0), bssids = listOf(obs("bb:bb:bb:bb:bb:02", -40, 2412, ssid = "venue")))),
+            listOf(pinLine(1, 2.0, 0.0, "aa:aa:aa:aa:aa:01"), line(2, steps = step(2, 2.0, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "venue"))), pinLine(3, 2.0, 10.0, "bb:bb:bb:bb:bb:02"), line(4, steps = step(4, 2.0, 10.0), bssids = listOf(obs("bb:bb:bb:bb:bb:02", -40, 2412, ssid = "venue")))),
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            Similarity.IDENTITY,
+            lockScale = true,
+        )
+        assertFalse(barely.reports.single().anythingMoved)
+        val past = ssidGroupFit(
+            listOf(pinLine(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01"), line(2, steps = step(2, 0.0, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "venue")))),
+            listOf(pinLine(1, 2.1, 0.0, "aa:aa:aa:aa:aa:01"), line(2, steps = step(2, 2.1, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "venue")))),
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            Similarity.IDENTITY,
+            lockScale = true,
+        )
+        assertTrue(past.reports.single().anythingMoved)
+        assertEquals(1, past.reports.single().moved)
+    }
+
+    private fun step(seq: Int, x: Double, y: Double) = StepSample(seq.toLong(), null, 0.7, x, y)
+
+    private fun pinLine(seq: Int, x: Double, y: Double, bssid: String): RecordedLine {
+        return line(seq, steps = step(seq, x, y)).copy(type = "mark", bssids = null, markBssid = bssid)
+    }
+
+    private fun rttLine(seq: Int, scanSeq: Int, bssid: String, distance: Double): RecordedLine {
+        return line(seq).copy(
+            type = "rtt",
+            bssids = null,
+            scanSeq = scanSeq,
+            rttBssid = bssid,
+            rtt = RttFix(status = "success", distanceM = distance),
+        )
+    }
+
     private fun tracking(generation: Int, tx: Double, ty: Double, tz: Double) =
         ArFix("TRACKING", generation, ArPose(tx, ty, tz, 0.0, 0.0, 0.0, 1.0))
 
@@ -263,7 +528,23 @@ class LevelMapTest {
         ssid: String? = "lobby",
         width: String? = "20",
         standard: String? = "11n",
-    ) = BssidObs(bssid, rssi, freq, 1L, ssid = ssid, channelWidth = width, standard = standard)
+        center0: Int? = null,
+        center1: Int? = null,
+        mbssid: List<MbssidProfile>? = null,
+        mld: String? = null,
+    ) = BssidObs(
+        bssid,
+        rssi,
+        freq,
+        1L,
+        ssid = ssid,
+        channelWidth = width,
+        centerFreq0Mhz = center0,
+        centerFreq1Mhz = center1,
+        standard = standard,
+        mbssid = mbssid,
+        mld = mld,
+    )
 
     private fun line(
         seq: Int,

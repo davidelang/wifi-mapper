@@ -77,6 +77,7 @@ data class MapSample(
     val association: Association?,
     val colorName: String? = null,
     val deltaDb: Int? = null,
+    val contenders: List<ContendingRadio> = emptyList(),
 )
 
 data class ApPin(
@@ -90,6 +91,7 @@ data class LevelDrawing(
     val samples: List<MapSample>,
     val paths: List<List<Int>>,
     val pins: List<ApPin> = emptyList(),
+    val estimates: List<RadioEstimate> = emptyList(),
 ) {
     companion object {
         val EMPTY = LevelDrawing(emptyList(), emptyList())
@@ -263,7 +265,7 @@ private fun toHeard(obs: BssidObs) = HeardAp(
     rssi = obs.rssi,
 )
 
-private fun passes(obs: BssidObs, query: MapQuery): Boolean {
+internal fun passes(obs: BssidObs, query: MapQuery): Boolean {
     if (query.mode == ShowMode.NONE) return false
     if (hiddenObs(obs, query.hiddenSsids, query.hiddenBssids)) return false
     if (query.mode == ShowMode.SSID) {
@@ -292,7 +294,7 @@ private fun passes(obs: BssidObs, query: MapQuery): Boolean {
     return true
 }
 
-private fun hiddenObs(obs: BssidObs, hiddenSsids: Set<String>, hiddenBssids: Set<String>): Boolean {
+internal fun hiddenObs(obs: BssidObs, hiddenSsids: Set<String>, hiddenBssids: Set<String>): Boolean {
     if (obs.ssid != null && obs.ssid in hiddenSsids) return true
     return hiddenBssids.any { it.equals(obs.bssid, ignoreCase = true) }
 }

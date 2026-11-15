@@ -1,0 +1,772 @@
+package com.davidlang.wifimapper
+
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+/** Drawn instead of the coverage color. Not green, yellow, orange, or red. */
+const val CONTEND_FLOOR = "contend-floor"
+
+/** Strongest and second-strongest overlapping radios are within the margin. */
+const val CONTEND_MARGIN = "contend-margin"
+
+const val CONTENTION_FLOOR_DBM = -82
+const val CONTENTION_MARGIN_DB = 10
+
+/** An RSSI-only estimate is at least this wide, so it is not a pin. */
+const val RSSI_ONLY_MIN_RADIUS_M = 4.0
+
+/** A usable range draws a tighter circle than an RSSI-only estimate. */
+const val RTT_MIN_RADIUS_M = 0.75
+
+/** Two surveyed pins disagree when they are more than this far apart. */
+const val PIN_AGREE_M = 2.0
+
+enum class SsidRole { UNCHANGED, TEST, EXCLUDE }
+
+data class MhzSpan(val lowMhz: Double, val highMhz: Double)
+
+data class ContendingRadio(
+    val bssid: String,
+    val ssid: String?,
+    val channel: Int?,
+    val rssi: Int,
+)
+
+data class ContentionHit(val close: Boolean, val radios: List<ContendingRadio>)
+
+data class UsedRange(val seq: Int, val bssid: String, val distanceM: Double)
+
+data class UsedSample(
+    val seq: Int,
+    val x: Double,
+    val y: Double,
+    val rssi: Int,
+    val ranges: List<UsedRange>,
+)
+
+data class RadioEstimate(
+    val bssid: String,
+    val ssid: String?,
+    val x: Double,
+    val y: Double,
+    val radiusM: Double,
+    val rssiOnly: Boolean,
+    val frameKey: String,
+    val samples: List<UsedSample>,
+)
+
+data class SsidGroupReport(
+    val ssid: String,
+    val agree: Int,
+    val moved: Int,
+    val onlyOne: Int,
+    val added: Int,
+    val removed: Int,
+    val anythingMoved: Boolean,
+)
+
+data class SsidGroupFit(
+    val similarity: Similarity?,
+    val reports: List<SsidGroupReport>,
+)
+
+/**
+ * Center ± width/2. A missing width is 20 MHz at [BssidObs.freqMhz] and is not written back.
+ * 80+80 uses each stored center as an 80 MHz span. A missing center is left out.
+ */
+fun spectrumSpans(obs: BssidObs): List<MhzSpan> {
+    if (obs.channelWidth == "80+80") {
+        val spans = ArrayList<MhzSpan>(2)
+        obs.centerFreq0Mhz?.let { spans += MhzSpan(it - 40.0, it + 40.0) }
+        obs.centerFreq1Mhz?.let { spans += MhzSpan(it - 40.0, it + 40.0) }
+        return spans
+    }
+    val missing = obs.channelWidth.isNullOrBlank()
+    val width = if (missing) {
+        20
+    } else {
+        when (obs.channelWidth) {
+            "20" -> 20
+            "40" -> 40
+            "80" -> 80
+            "160" -> 160
+            "320" -> 320
+            else -> return emptyList()
+        }
+    }
+    val center = if (!missing && obs.channelWidth != "20" && obs.centerFreq0Mhz != null) {
+        obs.centerFreq0Mhz
+    } else {
+        obs.freqMhz
+    }
+    val half = width / 2.0
+    return listOf(MhzSpan(center - half, center + half))
+}
+
+/**
+ * Two 20 MHz networks on 2.4 GHz overlap when [channelOfMhz] differs by 4 or less.
+ * Other widths use the megahertz spans. Spans that touch overlap.
+ */
+fun spectraOverlap(a: BssidObs, b: BssidObs): Boolean {
+    if (isTwenty(a) && isTwenty(b) && bandOfMhz(a.freqMhz) == "2.4" && bandOfMhz(b.freqMhz) == "2.4") {
+        val left = channelOfMhz(a.freqMhz)
+        val right = channelOfMhz(b.freqMhz)
+        if (left != null && right != null) return abs(left - right) <= 4
+    }
+    return spansOverlap(spectrumSpans(a), spectrumSpans(b))
+}
+
+/**
+ * BSSIDs on one mbssid list, and rows with the same non-empty mld, are one radio.
+ * A sequential MAC pattern is not a link. The file is not given a group id.
+ */
+fun highlightContention(
+    drawing: LevelDrawing,
+    lines: List<RecordedLine>,
+    floorDbm: Int,
+    marginDb: Int,
+    ssidFocus: String?,
+    hiddenSsids: Set<String>,
+    hiddenBssids: Set<String>,
+): LevelDrawing {
+    val scans = HashMap<Int, RecordedLine>()
+    for (line in lines) {
+        if (line.type == "scan") scans[line.seq] = line
+    }
+    val samples = drawing.samples.map { sample ->
+        val scan = scans[sample.seq] ?: return@map sample
+        val hit = contentionOf(
+            lines,
+            scan.bssids.orEmpty(),
+            floorDbm,
+            marginDb,
+            ssidFocus,
+            hiddenSsids,
+            hiddenBssids,
+        ) ?: return@map sample
+        val mark = if (hit.close) CONTEND_MARGIN else CONTEND_FLOOR
+        sample.copy(colorName = mark, contenders = hit.radios)
+    }
+    return drawing.copy(samples = samples)
+}
+
+fun contentionOf(
+    lines: List<RecordedLine>,
+    observations: List<BssidObs>,
+    floorDbm: Int,
+    marginDb: Int,
+    ssidFocus: String? = null,
+    hiddenSsids: Set<String> = emptySet(),
+    hiddenBssids: Set<String> = emptySet(),
+): ContentionHit? {
+    val radios = radioIndex(lines)
+    data class Presence(
+        val key: String,
+        val bssid: String,
+        val ssid: String?,
+        val channel: Int?,
+        val rssi: Int,
+        val spans: List<MhzSpan>,
+        val obs: BssidObs,
+    )
+    val present = ArrayList<Presence>()
+    for (obs in observations) {
+        if (hiddenObs(obs, hiddenSsids, hiddenBssids)) continue
+        val mac = realMac(obs.bssid) ?: continue
+        val spans = spectrumSpans(obs)
+        if (spans.isEmpty() && !isTwenty(obs)) continue
+        present += Presence(
+            radios.keyOf(mac),
+            mac,
+            obs.ssid,
+            channelOfMhz(obs.freqMhz),
+            obs.rssi,
+            spans,
+            obs,
+        )
+    }
+    data class PairHit(val left: Int, val right: Int)
+    val pairs = ArrayList<PairHit>()
+    for (i in present.indices) {
+        for (j in i + 1 until present.size) {
+            val left = present[i]
+            val right = present[j]
+            if (left.key == right.key) continue
+            if (left.rssi < floorDbm || right.rssi < floorDbm) continue
+            if (ssidFocus != null && left.ssid != ssidFocus && right.ssid != ssidFocus) continue
+            if (!pairOverlaps(left.obs, left.spans, right.obs, right.spans)) continue
+            pairs += PairHit(i, j)
+        }
+    }
+    if (pairs.isEmpty()) return null
+    val bestRssi = HashMap<String, Int>()
+    val best = HashMap<String, Presence>()
+    for (pair in pairs) {
+        for (index in intArrayOf(pair.left, pair.right)) {
+            val row = present[index]
+            val prev = bestRssi[row.key]
+            if (prev == null || row.rssi > prev) {
+                bestRssi[row.key] = row.rssi
+                best[row.key] = row
+            }
+        }
+    }
+    val ranked = bestRssi.entries.sortedByDescending { it.value }
+    if (ranked.size < 2) return null
+    val close = ranked[0].value - ranked[1].value <= marginDb
+    val listed = ranked.map { (key, rssi) ->
+        val row = best.getValue(key)
+        ContendingRadio(row.bssid, row.ssid, row.channel, rssi)
+    }
+    return ContentionHit(close, listed)
+}
+
+/**
+ * One estimate per unpinned radio, from the passing scans that share one frame.
+ * A success RTT joined by scan sequence is a range. A fail is not.
+ * Nothing is written back onto [lines].
+ */
+fun radioEstimates(
+    lines: List<RecordedLine>,
+    levelId: String,
+    query: MapQuery,
+    pins: List<ApPin>,
+    useStoredMap: Boolean,
+): List<RadioEstimate> {
+    val radios = radioIndex(lines)
+    val pinned = HashSet<String>()
+    for (pin in pins) {
+        pinned += radios.keyOf(realMac(pin.bssid) ?: continue)
+    }
+    val ranges = rangesByScan(lines, radios)
+    data class Heard(
+        val key: String,
+        val macs: Set<String>,
+        val frames: LinkedHashMap<String, MutableList<UsedSample>>,
+        var bssid: String,
+        var ssid: String?,
+        var bestRssi: Int,
+    )
+    val heard = LinkedHashMap<String, Heard>()
+    for (line in lines) {
+        if (line.type != "scan" || line.level != levelId) continue
+        val utc = line.clocks.utcMs
+        if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
+        if (query.toUtcMs != null && utc > query.toUtcMs) continue
+        val placed = if (useStoredMap) drawPlace(line) else placeSample(line) ?: continue
+        if (placed == null) continue
+        val passing = line.bssids.orEmpty().filter { passes(it, query) }
+        if (passing.isEmpty()) continue
+        val byRadio = LinkedHashMap<String, BssidObs>()
+        for (obs in passing) {
+            val mac = realMac(obs.bssid) ?: continue
+            val key = radios.keyOf(mac)
+            val prev = byRadio[key]
+            if (prev == null || obs.rssi > prev.rssi) byRadio[key] = obs
+        }
+        for ((key, obs) in byRadio) {
+            if (key in pinned) continue
+            val row = heard.getOrPut(key) {
+                Heard(key, radios.macsOf(obs.bssid), LinkedHashMap(), obs.bssid, obs.ssid, obs.rssi)
+            }
+            if (obs.rssi > row.bestRssi) {
+                row.bestRssi = obs.rssi
+                row.bssid = realMac(obs.bssid) ?: row.bssid
+                if (!obs.ssid.isNullOrEmpty()) row.ssid = obs.ssid
+            } else if (row.ssid.isNullOrEmpty() && !obs.ssid.isNullOrEmpty()) {
+                row.ssid = obs.ssid
+            }
+            val used = UsedSample(
+                seq = line.seq,
+                x = placed.x,
+                y = placed.y,
+                rssi = obs.rssi,
+                ranges = ranges[line.seq].orEmpty().filter { it.bssid in row.macs },
+            )
+            row.frames.getOrPut(placed.key) { ArrayList() }.add(used)
+        }
+    }
+    val estimates = ArrayList<RadioEstimate>()
+    for (row in heard.values) {
+        var chosen: List<UsedSample>? = null
+        var frameKey = ""
+        for ((key, samples) in row.frames) {
+            val current = chosen
+            if (current == null || samples.size > current.size) {
+                chosen = samples
+                frameKey = key
+            }
+        }
+        val samples = chosen ?: continue
+        if (samples.isEmpty()) continue
+        estimates += estimateOf(row.bssid, row.ssid, frameKey, samples)
+    }
+    return estimates
+}
+
+/**
+ * Positions already in each walk's drawn frame. [current] places the moving walk
+ * before the moved test. The returned similarity maps the moving walk onto the reference.
+ * Fewer than two anchors leaves the similarity null. Nothing is written.
+ */
+fun ssidGroupFit(
+    reference: List<RecordedLine>,
+    moving: List<RecordedLine>,
+    referenceLevel: String,
+    movingLevel: String,
+    referenceQuery: MapQuery,
+    movingQuery: MapQuery,
+    roles: Map<String, SsidRole>,
+    current: Similarity,
+    lockScale: Boolean,
+): SsidGroupFit {
+    val ref = placedRadios(reference, referenceLevel, referenceQuery, useStoredMap = true)
+    val movStored = !current.isApplied()
+    val mov = placedRadios(moving, movingLevel, movingQuery, useStoredMap = movStored)
+    val used = HashSet<Int>()
+    data class PairRow(val ref: PlacedRadio, val mov: PlacedRadio, val moved: Boolean, val radiusM: Double)
+    val shared = ArrayList<PairRow>()
+    for (left in ref) {
+        var best = -1
+        var bestCount = 0
+        for (i in mov.indices) {
+            if (i in used) continue
+            val count = left.macs.count { it in mov[i].macs }
+            if (count > bestCount) {
+                bestCount = count
+                best = i
+            }
+        }
+        if (best < 0) continue
+        used += best
+        val right = mov[best]
+        val radius = max(left.radiusM, right.radiusM)
+        val leftX = left.x
+        val leftY = left.y
+        val rightX = right.x
+        val rightY = right.y
+        val moved = if (leftX == null || leftY == null || rightX == null || rightY == null) {
+            false
+        } else {
+            val (x, y) = current.apply(rightX, rightY)
+            hypot(x - leftX, y - leftY) > radius
+        }
+        shared += PairRow(left, right, moved, radius)
+    }
+    val onlyRef = ref.filter { left -> shared.none { it.ref === left } }
+    val onlyMov = mov.filterIndexed { index, _ -> index !in used }
+    val ssids = LinkedHashSet<String>()
+    for (row in ref) ssids += row.ssids
+    for (row in mov) ssids += row.ssids
+    val reports = ArrayList<SsidGroupReport>()
+    for (ssid in ssids) {
+        var agree = 0
+        var moved = 0
+        var added = 0
+        var removed = 0
+        for (pair in shared) {
+            val onRef = ssid in pair.ref.ssids
+            val onMov = ssid in pair.mov.ssids
+            when {
+                onRef && onMov && pair.moved -> moved += 1
+                onRef && onMov -> agree += 1
+                onRef -> removed += 1
+                onMov -> added += 1
+            }
+        }
+        for (row in onlyRef) if (ssid in row.ssids) removed += 1
+        for (row in onlyMov) if (ssid in row.ssids) added += 1
+        val onlyOne = added + removed
+        if (agree == 0 && moved == 0 && onlyOne == 0) continue
+        reports += SsidGroupReport(ssid, agree, moved, onlyOne, added, removed, moved > 0)
+    }
+    val anchors = ArrayList<AnchorPair>()
+    for (pair in shared) {
+        if (pair.moved) continue
+        val x1 = pair.ref.x ?: continue
+        val y1 = pair.ref.y ?: continue
+        val x0 = pair.mov.x ?: continue
+        val y0 = pair.mov.y ?: continue
+        if (anchorRole(pair.ref.ssids + pair.mov.ssids, roles) == SsidRole.EXCLUDE) continue
+        val radius = pair.radiusM.coerceAtLeast(0.5)
+        anchors += AnchorPair(pair.ref.bssid, x0, y0, x1, y1, 1.0 / (radius * radius), "ap")
+    }
+    return SsidGroupFit(fitSimilarity(anchors, lockScale), reports)
+}
+
+fun LevelDrawing.under(sim: Similarity): LevelDrawing {
+    if (!sim.isApplied()) return this
+    val samples = samples.map { sample ->
+        val (x, y) = sim.apply(sample.x, sample.y)
+        sample.copy(x = x, y = y)
+    }
+    val pins = pins.map { pin ->
+        val (x, y) = sim.apply(pin.x, pin.y)
+        pin.copy(x = x, y = y)
+    }
+    val estimates = estimates.map { estimate -> estimate.under(sim) }
+    return copy(samples = samples, pins = pins, estimates = estimates)
+}
+
+private fun RadioEstimate.under(sim: Similarity): RadioEstimate {
+    val (x2, y2) = sim.apply(x, y)
+    return copy(x = x2, y = y2, radiusM = radiusM * abs(sim.scale))
+}
+
+private data class PlacedRadio(
+    val macs: Set<String>,
+    val ssids: Set<String>,
+    val bssid: String,
+    val x: Double?,
+    val y: Double?,
+    val radiusM: Double,
+)
+
+private fun placedRadios(
+    lines: List<RecordedLine>,
+    levelId: String,
+    query: MapQuery,
+    useStoredMap: Boolean,
+): List<PlacedRadio> {
+    val radios = radioIndex(lines)
+    data class Acc(val macs: MutableSet<String>, val ssids: MutableSet<String>, var bssid: String)
+    val heard = LinkedHashMap<String, Acc>()
+    for (line in lines) {
+        if (line.type != "scan" || line.level != levelId) continue
+        val utc = line.clocks.utcMs
+        if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
+        if (query.toUtcMs != null && utc > query.toUtcMs) continue
+        for (obs in line.bssids.orEmpty()) {
+            if (!passes(obs, query)) continue
+            val mac = realMac(obs.bssid) ?: continue
+            val key = radios.keyOf(mac)
+            val row = heard.getOrPut(key) { Acc(radios.macsOf(mac).toMutableSet(), LinkedHashSet(), mac) }
+            row.macs += radios.macsOf(mac)
+            if (!obs.ssid.isNullOrEmpty()) row.ssids += obs.ssid
+        }
+    }
+    val pins = apPins(lines, levelId, query)
+    for (pin in pins) {
+        val mac = realMac(pin.bssid) ?: continue
+        val key = radios.keyOf(mac)
+        heard.getOrPut(key) { Acc(radios.macsOf(mac).toMutableSet(), LinkedHashSet(), mac) }
+    }
+    val estimates = radioEstimates(lines, levelId, query, pins, useStoredMap)
+    val out = ArrayList<PlacedRadio>()
+    for ((key, row) in heard) {
+        val pin = pins.firstOrNull { realMac(it.bssid)?.let { mac -> radios.keyOf(mac) == key } == true }
+        if (pin != null) {
+            out += PlacedRadio(row.macs, row.ssids, realMac(pin.bssid) ?: row.bssid, pin.x, pin.y, PIN_AGREE_M)
+            continue
+        }
+        val estimate = estimates.firstOrNull { realMac(it.bssid)?.let { mac -> radios.keyOf(mac) == key } == true }
+        if (estimate != null) {
+            out += PlacedRadio(row.macs, row.ssids, estimate.bssid, estimate.x, estimate.y, estimate.radiusM)
+        } else {
+            out += PlacedRadio(row.macs, row.ssids, row.bssid, null, null, PIN_AGREE_M)
+        }
+    }
+    return out
+}
+
+private fun anchorRole(ssids: Set<String>, roles: Map<String, SsidRole>): SsidRole {
+    if (ssids.isEmpty()) return SsidRole.EXCLUDE
+    val assigned = ssids.map { roles[it] ?: SsidRole.TEST }
+    if (assigned.all { it == SsidRole.EXCLUDE }) return SsidRole.EXCLUDE
+    if (assigned.any { it == SsidRole.UNCHANGED }) return SsidRole.UNCHANGED
+    return SsidRole.TEST
+}
+
+private fun estimateOf(bssid: String, ssid: String?, frameKey: String, samples: List<UsedSample>): RadioEstimate {
+    val (cx, cy) = weightedCentroid(samples)
+    val rssiRadius = max(weightedRms(samples, cx, cy), RSSI_ONLY_MIN_RADIUS_M)
+    val stations = rangeStations(samples)
+    if (stations.isEmpty()) {
+        return RadioEstimate(bssid, ssid, cx, cy, rssiRadius, rssiOnly = true, frameKey, samples)
+    }
+    val (x, y) = solveRanges(stations, cx, cy)
+    val residual = rangeResidual(stations, x, y)
+    return RadioEstimate(
+        bssid,
+        ssid,
+        x,
+        y,
+        max(residual, RTT_MIN_RADIUS_M),
+        rssiOnly = false,
+        frameKey,
+        samples,
+    )
+}
+
+private fun weightedCentroid(samples: List<UsedSample>): Pair<Double, Double> {
+    val best = samples.maxOf { it.rssi }
+    var weightSum = 0.0
+    var sx = 0.0
+    var sy = 0.0
+    for (sample in samples) {
+        val weight = 10.0.pow((sample.rssi - best) / 10.0)
+        weightSum += weight
+        sx += weight * sample.x
+        sy += weight * sample.y
+    }
+    if (weightSum <= 0.0) return samples[0].x to samples[0].y
+    return (sx / weightSum) to (sy / weightSum)
+}
+
+private fun weightedRms(samples: List<UsedSample>, x: Double, y: Double): Double {
+    val best = samples.maxOf { it.rssi }
+    var weightSum = 0.0
+    var sum = 0.0
+    for (sample in samples) {
+        val weight = 10.0.pow((sample.rssi - best) / 10.0)
+        val dx = sample.x - x
+        val dy = sample.y - y
+        weightSum += weight
+        sum += weight * (dx * dx + dy * dy)
+    }
+    if (weightSum <= 0.0) return 0.0
+    return sqrt(sum / weightSum)
+}
+
+private data class Station(val x: Double, val y: Double, val distanceM: Double)
+
+private fun rangeStations(samples: List<UsedSample>): List<Station> {
+    val stations = ArrayList<Station>()
+    val distances = ArrayList<Double>()
+    val counts = ArrayList<Int>()
+    for (sample in samples) {
+        if (sample.ranges.isEmpty()) continue
+        var index = -1
+        for (i in stations.indices) {
+            if (hypot(stations[i].x - sample.x, stations[i].y - sample.y) < 1e-4) {
+                index = i
+                break
+            }
+        }
+        val added = sample.ranges.sumOf { it.distanceM }
+        if (index < 0) {
+            stations += Station(sample.x, sample.y, 0.0)
+            distances += added
+            counts += sample.ranges.size
+        } else {
+            distances[index] = distances[index] + added
+            counts[index] = counts[index] + sample.ranges.size
+        }
+    }
+    return stations.mapIndexed { i, station ->
+        Station(station.x, station.y, distances[i] / counts[i].toDouble())
+    }
+}
+
+private fun solveRanges(stations: List<Station>, hintX: Double, hintY: Double): Pair<Double, Double> {
+    if (stations.size == 1) return oneRange(stations[0], hintX, hintY)
+    if (stations.size == 2) {
+        val options = circleCuts(stations[0], stations[1])
+        if (options.isNotEmpty()) return nearest(options, hintX, hintY)
+        return oneRange(stations[0], hintX, hintY)
+    }
+    val seed = circleCuts(stations[0], stations[1])
+    var x = hintX
+    var y = hintY
+    if (seed.isNotEmpty()) {
+        val pick = nearest(seed, hintX, hintY)
+        x = pick.first
+        y = pick.second
+    }
+    repeat(40) {
+        var a00 = 0.0
+        var a01 = 0.0
+        var a11 = 0.0
+        var b0 = 0.0
+        var b1 = 0.0
+        for (station in stations) {
+            var dx = x - station.x
+            var dy = y - station.y
+            var dist = hypot(dx, dy)
+            if (dist < 1e-3) {
+                dx = 1e-3
+                dy = 0.0
+                dist = 1e-3
+            }
+            val ux = dx / dist
+            val uy = dy / dist
+            val err = dist - station.distanceM
+            a00 += ux * ux
+            a01 += ux * uy
+            a11 += uy * uy
+            b0 += ux * err
+            b1 += uy * err
+        }
+        val det = a00 * a11 - a01 * a01
+        if (abs(det) < 1e-10) return@repeat
+        val stepX = (a11 * b0 - a01 * b1) / det
+        val stepY = (a00 * b1 - a01 * b0) / det
+        x -= stepX
+        y -= stepY
+        if (hypot(stepX, stepY) < 1e-4) return x to y
+    }
+    return x to y
+}
+
+private fun oneRange(station: Station, hintX: Double, hintY: Double): Pair<Double, Double> {
+    var dx = hintX - station.x
+    var dy = hintY - station.y
+    val len = hypot(dx, dy)
+    if (len < 0.25) {
+        dx = 1.0
+        dy = 0.0
+    } else {
+        dx /= len
+        dy /= len
+    }
+    return (station.x + dx * station.distanceM) to (station.y + dy * station.distanceM)
+}
+
+private fun circleCuts(a: Station, b: Station): List<Pair<Double, Double>> {
+    val dx = b.x - a.x
+    val dy = b.y - a.y
+    val apart = hypot(dx, dy)
+    if (apart < 1e-6) return emptyList()
+    val reach = (apart * apart + a.distanceM * a.distanceM - b.distanceM * b.distanceM) / (2.0 * apart)
+    val height2 = a.distanceM * a.distanceM - reach * reach
+    val height = if (height2 <= 0.0) 0.0 else sqrt(height2)
+    val px = a.x + reach * dx / apart
+    val py = a.y + reach * dy / apart
+    val ox = -dy / apart * height
+    val oy = dx / apart * height
+    if (height == 0.0) return listOf(px to py)
+    return listOf((px + ox) to (py + oy), (px - ox) to (py - oy))
+}
+
+private fun nearest(options: List<Pair<Double, Double>>, x: Double, y: Double): Pair<Double, Double> {
+    var best = options[0]
+    var bestD = Double.POSITIVE_INFINITY
+    for (option in options) {
+        val distance = hypot(option.first - x, option.second - y)
+        if (distance < bestD) {
+            bestD = distance
+            best = option
+        }
+    }
+    return best
+}
+
+private fun rangeResidual(stations: List<Station>, x: Double, y: Double): Double {
+    var sum = 0.0
+    for (station in stations) {
+        val err = hypot(x - station.x, y - station.y) - station.distanceM
+        sum += err * err
+    }
+    return sqrt(sum / stations.size.toDouble())
+}
+
+private fun rangesByScan(lines: List<RecordedLine>, radios: RadioGroups): Map<Int, List<UsedRange>> {
+    val out = HashMap<Int, MutableList<UsedRange>>()
+    for (line in lines) {
+        if (line.type != "rtt") continue
+        val scanSeq = line.scanSeq ?: continue
+        val fix = line.rtt ?: continue
+        if (fix.status != "success") continue
+        val distance = fix.distanceM ?: continue
+        if (!distance.isFinite() || distance < 0.0) continue
+        val mac = realMac(line.rttBssid) ?: continue
+        out.getOrPut(scanSeq) { ArrayList() }.add(UsedRange(line.seq, mac, distance))
+    }
+    return out
+}
+
+private class RadioGroups(
+    private val rootOf: Map<String, String>,
+    private val members: Map<String, Set<String>>,
+) {
+    fun keyOf(mac: String): String = rootOf[mac] ?: mac
+
+    fun macsOf(bssid: String): Set<String> {
+        val mac = realMac(bssid) ?: return emptySet()
+        val key = keyOf(mac)
+        return members[key] ?: setOf(mac)
+    }
+}
+
+private fun radioIndex(lines: List<RecordedLine>): RadioGroups {
+    val parent = HashMap<String, String>()
+    fun add(mac: String) {
+        parent.putIfAbsent(mac, mac)
+    }
+    fun find(mac: String): String {
+        var at = mac
+        while (parent[at] != at) {
+            val next = parent[at] ?: at
+            if (next == at) break
+            at = next
+        }
+        val root = at
+        var again = mac
+        while (again != root) {
+            val next = parent[again] ?: root
+            parent[again] = root
+            if (next == again) break
+            again = next
+        }
+        return root
+    }
+    fun union(a: String, b: String) {
+        val left = find(a)
+        val right = find(b)
+        if (left == right) return
+        if (left < right) parent[right] = left else parent[left] = right
+    }
+    val byMld = HashMap<String, MutableList<String>>()
+    for (line in lines) {
+        for (obs in line.bssids.orEmpty()) {
+            val mac = realMac(obs.bssid) ?: continue
+            add(mac)
+            for (profile in obs.mbssid.orEmpty()) {
+                val other = realMac(profile.bssid) ?: continue
+                add(other)
+                union(mac, other)
+            }
+            val mld = realMac(obs.mld) ?: continue
+            byMld.getOrPut(mld) { ArrayList() }.add(mac)
+        }
+        if (line.type == "mark") {
+            val mac = realMac(line.markBssid) ?: continue
+            add(mac)
+        }
+    }
+    for (macs in byMld.values) {
+        if (macs.isEmpty()) continue
+        for (i in 1 until macs.size) union(macs[0], macs[i])
+    }
+    val members = HashMap<String, MutableSet<String>>()
+    for (mac in parent.keys) {
+        members.getOrPut(find(mac)) { HashSet() }.add(mac)
+    }
+    val roots = HashMap<String, String>()
+    for (mac in parent.keys) roots[mac] = find(mac)
+    return RadioGroups(roots, members)
+}
+
+private fun isTwenty(obs: BssidObs): Boolean = obs.channelWidth.isNullOrBlank() || obs.channelWidth == "20"
+
+private fun pairOverlaps(a: BssidObs, aSpans: List<MhzSpan>, b: BssidObs, bSpans: List<MhzSpan>): Boolean {
+    if (isTwenty(a) && isTwenty(b) && bandOfMhz(a.freqMhz) == "2.4" && bandOfMhz(b.freqMhz) == "2.4") {
+        val left = channelOfMhz(a.freqMhz)
+        val right = channelOfMhz(b.freqMhz)
+        if (left != null && right != null) return abs(left - right) <= 4
+    }
+    return spansOverlap(aSpans, bSpans)
+}
+
+private fun spansOverlap(left: List<MhzSpan>, right: List<MhzSpan>): Boolean {
+    for (a in left) {
+        for (b in right) {
+            if (a.lowMhz <= b.highMhz && b.lowMhz <= a.highMhz) return true
+        }
+    }
+    return false
+}
+

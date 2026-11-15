@@ -36,6 +36,7 @@ class LevelMapView @JvmOverloads constructor(
 
     var gesture: Gesture = Gesture.PAN
     var onSample: ((MapSample) -> Unit)? = null
+    var onEstimate: ((RadioEstimate) -> Unit)? = null
     var onNavigated: (() -> Unit)? = null
     var onLayerNudge: ((LayerNudge) -> Unit)? = null
     var onPin: ((Double, Double) -> Unit)? = null
@@ -94,6 +95,15 @@ class LevelMapView @JvmOverloads constructor(
         color = Color.rgb(106, 27, 154)
         textSize = dp(11f)
     }
+    private val estimatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2f)
+        color = Color.rgb(0, 96, 100)
+    }
+    private val estimateText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(0, 96, 100)
+        textSize = dp(11f)
+    }
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
     private val scaleDetector = ScaleGestureDetector(context, ScaleListener())
 
@@ -143,6 +153,8 @@ class LevelMapView @JvmOverloads constructor(
         drawFloor(canvas, transform)
         drawWalk(canvas, transform, drawing, null, line, dot, lastDot = markLast)
         drawWalk(canvas, transform, overlay, overlayTransform, overlayLine, overlayDot, lastDot = true)
+        drawEstimates(canvas, transform, drawing.estimates, null)
+        drawEstimates(canvas, transform, overlay.estimates, overlayTransform)
         drawApPins(canvas, transform, drawing.pins, null)
         drawApPins(canvas, transform, overlay.pins, overlayTransform)
     }
@@ -285,6 +297,8 @@ class LevelMapView @JvmOverloads constructor(
                 DIFF_BETTER -> (0xA0 shl 24) or 0x1565C0
                 DIFF_WORSE -> (0xA0 shl 24) or 0xC62828
                 DIFF_SAME -> (0xA0 shl 24) or 0x757575
+                CONTEND_FLOOR -> (0xC0 shl 24) or 0x3949AB
+                CONTEND_MARGIN -> (0xC0 shl 24) or 0xC2185B
                 null -> blobColor(rssiColor(rssi!!, thresholds))
                 else -> blobColor(name)
             }
@@ -310,6 +324,24 @@ class LevelMapView @JvmOverloads constructor(
         return if (sim == null) sample.x to sample.y else sim.apply(sample.x, sample.y)
     }
 
+    /** A circle and a label, not a pin. RSSI-only stays large on screen. */
+    private fun drawEstimates(canvas: Canvas, transform: Xform, estimates: List<RadioEstimate>, sim: Similarity?) {
+        val placedScale = abs(sim?.scale ?: 1.0).toFloat()
+        for (estimate in estimates) {
+            val world = if (sim == null) estimate.x to estimate.y else sim.apply(estimate.x, estimate.y)
+            val (sx, sy) = transform.toScreen(world.first, world.second)
+            val worldRadius = transform.scale * (estimate.radiusM * placedScale).toFloat()
+            val radius = max(worldRadius, if (estimate.rssiOnly) dp(18f) else dp(10f))
+            canvas.drawCircle(sx, sy, radius, estimatePaint)
+            var y = sy + radius + estimateText.textSize
+            if (estimate.rssiOnly) {
+                canvas.drawText(S("RSSI-only"), sx, y, estimateText)
+                y += estimateText.textSize
+            }
+            canvas.drawText(estimate.bssid, sx, y, estimateText)
+        }
+    }
+
     /** A cross and the BSSID, not a coverage blob. LLDP text sits with the BSSID. */
     private fun drawApPins(canvas: Canvas, transform: Xform, pins: List<ApPin>, sim: Similarity?) {
         val arm = dp(7f)
@@ -332,8 +364,10 @@ class LevelMapView @JvmOverloads constructor(
         val points = ArrayList<Pair<Double, Double>>()
         for (sample in drawing.samples) points += sample.x to sample.y
         for (pin in drawing.pins) points += pin.x to pin.y
+        addEstimates(points, drawing.estimates, null)
         for (sample in overlay.samples) points += overlayTransform.apply(sample.x, sample.y)
         for (pin in overlay.pins) points += overlayTransform.apply(pin.x, pin.y)
+        addEstimates(points, overlay.estimates, overlayTransform)
         val plan = floor
         if (plan != null && !plan.hidden && plan.bitmap.width > 0 && plan.bitmap.height > 0) {
             val w = plan.bitmap.width.toDouble()
@@ -377,7 +411,43 @@ class LevelMapView @JvmOverloads constructor(
         }
         consider(drawing.samples, null)
         consider(overlay.samples, overlayTransform)
-        best?.let { onSample?.invoke(it) }
+        var bestEstimate: RadioEstimate? = null
+        fun considerEstimates(estimates: List<RadioEstimate>, sim: Similarity?) {
+            val placedScale = abs(sim?.scale ?: 1.0)
+            for (estimate in estimates) {
+                val world = if (sim == null) estimate.x to estimate.y else sim.apply(estimate.x, estimate.y)
+                val (x, y) = transform.toScreen(world.first, world.second)
+                val worldRadius = transform.scale * (estimate.radiusM * placedScale).toFloat()
+                val reach = max(worldRadius, if (estimate.rssiOnly) dp(18f) else dp(10f))
+                val distance = hypot(x - sx, y - sy)
+                if (distance <= reach && distance < bestD) {
+                    bestD = distance
+                    best = null
+                    bestEstimate = estimate
+                }
+            }
+        }
+        considerEstimates(drawing.estimates, null)
+        considerEstimates(overlay.estimates, overlayTransform)
+        val chosen = bestEstimate
+        if (chosen != null) onEstimate?.invoke(chosen) else best?.let { onSample?.invoke(it) }
+    }
+
+    private fun addEstimates(
+        points: MutableList<Pair<Double, Double>>,
+        estimates: List<RadioEstimate>,
+        sim: Similarity?,
+    ) {
+        val placedScale = abs(sim?.scale ?: 1.0)
+        for (estimate in estimates) {
+            val world = if (sim == null) estimate.x to estimate.y else sim.apply(estimate.x, estimate.y)
+            val radius = estimate.radiusM * placedScale
+            points += world
+            points += (world.first + radius) to world.second
+            points += (world.first - radius) to world.second
+            points += world.first to (world.second + radius)
+            points += world.first to (world.second - radius)
+        }
     }
 
     private fun screenToWorld(sx: Float, sy: Float): Pair<Double, Double>? {

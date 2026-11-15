@@ -86,6 +86,15 @@ class LevelMapActivity : Activity() {
     private lateinit var movingLevelPick: Spinner
     private lateinit var hideFloor: CheckBox
     private lateinit var gestureCaption: TextView
+    private lateinit var floorEdit: EditText
+    private lateinit var marginEdit: EditText
+    private lateinit var showContention: CheckBox
+    private lateinit var groupSsidPick: Spinner
+    private lateinit var groupRolePick: Spinner
+    private lateinit var groupReport: TextView
+    private val ssidRoles = HashMap<String, SsidRole>()
+    private var groupBind = false
+    private var groupSsidKey = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,6 +110,8 @@ class LevelMapActivity : Activity() {
         detail = findViewById(R.id.detail)
         map.follow = false
         map.onSample = { detail.text = formatSample(it) }
+        map.onEstimate = { detail.text = formatEstimate(it) }
+        otherMap.onEstimate = { detail.text = formatEstimate(it) }
         map.onLayerNudge = { nudge ->
             when (map.gesture) {
                 LevelMapView.Gesture.MOVE_WALK -> showSimilarity(similarity.nudge(nudge))
@@ -256,10 +267,13 @@ class LevelMapActivity : Activity() {
         }
         ensureFloor(level)
         val filters = query()
-        val drawing = drawLevel(lines, level, filters)
+        val compare = compareMode()
+        val contention = showContention.isChecked && compare != CompareMode.DIFFERENCE
+        val floorDbm = WalkSettings.contentionFloor(this)
+        val marginDb = WalkSettings.contentionMargin(this)
+        val drawing = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = true)
         // The time slider is this walk's clock. The other walk uses the same signal filter.
         val otherFilters = filters.copy(fromUtcMs = null, toUtcMs = null)
-        val compare = compareMode()
         val otherShared = otherWalk(otherFilters)
         val (overlay, overlaySim) = if (compare == CompareMode.TOGETHER) otherOverlay(otherFilters) else {
             LevelDrawing.EMPTY to Similarity.IDENTITY
@@ -269,7 +283,11 @@ class LevelMapActivity : Activity() {
             CompareMode.DIFFERENCE -> differenceDrawing(drawing, otherShared)
             else -> drawing
         }
-        legend.text = if (compare == CompareMode.DIFFERENCE) differenceLegend(FAR_SAMPLE_M) else legendText(thresholds)
+        legend.text = when {
+            compare == CompareMode.DIFFERENCE -> differenceLegend(FAR_SAMPLE_M)
+            contention -> legendText(thresholds) + " " + contentionLegend()
+            else -> legendText(thresholds)
+        }
         val bitmap = floorBitmap
         val floorOverlay = if (bitmap == null) {
             null
@@ -292,6 +310,7 @@ class LevelMapActivity : Activity() {
         if (compare != CompareMode.TOGETHER && compare != CompareMode.BASE && movingLines.isEmpty()) {
             residualView.text = S("Align another walk to compare.")
         }
+        updateGroupReport()
         timeFromLabel.text = clockLabel(timeFrom.progress)
         timeToLabel.text = clockLabel(timeTo.progress)
     }
@@ -487,6 +506,33 @@ class LevelMapActivity : Activity() {
         hiddenList = LinearLayout(this)
         hiddenList.orientation = LinearLayout.VERTICAL
         parent.addView(hiddenList)
+        parent.addView(caption(S("Contention floor")))
+        floorEdit = numberField()
+        floorEdit.setText(WalkSettings.contentionFloor(this).toString())
+        parent.addView(floorEdit)
+        parent.addView(caption(S("Contention margin")))
+        marginEdit = numberField()
+        marginEdit.setText(WalkSettings.contentionMargin(this).toString())
+        parent.addView(marginEdit)
+        parent.addView(Button(this).apply {
+            text = S("Use this floor and margin")
+            setOnClickListener {
+                val floor = floorEdit.text?.toString()?.trim()?.toIntOrNull()
+                val margin = marginEdit.text?.toString()?.trim()?.toIntOrNull()
+                if (floor == null || margin == null) {
+                    floorEdit.setText(WalkSettings.contentionFloor(this@LevelMapActivity).toString())
+                    marginEdit.setText(WalkSettings.contentionMargin(this@LevelMapActivity).toString())
+                    return@setOnClickListener
+                }
+                WalkSettings.setContention(this@LevelMapActivity, floor, margin)
+                marginEdit.setText(WalkSettings.contentionMargin(this@LevelMapActivity).toString())
+                render()
+            }
+        })
+        showContention = CheckBox(this)
+        showContention.text = S("Show contention")
+        showContention.setOnCheckedChangeListener { _, _ -> if (ready) render() }
+        parent.addView(showContention)
     }
 
     private fun checks(parent: LinearLayout, labels: List<String>): List<CheckBox> {
@@ -662,6 +708,29 @@ class LevelMapActivity : Activity() {
         comparePick.onItemSelectedListener = changeListener { render() }
         parent.addView(comparePick, 27)
         parent.addView(button(S("Same conditions")) { markSameConditions() }, 28)
+        parent.addView(caption(S("SSID group")))
+        groupSsidPick = spinnerView(emptyList())
+        groupRolePick = spinnerView(listOf(S("Unchanged"), S("Test"), S("Exclude")))
+        groupRolePick.setSelection(1)
+        groupSsidPick.onItemSelectedListener = changeListener {
+            if (!groupBind) syncRolePicker()
+        }
+        groupRolePick.onItemSelectedListener = changeListener {
+            if (!groupBind) {
+                val ssid = selectedGroupSsid()
+                if (ssid != null) {
+                    val role = selectedRole()
+                    val previous = ssidRoles[ssid] ?: SsidRole.TEST
+                    ssidRoles[ssid] = role
+                    if (role != previous) refitGroups()
+                }
+            }
+        }
+        parent.addView(groupSsidPick)
+        parent.addView(groupRolePick)
+        parent.addView(button(S("Refit")) { refitGroups() })
+        groupReport = caption("")
+        parent.addView(groupReport)
     }
 
     private enum class CompareMode { TOGETHER, BASE, OTHER, BESIDE, DIFFERENCE }
@@ -677,17 +746,14 @@ class LevelMapActivity : Activity() {
     private fun otherWalk(filters: MapQuery): LevelDrawing {
         val movingLevel = movingLevelId() ?: return LevelDrawing.EMPTY
         if (movingLines.isEmpty()) return LevelDrawing.EMPTY
-        if (!similarity.isApplied()) return drawLevel(movingLines, movingLevel, filters, useStoredMap = true)
-        val raw = drawLevel(movingLines, movingLevel, filters, useStoredMap = false)
-        val moved = raw.samples.map { sample ->
-            val (x, y) = similarity.apply(sample.x, sample.y)
-            sample.copy(x = x, y = y)
+        val contention = showContention.isChecked && compareMode() != CompareMode.DIFFERENCE
+        val floorDbm = WalkSettings.contentionFloor(this)
+        val marginDb = WalkSettings.contentionMargin(this)
+        if (!similarity.isApplied()) {
+            return presentWalk(movingLines, movingLevel, filters, contention, floorDbm, marginDb, useStoredMap = true)
         }
-        val movedPins = raw.pins.map { pin ->
-            val (x, y) = similarity.apply(pin.x, pin.y)
-            pin.copy(x = x, y = y)
-        }
-        return LevelDrawing(moved, raw.paths, movedPins)
+        val raw = presentWalk(movingLines, movingLevel, filters, contention, floorDbm, marginDb, useStoredMap = false)
+        return raw.under(similarity)
     }
 
     /** Raw pose plus the similarity while it is applied, so the overlay matches transformedMapPoints. */
@@ -695,7 +761,119 @@ class LevelMapActivity : Activity() {
         val movingLevel = movingLevelId() ?: return LevelDrawing.EMPTY to Similarity.IDENTITY
         if (movingLines.isEmpty()) return LevelDrawing.EMPTY to Similarity.IDENTITY
         if (!similarity.isApplied()) return otherWalk(filters) to Similarity.IDENTITY
-        return drawLevel(movingLines, movingLevel, filters, useStoredMap = false) to similarity
+        val contention = showContention.isChecked && compareMode() != CompareMode.DIFFERENCE
+        val floorDbm = WalkSettings.contentionFloor(this)
+        val marginDb = WalkSettings.contentionMargin(this)
+        val raw = presentWalk(movingLines, movingLevel, filters, contention, floorDbm, marginDb, useStoredMap = false)
+        return raw to similarity
+    }
+
+    private fun presentWalk(
+        source: List<RecordedLine>,
+        levelId: String,
+        filters: MapQuery,
+        contention: Boolean,
+        floorDbm: Int,
+        marginDb: Int,
+        useStoredMap: Boolean,
+    ): LevelDrawing {
+        val drawn = drawLevel(source, levelId, filters, useStoredMap)
+        val placed = drawn.copy(
+            estimates = radioEstimates(source, levelId, filters, drawn.pins, useStoredMap),
+        )
+        if (!contention) return placed
+        return highlightContention(
+            placed,
+            source,
+            floorDbm,
+            marginDb,
+            null,
+            filters.hiddenSsids,
+            filters.hiddenBssids,
+        )
+    }
+
+    private fun updateGroupReport() {
+        if (!this::groupReport.isInitialized) return
+        val level = selectedLevel()
+        val movingLevel = movingLevelId()
+        if (level == null || movingLevel == null || movingLines.isEmpty()) {
+            groupReport.text = ""
+            return
+        }
+        syncGroupSsids()
+        groupReport.text = formatGroupReport(currentGroupFit(level, movingLevel).reports)
+    }
+
+    private fun refitGroups() {
+        val level = selectedLevel() ?: return
+        val movingLevel = movingLevelId() ?: return
+        if (movingLines.isEmpty()) return
+        val fit = currentGroupFit(level, movingLevel)
+        groupReport.text = formatGroupReport(fit.reports)
+        val next = fit.similarity ?: return
+        showSimilarity(next)
+    }
+
+    private fun currentGroupFit(level: String, movingLevel: String): SsidGroupFit {
+        val filters = query()
+        val locked = scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
+        return ssidGroupFit(
+            lines,
+            movingLines,
+            level,
+            movingLevel,
+            filters,
+            filters.copy(fromUtcMs = null, toUtcMs = null),
+            ssidRoles,
+            similarity,
+            locked,
+        )
+    }
+
+    private fun syncGroupSsids() {
+        if (!this::groupSsidPick.isInitialized) return
+        val hiddenSsids = WalkSettings.hiddenSsids(this)
+        val hiddenBssids = WalkSettings.hiddenBssids(this)
+        val names = LinkedHashSet<String>()
+        names.addAll(heardChoices(lines, hiddenSsids, hiddenBssids).ssids)
+        if (movingLines.isNotEmpty()) names.addAll(heardChoices(movingLines, hiddenSsids, hiddenBssids).ssids)
+        val list = names.toList()
+        val key = list.joinToString("\u0000")
+        if (key == groupSsidKey) return
+        groupSsidKey = key
+        val previous = groupSsidPick.selectedItem?.toString()
+        groupBind = true
+        groupSsidPick.adapter = spinner(list)
+        val keep = list.indexOf(previous)
+        if (keep >= 0) groupSsidPick.setSelection(keep)
+        groupBind = false
+        syncRolePicker()
+    }
+
+    private fun syncRolePicker() {
+        if (!this::groupRolePick.isInitialized) return
+        val ssid = selectedGroupSsid() ?: return
+        val index = when (ssidRoles[ssid] ?: SsidRole.TEST) {
+            SsidRole.UNCHANGED -> 0
+            SsidRole.TEST -> 1
+            SsidRole.EXCLUDE -> 2
+        }
+        if (groupRolePick.selectedItemPosition == index) return
+        groupBind = true
+        groupRolePick.setSelection(index)
+        groupBind = false
+    }
+
+    private fun selectedGroupSsid(): String? {
+        val item = groupSsidPick.selectedItem as? String ?: return null
+        return item.takeIf { it.isNotEmpty() }
+    }
+
+    private fun selectedRole(): SsidRole = when (groupRolePick.selectedItemPosition) {
+        0 -> SsidRole.UNCHANGED
+        2 -> SsidRole.EXCLUDE
+        else -> SsidRole.TEST
     }
 
     private fun button(label: String, click: () -> Unit): Button {

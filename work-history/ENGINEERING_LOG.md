@@ -98,3 +98,9 @@
 - Approved plan: sandbox/plans/map-at-ap-20261115-0249-plan.md
 - Work: one live-map button records the loudest real AP at the current snapshot, joins an open or OWE SSID only through the system dialog, and stores LLDP only when the SDK exposes it
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - contention and AP placement execution start
+
+- Approved plan: sandbox/plans/map-contention-placement-20261114-2336-plan.md
+- Work: highlight overlapping radios on the opened map, optional live warning tint, estimate unplaced radios from the walk, and refit two walks by SSID group
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

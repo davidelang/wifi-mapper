@@ -785,6 +785,14 @@ class RecordingActivity : Activity() {
                 refreshMap()
             }
         }
+        findViewById<CheckBox>(R.id.contention_tint).apply {
+            text = S("Contention warning")
+            isChecked = WalkSettings.liveContentionTint(this@RecordingActivity)
+            setOnCheckedChangeListener { _, checked ->
+                WalkSettings.setLiveContentionTint(this@RecordingActivity, checked)
+                refreshMap()
+            }
+        }
         writeThresholds(WalkSettings.thresholds(this), thresholdGreen, thresholdYellow, thresholdOrange)
         mapView.follow = following
         followButton.text = if (following) S("Following") else S("Follow")
@@ -840,7 +848,13 @@ class RecordingActivity : Activity() {
         val levelId = app.recorder.levelId
         val query = liveQuery()
         val thresholds = WalkSettings.thresholds(this)
+        val tintOn = WalkSettings.liveContentionTint(this)
+        val floorDbm = WalkSettings.contentionFloor(this)
+        val marginDb = WalkSettings.contentionMargin(this)
         updateLegend(thresholds)
+        if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
+            mapLegend.text = legendText(thresholds) + " " + contentionLegend()
+        }
         mapLevel.text = levelCaption(levelId)
         if (shownLevel != levelId) {
             val switched = shownLevel != null && levelId != null
@@ -859,7 +873,20 @@ class RecordingActivity : Activity() {
             } catch (_: Exception) {
                 emptyList()
             }
-            val drawing = drawLevel(parsed, levelId, query)
+            val drawn = drawLevel(parsed, levelId, query)
+            val drawing = if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
+                highlightContention(
+                    drawn,
+                    parsed,
+                    floorDbm,
+                    marginDb,
+                    query.ssid,
+                    query.hiddenSsids,
+                    query.hiddenBssids,
+                )
+            } else {
+                drawn
+            }
             val names = heardChoices(parsed, query.hiddenSsids, query.hiddenBssids)
             runOnUiThread {
                 if (gen != mapGen || isDestroyed) return@runOnUiThread

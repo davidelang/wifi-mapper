@@ -52,10 +52,61 @@ fun formatSample(sample: MapSample): String {
             parts += S("RSSI: %1\$d dBm", ap.rssi)
         }
     }
-    if (sample.colorName != null) {
+    if (
+        sample.colorName == DIFF_NONE ||
+        sample.colorName == DIFF_BETTER ||
+        sample.colorName == DIFF_WORSE ||
+        sample.colorName == DIFF_SAME
+    ) {
         parts += if (sample.deltaDb == null) S("Not compared.") else S("Change: %1\$d dB", sample.deltaDb)
     }
+    if (sample.contenders.isNotEmpty()) {
+        parts += S("Contending radios")
+        for (radio in sample.contenders) {
+            val channel = radio.channel?.toString() ?: S("no channel")
+            val name = if (radio.ssid.isNullOrEmpty()) S("SSID was not reported") else radio.ssid
+            parts += S("%1\$s, channel %2\$s, %3\$d dBm, %4\$s", name, channel, radio.rssi, radio.bssid)
+        }
+    }
     return parts.joinToString("\n")
+}
+
+fun formatEstimate(estimate: RadioEstimate): String {
+    val parts = ArrayList<String>()
+    val name = if (estimate.ssid.isNullOrEmpty()) S("SSID was not reported") else estimate.ssid
+    parts += S("%1\$s, %2\$s", name, estimate.bssid)
+    parts += if (estimate.rssiOnly) S("RSSI-only estimate.") else S("Estimate using ranges.")
+    parts += S("Uncertainty %1$.1f m.", estimate.radiusM)
+    for (sample in estimate.samples) {
+        parts += S("Sample %1\$d, RSSI %2\$d dBm.", sample.seq, sample.rssi)
+        for (range in sample.ranges) {
+            parts += S("Range %1$.1f m, %2\$s.", range.distanceM, range.bssid)
+        }
+    }
+    return parts.joinToString("\n")
+}
+
+fun contentionLegend(): String {
+    return S("Indigo is contention above the floor.") + " " +
+        S("Magenta is within the margin.")
+}
+
+fun formatGroupReport(reports: List<SsidGroupReport>): String {
+    if (reports.isEmpty()) return S("No SSID to group.")
+    return reports.joinToString("\n") { row ->
+        val verdict = if (row.anythingMoved) {
+            S("Something in this set moved.")
+        } else {
+            S("Nothing in this set moved.")
+        }
+        S(
+            "%1\$s: %2\$d agree, %3\$d look moved, %4\$d in only one walk.",
+            row.ssid,
+            row.agree,
+            row.moved,
+            row.onlyOne,
+        ) + " " + S("%1\$d added, %2\$d removed.", row.added, row.removed) + " " + verdict
+    }
 }
 
 fun differenceLegend(farM: Double): String {

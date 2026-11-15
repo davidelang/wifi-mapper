@@ -62,6 +62,25 @@ object WalkSettings {
             .apply()
     }
 
+    fun contentionFloor(context: Context): Int = prefs(context).getInt(CONTENTION_FLOOR, CONTENTION_FLOOR_DBM)
+
+    fun contentionMargin(context: Context): Int {
+        return prefs(context).getInt(CONTENTION_MARGIN, CONTENTION_MARGIN_DB).coerceAtLeast(0)
+    }
+
+    fun setContention(context: Context, floorDbm: Int, marginDb: Int) {
+        prefs(context).edit()
+            .putInt(CONTENTION_FLOOR, floorDbm)
+            .putInt(CONTENTION_MARGIN, marginDb.coerceAtLeast(0))
+            .apply()
+    }
+
+    fun liveContentionTint(context: Context): Boolean = prefs(context).getBoolean(CONTENTION_TINT, false)
+
+    fun setLiveContentionTint(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(CONTENTION_TINT, enabled).apply()
+    }
+
     fun hiddenSsids(context: Context): Set<String> = stringSet(context, HIDDEN_SSIDS)
 
     fun hiddenBssids(context: Context): Set<String> = stringSet(context, HIDDEN_BSSIDS)
@@ -116,4 +135,7 @@ object WalkSettings {
     private const val HIDDEN_SSIDS = "hidden_ssids"
     private const val HIDDEN_BSSIDS = "hidden_bssids"
     private const val GPS_ANCHOR_M = "gps_anchor_m"
+    private const val CONTENTION_FLOOR = "contention_floor_dbm"
+    private const val CONTENTION_MARGIN = "contention_margin_db"
+    private const val CONTENTION_TINT = "contention_tint"
 }
