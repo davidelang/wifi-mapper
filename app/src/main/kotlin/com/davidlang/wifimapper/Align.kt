@@ -487,7 +487,8 @@ fun unlinedStretch(parts: List<CombinePart>): StretchKey? {
  * One JSONL walk whose positioned points are in the first run's frame for each level.
  * Null when fewer than two parts are given or any positioned stretch is not lined up.
  * Every record is copied. A record with no position keeps its fields.
- * Recorded poses and step points stay. The source text is not rewritten here.
+ * A UWB line may also gain `map_azimuth_deg`. Recorded poses and step points stay.
+ * The source text is not rewritten here.
  */
 fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
     if (parts.size < 2 || parts.first().role != FrameRole.FIRST) return null
@@ -495,6 +496,7 @@ fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
     val baseLines = parseWalkText(parts.first().text)
     val out = ArrayList<String>()
     for (part in parts) {
+        val latestFrame = HashMap<String, String>()
         for (row in part.text.split('\n')) {
             if (row.isBlank()) {
                 out += row
@@ -506,11 +508,61 @@ fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
                 out += row
                 continue
             }
-            out += rewriteCombinedRow(row, newRunId, sharedPoint(line, part, baseLines))
+            val placed = placeSample(line)
+            if (placed != null) latestFrame[line.level] = placed.key
+            val azimuth = if (line.type == "uwb") {
+                uwbMapAzimuth(line, latestFrame[line.level], part, baseLines)
+            } else {
+                null
+            }
+            out += rewriteCombinedRow(row, newRunId, sharedPoint(line, part, baseLines), azimuth, line.type == "uwb")
         }
     }
     if (out.none { it.isNotBlank() }) return null
     return out.joinToString("\n").trimEnd('\n') + "\n"
+}
+
+/** The similarity that places [frameKey], or null when that stretch is not in the shared frame. */
+private fun frameSimilarity(
+    part: CombinePart,
+    baseLines: List<RecordedLine>,
+    levelId: String,
+    frameKey: String,
+): Similarity? {
+    val stretch = StretchKey(levelId, frameKey)
+    val base = part.role == FrameRole.FIRST && frameKey == baseFrameKey(baseLines, levelId)
+    if (base && stretch !in part.fits) return Similarity.IDENTITY
+    return part.fits[stretch]
+}
+
+/**
+ * Degrees clockwise from north in the shared frame.
+ * Heading is clockwise from north. Positive platform azimuth is to the right, so it adds.
+ * Only the similarity rotation is applied. Translation and scale do not change a direction.
+ */
+private fun mapAzimuthDeg(headingRad: Double, azimuthDeg: Double, sim: Similarity): Double {
+    val local = headingRad + Math.toRadians(azimuthDeg)
+    val turned = Similarity(radians = sim.radians).apply(sin(local), cos(local))
+    val deg = Math.toDegrees(atan2(turned.first, turned.second))
+    return if (deg == 0.0) 0.0 else deg
+}
+
+private fun uwbMapAzimuth(
+    line: RecordedLine,
+    frameKey: String?,
+    part: CombinePart,
+    baseLines: List<RecordedLine>,
+): Double? {
+    val sighting = line.uwbResult ?: return null
+    val heading = sighting.heading ?: return null
+    val azimuth = sighting.azimuthDeg ?: return null
+    if (!heading.isFinite() || !azimuth.isFinite()) return null
+    val key = frameKey ?: return null
+    val sim = frameSimilarity(part, baseLines, line.level, key) ?: return null
+    if (!sim.radians.isFinite()) return null
+    val deg = mapAzimuthDeg(heading, azimuth, sim)
+    if (!deg.isFinite()) return null
+    return deg
 }
 
 private fun sharedPoint(
@@ -530,7 +582,13 @@ private fun sharedPoint(
     return sim.apply(placed.x, placed.y)
 }
 
-private fun rewriteCombinedRow(row: String, newRunId: String, point: Pair<Double, Double>?): String {
+private fun rewriteCombinedRow(
+    row: String,
+    newRunId: String,
+    point: Pair<Double, Double>?,
+    mapAzimuthDeg: Double? = null,
+    uwb: Boolean = false,
+): String {
     val obj = try {
         JSONObject(row)
     } catch (_: Exception) {
@@ -544,6 +602,10 @@ private fun rewriteCombinedRow(row: String, newRunId: String, point: Pair<Double
     if (point != null) {
         obj.put("map_x", point.first)
         obj.put("map_y", point.second)
+    }
+    if (uwb) {
+        obj.remove("map_azimuth_deg")
+        if (mapAzimuthDeg != null) obj.put("map_azimuth_deg", mapAzimuthDeg)
     }
     return obj.toString()
 }

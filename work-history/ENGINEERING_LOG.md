@@ -138,3 +138,9 @@
 ## 2026-11-15 - Combine only after each stretch is lined up
 
 - Alignment stays in memory per frame key. Save map points does not write the walk. Combine writes a new file only when every positioned stretch is in the first walk's frame.
+
+## 2026-11-15 - UWB map direction execution start
+
+- Approved plan: sandbox/plans/uwb-map-direction-20261115-0713-plan.md
+- Work: store UWB azimuth in degrees and write map_azimuth_deg on the combined file only
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

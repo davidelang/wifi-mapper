@@ -154,9 +154,23 @@ data class UwbSighting(
     val azimuthDeg: Double? = null,
     val elevationDeg: Double? = null,
     val heading: Double? = null,
+    val mapAzimuthDeg: Double? = null,
 ) {
     companion object
 }
+
+/**
+ * Degrees from `RangingPosition.azimuth`.
+ * androidx.core.uwb:uwb:1.0.0 documents that value in degrees, so a degree reading is not scaled.
+ * A radian reading from that property is converted here. Elevation is left to its own field.
+ */
+internal fun uwbAzimuthToDegrees(raw: Float): Double {
+    val value = raw.toDouble()
+    return if (UWB_AZIMUTH_IN_RADIANS) Math.toDegrees(value) else value
+}
+
+/** `RangingPosition.azimuth` in uwb 1.0.0 is degrees, positive to the right of the boresight. */
+private const val UWB_AZIMUTH_IN_RADIANS = false
 
 data class NanSighting(val address: String, val distanceM: Double? = null, val rssi: Int? = null)
 
@@ -667,6 +681,7 @@ private fun UwbSighting.toJson(): JSONObject {
     o.putValue("azimuth_deg", azimuthDeg)
     o.putValue("elevation_deg", elevationDeg)
     o.putValue("heading", heading)
+    o.putValue("map_azimuth_deg", mapAzimuthDeg)
     return o
 }
 
@@ -676,6 +691,7 @@ private fun UwbSighting.writeResult(o: JSONObject) {
     o.putValue("azimuth_deg", azimuthDeg)
     o.putValue("elevation_deg", elevationDeg)
     o.putValue("heading", heading)
+    o.putValue("map_azimuth_deg", mapAzimuthDeg)
 }
 
 private fun UwbSighting.Companion.parseResult(o: JSONObject) = UwbSighting(
@@ -684,6 +700,7 @@ private fun UwbSighting.Companion.parseResult(o: JSONObject) = UwbSighting(
     azimuthDeg = o.optDoubleOrNull("azimuth_deg"),
     elevationDeg = o.optDoubleOrNull("elevation_deg"),
     heading = o.optDoubleOrNull("heading"),
+    mapAzimuthDeg = o.optDoubleOrNull("map_azimuth_deg"),
 )
 
 private fun NanSighting.toJson(): JSONObject {
@@ -723,6 +740,7 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject): LocationSnapshot? {
                 u.optDoubleOrNull("azimuth_deg"),
                 u.optDoubleOrNull("elevation_deg"),
                 u.optDoubleOrNull("heading"),
+                u.optDoubleOrNull("map_azimuth_deg"),
             )
         }
     } else {

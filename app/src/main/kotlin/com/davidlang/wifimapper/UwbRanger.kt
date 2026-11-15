@@ -210,7 +210,7 @@ class UwbRanger(
                             UwbSighting(
                                 address = result.device.address.toString(),
                                 distanceM = position.distance?.value?.toDouble(),
-                                azimuthDeg = position.azimuth?.value?.toDouble(),
+                                azimuthDeg = position.azimuth?.value?.let(::uwbAzimuthToDegrees),
                                 elevationDeg = position.elevation?.value?.toDouble(),
                             ),
                         )

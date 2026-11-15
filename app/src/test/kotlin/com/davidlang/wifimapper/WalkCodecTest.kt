@@ -648,6 +648,10 @@ class WalkCodecTest {
         assertNull(parsed.uwbResult!!.rssi)
         assertNull(parsed.uwbResult!!.heading)
         assertFalse(JSONObject(text).has("heading"))
+        assertFalse(JSONObject(text).has("map_azimuth_deg"))
+        assertNull(parsed.uwbResult!!.mapAzimuthDeg)
+        assertEquals(90.0, uwbAzimuthToDegrees(90f), 0.0)
+        assertEquals(Math.PI, uwbAzimuthToDegrees(Math.PI.toFloat()).toDouble(), 1e-6)
     }
 
     @Test
@@ -688,6 +692,13 @@ class WalkCodecTest {
         assertNull(RecordedLine.parse(absent.text()).uwbResult!!.heading)
         assertEquals(12.0, absentJson.getDouble("azimuth_deg"), 0.0)
         assertEquals(-3.0, absentJson.getDouble("elevation_deg"), 0.0)
+        assertFalse(absentJson.has("map_azimuth_deg"))
+        val mapped = present.copy(uwbResult = withHeading.copy(mapAzimuthDeg = 90.0))
+        val mappedJson = JSONObject(mapped.text())
+        assertEquals(90.0, mappedJson.getDouble("map_azimuth_deg"), 0.0)
+        assertEquals(1.2, mappedJson.getDouble("heading"), 0.0)
+        assertEquals(12.0, mappedJson.getDouble("azimuth_deg"), 0.0)
+        assertEquals(90.0, RecordedLine.parse(mapped.text()).uwbResult!!.mapAzimuthDeg!!, 0.0)
     }
 
     @Test

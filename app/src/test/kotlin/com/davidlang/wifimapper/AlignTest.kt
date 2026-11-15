@@ -617,6 +617,128 @@ class AlignTest {
         assertFalse(named.text().contains("null"))
     }
 
+    @Test
+    fun combinedUwbLineStoresMapAzimuthAndLeavesTheRecordedAngle() {
+        val first = RecordedLine(
+            seq = 1,
+            type = "scan",
+            device = "d",
+            run = "base",
+            level = "L",
+            clocks = Clocks(1L, 1L),
+            location = LocationSnapshot(
+                gps = Fix(1.0, 2.0, bearingDeg = 123.4),
+                arcore = ArFix("TRACKING", 1, ArPose(0.0, 8.0, 0.0, 0.1, 0.2, 0.3, 0.9)),
+                steps = StepSample(9L, 0.55, 0.7, 3.0, 4.0),
+            ),
+        )
+        val stepsAnchor = steps(2, 1.0, 2.0).copy(run = "move")
+        val beforeAny = uwb(14, heading = 0.0, azimuth = 30.0, elevation = 0.5)
+        val ahead = uwb(3, heading = 0.0, azimuth = 0.0, elevation = 4.0)
+        val right = uwb(4, heading = 0.0, azimuth = 90.0, elevation = 4.0)
+        val facingEast = uwb(5, heading = Math.PI / 2.0, azimuth = 0.0, elevation = 1.0)
+        val noHeading = uwb(6, heading = null, azimuth = 10.0, elevation = 1.0)
+        val noAzimuth = uwb(7, heading = 0.2, azimuth = null, elevation = 1.0)
+        val cameraAnchor = camera(8, 2.0, 2.0).copy(
+            run = "move",
+            location = LocationSnapshot(arcore = ArFix("TRACKING", 4, ArPose(2.0, 0.0, 2.0, 0.1, 0.2, 0.3, 0.9))),
+        )
+        val turned = uwb(9, heading = 0.0, azimuth = 0.0, elevation = -1.0)
+        val turnedRight = uwb(10, heading = 0.0, azimuth = 90.0, elevation = 2.0)
+        val otherBefore = uwb(11, heading = 0.0, azimuth = 20.0, elevation = 0.0).copy(level = "Other")
+        val otherAnchor = steps(12, 3.0, 3.0).copy(run = "move", level = "Other")
+        val otherAhead = uwb(13, heading = 0.0, azimuth = 0.0, elevation = 5.0).copy(level = "Other")
+        val sources = listOf(
+            beforeAny, stepsAnchor, ahead, right, facingEast, noHeading, noAzimuth,
+            cameraAnchor, turned, turnedRight, otherBefore, otherAnchor, otherAhead,
+        )
+        val movingText = sources.joinToString("\n") { it.text() } + "\n"
+        val firstText = first.text() + "\n"
+        val stepsSim = Similarity(tx = 10.0, ty = -3.0, radians = 0.0, scale = 2.0)
+        val turnedSim = Similarity(tx = 1.0, ty = 2.0, radians = Math.PI / 2.0, scale = 3.0)
+        val otherSim = Similarity.IDENTITY
+        val combined = combineWalkText(
+            listOf(
+                CombinePart(firstText, FrameRole.FIRST),
+                CombinePart(
+                    movingText,
+                    FrameRole.MOVING,
+                    mapOf(
+                        StretchKey("L", "steps") to stepsSim,
+                        StretchKey("L", "ar:4") to turnedSim,
+                        StretchKey("Other", "steps") to otherSim,
+                    ),
+                ),
+            ),
+            "new-run",
+        )
+        assertTrue(combined != null)
+        assertEquals(firstText.trimEnd(), first.text())
+        assertEquals(movingText.trimEnd(), sources.joinToString("\n") { it.text() })
+        assertFalse(first.text().contains("map_azimuth_deg"))
+        assertFalse(sources.any { it.text().contains("map_azimuth_deg") })
+        val rows = parseWalkText(combined!!)
+        val bySeq = rows.associateBy { it.seq }
+        val jsonRows = combined.trim().lines().filter { it.isNotBlank() }
+        val base = JSONObject(jsonRows.first { JSONObject(it).getInt("seq") == 1 })
+        val baseSrc = JSONObject(first.text())
+        assertEquals(123.4, base.getJSONObject("gps").getDouble("bearing_deg"), 0.0)
+        assertEquals(123.4, baseSrc.getJSONObject("gps").getDouble("bearing_deg"), 0.0)
+        assertEquals(0.55, base.getJSONObject("steps").getDouble("heading"), 0.0)
+        assertEquals(0.55, baseSrc.getJSONObject("steps").getDouble("heading"), 0.0)
+        val pose = base.getJSONObject("arcore").getJSONObject("pose")
+        val poseSrc = baseSrc.getJSONObject("arcore").getJSONObject("pose")
+        assertEquals(0.1, pose.getDouble("qx"), 0.0)
+        assertEquals(0.2, pose.getDouble("qy"), 0.0)
+        assertEquals(0.3, pose.getDouble("qz"), 0.0)
+        assertEquals(0.9, pose.getDouble("qw"), 0.0)
+        assertEquals(poseSrc.getDouble("qx"), pose.getDouble("qx"), 0.0)
+        assertEquals(poseSrc.getDouble("qw"), pose.getDouble("qw"), 0.0)
+        assertNull(bySeq.getValue(14).uwbResult!!.mapAzimuthDeg)
+        assertFalse(JSONObject(jsonRows.first { JSONObject(it).getInt("seq") == 14 }).has("map_azimuth_deg"))
+        assertEquals(30.0, bySeq.getValue(14).uwbResult!!.azimuthDeg!!, 0.0)
+        assertEquals(0.0, bySeq.getValue(3).uwbResult!!.mapAzimuthDeg!!, 1e-6)
+        assertEquals(90.0, bySeq.getValue(4).uwbResult!!.mapAzimuthDeg!!, 1e-6)
+        assertEquals(90.0, bySeq.getValue(5).uwbResult!!.mapAzimuthDeg!!, 1e-6)
+        assertNull(bySeq.getValue(6).uwbResult!!.mapAzimuthDeg)
+        assertNull(bySeq.getValue(7).uwbResult!!.mapAzimuthDeg)
+        assertEquals(-90.0, bySeq.getValue(9).uwbResult!!.mapAzimuthDeg!!, 1e-6)
+        assertEquals(0.0, bySeq.getValue(10).uwbResult!!.mapAzimuthDeg!!, 1e-6)
+        assertNull(bySeq.getValue(11).uwbResult!!.mapAzimuthDeg)
+        assertEquals(0.0, bySeq.getValue(13).uwbResult!!.mapAzimuthDeg!!, 1e-6)
+        val rightRow = JSONObject(jsonRows.first { JSONObject(it).getInt("seq") == 4 })
+        assertEquals(90.0, rightRow.getDouble("azimuth_deg"), 0.0)
+        assertEquals(4.0, rightRow.getDouble("elevation_deg"), 0.0)
+        assertEquals(0.0, rightRow.getDouble("heading"), 0.0)
+        assertEquals(90.0, rightRow.getDouble("map_azimuth_deg"), 1e-6)
+        assertFalse(JSONObject(jsonRows.first { JSONObject(it).getInt("seq") == 6 }).has("map_azimuth_deg"))
+        assertEquals(10.0, bySeq.getValue(6).uwbResult!!.azimuthDeg!!, 0.0)
+        assertEquals(0.2, bySeq.getValue(7).uwbResult!!.heading!!, 0.0)
+        assertEquals(-1.0, bySeq.getValue(9).uwbResult!!.elevationDeg!!, 0.0)
+        assertEquals(0.1, bySeq.getValue(8).location!!.arcore!!.pose.qx, 0.0)
+        assertEquals(0.9, bySeq.getValue(8).location!!.arcore!!.pose.qw, 0.0)
+        assertEquals(1.0, bySeq.getValue(2).location!!.steps!!.x, 0.0)
+        assertEquals(0.0, bySeq.getValue(2).location!!.steps!!.heading!!, 0.0)
+    }
+
+    private fun uwb(seq: Int, heading: Double?, azimuth: Double?, elevation: Double): RecordedLine {
+        return RecordedLine(
+            seq = seq,
+            type = "uwb",
+            device = "d",
+            run = "move",
+            level = "L",
+            clocks = Clocks(1_000L + seq, 1_000L + seq),
+            uwbResult = UwbSighting(
+                address = "ab:cd",
+                distanceM = 1.5,
+                azimuthDeg = azimuth,
+                elevationDeg = elevation,
+                heading = heading,
+            ),
+        )
+    }
+
     private fun pair(x: Double, y: Double, sim: Similarity): AnchorPair {
         val (tx, ty) = sim.apply(x, y)
         return AnchorPair("p", x, y, tx, ty, 1.0, "tag")
