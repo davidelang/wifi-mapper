@@ -144,3 +144,9 @@
 - Approved plan: sandbox/plans/uwb-map-direction-20261115-0713-plan.md
 - Work: store UWB azimuth in degrees and write map_azimuth_deg on the combined file only
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - file format inventory execution start
+
+- Approved plan: sandbox/plans/file-format-20261115-0851-plan.md
+- Work: one English inventory of app files and every key a walk line writer emits, plus a test that a sample of each line type stays inside that list
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

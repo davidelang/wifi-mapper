@@ -1,10 +1,12 @@
 package com.davidlang.wifimapper
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -847,6 +849,282 @@ class WalkCodecTest {
         assertTrue(jsonEquals(later.toJson(), again.toJson()))
         val onMark = rows.last { it.seq == placed }
         assertEquals("chassis-1", RecordedLine.parse(onMark.text()).lldpChassis)
+    }
+
+    @Test
+    fun fileFormatNamesEveryKeyOnASampleOfEachLine() {
+        val doc = fileFormatDoc().readText()
+        assertTrue(doc.contains("not a translation source"))
+        assertTrue(doc.contains("filesDir/runs/"))
+        assertTrue(doc.contains("filesDir/imports/"))
+        assertTrue(doc.contains("filesDir/imports/names.json"))
+        assertTrue(doc.contains("filesDir/levels.json"))
+        assertTrue(doc.contains("filesDir/floorplans/"))
+        assertTrue(doc.contains(".img"))
+        assertTrue(doc.contains("walk_settings"))
+        assertTrue(doc.contains("walk_library"))
+        assertTrue(doc.contains("device_id"))
+        assertTrue(doc.contains("tips"))
+        assertTrue(doc.contains("excluded from backup"))
+        assertTrue(doc.contains("not inside the walk file"))
+        assertTrue(doc.contains("NETWORK_PROVIDER"))
+        assertTrue(doc.contains("The phone MAC is not stored"))
+        assertTrue(doc.contains("no end line"))
+        assertTrue(doc.contains("torn last line"))
+        assertTrue(doc.contains("same source file"))
+        assertTrue(doc.contains("source_run"))
+        assertFalse(doc.contains("deployment-plan"))
+        assertFalse(doc.lowercase().contains("venue map"))
+        assertFalse(doc.lowercase().contains("csv"))
+
+        val lines = sampleLinesOfEachType()
+        assertEquals(
+            setOf("run", "level", "scan", "scan_attempt", "association", "rtt", "uwb", "uwb_state", "mark", "lldp"),
+            lines.map { it.getString("type") }.toSet(),
+        )
+        val missing = linkedSetOf<String>()
+        for (line in lines) collectUnnamedKeys(line, doc, missing)
+        assertTrue(missing.joinToString(", "), missing.isEmpty())
+    }
+
+    private fun sampleLinesOfEachType(): List<JSONObject> {
+        val h = harness()
+        val level = h.recorder.createLevel("Floor 1")
+        val assoc = Association(
+            associated = true,
+            ssidUnreadable = true,
+            ssid = "lobby",
+            bssid = "aa:bb:cc:dd:ee:01",
+            rssi = -40,
+            freqMhz = 5180,
+            addresses = listOf(IpAddress("192.168.1.9", 24, "unique-local")),
+        )
+        h.recorder.start(level, fullRunInfo(), clocks(), association = assoc)
+        assertFalse(h.recorder.onPressure(0.0, 1000.0))
+        assertTrue(
+            h.recorder.onPressure(
+                WalkConstants.LEVEL_PROMPT_WINDOW_S,
+                1000.0 + WalkConstants.LEVEL_PROMPT_HPA + 0.01,
+            ),
+        )
+        val fix = RttFix(
+            status = "success",
+            distanceM = 3.5,
+            distanceStddevM = 0.2,
+            attempts = 8,
+            successes = 7,
+            mc = true,
+            az = false,
+            latitude = 1.0,
+            longitude = 2.0,
+            altitudeM = 3.0,
+        )
+        val scanSeq = h.recorder.addScan(
+            clocks(),
+            listOf(fullBssid(fix)),
+            richLocation(),
+            association = assoc,
+            cached = true,
+            resultsUpdated = true,
+        )
+        h.recorder.addScanAttempt(clocks(), "timeout", true, assoc, scanTimeoutMs = 15_000L)
+        h.recorder.addAssociation(clocks(), assoc)
+        h.recorder.addRtt(clocks(), scanSeq, "aa:bb:cc:dd:ee:02", fix)
+        h.recorder.addUwb(
+            clocks(),
+            UwbSighting(address = "uwb-peer", distanceM = 1.2, azimuthDeg = 12.0, elevationDeg = -3.0, heading = 0.4),
+        )
+        h.recorder.addUwbState(clocks(), true)
+        val markSeq = h.recorder.addMark(
+            clocks(),
+            "door",
+            richLocation(),
+            "aa:bb:cc:dd:ee:02",
+            LldpId("chassis", "Gi1/0/1", "switch"),
+        )
+        h.recorder.addLldp(clocks(), markSeq, LldpId("chassis-2", "Gi1/0/2", "core"))
+        val written = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }
+        return written + combinedSamples()
+    }
+
+    private fun combinedSamples(): List<JSONObject> {
+        val base = RecordedLine(
+            seq = 1,
+            type = "scan",
+            device = "d",
+            run = "base",
+            level = "L",
+            clocks = clocks(),
+            location = LocationSnapshot(steps = StepSample(1L, 0.0, 0.7, 0.0, 0.0)),
+        )
+        val moving = RecordedLine(
+            seq = 2,
+            type = "uwb",
+            device = "d",
+            run = "move",
+            level = "L",
+            clocks = clocks(),
+            location = LocationSnapshot(steps = StepSample(2L, 0.0, 0.7, 1.0, 1.0)),
+            uwbResult = UwbSighting(
+                address = "ab:cd",
+                distanceM = 1.5,
+                azimuthDeg = 10.0,
+                elevationDeg = 1.0,
+                heading = 0.0,
+            ),
+        )
+        val text = combineWalkText(
+            listOf(
+                CombinePart(base.text() + "\n", FrameRole.FIRST),
+                CombinePart(
+                    moving.text() + "\n",
+                    FrameRole.MOVING,
+                    mapOf(StretchKey("L", "steps") to Similarity.IDENTITY),
+                ),
+            ),
+            "new-run",
+        )
+        assertNotNull(text)
+        val rows = text!!.split('\n').filter { it.isNotBlank() }.map { JSONObject(it) }
+        assertTrue(rows.any { it.has("map_x") && it.has("map_y") && it.has("source_run") })
+        assertTrue(rows.any { it.optString("type") == "uwb" && it.has("map_azimuth_deg") })
+        return rows
+    }
+
+    private fun fullRunInfo(): RunInfo = RunInfo(
+        sdk = 34,
+        model = "Pixel",
+        manufacturer = "Google",
+        wifi = true,
+        wifi6ghz = true,
+        rtt = true,
+        uwb = true,
+        bleScan = true,
+        gnssMeasurements = true,
+        barometer = true,
+        stepCounter = true,
+        rotationVector = true,
+        arcore = "installed",
+        locationServices = true,
+        deviceLabel = "phone",
+        versionName = "1",
+        automaticTime = true,
+        scanTimeoutMs = 15_000L,
+        rttTimeoutMs = 5_000L,
+        pauseMs = 5_000L,
+        gpsOff = true,
+        arcoreOff = true,
+        stepsOff = true,
+        uwbRanging = false,
+    )
+
+    private fun fullBssid(fix: RttFix): BssidObs = BssidObs(
+        bssid = "aa:bb:cc:dd:ee:02",
+        rssi = -50,
+        freqMhz = 2412,
+        heardUs = 10L,
+        ssid = "lobby",
+        channelWidth = "80",
+        centerFreq0Mhz = 5210,
+        centerFreq1Mhz = 5290,
+        standard = "11ax",
+        capabilities = "[ESS]",
+        chains = listOf(ChainRssi(0, -48)),
+        rnr = listOf(RnrNeighbor("aa:bb:cc:dd:ee:03", 99L, 81, 1, true, false)),
+        mbssid = listOf(MbssidProfile("aa:bb:cc:dd:ee:04", "guest")),
+        mld = "aa:bb:cc:dd:ee:05",
+        rtt = fix,
+    )
+
+    private fun richLocation(): LocationSnapshot {
+        val one = sat(1, true)
+        val by = linkedMapOf(
+            "gps" to listOf(one),
+            "glonass" to listOf(one),
+            "galileo" to listOf(one),
+            "beidou" to listOf(one),
+            "qzss" to listOf(one),
+            "sbas" to listOf(one),
+            "irnss" to listOf(one),
+        )
+        val fix = Fix(
+            lat = 1.0,
+            lon = 2.0,
+            accuracyM = 3.0,
+            altitudeM = 4.0,
+            speedMps = 0.1,
+            bearingDeg = 90.0,
+            timeMs = 5L,
+            verticalAccuracyM = 1.0,
+            speedAccuracyMps = 0.2,
+            bearingAccuracyDeg = 5.0,
+            mock = false,
+        )
+        return LocationSnapshot(
+            gps = fix,
+            network = fix,
+            fused = fix,
+            gnss = GnssFix(1_000L, -2_000L, 0.5, by),
+            arcore = ArFix("TRACKING", 2, ArPose(1.0, 2.0, 3.0, 0.0, 0.1, 0.2, 0.9)),
+            steps = StepSample(10L, 0.3, 0.75, 1.0, 2.0),
+            baroHpa = 1008.2,
+            uwb = listOf(UwbSighting("uwb-1", 1.2, -70, 10.0, 1.0, 0.2, 15.0)),
+            ble = listOf(
+                BleSighting(
+                    "aa:00:00:00:00:01",
+                    -60,
+                    -8,
+                    BlePlacement(
+                        kind = "indoor",
+                        uuid = "u",
+                        major = 1,
+                        minor = 2,
+                        measuredPower = -59,
+                        namespace = "ns",
+                        instance = "in",
+                        latitude = 1.0,
+                        longitude = 2.0,
+                        northM = 3.0,
+                        eastM = 4.0,
+                        txPower = -10,
+                        floor = 1,
+                        altitudeM = 5.0,
+                        stationary = true,
+                        precision = 2,
+                    ),
+                ),
+            ),
+            nan = listOf(NanSighting("nan-1", 4.0, -55)),
+            gpsUpdating = false,
+            arcoreUpdating = false,
+            stepsUpdating = false,
+        )
+    }
+
+    private fun fileFormatDoc(): File {
+        val name = "docs/wifi-mapper-file-format.md"
+        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (true) {
+            val candidate = File(dir, name)
+            if (candidate.isFile) return candidate
+            dir = dir.parentFile ?: return File(name)
+        }
+    }
+
+    private fun collectUnnamedKeys(value: Any?, doc: String, missing: MutableSet<String>) {
+        when (value) {
+            is JSONObject -> {
+                val keys = value.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (!doc.contains("`$key`")) missing += key
+                    collectUnnamedKeys(value.get(key), doc, missing)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until value.length()) collectUnnamedKeys(value.get(i), doc, missing)
+            }
+        }
     }
 
     private fun radio(
