@@ -20,6 +20,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
+import android.util.AttributeSet
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.concurrent.Executors
@@ -662,7 +663,10 @@ class RecordingActivity : Activity() {
         showPick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 // A rebuilt adapter selects position 0 after showBind is cleared. That is not a pick.
-                if (showBind || !showPickFromUser) return
+                // A tap on the row that is already selected does not change position, so SameRowSpinner reports it.
+                if (showBind) return
+                val sameRow = (parent as? SameRowSpinner)?.sameRowPick == true
+                if (!sameRow && !showPickFromUser) return
                 showPickFromUser = false
                 if (showMode.selectedItemPosition == 0) {
                     val name = heard.ssids.getOrNull(position) ?: return
@@ -952,5 +956,23 @@ class RecordingActivity : Activity() {
         private const val REQ_IMPORT = 3
         private const val REQ_CAMERA = 4
         private const val REQ_TREE = 5
+    }
+}
+
+/** Dropdown taps call setSelection. An unchanged position does not notify, so the first row could not be chosen. */
+class SameRowSpinner @JvmOverloads constructor(
+    context: android.content.Context,
+    attrs: AttributeSet? = null,
+) : Spinner(context, attrs) {
+    var sameRowPick: Boolean = false
+
+    override fun setSelection(position: Int) {
+        val same = position == selectedItemPosition
+        super.setSelection(position)
+        if (same && position >= 0) {
+            sameRowPick = true
+            onItemSelectedListener?.onItemSelected(this, selectedView, position, selectedItemId)
+            sameRowPick = false
+        }
     }
 }
