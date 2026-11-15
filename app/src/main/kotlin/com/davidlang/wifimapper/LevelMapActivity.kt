@@ -283,9 +283,10 @@ class LevelMapActivity : Activity() {
             CompareMode.DIFFERENCE -> differenceDrawing(drawing, otherShared)
             else -> drawing
         }
+        val tintContention = contention && filters.mode == ShowMode.SSID && !filters.ssid.isNullOrEmpty()
         legend.text = when {
             compare == CompareMode.DIFFERENCE -> differenceLegend(FAR_SAMPLE_M)
-            contention -> legendText(thresholds) + " " + contentionLegend()
+            tintContention -> legendText(thresholds) + " " + contentionLegend()
             else -> legendText(thresholds)
         }
         val bitmap = floorBitmap
@@ -781,13 +782,14 @@ class LevelMapActivity : Activity() {
         val placed = drawn.copy(
             estimates = radioEstimates(source, levelId, filters, drawn.pins, useStoredMap),
         )
-        if (!contention) return placed
+        val focus = if (filters.mode == ShowMode.SSID) filters.ssid?.takeIf { it.isNotEmpty() } else null
+        if (!contention || focus == null) return placed
         return highlightContention(
             placed,
             source,
             floorDbm,
             marginDb,
-            null,
+            focus,
             filters.hiddenSsids,
             filters.hiddenBssids,
         )

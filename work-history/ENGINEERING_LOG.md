@@ -122,3 +122,9 @@
 - Approved plan: sandbox/plans/location-defaults-20261115-0500-plan.md
 - Work: GPS, steps, and camera tracking start on when this phone can use them, and a saved choice stays
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - contention overlap matches the channels execution start
+
+- Approved plan: sandbox/plans/contention-overlap-20261115-0500-plan.md
+- Work: overlap only when spans share an interior, except the 2.4 GHz 20 MHz channel rule, and color contention only when both radios are the selected SSID
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

@@ -108,7 +108,7 @@ fun spectrumSpans(obs: BssidObs): List<MhzSpan> {
 
 /**
  * Two 20 MHz networks on 2.4 GHz overlap when [channelOfMhz] differs by 4 or less.
- * Other widths use the megahertz spans. Spans that touch overlap.
+ * Every other pair overlaps only when the occupied spans share an interior, not an edge.
  */
 fun spectraOverlap(a: BssidObs, b: BssidObs): Boolean {
     if (isTwenty(a) && isTwenty(b) && bandOfMhz(a.freqMhz) == "2.4" && bandOfMhz(b.freqMhz) == "2.4") {
@@ -162,6 +162,7 @@ fun contentionOf(
     hiddenSsids: Set<String> = emptySet(),
     hiddenBssids: Set<String> = emptySet(),
 ): ContentionHit? {
+    val focus = ssidFocus?.takeIf { it.isNotEmpty() } ?: return null
     val radios = radioIndex(lines)
     data class Presence(
         val key: String,
@@ -196,7 +197,7 @@ fun contentionOf(
             val right = present[j]
             if (left.key == right.key) continue
             if (left.rssi < floorDbm || right.rssi < floorDbm) continue
-            if (ssidFocus != null && left.ssid != ssidFocus && right.ssid != ssidFocus) continue
+            if (left.ssid != focus || right.ssid != focus) continue
             if (!pairOverlaps(left.obs, left.spans, right.obs, right.spans)) continue
             pairs += PairHit(i, j)
         }
@@ -768,7 +769,7 @@ private fun pairOverlaps(a: BssidObs, aSpans: List<MhzSpan>, b: BssidObs, bSpans
 private fun spansOverlap(left: List<MhzSpan>, right: List<MhzSpan>): Boolean {
     for (a in left) {
         for (b in right) {
-            if (a.lowMhz <= b.highMhz && b.lowMhz <= a.highMhz) return true
+            if (a.lowMhz < b.highMhz && b.lowMhz < a.highMhz) return true
         }
     }
     return false

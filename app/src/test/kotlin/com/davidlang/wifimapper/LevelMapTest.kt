@@ -282,11 +282,21 @@ class LevelMapTest {
         assertTrue(spectraOverlap(split, inside))
         assertFalse(spectraOverlap(split, far))
         assertEquals("80+80", split.channelWidth)
+        val both = obs("dd:dd:dd:dd:dd:1e", -40, 5180, ssid = "d", width = "80+80", center0 = 5210, center1 = 5530)
+        val onSecond = obs("ee:ee:ee:ee:ee:1f", -40, 5530, ssid = "e")
+        val gap = obs("ff:ff:ff:ff:ff:20", -40, 5320, ssid = "f")
+        assertEquals(2, spectrumSpans(both).size)
+        assertTrue(spectraOverlap(both, inside))
+        assertTrue(spectraOverlap(both, onSecond))
+        assertFalse(spectraOverlap(both, gap))
         val touch = obs("11:11:11:11:11:11", -40, 5180, ssid = "g")
         val next = obs("22:22:22:22:22:22", -40, 5200, ssid = "h")
         val skip = obs("33:33:33:33:33:33", -40, 5220, ssid = "i")
-        assertTrue(spectraOverlap(touch, next))
+        val forty = obs("44:44:44:44:44:44", -40, 5180, ssid = "j", width = "40", center0 = 5190)
+        assertFalse(spectraOverlap(touch, next))
         assertFalse(spectraOverlap(touch, skip))
+        assertTrue(spectraOverlap(forty, touch))
+        assertTrue(spectraOverlap(forty, next))
     }
 
     @Test
@@ -304,20 +314,36 @@ class LevelMapTest {
     @Test
     fun sequentialMacIsNotALink() {
         val left = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "one")
-        val right = obs("aa:aa:aa:aa:aa:02", -50, 2412, ssid = "two")
+        val right = obs("aa:aa:aa:aa:aa:02", -50, 2412, ssid = "one")
         val scan = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(left, right))
-        val hit = contentionOf(listOf(scan), scan.bssids!!, -82, 10)
+        val hit = contentionOf(listOf(scan), scan.bssids!!, -82, 10, ssidFocus = "one")
         assertNotNull(hit)
         assertEquals(2, hit!!.radios.size)
         assertTrue(hit.close)
-        val far = contentionOf(listOf(scan), scan.bssids!!, -82, 4)
+        val far = contentionOf(listOf(scan), scan.bssids!!, -82, 4, ssidFocus = "one")
         assertNotNull(far)
         assertFalse(far!!.close)
-        val below = contentionOf(listOf(scan), scan.bssids!!, -45, 10)
+        val below = contentionOf(listOf(scan), scan.bssids!!, -45, 10, ssidFocus = "one")
         assertNull(below)
-        val hidden = contentionOf(listOf(scan), scan.bssids!!, -82, 10, hiddenSsids = setOf("two"))
+        val hidden = contentionOf(listOf(scan), scan.bssids!!, -82, 10, ssidFocus = "one", hiddenSsids = setOf("one"))
         assertNull(hidden)
+        val other = obs("aa:aa:aa:aa:aa:02", -50, 2412, ssid = "two")
+        val mixed = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(left, other))
+        assertNull(contentionOf(listOf(mixed), mixed.bssids!!, -82, 10, ssidFocus = "one"))
+        val base = drawLevel(listOf(scan), "L", MapQuery(ShowMode.SSID, ssid = "one"))
         val drawing = highlightContention(
+            base,
+            listOf(scan),
+            -82,
+            10,
+            "one",
+            emptySet(),
+            emptySet(),
+        )
+        assertEquals(CONTEND_MARGIN, drawing.samples[0].colorName)
+        assertEquals(2, drawing.samples[0].contenders.size)
+        assertTrue(drawing.samples[0].contenders.all { it.ssid == "one" })
+        val open = highlightContention(
             drawLevel(listOf(scan), "L", MapQuery(ShowMode.STRONGEST)),
             listOf(scan),
             -82,
@@ -326,21 +352,40 @@ class LevelMapTest {
             emptySet(),
             emptySet(),
         )
-        assertEquals(CONTEND_MARGIN, drawing.samples[0].colorName)
-        assertEquals(2, drawing.samples[0].contenders.size)
-        assertTrue(drawing.samples[0].contenders.none { it.ssid == "secret" })
+        assertEquals(1, open.samples.size)
+        assertNull(open.samples[0].colorName)
+        assertNotNull(open.samples[0].blobRssi)
+        assertTrue(open.samples[0].contenders.isEmpty())
+        val mixedDraw = highlightContention(
+            drawLevel(listOf(mixed), "L", MapQuery(ShowMode.SSID, ssid = "one")),
+            listOf(mixed),
+            -82,
+            10,
+            "one",
+            emptySet(),
+            emptySet(),
+        )
+        assertEquals(1, mixedDraw.samples.size)
+        assertNull(mixedDraw.samples[0].colorName)
+        assertNotNull(mixedDraw.samples[0].blobRssi)
     }
 
     @Test
     fun focusSsidAndHiddenName() {
         val selected = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby")
-        val other = obs("bb:bb:bb:bb:bb:02", -48, 2412, ssid = "secret")
-        val third = obs("cc:cc:cc:cc:cc:03", -70, 5180, ssid = "far")
-        val scan = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(selected, other, third))
+        val mate = obs("bb:bb:bb:bb:bb:02", -48, 2432, ssid = "lobby")
+        val other = obs("cc:cc:cc:cc:cc:03", -50, 2412, ssid = "secret")
+        val third = obs("dd:dd:dd:dd:dd:04", -70, 5180, ssid = "far")
+        val scan = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(selected, mate, other, third))
         val lines = listOf(scan)
         assertNotNull(contentionOf(lines, scan.bssids!!, -82, 10, ssidFocus = "lobby"))
         assertNull(contentionOf(lines, scan.bssids!!, -82, 10, ssidFocus = "far"))
-        val hidden = contentionOf(lines, scan.bssids!!, -82, 10, hiddenSsids = setOf("secret"))
+        assertNull(contentionOf(lines, scan.bssids!!, -82, 10))
+        val mixed = line(2, steps = step(2, 0.0, 0.0), bssids = listOf(selected, other))
+        assertNull(contentionOf(listOf(mixed), mixed.bssids!!, -82, 10, ssidFocus = "lobby"))
+        val still = contentionOf(lines, scan.bssids!!, -82, 10, ssidFocus = "lobby", hiddenSsids = setOf("secret"))
+        assertNotNull(still)
+        val hidden = contentionOf(lines, scan.bssids!!, -82, 10, ssidFocus = "lobby", hiddenSsids = setOf("lobby"))
         assertNull(hidden)
     }
 
