@@ -78,6 +78,16 @@ During a run the map follows the walker. Panning or zooming stops following unti
 
 Tapping a sample shows the SSID, BSSID, band, channel, width, and RSSI heard there, the time, which frame placed the dot, and the association recorded on that scan.
 
+A mark may name a BSSID. During the walk the user still types the label, and can pick one BSSID heard on the latest scan, strongest first, without typing it. The mark line stores that BSSID as `mark_bssid`. A mark with no pick omits it. Zero marks remain valid. The level map does not require any.
+
+Two walks of one level can be shown together and aligned by hand and by shared mark labels. The user translates, rotates, and scales one walk against the other. The same mark label in both walks is one tagged anchor. With enough anchors the map proposes a shift, a rotation, and a scale, and the user can still move the walk by hand. The anchor residual is shown, so a bad label stands out. When both stretches are ARCore, that scale starts at 1. When either stretch is steps, the scale starts free, because the step length is assumed.
+
+A GPS fix is an anchor only when that sample has a fresh satellite position and its horizontal accuracy is within the setting. The default is 15 meters. A worse fix does not pull against a tag. Alignment works with no GPS at all. RTT distances are not used to place the phone.
+
+The user can import an image for a level and pin two or three points with the same gestures. The image can be hidden. The blank canvas still works with no image.
+
+A transformed map point may be stored on the walk. The recorded ARCore pose and the steps x/y stay in the file. Collection still does not merge the recorded frames into one x/y.
+
 The recording screen is still where a run starts and stops. The walk list, share, and delete stay. Opening a listed walk shows one level. When the file has more than one level id, the user picks the level.
 
 ## Out of this app

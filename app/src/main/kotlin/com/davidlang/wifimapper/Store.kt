@@ -120,7 +120,8 @@ class WalkRecorder(
     @Volatile var scanRefusals: Int = 0
         private set
     private val distinct = linkedSetOf<String>()
-    private val markLabels = mutableListOf<String>()
+    private val markNotes = mutableListOf<MarkNote>()
+    private var latest = emptyList<BssidObs>()
     private var seq = 0
     private var sink: LineSink? = null
     private val prompt = LevelPromptDetector()
@@ -129,7 +130,8 @@ class WalkRecorder(
         private set
 
     val distinctBssids: Int get() = distinct.size
-    val marks: List<String> get() = markLabels.toList()
+    val marks: List<MarkNote> get() = markNotes.toList()
+    val latestScan: List<BssidObs> get() = latest
 
     @Synchronized
     fun levels(): List<LevelEntry> = catalog.all()
@@ -173,7 +175,8 @@ class WalkRecorder(
         scanTimeouts = 0
         scanRefusals = 0
         distinct.clear()
-        markLabels.clear()
+        markNotes.clear()
+        latest = emptyList()
         prompt.rearm(0.0, null)
         promptOpen = false
         lastPressure = null
@@ -212,6 +215,7 @@ class WalkRecorder(
         check(sink != null) { "no open run" }
         scanLines += 1
         observations += bssids.size
+        latest = bssids.toList()
         bssids.forEach { distinct += it.bssid }
         return append(
             "scan",
@@ -271,11 +275,19 @@ class WalkRecorder(
     }
 
     @Synchronized
-    fun addMark(clocks: Clocks, label: String?, location: LocationSnapshot?) {
+    fun addMark(clocks: Clocks, label: String?, location: LocationSnapshot?, markBssid: String? = null) {
         check(sink != null) { "no open run" }
         val clean = label?.takeIf { it.isNotBlank() }
-        markLabels += clean ?: ""
-        append("mark", clocks, markLabel = clean, location = location, promptFlag = promptOpen)
+        val bssid = markBssid?.trim()?.takeIf { it.isNotEmpty() }
+        markNotes += MarkNote(clean ?: "", bssid)
+        append(
+            "mark",
+            clocks,
+            markLabel = clean,
+            markBssid = bssid,
+            location = location,
+            promptFlag = promptOpen,
+        )
     }
 
     @Synchronized
@@ -297,6 +309,7 @@ class WalkRecorder(
         runInfo: RunInfo? = null,
         levelLabel: String? = null,
         markLabel: String? = null,
+        markBssid: String? = null,
         bssids: List<BssidObs>? = null,
         location: LocationSnapshot? = null,
         promptFlag: Boolean = false,
@@ -327,6 +340,7 @@ class WalkRecorder(
             runInfo = runInfo,
             levelLabel = levelLabel?.takeIf { it.isNotBlank() },
             markLabel = markLabel,
+            markBssid = markBssid,
             bssids = bssids,
             location = location,
             association = association,
@@ -372,6 +386,8 @@ fun parseWalkText(text: String): List<RecordedLine> {
     }
     return out
 }
+
+data class MarkNote(val label: String, val bssid: String?)
 
 fun isWalkName(name: String): Boolean {
     val lower = name.lowercase()

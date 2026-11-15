@@ -28,6 +28,14 @@
         android:paddingLeft="12dp"
         android:paddingRight="12dp" />
 
+    <TextView
+        android:id="@+id/align_residual"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:maxLines="6"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp" />
+
     <Button
         android:id="@+id/fit"
         android:layout_width="match_parent"

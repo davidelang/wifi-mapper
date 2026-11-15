@@ -35,6 +35,16 @@ object WalkSettings {
 
     fun setArcoreOn(context: Context, value: Boolean) = putBool(context, "arcore", value)
 
+    fun gpsAnchorAccuracyM(context: Context): Double {
+        val stored = prefs(context).getString(GPS_ANCHOR_M, null)?.toDoubleOrNull()
+        return if (stored != null && stored > 0.0) stored else WalkConstants.GPS_ANCHOR_ACCURACY_M
+    }
+
+    fun setGpsAnchorAccuracyM(context: Context, meters: Double) {
+        if (!meters.isFinite() || meters <= 0.0) return
+        prefs(context).edit().putString(GPS_ANCHOR_M, meters.toString()).apply()
+    }
+
     fun thresholds(context: Context): RssiThresholds {
         val stored = prefs(context)
         return RssiThresholds(
@@ -105,4 +115,5 @@ object WalkSettings {
     private const val ORANGE = "orange_dbm"
     private const val HIDDEN_SSIDS = "hidden_ssids"
     private const val HIDDEN_BSSIDS = "hidden_bssids"
+    private const val GPS_ANCHOR_M = "gps_anchor_m"
 }

@@ -10,4 +10,5 @@ object WalkConstants {
     const val RTT_TIMEOUT_MS = 5_000L
     const val PAUSE_MS = 5_000L
     const val THROTTLE_RETRY_MS = 30_000L
+    const val GPS_ANCHOR_ACCURACY_M = 15.0
 }

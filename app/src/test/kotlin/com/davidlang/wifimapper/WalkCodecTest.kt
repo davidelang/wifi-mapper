@@ -187,6 +187,36 @@ class WalkCodecTest {
     }
 
     @Test
+    fun markBssidIsOptional() {
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        h.recorder.addScan(
+            clocks(),
+            listOf(ap("aa:aa:aa:aa:aa:02", -70, 2L), ap("aa:aa:aa:aa:aa:01", -40, 1L)),
+            null,
+        )
+        assertEquals("aa:aa:aa:aa:aa:01", heardForMark(h.recorder.latestScan).first().bssid)
+        h.recorder.addMark(clocks(), "door", null, "aa:aa:aa:aa:aa:01")
+        h.recorder.addMark(clocks(), "hall", null, null)
+        h.recorder.addMark(clocks(), "blank", null, "  ")
+        val marks = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.filter { it.type == "mark" }
+        assertEquals("aa:aa:aa:aa:aa:01", marks[0].markBssid)
+        assertEquals("door", marks[0].markLabel)
+        assertTrue(marks[0].text().contains("mark_bssid"))
+        assertNull(marks[1].markBssid)
+        assertFalse(marks[1].toJson().has("mark_bssid"))
+        assertNull(marks[2].markBssid)
+        assertEquals("door", h.recorder.marks[0].label)
+        assertEquals("aa:aa:aa:aa:aa:01", h.recorder.marks[0].bssid)
+        assertNull(h.recorder.marks[1].bssid)
+        h.recorder.close()
+        h.recorder.start(level, info(), clocks())
+        assertTrue(h.recorder.latestScan.isEmpty())
+        assertTrue(h.recorder.marks.isEmpty())
+    }
+
+    @Test
     fun pressurePromptDoesNotChangeLevelAndRearmsOnThePick() {
         val h = harness()
         val level = h.recorder.createLevel("Floor")
@@ -223,6 +253,8 @@ class WalkCodecTest {
         assertNull(mark.bssids)
         assertNull(mark.markLabel)
         assertEquals(1000.16, mark.location!!.baroHpa!!, 0.0)
+        assertNull(mark.markBssid)
+        assertFalse(mark.toJson().has("mark_bssid"))
         fast.recorder.chooseLevel(fastLevel, true, clocks(), null)
         assertFalse(fast.recorder.promptOpen)
         fast.recorder.addScan(clocks(), listOf(ap("cc:cc:cc:cc:cc:02", -21, 6L)), null)

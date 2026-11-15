@@ -1,8 +1,12 @@
 package com.davidlang.wifimapper
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
 import android.widget.AdapterView
@@ -14,8 +18,10 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /** One stored walk, one level, same drawing as the live map. */
@@ -55,6 +61,26 @@ class LevelMapActivity : Activity() {
     private var spanLevel: String? = null
     private var ready = false
     private var ssidPickTouched = false
+    private var movingLines: List<RecordedLine> = emptyList()
+    private var movingLevels: List<LevelChoice> = emptyList()
+    private var movingItem: WalkItem? = null
+    private var similarity = Similarity.IDENTITY
+    private var alignBind = false
+    private var floorBitmap: Bitmap? = null
+    private var floorSim = Similarity.IDENTITY
+    private var floorPins = mutableListOf<Pair<Double, Double>>()
+    private var floorHidden = false
+    private var floorLevel: String? = null
+    private lateinit var residualView: TextView
+    private lateinit var scaleNote: TextView
+    private lateinit var moveEast: EditText
+    private lateinit var moveNorth: EditText
+    private lateinit var moveDegrees: EditText
+    private lateinit var moveScale: EditText
+    private lateinit var gpsAccuracy: EditText
+    private lateinit var movingLevelPick: Spinner
+    private lateinit var hideFloor: CheckBox
+    private lateinit var gestureCaption: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,11 +93,25 @@ class LevelMapActivity : Activity() {
         detail = findViewById(R.id.detail)
         map.follow = false
         map.onSample = { detail.text = formatSample(it) }
+        map.onLayerNudge = { nudge ->
+            when (map.gesture) {
+                LevelMapView.Gesture.MOVE_WALK -> showSimilarity(similarity.nudge(nudge))
+                LevelMapView.Gesture.MOVE_PLAN -> {
+                    floorSim = floorSim.nudge(nudge)
+                    saveFloor()
+                    render()
+                }
+                else -> Unit
+            }
+        }
+        map.onPin = { x, y -> pinFloor(x, y) }
+        residualView = findViewById(R.id.align_residual)
         findViewById<Button>(R.id.fit).apply {
             text = S("Fit")
             setOnClickListener { map.fit() }
         }
         buildFilters()
+        buildAlign()
         val thresholds = WalkSettings.thresholds(this)
         writeThresholds(thresholds, greenEdit, yellowEdit, orangeEdit)
         legend.text = legendText(thresholds)
@@ -104,6 +144,37 @@ class LevelMapActivity : Activity() {
     override fun onDestroy() {
         io.shutdown()
         super.onDestroy()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_FLOOR || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val level = selectedLevel() ?: return
+        io.execute {
+            val bytes = try {
+                contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } catch (_: Exception) {
+                null
+            }
+            val bitmap = if (bytes == null) null else FloorPlans.saveImage(this, level, bytes)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (bitmap == null) {
+                    detail.text = S("Could not read that image.")
+                    return@runOnUiThread
+                }
+                floorBitmap?.recycle()
+                floorBitmap = bitmap
+                floorLevel = level
+                floorPins.clear()
+                floorHidden = false
+                floorSim = initialImageSimilarity(bitmap.width)
+                hideFloor.isChecked = false
+                saveFloor()
+                render()
+            }
+        }
     }
 
     private fun showLines(parsed: List<RecordedLine>) {
@@ -162,10 +233,30 @@ class LevelMapActivity : Activity() {
             span = timeSpan(lines, level)
             timeFrom.progress = 0
             timeTo.progress = 1000
-            if (switched) map.resetGesture()
+            if (switched) {
+                map.resetGesture()
+                similarity = Similarity.IDENTITY
+                writeMoveFields()
+            }
         }
+        ensureFloor(level)
         val drawing = drawLevel(lines, level, query())
-        map.show(drawing, thresholds)
+        val movingLevel = movingLevelId()
+        val overlay = if (movingLines.isEmpty() || movingLevel == null) {
+            LevelDrawing.EMPTY
+        } else {
+            val filters = query()
+            drawLevel(movingLines, movingLevel, filters.copy(fromUtcMs = null, toUtcMs = null))
+        }
+        val bitmap = floorBitmap
+        val floorOverlay = if (bitmap == null) {
+            null
+        } else {
+            LevelMapView.FloorOverlay(bitmap, floorSim, floorPins.toList(), floorHidden)
+        }
+        map.show(drawing, thresholds, overlay, similarity, floorOverlay)
+        scaleNote.text = scaleCaption(level, movingLevel)
+        refreshResidual(level, movingLevel)
         timeFromLabel.text = clockLabel(timeFrom.progress)
         timeToLabel.text = clockLabel(timeTo.progress)
     }
@@ -448,6 +539,324 @@ class LevelMapActivity : Activity() {
         override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
     }
 
+    private fun buildAlign() {
+        val parent = findViewById<LinearLayout>(R.id.filters)
+        parent.addView(caption(S("Align")), 0)
+        gestureCaption = caption(S("Gesture: pan the map"))
+        parent.addView(gestureCaption, 1)
+        parent.addView(button(S("Pan")) { setGesture(LevelMapView.Gesture.PAN) }, 2)
+        parent.addView(button(S("Move this walk")) { setGesture(LevelMapView.Gesture.MOVE_WALK) }, 3)
+        parent.addView(button(S("Move the floor plan")) { setGesture(LevelMapView.Gesture.MOVE_PLAN) }, 4)
+        parent.addView(button(S("Pin a point")) { setGesture(LevelMapView.Gesture.PIN) }, 5)
+        parent.addView(button(S("Align another walk")) { pickWalk() }, 6)
+        movingLevelPick = spinnerView(emptyList())
+        movingLevelPick.onItemSelectedListener = changeListener { render() }
+        parent.addView(movingLevelPick, 7)
+        parent.addView(caption(S("East")), 8)
+        moveEast = decimalField()
+        parent.addView(moveEast, 9)
+        parent.addView(caption(S("North")), 10)
+        moveNorth = decimalField()
+        parent.addView(moveNorth, 11)
+        parent.addView(caption(S("Degrees")), 12)
+        moveDegrees = decimalField()
+        parent.addView(moveDegrees, 13)
+        parent.addView(caption(S("Scale")), 14)
+        moveScale = decimalField()
+        parent.addView(moveScale, 15)
+        scaleNote = caption("")
+        parent.addView(scaleNote, 16)
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!alignBind && ready) applyTypedSimilarity()
+            }
+        }
+        moveEast.addTextChangedListener(watcher)
+        moveNorth.addTextChangedListener(watcher)
+        moveDegrees.addTextChangedListener(watcher)
+        moveScale.addTextChangedListener(watcher)
+        writeMoveFields()
+        parent.addView(button(S("Propose from anchors")) { propose() }, 17)
+        parent.addView(button(S("Save map points")) { saveMapPoints() }, 18)
+        parent.addView(caption(S("Use a GPS fix within")), 19)
+        gpsAccuracy = decimalField()
+        gpsAccuracy.setText(trimNumber(WalkSettings.gpsAnchorAccuracyM(this)))
+        gpsAccuracy.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val meters = s?.toString()?.trim()?.toDoubleOrNull() ?: return
+                if (meters <= 0.0) return
+                WalkSettings.setGpsAnchorAccuracyM(this@LevelMapActivity, meters)
+                if (ready) render()
+            }
+        })
+        parent.addView(gpsAccuracy, 20)
+        parent.addView(caption(S("meters")), 21)
+        parent.addView(button(S("Import floor plan")) { importFloor() }, 22)
+        hideFloor = CheckBox(this)
+        hideFloor.text = S("Hide floor plan")
+        hideFloor.setOnCheckedChangeListener { _, checked ->
+            if (checked == floorHidden) return@setOnCheckedChangeListener
+            floorHidden = checked
+            saveFloor()
+            if (ready) render()
+        }
+        parent.addView(hideFloor, 23)
+        parent.addView(button(S("Clear pins")) {
+            floorPins.clear()
+            saveFloor()
+            render()
+        }, 24)
+        parent.addView(
+            caption(S("The first pin is one corner. The second is the next corner. The third is optional.")),
+            25,
+        )
+    }
+
+    private fun button(label: String, click: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            setOnClickListener { click() }
+        }
+    }
+
+    private fun decimalField(): EditText {
+        val edit = field("")
+        edit.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+        return edit
+    }
+
+    private fun setGesture(next: LevelMapView.Gesture) {
+        map.gesture = next
+        gestureCaption.text = when (next) {
+            LevelMapView.Gesture.PAN -> S("Gesture: pan the map")
+            LevelMapView.Gesture.MOVE_WALK -> S("Gesture: move this walk")
+            LevelMapView.Gesture.MOVE_PLAN -> S("Gesture: move the floor plan")
+            LevelMapView.Gesture.PIN -> S("Gesture: pin a point")
+        }
+    }
+
+    private fun writeMoveFields() {
+        alignBind = true
+        moveEast.setText(trimNumber(similarity.tx))
+        moveNorth.setText(trimNumber(similarity.ty))
+        moveDegrees.setText(trimNumber(Math.toDegrees(similarity.radians)))
+        moveScale.setText(trimNumber(similarity.scale))
+        alignBind = false
+    }
+
+    private fun showSimilarity(next: Similarity) {
+        similarity = next
+        writeMoveFields()
+        render()
+    }
+
+    private fun applyTypedSimilarity() {
+        val tx = moveEast.text?.toString()?.trim()?.toDoubleOrNull() ?: return
+        val ty = moveNorth.text?.toString()?.trim()?.toDoubleOrNull() ?: return
+        val degrees = moveDegrees.text?.toString()?.trim()?.toDoubleOrNull() ?: return
+        val scale = moveScale.text?.toString()?.trim()?.toDoubleOrNull() ?: return
+        if (!scale.isFinite() || scale <= 0.0) return
+        similarity = Similarity(tx, ty, Math.toRadians(degrees), scale)
+        render()
+    }
+
+    private fun trimNumber(value: Double): String {
+        val text = String.format(Locale.US, "%.4f", value)
+        return text.trimEnd('0').trimEnd('.')
+    }
+
+    private fun gpsLimit(): Double = WalkSettings.gpsAnchorAccuracyM(this)
+
+    private fun movingLevelId(): String? {
+        if (movingLevels.isEmpty()) return null
+        if (movingLevels.size == 1) return movingLevels[0].id
+        val pos = movingLevelPick.selectedItemPosition
+        if (pos !in movingLevels.indices) return movingLevels[0].id
+        return movingLevels[pos].id
+    }
+
+    private fun scaleCaption(level: String, movingLevel: String?): String {
+        if (movingLines.isEmpty() || movingLevel == null) return ""
+        val locked = scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
+        return if (locked) S("Scale starts at 1.") else S("Scale starts free.")
+    }
+
+    private fun refreshResidual(level: String, movingLevel: String?) {
+        if (movingLines.isEmpty() || movingLevel == null) {
+            residualView.text = ""
+            return
+        }
+        val pairs = tagAnchors(lines, movingLines, level, movingLevel) +
+            gpsAnchors(lines, movingLines, level, movingLevel, gpsLimit())
+        if (pairs.isEmpty()) {
+            residualView.text = S("No shared anchors.")
+            return
+        }
+        residualView.text = residualsToShow(anchorResiduals(pairs, similarity)).joinToString("\n") {
+            S("%1\$s %2$.1f m", it.label, it.meters)
+        }
+    }
+
+    private fun propose() {
+        val level = selectedLevel() ?: return
+        val movingLevel = movingLevelId()
+        if (movingLines.isEmpty() || movingLevel == null) {
+            residualView.text = S("Align another walk to propose a fit.")
+            return
+        }
+        val locked = scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
+        val pairs = tagAnchors(lines, movingLines, level, movingLevel) +
+            gpsAnchors(lines, movingLines, level, movingLevel, gpsLimit())
+        val fit = fitSimilarity(pairs, locked)
+        if (fit == null) {
+            residualView.text = S("Not enough anchors.")
+            return
+        }
+        showSimilarity(fit)
+    }
+
+    private fun pickWalk() {
+        val current = intent.getStringExtra(EXTRA_KEY)
+        io.execute {
+            val items = try {
+                WalkLibrary(this).list().filter { it.key != current }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (items.isEmpty()) {
+                    residualView.text = S("No other walk.")
+                    return@runOnUiThread
+                }
+                val labels = items.map { it.label }.toTypedArray()
+                AlertDialog.Builder(this)
+                    .setTitle(S("Align another walk"))
+                    .setItems(labels) { _, which -> loadMoving(items[which]) }
+                    .show()
+            }
+        }
+    }
+
+    private fun loadMoving(item: WalkItem) {
+        io.execute {
+            val bytes = try {
+                WalkLibrary(this).readBytes(item)
+            } catch (_: Exception) {
+                null
+            }
+            val parsed = if (bytes == null) null else parseWalkText(bytes.toString(Charsets.UTF_8))
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (parsed.isNullOrEmpty()) {
+                    detail.text = S("Could not read that file.")
+                    return@runOnUiThread
+                }
+                movingItem = item
+                movingLines = parsed
+                movingLevels = levelsOf(parsed)
+                similarity = Similarity.IDENTITY
+                writeMoveFields()
+                val labels = movingLevels.map { levelCaption(it) }
+                val match = selectedLevel()?.let { id -> movingLevels.indexOfFirst { it.id == id } } ?: -1
+                movingLevelPick.adapter = spinner(labels)
+                if (match >= 0) movingLevelPick.setSelection(match)
+                if (movingLevels.size > 1) movingLevelPick.visibility = View.VISIBLE else movingLevelPick.visibility = View.GONE
+                render()
+            }
+        }
+    }
+
+    private fun saveMapPoints() {
+        val item = movingItem
+        val level = movingLevelId()
+        val file = item?.appFile
+        if (item == null || level == null) {
+            residualView.text = S("Align another walk to propose a fit.")
+            return
+        }
+        val updates = transformedMapPoints(movingLines, level, similarity)
+        if (updates.isEmpty()) {
+            residualView.text = S("Nothing has been moved.")
+            return
+        }
+        if (file == null) {
+            residualView.text = S("That walk is not stored in the app, so its map points were not written.")
+            return
+        }
+        val open = (application as WifiMapperApp).recorder.openRunId
+        if (open != null && (application as WifiMapperApp).runs.file(open).absolutePath == file.absolutePath) {
+            residualView.text = S("Stop the run before saving map points.")
+            return
+        }
+        io.execute {
+            val wrote = try {
+                val text = file.readText(Charsets.UTF_8)
+                val next = applyMapPoints(text, updates)
+                val tmp = File(file.parentFile, file.name + ".map-tmp")
+                tmp.writeText(next, Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(next, Charsets.UTF_8)
+                    tmp.delete()
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                residualView.text = if (wrote) S("Map points saved.") else S("Could not save map points.")
+            }
+        }
+    }
+
+    private fun importFloor() {
+        if (selectedLevel() == null) return
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.type = "image/*"
+        startActivityForResult(intent, REQ_FLOOR)
+    }
+
+    private fun pinFloor(x: Double, y: Double) {
+        val bitmap = floorBitmap ?: return
+        if (floorPins.size >= 3) return
+        floorPins += x to y
+        val fit = fitImageToPins(bitmap.width, bitmap.height, floorPins)
+        if (fit != null) floorSim = fit
+        saveFloor()
+        render()
+    }
+
+    private fun ensureFloor(level: String) {
+        if (floorLevel == level) return
+        floorLevel = level
+        val loaded = FloorPlans.load(this, level)
+        floorBitmap?.let { if (it != loaded?.first) it.recycle() }
+        if (loaded == null) {
+            floorBitmap = null
+            floorPins.clear()
+            floorHidden = false
+            floorSim = Similarity.IDENTITY
+        } else {
+            floorBitmap = loaded.first
+            floorSim = loaded.second.transform
+            floorPins = loaded.second.pins.toMutableList()
+            floorHidden = loaded.second.hidden
+        }
+        if (this::hideFloor.isInitialized) hideFloor.isChecked = floorHidden
+    }
+
+    private fun saveFloor() {
+        val level = floorLevel ?: selectedLevel() ?: return
+        if (floorBitmap == null) return
+        FloorPlans.saveMeta(this, level, FloorMeta(floorSim, floorPins.toList(), floorHidden))
+    }
+
     private fun levelCaption(choice: LevelChoice): String {
         val name = choice.label?.takeIf { it.isNotBlank() } ?: choice.id
         return S("Level %1\$s", name)
@@ -457,6 +866,7 @@ class LevelMapActivity : Activity() {
 
     companion object {
         const val EXTRA_KEY = "walk_key"
+        private const val REQ_FLOOR = 41
         private val WIDTHS = listOf("20", "40", "80", "160", "80+80", "320")
         private val GENERATIONS = listOf("legacy", "11n", "11ac", "11ax", "11ad", "11be")
     }

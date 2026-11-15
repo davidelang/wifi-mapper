@@ -1,9 +1,10 @@
 package com.davidlang.wifimapper
 
 /**
- * One level, drawn from recorded lines. The walk file is not changed.
+ * One level, drawn from recorded lines. Drawing does not change the walk file.
  * Ground plane is tx/tz. Y is up and is not a map axis.
  * A missing arcore or steps object did not update, so it is not drawn again.
+ * RTT does not place the phone. A stored map point is not the recorded pose.
  */
 enum class ShowMode { NONE, SSID, BSSID, STRONGEST }
 
@@ -177,9 +178,10 @@ fun loudest(observations: List<BssidObs>, query: MapQuery): BssidObs? {
     return best
 }
 
-private data class Placed(val x: Double, val y: Double, val frame: PlaceFrame, val key: String)
+internal data class Placed(val x: Double, val y: Double, val frame: PlaceFrame, val key: String)
 
-private fun placeSample(line: RecordedLine): Placed? {
+/** TRACKING uses tx/tz. Otherwise steps x/y. A stored map point is not used. */
+internal fun placeSample(line: RecordedLine): Placed? {
     val loc = line.location ?: return null
     val ar = loc.arcore
     if (ar != null && ar.tracking == "TRACKING") {

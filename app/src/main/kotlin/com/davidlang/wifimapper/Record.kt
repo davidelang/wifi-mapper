@@ -173,6 +173,7 @@ data class RecordedLine(
     val runInfo: RunInfo? = null,
     val levelLabel: String? = null,
     val markLabel: String? = null,
+    val markBssid: String? = null,
     val bssids: List<BssidObs>? = null,
     val location: LocationSnapshot? = null,
     val association: Association? = null,
@@ -186,6 +187,8 @@ data class RecordedLine(
     val rtt: RttFix? = null,
     val uwbResult: UwbSighting? = null,
     val uwbRanging: Boolean? = null,
+    val mapX: Double? = null,
+    val mapY: Double? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -202,6 +205,7 @@ data class RecordedLine(
         runInfo?.write(o)
         o.putValue("level_label", levelLabel)
         o.putValue("mark_label", markLabel)
+        o.putValue("mark_bssid", markBssid)
         if (bssids != null) o.put("bssids", JSONArray().apply { bssids.forEach { put(it.toJson()) } })
         location?.write(o)
         association?.write(o)
@@ -215,6 +219,8 @@ data class RecordedLine(
         rtt?.let { o.put("rtt", it.toJson()) }
         if (type == "uwb" && uwbResult != null) uwbResult.writeResult(o)
         if (uwbRanging != null) o.put("uwb_ranging", uwbRanging)
+        o.putValue("map_x", mapX)
+        o.putValue("map_y", mapY)
         return o
     }
 
@@ -241,6 +247,7 @@ data class RecordedLine(
                 runInfo = if (type == "run") RunInfo.parse(o) else null,
                 levelLabel = o.optStringOrNull("level_label"),
                 markLabel = o.optStringOrNull("mark_label"),
+                markBssid = o.optStringOrNull("mark_bssid"),
                 bssids = bssids,
                 location = LocationSnapshot.parse(o),
                 association = if (o.has("association")) Association.parse(o.getJSONObject("association")) else null,
@@ -254,6 +261,8 @@ data class RecordedLine(
                 rtt = if (type == "rtt" && o.has("rtt")) RttFix.parse(o.getJSONObject("rtt")) else null,
                 uwbResult = if (type == "uwb" && o.has("address")) UwbSighting.parseResult(o) else null,
                 uwbRanging = if (type == "run") null else o.optBoolOrNull("uwb_ranging"),
+                mapX = o.optDoubleOrNull("map_x"),
+                mapY = o.optDoubleOrNull("map_y"),
             )
         }
     }

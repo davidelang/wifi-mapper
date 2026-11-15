@@ -82,3 +82,9 @@
 - Approved plan: sandbox/plans/level-map-20261114-2336-plan.md
 - Work: draw one level as a path and coverage blobs, live and from a stored walk, with filters and thresholds on the phone
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - map align execution start
+
+- Approved plan: sandbox/plans/map-align-20261114-2336-plan.md
+- Work: optional BSSID on a mark, align two level maps by hand and by shared labels, optional floor plan
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

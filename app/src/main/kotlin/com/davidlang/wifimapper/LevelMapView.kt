@@ -1,14 +1,17 @@
 package com.davidlang.wifimapper
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -18,6 +21,8 @@ class LevelMapView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
+    enum class Gesture { PAN, MOVE_WALK, MOVE_PLAN, PIN }
+
     var follow: Boolean = false
         set(value) {
             val turnOn = value && !field
@@ -29,18 +34,27 @@ class LevelMapView @JvmOverloads constructor(
             invalidate()
         }
 
+    var gesture: Gesture = Gesture.PAN
     var onSample: ((MapSample) -> Unit)? = null
     var onNavigated: (() -> Unit)? = null
+    var onLayerNudge: ((LayerNudge) -> Unit)? = null
+    var onPin: ((Double, Double) -> Unit)? = null
 
     private var drawing: LevelDrawing = LevelDrawing.EMPTY
+    private var overlay: LevelDrawing = LevelDrawing.EMPTY
+    private var overlayTransform: Similarity = Similarity.IDENTITY
+    private var floor: FloorOverlay? = null
     private var thresholds: RssiThresholds = RssiThresholds()
     private var userScale = 1f
     private var panX = 0f
     private var panY = 0f
     private var lastX = 0f
     private var lastY = 0f
+    private var lastSpan = 0f
+    private var lastAngle = 0f
     private var moved = false
     private var scaled = false
+    private var drawn: Xform? = null
 
     private val blob = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -50,19 +64,45 @@ class LevelMapView @JvmOverloads constructor(
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    private val overlayLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2f)
+        color = Color.rgb(0, 121, 107)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.rgb(21, 101, 192)
     }
+    private val overlayDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.rgb(0, 105, 92)
+    }
+    private val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2f)
+        color = Color.rgb(106, 27, 154)
+    }
+    private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
     private val scaleDetector = ScaleGestureDetector(context, ScaleListener())
 
     init {
         isClickable = true
     }
 
-    fun show(next: LevelDrawing, nextThresholds: RssiThresholds) {
+    fun show(
+        next: LevelDrawing,
+        nextThresholds: RssiThresholds,
+        overlayDrawing: LevelDrawing = LevelDrawing.EMPTY,
+        overlaySimilarity: Similarity = Similarity.IDENTITY,
+        floorOverlay: FloorOverlay? = null,
+    ) {
         drawing = next
         thresholds = nextThresholds
+        overlay = overlayDrawing
+        overlayTransform = overlaySimilarity
+        floor = floorOverlay
         invalidate()
     }
 
@@ -83,31 +123,73 @@ class LevelMapView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Color.WHITE)
-        val samples = drawing.samples
-        if (samples.isEmpty() || width < 2 || height < 2) return
-        val transform = transform(samples)
-        for (sample in samples) {
-            val rssi = sample.blobRssi ?: continue
-            val (sx, sy) = transform.toScreen(sample.x, sample.y)
-            blob.color = blobColor(rssiColor(rssi, thresholds))
-            canvas.drawCircle(sx, sy, transform.scale * BLOB_RADIUS_M, blob)
-        }
-        for (path in drawing.paths) {
-            if (path.size < 2) continue
-            for (i in 1 until path.size) {
-                val a = samples[path[i - 1]]
-                val b = samples[path[i]]
-                val (x1, y1) = transform.toScreen(a.x, a.y)
-                val (x2, y2) = transform.toScreen(b.x, b.y)
-                canvas.drawLine(x1, y1, x2, y2, line)
-            }
-        }
-        val last = samples.last()
-        val (dx, dy) = transform.toScreen(last.x, last.y)
-        canvas.drawCircle(dx, dy, dp(5f), dot)
+        if (width < 2 || height < 2) return
+        val points = bounds()
+        if (points.isEmpty()) return
+        val transform = transform(points)
+        drawn = transform
+        drawFloor(canvas, transform)
+        drawWalk(canvas, transform, drawing, null, line, dot, lastDot = true)
+        drawWalk(canvas, transform, overlay, overlayTransform, overlayLine, overlayDot, lastDot = true)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (gesture == Gesture.PAN) return panTouch(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastX = event.x
+                lastY = event.y
+                moved = false
+                lastSpan = 0f
+                parent?.requestDisallowInterceptTouchEvent(true)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount >= 2) {
+                    lastSpan = span(event)
+                    lastAngle = angle(event)
+                    moved = true
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (gesture == Gesture.PIN) return true
+                if (event.pointerCount >= 2 && lastSpan > 1f) {
+                    val nextSpan = span(event)
+                    val nextAngle = angle(event)
+                    var delta = nextAngle - lastAngle
+                    while (delta > Math.PI) delta -= (2.0 * Math.PI).toFloat()
+                    while (delta < -Math.PI) delta += (2.0 * Math.PI).toFloat()
+                    val dScale = nextSpan / lastSpan
+                    lastSpan = nextSpan
+                    lastAngle = nextAngle
+                    val pivot = screenToWorld(midX(event), midY(event)) ?: return true
+                    emit(0.0, 0.0, (-delta).toDouble(), dScale.toDouble(), pivot)
+                } else if (event.pointerCount == 1) {
+                    val dx = event.x - lastX
+                    val dy = event.y - lastY
+                    if (abs(dx) + abs(dy) > dp(4f)) moved = true
+                    lastX = event.x
+                    lastY = event.y
+                    val xform = drawn ?: return true
+                    val pivot = screenToWorld(event.x, event.y) ?: return true
+                    emit((dx / xform.scale).toDouble(), (-dy / xform.scale).toDouble(), 0.0, 1.0, pivot)
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (gesture == Gesture.PIN && !moved) {
+                    val world = screenToWorld(event.x, event.y) ?: return true
+                    onPin?.invoke(world.first, world.second)
+                }
+            }
+        }
+        return true
+    }
+
+    private fun emit(dx: Double, dy: Double, dRadians: Double, dScale: Double, pivot: Pair<Double, Double>) {
+        if (gesture != Gesture.MOVE_WALK && gesture != Gesture.MOVE_PLAN) return
+        onLayerNudge?.invoke(LayerNudge(dx, dy, dRadians, dScale, pivot.first, pivot.second))
+    }
+
+    private fun panTouch(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -139,6 +221,85 @@ class LevelMapView @JvmOverloads constructor(
         return true
     }
 
+    private fun drawFloor(canvas: Canvas, transform: Xform) {
+        val plan = floor ?: return
+        if (plan.hidden) return
+        val bitmap = plan.bitmap
+        val widthPx = bitmap.width
+        val heightPx = bitmap.height
+        if (widthPx < 1 || heightPx < 1) return
+        val src = floatArrayOf(0f, 0f, widthPx.toFloat(), 0f, widthPx.toFloat(), heightPx.toFloat())
+        val topLeft = transform.toScreen(plan.transform.apply(0.0, heightPx.toDouble()))
+        val topRight = transform.toScreen(plan.transform.apply(widthPx.toDouble(), heightPx.toDouble()))
+        val bottomRight = transform.toScreen(plan.transform.apply(widthPx.toDouble(), 0.0))
+        val dst = floatArrayOf(topLeft.first, topLeft.second, topRight.first, topRight.second, bottomRight.first, bottomRight.second)
+        val matrix = Matrix()
+        if (matrix.setPolyToPoly(src, 0, dst, 0, 3)) {
+            canvas.drawBitmap(bitmap, matrix, imagePaint)
+        }
+        for (pin in plan.pins) {
+            val (sx, sy) = transform.toScreen(pin.first, pin.second)
+            val arm = dp(8f)
+            canvas.drawLine(sx - arm, sy, sx + arm, sy, pinPaint)
+            canvas.drawLine(sx, sy - arm, sx, sy + arm, pinPaint)
+        }
+    }
+
+    private fun drawWalk(
+        canvas: Canvas,
+        transform: Xform,
+        level: LevelDrawing,
+        sim: Similarity?,
+        pathPaint: Paint,
+        dotPaint: Paint,
+        lastDot: Boolean,
+    ) {
+        val samples = level.samples
+        if (samples.isEmpty()) return
+        for (sample in samples) {
+            val rssi = sample.blobRssi ?: continue
+            val world = worldOf(sample, sim)
+            val (sx, sy) = transform.toScreen(world.first, world.second)
+            blob.color = blobColor(rssiColor(rssi, thresholds))
+            canvas.drawCircle(sx, sy, transform.scale * BLOB_RADIUS_M, blob)
+        }
+        for (path in level.paths) {
+            if (path.size < 2) continue
+            for (i in 1 until path.size) {
+                val a = worldOf(samples[path[i - 1]], sim)
+                val b = worldOf(samples[path[i]], sim)
+                val (x1, y1) = transform.toScreen(a.first, a.second)
+                val (x2, y2) = transform.toScreen(b.first, b.second)
+                canvas.drawLine(x1, y1, x2, y2, pathPaint)
+            }
+        }
+        if (!lastDot) return
+        val last = worldOf(samples.last(), sim)
+        val (dx, dy) = transform.toScreen(last.first, last.second)
+        canvas.drawCircle(dx, dy, dp(5f), dotPaint)
+    }
+
+    private fun worldOf(sample: MapSample, sim: Similarity?): Pair<Double, Double> {
+        return if (sim == null) sample.x to sample.y else sim.apply(sample.x, sample.y)
+    }
+
+    private fun bounds(): List<Pair<Double, Double>> {
+        val points = ArrayList<Pair<Double, Double>>()
+        for (sample in drawing.samples) points += sample.x to sample.y
+        for (sample in overlay.samples) points += overlayTransform.apply(sample.x, sample.y)
+        val plan = floor
+        if (plan != null && !plan.hidden && plan.bitmap.width > 0 && plan.bitmap.height > 0) {
+            val w = plan.bitmap.width.toDouble()
+            val h = plan.bitmap.height.toDouble()
+            points += plan.transform.apply(0.0, 0.0)
+            points += plan.transform.apply(w, 0.0)
+            points += plan.transform.apply(w, h)
+            points += plan.transform.apply(0.0, h)
+            for (pin in plan.pins) points += pin
+        }
+        return points
+    }
+
     private fun stopFollowing() {
         if (!follow) return
         panX = 0f
@@ -148,37 +309,47 @@ class LevelMapView @JvmOverloads constructor(
     }
 
     private fun pick(sx: Float, sy: Float) {
-        val samples = drawing.samples
-        if (samples.isEmpty()) return
-        val transform = transform(samples)
-        var best = -1
+        val transform = drawn ?: return
+        var best: MapSample? = null
         var bestD = Float.POSITIVE_INFINITY
-        for (i in samples.indices) {
-            val (x, y) = transform.toScreen(samples[i].x, samples[i].y)
-            val reach = if (samples[i].blobRssi != null) {
-                max(dp(28f), transform.scale * BLOB_RADIUS_M)
-            } else {
-                dp(28f)
-            }
-            val distance = hypot(x - sx, y - sy)
-            if (distance <= reach && distance < bestD) {
-                bestD = distance
-                best = i
+        fun consider(samples: List<MapSample>, sim: Similarity?) {
+            for (sample in samples) {
+                val world = worldOf(sample, sim)
+                val (x, y) = transform.toScreen(world.first, world.second)
+                val reach = if (sample.blobRssi != null) {
+                    max(dp(28f), transform.scale * BLOB_RADIUS_M)
+                } else {
+                    dp(28f)
+                }
+                val distance = hypot(x - sx, y - sy)
+                if (distance <= reach && distance < bestD) {
+                    bestD = distance
+                    best = sample
+                }
             }
         }
-        if (best >= 0) onSample?.invoke(samples[best])
+        consider(drawing.samples, null)
+        consider(overlay.samples, overlayTransform)
+        best?.let { onSample?.invoke(it) }
     }
 
-    private fun transform(samples: List<MapSample>): Xform {
-        var minX = samples[0].x
-        var maxX = samples[0].x
-        var minY = samples[0].y
-        var maxY = samples[0].y
-        for (sample in samples) {
-            if (sample.x < minX) minX = sample.x
-            if (sample.x > maxX) maxX = sample.x
-            if (sample.y < minY) minY = sample.y
-            if (sample.y > maxY) maxY = sample.y
+    private fun screenToWorld(sx: Float, sy: Float): Pair<Double, Double>? {
+        val transform = drawn ?: return null
+        val x = transform.originX + (sx - transform.cx) / transform.scale
+        val y = transform.originY - (sy - transform.cy) / transform.scale
+        return x to y
+    }
+
+    private fun transform(points: List<Pair<Double, Double>>): Xform {
+        var minX = points[0].first
+        var maxX = points[0].first
+        var minY = points[0].second
+        var maxY = points[0].second
+        for (point in points) {
+            if (point.first < minX) minX = point.first
+            if (point.first > maxX) maxX = point.first
+            if (point.second < minY) minY = point.second
+            if (point.second > maxY) maxY = point.second
         }
         val spanX = maxX - minX
         val spanY = maxY - minY
@@ -191,8 +362,8 @@ class LevelMapView @JvmOverloads constructor(
             min((width - pad * 2) / sx, (height - pad * 2) / sy).toFloat()
         }
         val scale = fit * userScale
-        val last = samples.last()
-        return if (follow) {
+        val last = drawing.samples.lastOrNull()
+        return if (follow && last != null) {
             Xform(scale, last.x, last.y, width / 2f, height / 2f)
         } else {
             Xform(scale, (minX + maxX) / 2.0, (minY + maxY) / 2.0, width / 2f + panX, height / 2f + panY)
@@ -208,6 +379,18 @@ class LevelMapView @JvmOverloads constructor(
         }
         return (0xA0 shl 24) or rgb
     }
+
+    private fun span(event: MotionEvent): Float {
+        return hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1))
+    }
+
+    private fun angle(event: MotionEvent): Float {
+        return atan2(event.getY(1) - event.getY(0), event.getX(1) - event.getX(0))
+    }
+
+    private fun midX(event: MotionEvent): Float = (event.getX(0) + event.getX(1)) / 2f
+
+    private fun midY(event: MotionEvent): Float = (event.getY(0) + event.getY(1)) / 2f
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
@@ -237,7 +420,16 @@ class LevelMapView @JvmOverloads constructor(
             val sy = cy - ((y - originY) * scale).toFloat()
             return sx to sy
         }
+
+        fun toScreen(point: Pair<Double, Double>): Pair<Float, Float> = toScreen(point.first, point.second)
     }
+
+    data class FloorOverlay(
+        val bitmap: Bitmap,
+        val transform: Similarity,
+        val pins: List<Pair<Double, Double>>,
+        val hidden: Boolean,
+    )
 
     companion object {
         private const val BLOB_RADIUS_M = 1.2f

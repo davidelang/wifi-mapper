@@ -1,0 +1,439 @@
+package com.davidlang.wifimapper
+
+import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * A similarity maps one walk's placed x/y onto another.
+ * It does not rewrite an ARCore pose or a step point.
+ * RTT distance is not an input.
+ */
+data class Similarity(
+    val tx: Double = 0.0,
+    val ty: Double = 0.0,
+    val radians: Double = 0.0,
+    val scale: Double = 1.0,
+) {
+    fun apply(x: Double, y: Double): Pair<Double, Double> {
+        val c = cos(radians)
+        val s = sin(radians)
+        val rx = c * x - s * y
+        val ry = s * x + c * y
+        return (scale * rx + tx) to (scale * ry + ty)
+    }
+
+    fun invertPoint(x: Double, y: Double): Pair<Double, Double> {
+        val c = cos(radians)
+        val s = sin(radians)
+        val px = (x - tx) / scale
+        val py = (y - ty) / scale
+        return (c * px + s * py) to (-s * px + c * py)
+    }
+
+    /** True when this would move a placed point. Identity stores nothing. */
+    fun isApplied(): Boolean {
+        return abs(tx) > 1e-7 || abs(ty) > 1e-7 || abs(radians) > 1e-9 || abs(scale - 1.0) > 1e-9
+    }
+
+    /**
+     * Translate by [nudge], and rotate or scale about the world pivot.
+     * The pivot stays put when translation is zero.
+     */
+    fun nudge(nudge: LayerNudge): Similarity {
+        val (lx, ly) = invertPoint(nudge.pivotX, nudge.pivotY)
+        val scale2 = scale * nudge.dScale
+        if (!scale2.isFinite() || scale2 <= 0.0) return this
+        val rot2 = radians + nudge.dRadians
+        val c = cos(rot2)
+        val s = sin(rot2)
+        val rx = scale2 * (c * lx - s * ly)
+        val ry = scale2 * (s * lx + c * ly)
+        val tx2 = nudge.pivotX - rx + nudge.dx
+        val ty2 = nudge.pivotY - ry + nudge.dy
+        if (!tx2.isFinite() || !ty2.isFinite() || !rot2.isFinite()) return this
+        return Similarity(tx2, ty2, rot2, scale2)
+    }
+
+    companion object {
+        val IDENTITY = Similarity()
+    }
+}
+
+data class LayerNudge(
+    val dx: Double,
+    val dy: Double,
+    val dRadians: Double,
+    val dScale: Double,
+    val pivotX: Double,
+    val pivotY: Double,
+)
+
+data class AnchorPair(
+    val label: String,
+    val fromX: Double,
+    val fromY: Double,
+    val toX: Double,
+    val toY: Double,
+    val weight: Double,
+    val kind: String,
+)
+
+data class AnchorResidual(val label: String, val meters: Double, val kind: String)
+
+/** A tag outweighs any GPS fix inside the accuracy setting. */
+const val TAG_WEIGHT = 1.0e6
+
+private const val EARTH_RADIUS_M = 6378137.0
+
+/** East, north meters from [lat0], [lon0]. Satellite lat/lon only. */
+fun localMeters(lat: Double, lon: Double, lat0: Double, lon0: Double): Pair<Double, Double> {
+    val north = Math.toRadians(lat - lat0) * EARTH_RADIUS_M
+    val east = Math.toRadians(lon - lon0) * EARTH_RADIUS_M * cos(Math.toRadians(lat0))
+    return east to north
+}
+
+/**
+ * Scale starts at 1 when every placed stretch on both walks is ARCore.
+ * A steps stretch on either walk leaves scale free. The step length is assumed.
+ */
+fun scaleStartsLocked(reference: List<PlaceFrame>, moving: List<PlaceFrame>): Boolean {
+    if (reference.isEmpty() || moving.isEmpty()) return false
+    return reference.none { it == PlaceFrame.STEPS } && moving.none { it == PlaceFrame.STEPS }
+}
+
+fun placedFrames(lines: List<RecordedLine>, levelId: String): List<PlaceFrame> {
+    val frames = ArrayList<PlaceFrame>()
+    for (line in lines) {
+        if (line.level != levelId) continue
+        val placed = placeSample(line) ?: continue
+        frames += placed.frame
+    }
+    return frames
+}
+
+/** Latest scan, strongest first, one row per BSSID. */
+fun heardForMark(observations: List<BssidObs>): List<BssidObs> {
+    val best = LinkedHashMap<String, BssidObs>()
+    for (obs in observations.sortedByDescending { it.rssi }) {
+        val key = obs.bssid.lowercase()
+        if (key !in best) best[key] = obs
+    }
+    return best.values.toList()
+}
+
+/**
+ * Same mark text in both runs is one place. The first placed mark of that text wins.
+ * A blank label is not an anchor. Zero marks is an empty list.
+ */
+fun tagAnchors(
+    reference: List<RecordedLine>,
+    moving: List<RecordedLine>,
+    referenceLevel: String,
+    movingLevel: String,
+): List<AnchorPair> {
+    val to = firstMarks(reference, referenceLevel)
+    val from = firstMarks(moving, movingLevel)
+    val pairs = ArrayList<AnchorPair>()
+    for ((label, src) in from) {
+        val dst = to[label] ?: continue
+        pairs += AnchorPair(label, src.x, src.y, dst.x, dst.y, TAG_WEIGHT, "tag")
+    }
+    return pairs
+}
+
+/**
+ * A GPS fix anchors only when this sample stored a fresh satellite position
+ * and its horizontal accuracy is within [limitM]. A worse fix is left out.
+ * Network, fused, and RTT are not anchors. No qualifying fix returns an empty list.
+ */
+fun gpsAnchors(
+    reference: List<RecordedLine>,
+    moving: List<RecordedLine>,
+    referenceLevel: String,
+    movingLevel: String,
+    limitM: Double,
+): List<AnchorPair> {
+    if (limitM <= 0.0) return emptyList()
+    val refPts = gpsPlaced(reference, referenceLevel, limitM)
+    val movPts = gpsPlaced(moving, movingLevel, limitM)
+    if (refPts.size < 2 || movPts.isEmpty()) return emptyList()
+    val origin = refPts[0].fix
+    val framePairs = refPts.map { point ->
+        val (east, north) = localMeters(point.fix.lat, point.fix.lon, origin.lat, origin.lon)
+        val acc = point.fix.accuracyM ?: return emptyList()
+        AnchorPair("gps", point.x, point.y, east, north, 1.0 / (acc * acc), "gps")
+    }
+    val lock = refPts.none { it.frame == PlaceFrame.STEPS }
+    val ontoReference = fitSimilarity(framePairs, lock) ?: return emptyList()
+    return movPts.map { point ->
+        val (east, north) = localMeters(point.fix.lat, point.fix.lon, origin.lat, origin.lon)
+        val (x, y) = ontoReference.invertPoint(east, north)
+        val acc = point.fix.accuracyM ?: 1.0
+        AnchorPair("GPS", point.x, point.y, x, y, 1.0 / (acc * acc), "gps")
+    }
+}
+
+/** Null when fewer than two anchors can determine a shift and a rotation. */
+fun fitSimilarity(pairs: List<AnchorPair>, lockScale: Boolean): Similarity? {
+    val rows = pairs.filter { it.weight > 0.0 && it.weight.isFinite() }
+    if (rows.size < 2) return null
+    var wsum = 0.0
+    var sx = 0.0
+    var sy = 0.0
+    var dx = 0.0
+    var dy = 0.0
+    for (row in rows) {
+        wsum += row.weight
+        sx += row.weight * row.fromX
+        sy += row.weight * row.fromY
+        dx += row.weight * row.toX
+        dy += row.weight * row.toY
+    }
+    if (wsum <= 0.0) return null
+    val mx = sx / wsum
+    val my = sy / wsum
+    val nx = dx / wsum
+    val ny = dy / wsum
+    var c00 = 0.0
+    var c01 = 0.0
+    var c10 = 0.0
+    var c11 = 0.0
+    var varFrom = 0.0
+    for (row in rows) {
+        val fx = row.fromX - mx
+        val fy = row.fromY - my
+        val tx = row.toX - nx
+        val ty = row.toY - ny
+        val w = row.weight
+        c00 += w * tx * fx
+        c01 += w * tx * fy
+        c10 += w * ty * fx
+        c11 += w * ty * fy
+        varFrom += w * (fx * fx + fy * fy)
+    }
+    c00 /= wsum
+    c01 /= wsum
+    c10 /= wsum
+    c11 /= wsum
+    varFrom /= wsum
+    if (varFrom < 1e-12) return null
+    val svd = svd2(c00, c01, c10, c11)
+    val detU = svd.u00 * svd.u11 - svd.u01 * svd.u10
+    val detV = svd.v00 * svd.v11 - svd.v01 * svd.v10
+    val reflect = if (detU * detV < 0.0) -1.0 else 1.0
+    val m00 = svd.v00
+    val m01 = svd.v10
+    val m10 = reflect * svd.v01
+    val m11 = reflect * svd.v11
+    val r00 = svd.u00 * m00 + svd.u01 * m10
+    val r01 = svd.u00 * m01 + svd.u01 * m11
+    val r10 = svd.u10 * m00 + svd.u11 * m10
+    val r11 = svd.u10 * m01 + svd.u11 * m11
+    val scale = if (lockScale) {
+        1.0
+    } else {
+        val trace = svd.s0 + reflect * svd.s1
+        if (trace <= 0.0) 1.0 else trace / varFrom
+    }
+    val rx = r00 * mx + r01 * my
+    val ry = r10 * mx + r11 * my
+    val radians = atan2(r10, r00)
+    return Similarity(nx - scale * rx, ny - scale * ry, radians, scale)
+}
+
+fun anchorResiduals(pairs: List<AnchorPair>, sim: Similarity): List<AnchorResidual> {
+    return pairs.map { pair ->
+        val (x, y) = sim.apply(pair.fromX, pair.fromY)
+        AnchorResidual(pair.label, hypot(x - pair.toX, y - pair.toY), pair.kind)
+    }
+}
+
+/** Every tag, then the worst few GPS rows. A bad label stays on the list. */
+fun residualsToShow(all: List<AnchorResidual>): List<AnchorResidual> {
+    val tags = all.filter { it.kind == "tag" }.sortedByDescending { it.meters }
+    val gps = all.filter { it.kind != "tag" }.sortedByDescending { it.meters }.take(4)
+    return tags + gps
+}
+
+/**
+ * Image pixel space has its origin at the bottom-left, x to the right, y up.
+ * The first pin is that corner. The second is the bottom-right corner.
+ * The third, when present, is the top-left corner.
+ */
+fun fitImageToPins(widthPx: Int, heightPx: Int, pins: List<Pair<Double, Double>>): Similarity? {
+    if (widthPx <= 0 || heightPx <= 0 || pins.size < 2) return null
+    val pairs = ArrayList<AnchorPair>()
+    pairs += AnchorPair("pin", 0.0, 0.0, pins[0].first, pins[0].second, 1.0, "pin")
+    pairs += AnchorPair("pin", widthPx.toDouble(), 0.0, pins[1].first, pins[1].second, 1.0, "pin")
+    if (pins.size >= 3) {
+        pairs += AnchorPair("pin", 0.0, heightPx.toDouble(), pins[2].first, pins[2].second, 1.0, "pin")
+    }
+    return fitSimilarity(pairs, lockScale = false)
+}
+
+/** A floor image whose width starts at about 20 meters, until pins or a gesture move it. */
+fun initialImageSimilarity(widthPx: Int): Similarity {
+    if (widthPx <= 0) return Similarity.IDENTITY
+    return Similarity(0.0, 0.0, 0.0, 20.0 / widthPx)
+}
+
+/**
+ * Placed points after [sim], keyed by sequence. Identity returns nothing.
+ * The caller writes these beside the original pose. It does not replace it.
+ */
+fun transformedMapPoints(
+    lines: List<RecordedLine>,
+    levelId: String,
+    sim: Similarity,
+): Map<Int, Pair<Double, Double>> {
+    if (!sim.isApplied()) return emptyMap()
+    val out = LinkedHashMap<Int, Pair<Double, Double>>()
+    for (line in lines) {
+        if (line.level != levelId) continue
+        val placed = placeSample(line) ?: continue
+        out[line.seq] = sim.apply(placed.x, placed.y)
+    }
+    return out
+}
+
+/**
+ * Writes `map_x` and `map_y` on the lines whose sequence is in [updates].
+ * Every other line is copied unchanged. An empty update returns [text].
+ */
+fun applyMapPoints(text: String, updates: Map<Int, Pair<Double, Double>>): String {
+    if (updates.isEmpty()) return text
+    val rows = text.split('\n')
+    val out = ArrayList<String>(rows.size)
+    for (row in rows) {
+        if (row.isBlank()) {
+            out += row
+            continue
+        }
+        val obj = try {
+            JSONObject(row)
+        } catch (_: Exception) {
+            out += row
+            continue
+        }
+        if (!obj.has("seq") || obj.isNull("seq")) {
+            out += row
+            continue
+        }
+        val point = updates[obj.getInt("seq")]
+        if (point == null) {
+            out += row
+        } else {
+            obj.put("map_x", point.first)
+            obj.put("map_y", point.second)
+            out += obj.toString()
+        }
+    }
+    return out.joinToString("\n")
+}
+
+private data class GpsPoint(val x: Double, val y: Double, val frame: PlaceFrame, val fix: Fix)
+
+/** Fresh satellite fix within [limitM]. `gps_updating` false is not fresh. */
+internal fun freshSatellite(line: RecordedLine, limitM: Double): Fix? {
+    val loc = line.location ?: return null
+    if (loc.gpsUpdating == false) return null
+    val gps = loc.gps ?: return null
+    val acc = gps.accuracyM ?: return null
+    if (!acc.isFinite() || acc < 0.0 || acc > limitM) return null
+    return gps
+}
+
+private fun gpsPlaced(lines: List<RecordedLine>, levelId: String, limitM: Double): List<GpsPoint> {
+    val out = ArrayList<GpsPoint>()
+    for (line in lines) {
+        if (line.level != levelId || line.type != "scan") continue
+        val gps = freshSatellite(line, limitM) ?: continue
+        val placed = placeSample(line) ?: continue
+        out += GpsPoint(placed.x, placed.y, placed.frame, gps)
+    }
+    return out
+}
+
+private fun firstMarks(lines: List<RecordedLine>, levelId: String): LinkedHashMap<String, Placed> {
+    val marks = LinkedHashMap<String, Placed>()
+    for (line in lines) {
+        if (line.level != levelId || line.type != "mark") continue
+        val label = line.markLabel ?: continue
+        if (label.isEmpty() || label in marks) continue
+        val placed = placeSample(line) ?: continue
+        marks[label] = placed
+    }
+    return marks
+}
+
+private data class Svd2(
+    val u00: Double,
+    val u01: Double,
+    val u10: Double,
+    val u11: Double,
+    val s0: Double,
+    val s1: Double,
+    val v00: Double,
+    val v01: Double,
+    val v10: Double,
+    val v11: Double,
+)
+
+/** SVD of [[a, b], [c, d]]. V has a positive determinant. */
+private fun svd2(a: Double, b: Double, c: Double, d: Double): Svd2 {
+    val ata00 = a * a + c * c
+    val ata01 = a * b + c * d
+    val ata11 = b * b + d * d
+    val trace = ata00 + ata11
+    val det = ata00 * ata11 - ata01 * ata01
+    val disc = sqrt(kotlin.math.max(0.0, trace * trace / 4.0 - det))
+    val l0 = kotlin.math.max(0.0, trace / 2.0 + disc)
+    val l1 = kotlin.math.max(0.0, trace / 2.0 - disc)
+    val s0 = sqrt(l0)
+    val s1 = sqrt(l1)
+    val (v00, v10) = eigenVector(ata00, ata01, ata11, l0)
+    val v01 = -v10
+    val v11 = v00
+    val (u00, u10) = singularColumn(a, b, c, d, v00, v10, s0, 1.0, 0.0)
+    var (u01, u11) = singularColumn(a, b, c, d, v01, v11, s1, -u10, u00)
+    if (s1 < 1e-12) {
+        u01 = -u10
+        u11 = u00
+    }
+    return Svd2(u00, u01, u10, u11, s0, s1, v00, v01, v10, v11)
+}
+
+private fun eigenVector(p: Double, q: Double, r: Double, lambda: Double): Pair<Double, Double> {
+    if (abs(q) < 1e-15) {
+        return if (abs(p - lambda) <= abs(r - lambda)) 1.0 to 0.0 else 0.0 to 1.0
+    }
+    val x = q
+    val y = lambda - p
+    val n = hypot(x, y)
+    if (n < 1e-15) return 1.0 to 0.0
+    return x / n to y / n
+}
+
+private fun singularColumn(
+    a: Double,
+    b: Double,
+    c: Double,
+    d: Double,
+    vx: Double,
+    vy: Double,
+    sigma: Double,
+    fallbackX: Double,
+    fallbackY: Double,
+): Pair<Double, Double> {
+    if (sigma < 1e-12) return fallbackX to fallbackY
+    val x = (a * vx + b * vy) / sigma
+    val y = (c * vx + d * vy) / sigma
+    val n = hypot(x, y)
+    if (n < 1e-12) return fallbackX to fallbackY
+    return x / n to y / n
+}

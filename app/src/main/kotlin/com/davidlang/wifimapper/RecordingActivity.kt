@@ -36,6 +36,7 @@ class RecordingActivity : Activity() {
     private lateinit var levels: Spinner
     private lateinit var levelLabel: EditText
     private lateinit var markLabel: EditText
+    private lateinit var markBssidPick: Spinner
     private lateinit var marks: TextView
     private lateinit var walks: LinearLayout
     private lateinit var blankCover: View
@@ -73,6 +74,9 @@ class RecordingActivity : Activity() {
     private var selectedBssid: String? = null
     private var following = true
     private var shownLevel: String? = null
+    private var markChoices: List<BssidObs> = emptyList()
+    private var chosenMarkBssid: String? = null
+    private var markBind = false
 
     private val onRecorded: () -> Unit = { if (!isDestroyed) refresh() }
     private val stopThisAr: () -> Unit = { arWalker?.stop() }
@@ -89,7 +93,16 @@ class RecordingActivity : Activity() {
         levels = findViewById(R.id.levels)
         levelLabel = findViewById(R.id.level_label)
         markLabel = findViewById(R.id.mark_label)
+        markBssidPick = findViewById(R.id.mark_bssid)
         marks = findViewById(R.id.marks)
+        markBssidPick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (markBind) return
+                chosenMarkBssid = markChoices.getOrNull(position - 1)?.bssid
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
         walks = findViewById(R.id.walks)
         blankCover = findViewById(R.id.blank_cover)
         findViewById<TextView>(R.id.level_caption).text = S("Level")
@@ -349,7 +362,7 @@ class RecordingActivity : Activity() {
         notice = null
         val clocks = app.hub?.clocks() ?: nowClocks(null)
         val snap = app.hub?.snapshot()
-        app.recorder.addMark(clocks, markLabel.text?.toString(), snap)
+        app.recorder.addMark(clocks, markLabel.text?.toString(), snap, chosenMarkBssid)
         refresh()
     }
 
@@ -587,6 +600,26 @@ class RecordingActivity : Activity() {
         levels.setSelection(selectedIndex)
     }
 
+    private fun refreshMarkChoices() {
+        markChoices = heardForMark(app.recorder.latestScan)
+        val labels = ArrayList<String>()
+        labels += S("No BSSID")
+        for (obs in markChoices) labels += markChoiceLabel(obs)
+        markBind = true
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        markBssidPick.adapter = adapter
+        val selected = markChoices.indexOfFirst { it.bssid == chosenMarkBssid }
+        if (selected < 0) chosenMarkBssid = null
+        markBssidPick.setSelection(if (selected < 0) 0 else selected + 1)
+        markBind = false
+    }
+
+    private fun markChoiceLabel(obs: BssidObs): String {
+        val name = if (obs.ssid.isNullOrEmpty()) S("No SSID") else obs.ssid
+        return S("%1\$s, %2\$d dBm, %3\$s", name, obs.rssi, obs.bssid)
+    }
+
     private fun refresh() {
         val recording = app.recorder.openRunId != null
         status.text = notice ?: if (recording) S("Recording") else S("Not recording")
@@ -605,12 +638,14 @@ class RecordingActivity : Activity() {
         } else {
             ""
         }
+        refreshMarkChoices()
         val listed = app.recorder.marks
         marks.text = if (listed.isEmpty()) {
             S("No marks")
         } else {
-            listed.mapIndexed { index, label ->
-                if (label.isBlank()) S("Mark %1\$d", index + 1) else label
+            listed.mapIndexed { index, mark ->
+                val name = if (mark.label.isBlank()) S("Mark %1\$d", index + 1) else mark.label
+                if (mark.bssid.isNullOrBlank()) name else S("%1\$s (%2\$s)", name, mark.bssid)
             }.joinToString("\n")
         }
         applyScreen()
