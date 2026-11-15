@@ -78,6 +78,18 @@ class RecordingActivity : Activity() {
             text = S("Import")
             setOnClickListener { import() }
         }
+        findViewById<Button>(R.id.help).apply {
+            text = S("Help")
+            setOnClickListener {
+                startActivity(Intent(this@RecordingActivity, HelpActivity::class.java))
+            }
+        }
+        findViewById<Button>(R.id.about).apply {
+            text = S("About")
+            setOnClickListener {
+                startActivity(Intent(this@RecordingActivity, AboutActivity::class.java))
+            }
+        }
         val throttle = findViewById<TextView>(R.id.throttle)
         val cap = S("A foreground phone allows about four Wi-Fi scans in two minutes. Location services must be on, or the BSSID list is empty.")
         val how = if (Build.VERSION.SDK_INT >= 29) {

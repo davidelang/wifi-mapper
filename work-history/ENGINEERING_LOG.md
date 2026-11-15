@@ -52,3 +52,15 @@
 - Approved plan: sandbox/plans/wifi-walk-collection-20261114-0026-plan.md
 - Work: append-only JSONL walk recorder, collectors, codec tests, and the recording screen
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-14 - docs and translations execution start
+
+- Approved plan: sandbox/plans/docs-and-translations-20261114-1811-plan.md
+- Work: install the design note and English manual, add Help, About, and the manual reader, add scripts/i18n-outstanding, and translate the shipped locales
+- First action per standard-plan-compliance-block.md
+
+## 2026-11-14 - docs and translations continue
+
+- Continuing the sent docs plan after the stopped executor
+- Install the channel-ref design note and manual, keep Help, About, and the reader, and fill the locale catalogs
+- English-only locale filter stays; debug email and Play tips are a later plan

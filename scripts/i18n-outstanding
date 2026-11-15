@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""List sentences the catalog does not already match.
+
+Definitions are S() literals from scripts/i18n_catalog.py. No flags: added,
+changed, and removed app sentences. Unchanged sentences are not printed.
+--manuals adds paragraphs of docs/user-manual/manual.md. --all lists every
+machine sentence worth sending. --check rejects a catalog text whose format
+tokens differ from its source, restores the previous text, marks that entry
+pending, and exits non-zero. Overrides are skipped. Developer docs are not
+scanned. This script does not translate.
+"""
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from i18n_catalog import (  # noqa: E402
+    CATALOG,
+    FORMAT_RE,
+    ROOT,
+    catalog_files,
+    definition_sentences,
+    load_entries,
+    same_tokens,
+)
+
+MANUAL = ROOT / "docs/user-manual/manual.md"
+TERMS = CATALOG / "keep-terms.txt"
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+
+def read_keep_terms():
+    if not TERMS.is_file():
+        return []
+    return [line.strip() for line in TERMS.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def worth_sending(sentence, terms):
+    if not isinstance(sentence, str):
+        return False
+    stripped = FORMAT_RE.sub(" ", sentence)
+    for term in sorted(terms, key=len, reverse=True):
+        stripped = stripped.replace(term, " ")
+    return any(ch.isalpha() for ch in stripped)
+
+
+def manual_paragraphs():
+    if not MANUAL.is_file():
+        return []
+    text = MANUAL.read_text(encoding="utf-8")
+    paragraphs = []
+    seen = set()
+    for block in re.split(r"\n\s*\n", text):
+        paragraph = block.strip()
+        if paragraph and paragraph not in seen:
+            seen.add(paragraph)
+            paragraphs.append(paragraph)
+    return paragraphs
+
+
+def collect_sentences(include_manual):
+    sentences = []
+    seen = set()
+    for sentence in definition_sentences():
+        if sentence not in seen:
+            seen.add(sentence)
+            sentences.append(sentence)
+    if include_manual:
+        for paragraph in manual_paragraphs():
+            if paragraph not in seen:
+                seen.add(paragraph)
+                sentences.append(paragraph)
+    return sentences
+
+
+def load_catalogs():
+    catalogs = []
+    for path in catalog_files():
+        found = {}
+        for item in load_entries(path):
+            if item["key"] not in found:
+                found[item["key"]] = item["source"]
+        catalogs.append(found)
+    return catalogs
+
+
+def load_override_maps():
+    maps = []
+    for path in catalog_files():
+        override = path.with_name(path.stem + ".override.json")
+        found = {}
+        if override.is_file():
+            for item in load_entries(override):
+                if item["key"] not in found:
+                    found[item["key"]] = item["text"]
+        maps.append(found)
+    return maps
+
+
+def fully_overridden(sentence, override_maps):
+    if not override_maps:
+        return False
+    for omap in override_maps:
+        text = omap.get(sentence)
+        if not isinstance(text, str) or not same_tokens(text, sentence):
+            return False
+    return True
+
+
+def classify(sentences, catalogs, terms, override_maps, protected):
+    sources_by_key = {}
+    order = []
+    for cat in catalogs:
+        for key, source in cat.items():
+            sources_by_key.setdefault(key, []).append(source)
+            if key not in order:
+                order.append(key)
+    locale_count = len(catalogs)
+    added = []
+    changed = []
+    removed = []
+    live = set(sentences)
+    for sentence in sentences:
+        if fully_overridden(sentence, override_maps):
+            continue
+        sources = sources_by_key.get(sentence, [])
+        present = sum(1 for cat in catalogs if sentence in cat)
+        differs = any(source != sentence for source in sources)
+        if not worth_sending(sentence, terms):
+            continue
+        if differs:
+            added_to = changed
+        elif present < max(locale_count, 1):
+            added_to = added
+        else:
+            continue
+        if sentence not in added_to:
+            added_to.append(sentence)
+    for key in order:
+        if key in live or key in protected:
+            continue
+        if fully_overridden(key, override_maps):
+            continue
+        for source in sources_by_key.get(key, []):
+            if not isinstance(source, str):
+                continue
+            if not worth_sending(source, terms):
+                continue
+            if source in live or source in protected or source in removed:
+                continue
+            removed.append(source)
+    return added, changed, removed
+
+
+def override_reports(sentences, override_maps):
+    reported = []
+    for sentence in sentences:
+        for omap in override_maps:
+            if sentence not in omap:
+                continue
+            if same_tokens(omap[sentence], sentence):
+                continue
+            if sentence not in reported:
+                reported.append(sentence)
+            break
+    return reported
+
+
+def _emit_blocks(header, sentences):
+    if not sentences:
+        return
+    sys.stdout.write(header + "\n")
+    for sentence in sentences:
+        sys.stdout.write(sentence + "\n\n")
+
+
+def _entry_line(item):
+    obj = {"key": item["key"], "source": item.get("source"), "text": item.get("text")}
+    if item.get("pending") is True:
+        obj["pending"] = True
+    return json.dumps(obj, ensure_ascii=False, separators=(", ", ": "))
+
+
+def _write_entry_lines(path, updates):
+    original = path.read_text(encoding="utf-8")
+    lines = original.splitlines()
+    changed = False
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        payload = stripped[:-1] if stripped.endswith(",") else stripped
+        try:
+            obj = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        key = obj.get("key") if isinstance(obj, dict) else None
+        if key not in updates:
+            continue
+        comma = stripped.endswith(",")
+        indent = line[: len(line) - len(line.lstrip())]
+        new_line = indent + _entry_line(updates[key]) + ("," if comma else "")
+        if new_line != line:
+            lines[index] = new_line
+            changed = True
+        del updates[key]
+    if updates:
+        raise SystemExit("i18n entry missing in " + path.name)
+    if not changed:
+        return
+    ending = "\n" if original.endswith("\n") else ""
+    path.write_text("\n".join(lines) + ending, encoding="utf-8")
+
+
+def _head_text(rel):
+    proc = subprocess.run(
+        ["git", "show", "HEAD:" + rel],
+        cwd=ROOT,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        return None
+    data = proc.stdout
+    if data.startswith(b"version https://git-lfs.github.com/spec/v1"):
+        smudged = subprocess.run(
+            ["git", "lfs", "smudge", "--", rel],
+            cwd=ROOT,
+            input=data,
+            capture_output=True,
+        )
+        if smudged.returncode != 0:
+            raise SystemExit("git lfs smudge failed for " + rel)
+        data = smudged.stdout
+    return data.decode("utf-8")
+
+
+def _check():
+    bad = 0
+    for path in catalog_files():
+        rel = path.relative_to(ROOT).as_posix()
+        shown = _head_text(rel)
+        previous = {}
+        if shown:
+            old = json.loads(shown)
+            if isinstance(old, list):
+                for item in old:
+                    if isinstance(item, dict) and isinstance(item.get("key"), str):
+                        previous[item["key"]] = item.get("text")
+        updates = {}
+        for item in load_entries(path):
+            if same_tokens(item.get("text"), item.get("source")):
+                continue
+            bad += 1
+            item["text"] = previous.get(item["key"], item.get("source"))
+            item["pending"] = True
+            updates[item["key"]] = item
+            sys.stdout.write("token mismatch: %s: %s\n" % (path.name, item["key"]))
+        if updates:
+            _write_entry_lines(path, updates)
+    if bad:
+        return 1
+    sys.stdout.write("no token mismatch\n")
+    return 0
+
+
+def main(argv):
+    known = {"--manuals", "--all", "--check"}
+    unknown = [arg for arg in argv if arg.startswith("-") and arg not in known]
+    if unknown:
+        raise SystemExit("unknown flag " + unknown[0])
+    if "--check" in argv:
+        raise SystemExit(_check())
+    terms = read_keep_terms()
+    include_manual = "--manuals" in argv
+    sentences = collect_sentences(include_manual)
+    catalogs = load_catalogs()
+    override_maps = load_override_maps()
+    if "--all" in argv:
+        rows = []
+        for sentence in sentences:
+            if fully_overridden(sentence, override_maps):
+                continue
+            if worth_sending(sentence, terms) and sentence not in rows:
+                rows.append(sentence)
+        for sentence in rows:
+            sys.stdout.write(sentence + "\n\n")
+        return
+    protected = set()
+    if not include_manual:
+        protected.update(manual_paragraphs())
+    added, changed, removed = classify(sentences, catalogs, terms, override_maps, protected)
+    _emit_blocks("added", added)
+    _emit_blocks("changed", changed)
+    _emit_blocks("removed", removed)
+    _emit_blocks("override", override_reports(sentences, override_maps))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

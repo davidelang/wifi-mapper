@@ -2,6 +2,8 @@ import javax.inject.Inject
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
@@ -122,6 +124,28 @@ abstract class GenerateI18nStrings : DefaultTask() {
     }
 }
 
+// The APK bundles the English manual only, copied from the definition file at build time.
+abstract class CopyBundledManual : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val manual: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val dest = outDir.get().asFile.resolve("manual/manual.md")
+        dest.parentFile.mkdirs()
+        manual.get().asFile.copyTo(dest, overwrite = true)
+    }
+}
+
+val copyBundledManual = tasks.register<CopyBundledManual>("copyBundledManual") {
+    manual.set(rootProject.layout.projectDirectory.file("docs/user-manual/manual.md"))
+    outDir.set(layout.buildDirectory.dir("generated/manual/assets"))
+}
+
 val generateI18nStrings = tasks.register<GenerateI18nStrings>("generateI18nStrings") {
     watched.from(layout.projectDirectory.dir("src/main/i18n"))
     watched.from(layout.projectDirectory.dir("src/main/kotlin"))
@@ -140,6 +164,10 @@ androidComponents {
         variant.sources.kotlin?.addGeneratedSourceDirectory(
             generateI18nStrings,
             GenerateI18nStrings::kotlinDir,
+        )
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            copyBundledManual,
+            CopyBundledManual::outDir,
         )
     }
 }
