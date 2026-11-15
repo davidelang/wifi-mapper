@@ -88,3 +88,7 @@
 - Approved plan: sandbox/plans/map-align-20261114-2336-plan.md
 - Work: optional BSSID on a mark, align two level maps by hand and by shared labels, optional floor plan
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - Combine and compare walks
+
+- Implementing map-compare-20261114-2336-plan.md: draw stored map points, write a combined walk from aligned runs, and compare two level maps by flip, side by side, and difference color.

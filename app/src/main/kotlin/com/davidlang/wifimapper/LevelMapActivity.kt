@@ -22,12 +22,15 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executors
 
 /** One stored walk, one level, same drawing as the live map. */
 class LevelMapActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private lateinit var map: LevelMapView
+    private lateinit var otherMap: LevelMapView
+    private lateinit var comparePick: Spinner
     private lateinit var levelTitle: TextView
     private lateinit var levelPick: Spinner
     private lateinit var legend: TextView
@@ -55,6 +58,8 @@ class LevelMapActivity : Activity() {
     private var widthBoxes: List<CheckBox> = emptyList()
     private var generationBoxes: List<CheckBox> = emptyList()
     private var lines: List<RecordedLine> = emptyList()
+    private var linesText: String = ""
+    private var movingText: String = ""
     private var levels: List<LevelChoice> = emptyList()
     private var radios: List<HeardRadio> = emptyList()
     private var span: Pair<Long, Long>? = null
@@ -87,6 +92,9 @@ class LevelMapActivity : Activity() {
         setContentView(R.layout.level_map)
         title = S("Level map")
         map = findViewById(R.id.level_map)
+        otherMap = findViewById(R.id.level_map_other)
+        otherMap.follow = false
+        otherMap.onSample = { detail.text = formatSample(it) }
         levelTitle = findViewById(R.id.level_title)
         levelPick = findViewById(R.id.level_pick)
         legend = findViewById(R.id.legend)
@@ -108,7 +116,10 @@ class LevelMapActivity : Activity() {
         residualView = findViewById(R.id.align_residual)
         findViewById<Button>(R.id.fit).apply {
             text = S("Fit")
-            setOnClickListener { map.fit() }
+            setOnClickListener {
+                map.fit()
+                otherMap.fit()
+            }
         }
         buildFilters()
         buildAlign()
@@ -129,14 +140,15 @@ class LevelMapActivity : Activity() {
             } catch (_: Exception) {
                 null
             }
-            val parsed = if (bytes == null) null else parseWalkText(bytes.toString(Charsets.UTF_8))
+            val text = bytes?.toString(Charsets.UTF_8)
+            val parsed = if (text == null) null else parseWalkText(text)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                if (parsed == null) {
+                if (parsed == null || text == null) {
                     detail.text = S("Could not read that file.")
                     return@runOnUiThread
                 }
-                showLines(parsed)
+                showLines(parsed, text)
             }
         }
     }
@@ -177,8 +189,9 @@ class LevelMapActivity : Activity() {
         }
     }
 
-    private fun showLines(parsed: List<RecordedLine>) {
+    private fun showLines(parsed: List<RecordedLine>, text: String) {
         lines = parsed
+        linesText = text
         levels = levelsOf(parsed)
         val labels = levels.map { levelCaption(it) }
         ready = false
@@ -222,7 +235,9 @@ class LevelMapActivity : Activity() {
         legend.text = legendText(thresholds)
         if (level == null) {
             levelTitle.text = S("Level")
+            otherMap.visibility = View.GONE
             map.show(LevelDrawing.EMPTY, thresholds)
+            otherMap.show(LevelDrawing.EMPTY, thresholds)
             return
         }
         val choice = levels.first { it.id == level }
@@ -240,23 +255,43 @@ class LevelMapActivity : Activity() {
             }
         }
         ensureFloor(level)
-        val drawing = drawLevel(lines, level, query())
-        val movingLevel = movingLevelId()
-        val overlay = if (movingLines.isEmpty() || movingLevel == null) {
-            LevelDrawing.EMPTY
-        } else {
-            val filters = query()
-            drawLevel(movingLines, movingLevel, filters.copy(fromUtcMs = null, toUtcMs = null))
+        val filters = query()
+        val drawing = drawLevel(lines, level, filters)
+        // The time slider is this walk's clock. The other walk uses the same signal filter.
+        val otherFilters = filters.copy(fromUtcMs = null, toUtcMs = null)
+        val compare = compareMode()
+        val otherShared = otherWalk(otherFilters)
+        val (overlay, overlaySim) = if (compare == CompareMode.TOGETHER) otherOverlay(otherFilters) else {
+            LevelDrawing.EMPTY to Similarity.IDENTITY
         }
+        val shown = when (compare) {
+            CompareMode.OTHER -> otherShared
+            CompareMode.DIFFERENCE -> differenceDrawing(drawing, otherShared)
+            else -> drawing
+        }
+        legend.text = if (compare == CompareMode.DIFFERENCE) differenceLegend(FAR_SAMPLE_M) else legendText(thresholds)
         val bitmap = floorBitmap
         val floorOverlay = if (bitmap == null) {
             null
         } else {
             LevelMapView.FloorOverlay(bitmap, floorSim, floorPins.toList(), floorHidden)
         }
-        map.show(drawing, thresholds, overlay, similarity, floorOverlay)
+        otherMap.visibility = if (compare == CompareMode.BESIDE) View.VISIBLE else View.GONE
+        map.show(
+            shown,
+            thresholds,
+            overlay,
+            overlaySim,
+            floorOverlay,
+            markLast = compare != CompareMode.DIFFERENCE,
+        )
+        if (compare == CompareMode.BESIDE) otherMap.show(otherShared, thresholds) else otherMap.show(LevelDrawing.EMPTY, thresholds)
+        val movingLevel = movingLevelId()
         scaleNote.text = scaleCaption(level, movingLevel)
         refreshResidual(level, movingLevel)
+        if (compare != CompareMode.TOGETHER && compare != CompareMode.BASE && movingLines.isEmpty()) {
+            residualView.text = S("Align another walk to compare.")
+        }
         timeFromLabel.text = clockLabel(timeFrom.progress)
         timeToLabel.text = clockLabel(timeTo.progress)
     }
@@ -614,6 +649,49 @@ class LevelMapActivity : Activity() {
             caption(S("The first pin is one corner. The second is the next corner. The third is optional.")),
             25,
         )
+        parent.addView(caption(S("Compare")), 26)
+        comparePick = spinnerView(
+            listOf(
+                S("Together"),
+                S("This walk"),
+                S("Other walk"),
+                S("Side by side"),
+                S("Difference"),
+            ),
+        )
+        comparePick.onItemSelectedListener = changeListener { render() }
+        parent.addView(comparePick, 27)
+        parent.addView(button(S("Same conditions")) { markSameConditions() }, 28)
+    }
+
+    private enum class CompareMode { TOGETHER, BASE, OTHER, BESIDE, DIFFERENCE }
+
+    private fun compareMode(): CompareMode = when (comparePick.selectedItemPosition) {
+        1 -> CompareMode.BASE
+        2 -> CompareMode.OTHER
+        3 -> CompareMode.BESIDE
+        4 -> CompareMode.DIFFERENCE
+        else -> CompareMode.TOGETHER
+    }
+
+    private fun otherWalk(filters: MapQuery): LevelDrawing {
+        val movingLevel = movingLevelId() ?: return LevelDrawing.EMPTY
+        if (movingLines.isEmpty()) return LevelDrawing.EMPTY
+        if (!similarity.isApplied()) return drawLevel(movingLines, movingLevel, filters, useStoredMap = true)
+        val raw = drawLevel(movingLines, movingLevel, filters, useStoredMap = false)
+        val moved = raw.samples.map { sample ->
+            val (x, y) = similarity.apply(sample.x, sample.y)
+            sample.copy(x = x, y = y)
+        }
+        return LevelDrawing(moved, raw.paths)
+    }
+
+    /** Raw pose plus the similarity while it is applied, so the overlay matches transformedMapPoints. */
+    private fun otherOverlay(filters: MapQuery): Pair<LevelDrawing, Similarity> {
+        val movingLevel = movingLevelId() ?: return LevelDrawing.EMPTY to Similarity.IDENTITY
+        if (movingLines.isEmpty()) return LevelDrawing.EMPTY to Similarity.IDENTITY
+        if (!similarity.isApplied()) return otherWalk(filters) to Similarity.IDENTITY
+        return drawLevel(movingLines, movingLevel, filters, useStoredMap = false) to similarity
     }
 
     private fun button(label: String, click: () -> Unit): Button {
@@ -749,14 +827,16 @@ class LevelMapActivity : Activity() {
             } catch (_: Exception) {
                 null
             }
-            val parsed = if (bytes == null) null else parseWalkText(bytes.toString(Charsets.UTF_8))
+            val text = bytes?.toString(Charsets.UTF_8)
+            val parsed = if (text == null) null else parseWalkText(text)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                if (parsed.isNullOrEmpty()) {
+                if (text == null || parsed.isNullOrEmpty()) {
                     detail.text = S("Could not read that file.")
                     return@runOnUiThread
                 }
                 movingItem = item
+                movingText = text
                 movingLines = parsed
                 movingLevels = levelsOf(parsed)
                 similarity = Similarity.IDENTITY
@@ -855,6 +935,132 @@ class LevelMapActivity : Activity() {
         val level = floorLevel ?: selectedLevel() ?: return
         if (floorBitmap == null) return
         FloorPlans.saveMeta(this, level, FloorMeta(floorSim, floorPins.toList(), floorHidden))
+    }
+
+    private fun markSameConditions() {
+        val level = selectedLevel() ?: return
+        if (linesText.isBlank()) return
+        val current = intent.getStringExtra(EXTRA_KEY) ?: return
+        io.execute {
+            val items = try {
+                WalkLibrary(this).list().filter { it.key != current }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (items.isEmpty()) {
+                    residualView.text = S("No other walk.")
+                    return@runOnUiThread
+                }
+                val labels = items.map { it.label }.toTypedArray()
+                val checked = BooleanArray(items.size)
+                AlertDialog.Builder(this)
+                    .setTitle(S("The open walk is first. Mark the others."))
+                    .setMultiChoiceItems(labels, checked) { _, which, on -> checked[which] = on }
+                    .setPositiveButton(S("Continue")) { _, _ -> askKeepOrReplace(items, checked.copyOf(), level) }
+                    .setNegativeButton(S("Cancel"), null)
+                    .show()
+            }
+        }
+    }
+
+    private fun askKeepOrReplace(items: List<WalkItem>, checked: BooleanArray, level: String) {
+        if (checked.none { it }) {
+            residualView.text = S("Pick at least one other walk.")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(S("Same conditions"))
+            .setMessage(S("Keep the source files, or replace them with one combined walk?"))
+            .setPositiveButton(S("Keep")) { _, _ -> combineMarked(items, checked, level, replace = false) }
+            .setNegativeButton(S("Replace")) { _, _ -> confirmReplace(items, checked, level) }
+            .show()
+    }
+
+    private fun confirmReplace(items: List<WalkItem>, checked: BooleanArray, level: String) {
+        AlertDialog.Builder(this)
+            .setTitle(S("Replace"))
+            .setMessage(S("Replace the source files? They are removed from this list."))
+            .setPositiveButton(S("Replace")) { _, _ -> combineMarked(items, checked, level, replace = true) }
+            .setNegativeButton(S("Cancel"), null)
+            .show()
+    }
+
+    private fun combineMarked(items: List<WalkItem>, checked: BooleanArray, level: String, replace: Boolean) {
+        val chosen = items.filterIndexed { index, _ -> checked[index] }
+        if (chosen.isEmpty()) {
+            residualView.text = S("Pick at least one other walk.")
+            return
+        }
+        val current = intent.getStringExtra(EXTRA_KEY)
+        val text = linesText
+        val movingKey = movingItem?.key
+        val movingBody = movingText
+        val sim = similarity
+        io.execute {
+            val library = WalkLibrary(this)
+            val openItem = try {
+                library.list().firstOrNull { it.key == current }
+            } catch (_: Exception) {
+                null
+            }
+            val sources = ArrayList<WalkItem>()
+            if (openItem != null) sources += openItem
+            sources += chosen
+            val openFile = (application as WifiMapperApp).recorder.openRunId?.let {
+                (application as WifiMapperApp).runs.file(it).absolutePath
+            }
+            if (replace && sources.any { openFile != null && it.appFile?.absolutePath == openFile }) {
+                runOnUiThread {
+                    if (!isDestroyed) residualView.text = S("Stop the run before combining.")
+                }
+                return@execute
+            }
+            val parts = ArrayList<CombinePart>()
+            parts += CombinePart(text, FrameRole.FIRST)
+            for (item in chosen) {
+                val body = if (item.key == movingKey) {
+                    movingBody
+                } else {
+                    try {
+                        library.readBytes(item)?.toString(Charsets.UTF_8)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                if (body.isNullOrBlank()) {
+                    runOnUiThread {
+                        if (!isDestroyed) detail.text = S("Could not read that file.")
+                    }
+                    return@execute
+                }
+                val role = if (item.key == movingKey) FrameRole.MOVING else FrameRole.MAPPED
+                parts += CombinePart(body, role)
+            }
+            val combined = combineWalkText(parts, level, UUID.randomUUID().toString(), sim)
+            if (combined == null) {
+                runOnUiThread {
+                    if (!isDestroyed) residualView.text = S("Align the other walks to this level before combining.")
+                }
+                return@execute
+            }
+            val wrote = try {
+                library.import(S("Combined walk"), combined.toByteArray(Charsets.UTF_8)) { dest, data ->
+                    (application as WifiMapperApp).recorder.importFile(data, dest)
+                }
+                if (replace) {
+                    for (item in sources) library.delete(item, null)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                residualView.text = if (wrote) S("Combined walk saved.") else S("Could not save the combined walk.")
+            }
+        }
     }
 
     private fun levelCaption(choice: LevelChoice): String {

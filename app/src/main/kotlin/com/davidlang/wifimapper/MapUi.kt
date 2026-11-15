@@ -25,7 +25,11 @@ fun formatSample(sample: MapSample): String {
     val parts = ArrayList<String>()
     val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(sample.utcMs))
     parts += S("Time: %1\$s", time)
-    parts += if (sample.frame == PlaceFrame.CAMERA) S("Placed by camera tracking") else S("Placed by steps")
+    parts += when (sample.frame) {
+        PlaceFrame.CAMERA -> S("Placed by camera tracking")
+        PlaceFrame.STEPS -> S("Placed by steps")
+        PlaceFrame.MAP -> S("Placed on the shared map")
+    }
     val association = sample.association
     parts += when {
         association == null -> S("Association was not recorded.")
@@ -48,7 +52,17 @@ fun formatSample(sample: MapSample): String {
             parts += S("RSSI: %1\$d dBm", ap.rssi)
         }
     }
+    if (sample.colorName != null) {
+        parts += if (sample.deltaDb == null) S("Not compared.") else S("Change: %1\$d dB", sample.deltaDb)
+    }
     return parts.joinToString("\n")
+}
+
+fun differenceLegend(farM: Double): String {
+    return S("Blue is stronger on the other walk, in dB.") + " " +
+        S("Red is weaker on the other walk, in dB.") + " " +
+        S("Gray is unchanged.") + " " +
+        S("An open circle is not compared. It is farther than %1\$.0f m from a walk.", farM)
 }
 
 fun readThresholds(green: EditText, yellow: EditText, orange: EditText): RssiThresholds? {

@@ -1,14 +1,25 @@
 package com.davidlang.wifimapper
 
+import kotlin.math.hypot
+
 /**
  * One level, drawn from recorded lines. Drawing does not change the walk file.
  * Ground plane is tx/tz. Y is up and is not a map axis.
  * A missing arcore or steps object did not update, so it is not drawn again.
  * RTT does not place the phone. A stored map point is not the recorded pose.
+ * When both map coordinates are present, drawing uses that point.
  */
 enum class ShowMode { NONE, SSID, BSSID, STRONGEST }
 
-enum class PlaceFrame { CAMERA, STEPS }
+enum class PlaceFrame { CAMERA, STEPS, MAP }
+
+/** A spot farther than this from either walk is not compared. */
+const val FAR_SAMPLE_M = 5.0
+
+const val DIFF_BETTER = "diff-better"
+const val DIFF_WORSE = "diff-worse"
+const val DIFF_SAME = "diff-same"
+const val DIFF_NONE = "diff-none"
 
 data class RssiThresholds(
     val green: Int = -65,
@@ -64,6 +75,8 @@ data class MapSample(
     val blobBssid: String?,
     val heard: List<HeardAp>,
     val association: Association?,
+    val colorName: String? = null,
+    val deltaDb: Int? = null,
 )
 
 data class LevelDrawing(val samples: List<MapSample>, val paths: List<List<Int>>) {
@@ -139,15 +152,21 @@ fun heardChoices(lines: List<RecordedLine>, hiddenSsids: Set<String>, hiddenBssi
  * that passes [query] on a scan. SSID mode keeps that SSID on every band unless a band
  * filter is also set. BSSID mode keeps that radio. Strongest mode keeps the loudest
  * observation after the other filters. No fresh position adds no sample.
+ * [useStoredMap] false keeps the recorded pose so a similarity can move the walk.
  */
-fun drawLevel(lines: List<RecordedLine>, levelId: String, query: MapQuery): LevelDrawing {
+fun drawLevel(
+    lines: List<RecordedLine>,
+    levelId: String,
+    query: MapQuery,
+    useStoredMap: Boolean = true,
+): LevelDrawing {
     val samples = ArrayList<MapSample>()
     for (line in lines) {
         if (line.level != levelId) continue
         val utc = line.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        val placed = placeSample(line) ?: continue
+        val placed = (if (useStoredMap) drawPlace(line) else placeSample(line)) ?: continue
         val observations = if (line.type == "scan") line.bssids.orEmpty() else emptyList()
         val heard = observations.map { toHeard(it) }.filter { !hiddenAp(it, query) }
         val blob = loudest(observations, query)
@@ -179,6 +198,21 @@ fun loudest(observations: List<BssidObs>, query: MapQuery): BssidObs? {
 }
 
 internal data class Placed(val x: Double, val y: Double, val frame: PlaceFrame, val key: String)
+
+/**
+ * Both stored map coordinates, or else [placeSample].
+ * The recorded pose is not changed.
+ */
+internal fun drawPlace(line: RecordedLine): Placed? {
+    val x = line.mapX
+    val y = line.mapY
+    if (x != null && y != null) {
+        val raw = placeSample(line)
+        if (raw != null) return raw.copy(x = x, y = y)
+        return Placed(x, y, PlaceFrame.MAP, "map")
+    }
+    return placeSample(line)
+}
 
 /** TRACKING uses tx/tz. Otherwise steps x/y. A stored map point is not used. */
 internal fun placeSample(line: RecordedLine): Placed? {
@@ -250,6 +284,50 @@ private fun passes(obs: BssidObs, query: MapQuery): Boolean {
 private fun hiddenObs(obs: BssidObs, hiddenSsids: Set<String>, hiddenBssids: Set<String>): Boolean {
     if (obs.ssid != null && obs.ssid in hiddenSsids) return true
     return hiddenBssids.any { it.equals(obs.bssid, ignoreCase = true) }
+}
+
+/**
+ * Each spot is a sample from one walk. The other walk contributes its nearest sample.
+ * The color is the other walk's filtered signal minus this walk's, in dB.
+ * There is no score besides that color.
+ */
+fun differenceDrawing(
+    base: LevelDrawing,
+    other: LevelDrawing,
+    farM: Double = FAR_SAMPLE_M,
+): LevelDrawing {
+    val spots = ArrayList<MapSample>()
+    for (sample in base.samples) spots += diffSpot(sample, other.samples, farM, ownIsBase = true)
+    for (sample in other.samples) spots += diffSpot(sample, base.samples, farM, ownIsBase = false)
+    return LevelDrawing(spots, emptyList())
+}
+
+private fun diffSpot(own: MapSample, others: List<MapSample>, farM: Double, ownIsBase: Boolean): MapSample {
+    val near = nearestSample(others, own.x, own.y)
+    if (near == null || near.second > farM) return own.copy(colorName = DIFF_NONE, deltaDb = null)
+    val baseRssi = if (ownIsBase) own.blobRssi else near.first.blobRssi
+    val otherRssi = if (ownIsBase) near.first.blobRssi else own.blobRssi
+    if (baseRssi == null || otherRssi == null) return own.copy(colorName = DIFF_NONE, deltaDb = null)
+    val delta = otherRssi - baseRssi
+    val color = when {
+        delta > 0 -> DIFF_BETTER
+        delta < 0 -> DIFF_WORSE
+        else -> DIFF_SAME
+    }
+    return own.copy(colorName = color, deltaDb = delta)
+}
+
+private fun nearestSample(samples: List<MapSample>, x: Double, y: Double): Pair<MapSample, Double>? {
+    var best: MapSample? = null
+    var bestD = Double.POSITIVE_INFINITY
+    for (sample in samples) {
+        val distance = hypot(sample.x - x, sample.y - y)
+        if (distance < bestD) {
+            bestD = distance
+            best = sample
+        }
+    }
+    return best?.let { it to bestD }
 }
 
 private fun hiddenAp(ap: HeardAp, query: MapQuery): Boolean {

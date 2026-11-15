@@ -45,6 +45,7 @@ class LevelMapView @JvmOverloads constructor(
     private var overlayTransform: Similarity = Similarity.IDENTITY
     private var floor: FloorOverlay? = null
     private var thresholds: RssiThresholds = RssiThresholds()
+    private var markLast = true
     private var userScale = 1f
     private var panX = 0f
     private var panY = 0f
@@ -57,6 +58,11 @@ class LevelMapView @JvmOverloads constructor(
     private var drawn: Xform? = null
 
     private val blob = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val openCircle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2f)
+        color = Color.rgb(97, 97, 97)
+    }
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2f)
@@ -97,12 +103,14 @@ class LevelMapView @JvmOverloads constructor(
         overlayDrawing: LevelDrawing = LevelDrawing.EMPTY,
         overlaySimilarity: Similarity = Similarity.IDENTITY,
         floorOverlay: FloorOverlay? = null,
+        markLast: Boolean = true,
     ) {
         drawing = next
         thresholds = nextThresholds
         overlay = overlayDrawing
         overlayTransform = overlaySimilarity
         floor = floorOverlay
+        this.markLast = markLast
         invalidate()
     }
 
@@ -129,7 +137,7 @@ class LevelMapView @JvmOverloads constructor(
         val transform = transform(points)
         drawn = transform
         drawFloor(canvas, transform)
-        drawWalk(canvas, transform, drawing, null, line, dot, lastDot = true)
+        drawWalk(canvas, transform, drawing, null, line, dot, lastDot = markLast)
         drawWalk(canvas, transform, overlay, overlayTransform, overlayLine, overlayDot, lastDot = true)
     }
 
@@ -257,11 +265,24 @@ class LevelMapView @JvmOverloads constructor(
         val samples = level.samples
         if (samples.isEmpty()) return
         for (sample in samples) {
-            val rssi = sample.blobRssi ?: continue
+            val name = sample.colorName
+            val rssi = sample.blobRssi
+            if (name == null && rssi == null) continue
             val world = worldOf(sample, sim)
             val (sx, sy) = transform.toScreen(world.first, world.second)
-            blob.color = blobColor(rssiColor(rssi, thresholds))
-            canvas.drawCircle(sx, sy, transform.scale * BLOB_RADIUS_M, blob)
+            val radius = transform.scale * BLOB_RADIUS_M
+            if (name == DIFF_NONE) {
+                canvas.drawCircle(sx, sy, radius, openCircle)
+                continue
+            }
+            blob.color = when (name) {
+                DIFF_BETTER -> (0xA0 shl 24) or 0x1565C0
+                DIFF_WORSE -> (0xA0 shl 24) or 0xC62828
+                DIFF_SAME -> (0xA0 shl 24) or 0x757575
+                null -> blobColor(rssiColor(rssi!!, thresholds))
+                else -> blobColor(name)
+            }
+            canvas.drawCircle(sx, sy, radius, blob)
         }
         for (path in level.paths) {
             if (path.size < 2) continue

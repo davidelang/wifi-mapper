@@ -189,6 +189,7 @@ data class RecordedLine(
     val uwbRanging: Boolean? = null,
     val mapX: Double? = null,
     val mapY: Double? = null,
+    val sourceRun: String? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -221,6 +222,7 @@ data class RecordedLine(
         if (uwbRanging != null) o.put("uwb_ranging", uwbRanging)
         o.putValue("map_x", mapX)
         o.putValue("map_y", mapY)
+        o.putValue("source_run", sourceRun)
         return o
     }
 
@@ -263,6 +265,7 @@ data class RecordedLine(
                 uwbRanging = if (type == "run") null else o.optBoolOrNull("uwb_ranging"),
                 mapX = o.optDoubleOrNull("map_x"),
                 mapY = o.optDoubleOrNull("map_y"),
+                sourceRun = o.optStringOrNull("source_run"),
             )
         }
     }

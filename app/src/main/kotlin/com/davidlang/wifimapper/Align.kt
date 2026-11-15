@@ -336,6 +336,128 @@ fun applyMapPoints(text: String, updates: Map<Int, Pair<Double, Double>>): Strin
     return out.joinToString("\n")
 }
 
+enum class FrameRole { FIRST, MOVING, MAPPED }
+
+data class CombinePart(val text: String, val role: FrameRole)
+
+/** The first run and the moving walk are in the base frame. Every other run needs stored map points on [levelId]. */
+fun partInBaseFrame(lines: List<RecordedLine>, levelId: String, role: FrameRole): Boolean {
+    if (role == FrameRole.FIRST || role == FrameRole.MOVING) return true
+    return samplesMappedOnLevel(lines, levelId)
+}
+
+fun samplesMappedOnLevel(lines: List<RecordedLine>, levelId: String): Boolean {
+    var any = false
+    for (line in lines) {
+        if (line.level != levelId) continue
+        val placed = placeSample(line) != null
+        val mapped = line.mapX != null && line.mapY != null
+        if (!placed && !mapped) continue
+        any = true
+        if (!mapped) return false
+    }
+    return any
+}
+
+/**
+ * One JSONL walk whose map points are in the first run's frame.
+ * Null when fewer than two parts are given or a part is not in that frame.
+ * An applied [movingSim] is written through [transformedMapPoints].
+ * Recorded poses and step points are copied as they are.
+ */
+fun combineWalkText(
+    parts: List<CombinePart>,
+    levelId: String,
+    newRunId: String,
+    movingSim: Similarity,
+): String? {
+    if (parts.size < 2 || parts.first().role != FrameRole.FIRST) return null
+    val movingPoints = HashMap<Int, Map<Int, Pair<Double, Double>>>()
+    for (i in parts.indices) {
+        val lines = parseWalkText(parts[i].text)
+        if (!partInBaseFrame(lines, levelId, parts[i].role)) return null
+        if (parts[i].role == FrameRole.MOVING) movingPoints[i] = movingFramePoints(lines, levelId, movingSim)
+    }
+    val out = ArrayList<String>()
+    for (i in parts.indices) {
+        val points = movingPoints[i] ?: emptyMap()
+        for (row in parts[i].text.split('\n')) {
+            if (row.isBlank()) {
+                out += row
+                continue
+            }
+            val line = try {
+                RecordedLine.parse(row)
+            } catch (_: Exception) {
+                out += row
+                continue
+            }
+            val point = combinedPoint(line, levelId, parts[i].role, points)
+            if (positioned(line) && point == null) continue
+            out += rewriteCombinedRow(row, newRunId, point)
+        }
+    }
+    if (out.none { it.isNotBlank() }) return null
+    return out.joinToString("\n").trimEnd('\n') + "\n"
+}
+
+/** Identity stores nothing, so a saved map point or the placed point is already in this frame. */
+fun movingFramePoints(
+    lines: List<RecordedLine>,
+    levelId: String,
+    sim: Similarity,
+): Map<Int, Pair<Double, Double>> {
+    val transformed = transformedMapPoints(lines, levelId, sim)
+    if (sim.isApplied()) return transformed
+    val out = LinkedHashMap<Int, Pair<Double, Double>>()
+    for (line in lines) {
+        if (line.level != levelId) continue
+        val stored = if (line.mapX != null && line.mapY != null) line.mapX!! to line.mapY!! else null
+        val raw = placeSample(line)?.let { it.x to it.y }
+        val point = stored ?: raw ?: continue
+        out[line.seq] = point
+    }
+    return out
+}
+
+private fun positioned(line: RecordedLine): Boolean {
+    if (line.mapX != null && line.mapY != null) return true
+    return placeSample(line) != null
+}
+
+private fun combinedPoint(
+    line: RecordedLine,
+    levelId: String,
+    role: FrameRole,
+    movingPoints: Map<Int, Pair<Double, Double>>,
+): Pair<Double, Double>? {
+    val stored = if (line.mapX != null && line.mapY != null) line.mapX!! to line.mapY!! else null
+    val raw = placeSample(line)?.let { it.x to it.y }
+    return when (role) {
+        FrameRole.FIRST -> stored ?: raw
+        FrameRole.MAPPED -> stored
+        FrameRole.MOVING -> if (line.level == levelId) movingPoints[line.seq] else stored
+    }
+}
+
+private fun rewriteCombinedRow(row: String, newRunId: String, point: Pair<Double, Double>?): String {
+    val obj = try {
+        JSONObject(row)
+    } catch (_: Exception) {
+        return row
+    }
+    if (!obj.has("run") || obj.isNull("run")) return row
+    val existing = obj.optStringOrNull("source_run")
+    val source = if (existing.isNullOrEmpty()) obj.getString("run") else existing
+    obj.put("source_run", source)
+    obj.put("run", newRunId)
+    if (point != null) {
+        obj.put("map_x", point.first)
+        obj.put("map_y", point.second)
+    }
+    return obj.toString()
+}
+
 private data class GpsPoint(val x: Double, val y: Double, val frame: PlaceFrame, val fix: Fix)
 
 /** Fresh satellite fix within [limitM]. `gps_updating` false is not fresh. */

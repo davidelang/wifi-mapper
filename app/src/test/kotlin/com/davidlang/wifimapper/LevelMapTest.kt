@@ -150,6 +150,66 @@ class LevelMapTest {
         assertEquals(-20, open.samples[0].blobRssi)
     }
 
+    @Test
+    fun storedMapPointIsTheDrawnPoint() {
+        val scan = line(
+            1,
+            ar = tracking(1, 1.25, 8.0, -2.5),
+            steps = StepSample(1L, 0.0, 0.7, 4.5, 6.5),
+        ).copy(mapX = 11.25, mapY = -5.5)
+        val drawing = drawLevel(listOf(scan), "L", MapQuery(ShowMode.NONE))
+        assertEquals(11.25, drawing.samples[0].x, 0.0)
+        assertEquals(-5.5, drawing.samples[0].y, 0.0)
+        assertEquals(1.25, scan.location!!.arcore!!.pose.tx, 0.0)
+        assertEquals(-2.5, scan.location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(4.5, scan.location!!.steps!!.x, 0.0)
+        assertEquals(6.5, scan.location!!.steps!!.y, 0.0)
+        val half = drawLevel(listOf(scan.copy(mapY = null)), "L", MapQuery(ShowMode.NONE))
+        assertEquals(1.25, half.samples[0].x, 0.0)
+        assertEquals(-2.5, half.samples[0].y, 0.0)
+        val ignored = drawLevel(listOf(scan), "L", MapQuery(ShowMode.NONE), useStoredMap = false)
+        assertEquals(1.25, ignored.samples[0].x, 0.0)
+        val onlyMap = line(2).copy(mapX = 3.0, mapY = 4.0)
+        val placed = drawLevel(listOf(onlyMap), "L", MapQuery(ShowMode.NONE))
+        assertEquals(3.0, placed.samples[0].x, 0.0)
+        assertEquals(4.0, placed.samples[0].y, 0.0)
+        assertEquals(PlaceFrame.MAP, placed.samples[0].frame)
+        assertNull(placeSample(onlyMap))
+    }
+
+    @Test
+    fun differenceColorsTheNearestSampleAndSkipsFarSpots() {
+        val base = line(
+            1,
+            ar = tracking(1, 0.0, 0.0, 0.0),
+            bssids = listOf(
+                obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby"),
+                obs("bb:bb:bb:bb:bb:02", -20, 5180, ssid = "other"),
+            ),
+        )
+        val near = line(2, ar = tracking(1, 1.0, 0.0, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -55, 2412, ssid = "lobby")))
+        val same = line(3, ar = tracking(1, 0.0, 0.0, 5.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby")))
+        val far = line(4, ar = tracking(1, 0.0, 0.0, 5.1), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -10, 2412, ssid = "lobby")))
+        val query = MapQuery(ShowMode.SSID, ssid = "lobby")
+        val diff = differenceDrawing(drawLevel(listOf(base), "L", query), drawLevel(listOf(near, same, far), "L", query))
+        val bySeq = diff.samples.associateBy { it.seq }
+        assertEquals(DIFF_WORSE, bySeq.getValue(1).colorName)
+        assertEquals(-15, bySeq.getValue(1).deltaDb)
+        assertEquals(DIFF_WORSE, bySeq.getValue(2).colorName)
+        assertEquals(-15, bySeq.getValue(2).deltaDb)
+        assertEquals(DIFF_SAME, bySeq.getValue(3).colorName)
+        assertEquals(0, bySeq.getValue(3).deltaDb)
+        assertEquals(DIFF_NONE, bySeq.getValue(4).colorName)
+        assertNull(bySeq.getValue(4).deltaDb)
+        assertTrue(diff.paths.isEmpty())
+        val silent = differenceDrawing(
+            drawLevel(listOf(base), "L", MapQuery(ShowMode.NONE)),
+            drawLevel(listOf(near), "L", MapQuery(ShowMode.NONE)),
+        )
+        assertTrue(silent.samples.all { it.colorName == DIFF_NONE && it.deltaDb == null })
+        assertFalse(differenceLegend(FAR_SAMPLE_M).lowercase().contains("score"))
+    }
+
     private fun tracking(generation: Int, tx: Double, ty: Double, tz: Double) =
         ArFix("TRACKING", generation, ArPose(tx, ty, tz, 0.0, 0.0, 0.0, 1.0))
 
