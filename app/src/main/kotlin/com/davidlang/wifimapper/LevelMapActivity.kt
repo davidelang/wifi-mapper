@@ -998,6 +998,7 @@ class LevelMapActivity : Activity() {
         val movingKey = movingItem?.key
         val movingBody = movingText
         val sim = similarity
+        val shownMovingLevel = movingLevelId() ?: level
         io.execute {
             val library = WalkLibrary(this)
             val openItem = try {
@@ -1038,7 +1039,7 @@ class LevelMapActivity : Activity() {
                 val role = if (item.key == movingKey) FrameRole.MOVING else FrameRole.MAPPED
                 parts += CombinePart(body, role)
             }
-            val combined = combineWalkText(parts, level, UUID.randomUUID().toString(), sim)
+            val combined = combineWalkText(parts, level, UUID.randomUUID().toString(), sim, shownMovingLevel)
             if (combined == null) {
                 runOnUiThread {
                     if (!isDestroyed) residualView.text = S("Align the other walks to this level before combining.")

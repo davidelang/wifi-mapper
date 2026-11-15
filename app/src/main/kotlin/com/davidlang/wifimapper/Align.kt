@@ -340,10 +340,23 @@ enum class FrameRole { FIRST, MOVING, MAPPED }
 
 data class CombinePart(val text: String, val role: FrameRole)
 
-/** The first run and the moving walk are in the base frame. Every other run needs stored map points on [levelId]. */
+/**
+ * The first run and the moving walk are in the base frame.
+ * Another run is in that frame when the level being combined has map points.
+ * A different level id than the opened walk is still that level when the opened id has no samples.
+ */
 fun partInBaseFrame(lines: List<RecordedLine>, levelId: String, role: FrameRole): Boolean {
     if (role == FrameRole.FIRST || role == FrameRole.MOVING) return true
-    return samplesMappedOnLevel(lines, levelId)
+    if (samplesOnLevel(lines, levelId)) return samplesMappedOnLevel(lines, levelId)
+    return lines.map { it.level }.distinct().any { samplesMappedOnLevel(lines, it) }
+}
+
+private fun samplesOnLevel(lines: List<RecordedLine>, levelId: String): Boolean {
+    for (line in lines) {
+        if (line.level != levelId) continue
+        if (placeSample(line) != null || (line.mapX != null && line.mapY != null)) return true
+    }
+    return false
 }
 
 fun samplesMappedOnLevel(lines: List<RecordedLine>, levelId: String): Boolean {
@@ -362,7 +375,7 @@ fun samplesMappedOnLevel(lines: List<RecordedLine>, levelId: String): Boolean {
 /**
  * One JSONL walk whose map points are in the first run's frame.
  * Null when fewer than two parts are given or a part is not in that frame.
- * An applied [movingSim] is written through [transformedMapPoints].
+ * An applied [movingSim] is written through [transformedMapPoints] on [movingLevelId], the level on screen.
  * Recorded poses and step points are copied as they are.
  */
 fun combineWalkText(
@@ -370,13 +383,14 @@ fun combineWalkText(
     levelId: String,
     newRunId: String,
     movingSim: Similarity,
+    movingLevelId: String = levelId,
 ): String? {
     if (parts.size < 2 || parts.first().role != FrameRole.FIRST) return null
     val movingPoints = HashMap<Int, Map<Int, Pair<Double, Double>>>()
     for (i in parts.indices) {
         val lines = parseWalkText(parts[i].text)
         if (!partInBaseFrame(lines, levelId, parts[i].role)) return null
-        if (parts[i].role == FrameRole.MOVING) movingPoints[i] = movingFramePoints(lines, levelId, movingSim)
+        if (parts[i].role == FrameRole.MOVING) movingPoints[i] = movingFramePoints(lines, movingLevelId, movingSim)
     }
     val out = ArrayList<String>()
     for (i in parts.indices) {
@@ -392,7 +406,7 @@ fun combineWalkText(
                 out += row
                 continue
             }
-            val point = combinedPoint(line, levelId, parts[i].role, points)
+            val point = combinedPoint(line, movingLevelId, parts[i].role, points)
             if (positioned(line) && point == null) continue
             out += rewriteCombinedRow(row, newRunId, point)
         }

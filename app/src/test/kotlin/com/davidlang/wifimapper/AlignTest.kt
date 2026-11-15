@@ -368,6 +368,49 @@ class AlignTest {
         assertEquals(4.0, placed.mapX!!, 0.0)
         assertEquals(7.0, placed.mapY!!, 0.0)
         assertEquals(1.0, placed.location!!.arcore!!.pose.tx, 0.0)
+        val otherLevel = camera(6, 1.0, 2.0).copy(run = "move", level = "Other")
+        val shown = combineWalkText(
+            listOf(
+                CombinePart(first.text() + "\n", FrameRole.FIRST),
+                CombinePart(otherLevel.text() + "\n", FrameRole.MOVING),
+            ),
+            "L",
+            "shown-run",
+            sim,
+            movingLevelId = "Other",
+        )
+        val movedLevel = parseWalkText(shown!!).first { it.seq == 6 }
+        val shownPoints = transformedMapPoints(listOf(otherLevel), "Other", sim)
+        assertEquals(shownPoints.getValue(6).first, movedLevel.mapX!!, 1e-6)
+        assertEquals(shownPoints.getValue(6).second, movedLevel.mapY!!, 1e-6)
+        assertEquals(1.0, movedLevel.location!!.arcore!!.pose.tx, 0.0)
+        assertEquals(2.0, movedLevel.location!!.arcore!!.pose.tz, 0.0)
+        val savedOther = camera(7, 8.0, 9.0).copy(run = "old", level = "Other", mapX = 1.5, mapY = 2.5)
+        val keptOther = combineWalkText(
+            listOf(
+                CombinePart(first.text() + "\n", FrameRole.FIRST),
+                CombinePart(savedOther.text() + "\n", FrameRole.MAPPED),
+            ),
+            "L",
+            "other-run",
+            Similarity.IDENTITY,
+        )
+        val otherRow = parseWalkText(keptOther!!).first { it.seq == 7 }
+        assertEquals(1.5, otherRow.mapX!!, 0.0)
+        assertEquals(2.5, otherRow.mapY!!, 0.0)
+        assertEquals(8.0, otherRow.location!!.arcore!!.pose.tx, 0.0)
+        assertEquals(9.0, otherRow.location!!.arcore!!.pose.tz, 0.0)
+        assertNull(
+            combineWalkText(
+                listOf(
+                    CombinePart(first.text() + "\n", FrameRole.FIRST),
+                    CombinePart(otherLevel.text() + "\n", FrameRole.MAPPED),
+                ),
+                "L",
+                "no-map",
+                Similarity.IDENTITY,
+            ),
+        )
     }
 
     @Test
