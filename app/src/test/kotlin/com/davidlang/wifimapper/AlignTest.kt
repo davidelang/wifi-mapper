@@ -502,6 +502,53 @@ class AlignTest {
     }
 
     @Test
+    fun proposeUsesTheStoredMapFrame() {
+        val reference = listOf(
+            camera(1, 0.0, 0.0, "door").copy(mapX = 5.0, mapY = 6.0),
+            camera(2, 10.0, 0.0, "hall").copy(mapX = 15.0, mapY = 6.0),
+        )
+        val moving = listOf(
+            camera(3, 0.0, 0.0, "door").copy(mapX = 50.0, mapY = 50.0),
+            camera(4, 10.0, 0.0, "hall").copy(mapX = 60.0, mapY = 50.0),
+        )
+        val pairs = tagAnchors(reference, moving, "L", "L", "ar:1", "ar:1")
+        val door = pairs.first { it.label == "door" }
+        assertEquals(0.0, door.fromX, 0.0)
+        assertEquals(0.0, door.fromY, 0.0)
+        assertEquals(5.0, door.toX, 0.0)
+        assertEquals(6.0, door.toY, 0.0)
+        val fit = fitSimilarity(pairs, lockScale = true)
+        assertNotNullFit(fit)
+        assertEquals(5.0, fit!!.tx, 1e-6)
+        assertEquals(6.0, fit.ty, 1e-6)
+        assertEquals(1.0, fit.scale, 0.0)
+        assertTrue(anchorResiduals(pairs, fit).all { it.meters < 1e-6 })
+        assertTrue(tagAnchors(reference, moving, "L", "L", "ar:1", "steps").isEmpty())
+        val origin = Fix(37.0, -122.0, accuracyM = 5.0)
+        val east = Fix(37.0, -122.0 + metersToLon(100.0, 37.0), accuracyM = 5.0)
+        val loose = origin.copy(accuracyM = 40.0)
+        val gpsReference = listOf(
+            scanAt(1, 0.0, 0.0, origin).copy(mapX = 5.0, mapY = 1.0),
+            scanAt(2, 100.0, 0.0, east).copy(mapX = 105.0, mapY = 1.0),
+            scanAt(7, 0.0, 40.0, loose).copy(mapX = 5.0, mapY = 41.0),
+        )
+        val gpsMoving = listOf(
+            scanAt(3, 0.0, 0.0, origin).copy(mapX = 80.0, mapY = 80.0),
+            scanAt(4, 100.0, 0.0, east).copy(mapX = 180.0, mapY = 80.0),
+        )
+        val gps = gpsAnchors(gpsReference, gpsMoving, "L", "L", 15.0, "ar:1", "ar:1")
+        assertEquals(2, gps.size)
+        assertEquals(0.0, gps[0].fromX, 0.0)
+        assertEquals(0.0, gps[0].fromY, 0.0)
+        val gpsFit = fitSimilarity(gps, lockScale = true)
+        assertNotNullFit(gpsFit)
+        assertEquals(5.0, gpsFit!!.tx, 0.05)
+        assertEquals(1.0, gpsFit.ty, 0.05)
+        assertTrue(anchorResiduals(gps, gpsFit).all { it.meters < 0.05 })
+        assertTrue(gpsAnchors(gpsReference, gpsMoving, "L", "L", 15.0, "steps", "ar:1").isEmpty())
+    }
+
+    @Test
     fun handMoveKeepsThePivotAndTranslates() {
         val sim = Similarity(tx = 5.0, ty = 6.0, radians = 0.0, scale = 2.0)
         val turned = sim.nudge(LayerNudge(0.0, 0.0, Math.PI / 2.0, 1.0, 5.0, 6.0))

@@ -212,8 +212,8 @@ fun tagAnchors(
     movingFrame: String? = null,
     referenceFrame: String? = null,
 ): List<AnchorPair> {
-    val to = firstMarks(reference, referenceLevel, referenceFrame)
-    val from = firstMarks(moving, movingLevel, movingFrame)
+    val to = firstMarks(reference, referenceLevel, referenceFrame, onMap = true)
+    val from = firstMarks(moving, movingLevel, movingFrame, onMap = false)
     val pairs = ArrayList<AnchorPair>()
     for ((label, src) in from) {
         val dst = to[label] ?: continue
@@ -237,8 +237,8 @@ fun gpsAnchors(
     referenceFrame: String? = null,
 ): List<AnchorPair> {
     if (limitM <= 0.0) return emptyList()
-    val refPts = gpsPlaced(reference, referenceLevel, limitM, referenceFrame)
-    val movPts = gpsPlaced(moving, movingLevel, limitM, movingFrame)
+    val refPts = gpsPlaced(reference, referenceLevel, limitM, referenceFrame, onMap = true)
+    val movPts = gpsPlaced(moving, movingLevel, limitM, movingFrame, onMap = false)
     if (refPts.size < 2 || movPts.isEmpty()) return emptyList()
     val origin = refPts[0].fix
     val framePairs = refPts.map { point ->
@@ -565,12 +565,13 @@ private fun gpsPlaced(
     levelId: String,
     limitM: Double,
     frameKey: String?,
+    onMap: Boolean,
 ): List<GpsPoint> {
     val out = ArrayList<GpsPoint>()
     for (line in lines) {
         if (line.level != levelId || line.type != "scan") continue
         val gps = freshSatellite(line, limitM) ?: continue
-        val placed = placeSample(line) ?: continue
+        val placed = anchorPlace(line, onMap) ?: continue
         if (frameKey != null && placed.key != frameKey) continue
         out += GpsPoint(placed.x, placed.y, placed.frame, gps)
     }
@@ -581,17 +582,25 @@ private fun firstMarks(
     lines: List<RecordedLine>,
     levelId: String,
     frameKey: String?,
+    onMap: Boolean,
 ): LinkedHashMap<String, Placed> {
     val marks = LinkedHashMap<String, Placed>()
     for (line in lines) {
         if (line.level != levelId || line.type != "mark") continue
         val label = line.markLabel ?: continue
         if (label.isEmpty() || label in marks) continue
-        val placed = placeSample(line) ?: continue
+        val placed = anchorPlace(line, onMap) ?: continue
         if (frameKey != null && placed.key != frameKey) continue
         marks[label] = placed
     }
     return marks
+}
+
+/** Reference anchors sit on the stored map. Moving anchors stay on the raw pose. */
+private fun anchorPlace(line: RecordedLine, onMap: Boolean): Placed? {
+    val raw = placeSample(line) ?: return null
+    if (!onMap) return raw
+    return drawPlace(line) ?: raw
 }
 
 private data class Svd2(
