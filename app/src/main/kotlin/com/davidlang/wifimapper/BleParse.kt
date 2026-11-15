@@ -61,14 +61,12 @@ fun parseBleAdvertisement(address: String, rssi: Int, payload: ByteArray): Parse
     return ParsedAdvertisement(txPower, placements)
 }
 
-/** One sighting per placement. An unrecognized advertisement is one sighting with no placement. */
+/** One line for the callback. The first placement is kept when the parser has one. */
 fun bleSightings(address: String, rssi: Int, payload: ByteArray): List<BleSighting> {
     val parsed = parseBleAdvertisement(address, rssi, payload)
-    val adv = hexBytes(payload)
-    if (parsed.placements.isEmpty()) {
-        return listOf(BleSighting(address, rssi, parsed.txPower, adv = adv))
-    }
-    return parsed.placements.map { BleSighting(address, rssi, parsed.txPower, it, adv) }
+    return listOf(
+        BleSighting(address, rssi, parsed.txPower, parsed.placements.firstOrNull(), hexBytes(payload)),
+    )
 }
 
 /** Elapsed-realtime microseconds from a positive BLE timestamp, otherwise null. */
