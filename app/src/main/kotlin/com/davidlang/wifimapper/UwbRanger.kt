@@ -39,11 +39,18 @@ class UwbRanger(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val random = SecureRandom()
-    private val service = ParcelUuid(UUID.fromString("6f0e1a40-8c3d-4b2e-9f10-0a7b6c5d4e3f"))
+    /** 16-bit carrier. A 128-bit service-data UUID plus the 20-byte blob is 38 bytes, and legacy advertising rejects a packet over 31. */
+    private val serviceData = ParcelUuid(UUID.fromString("00006f0e-0000-1000-8000-00805f9b34fb"))
     private val hash = MessageDigest.getInstance("SHA-256").digest(deviceId.toByteArray(Charsets.UTF_8)).copyOf(8)
     private val tie = random.nextInt(256)
     @Volatile private var stopped = false
+    private val advertiseLock = Any()
     private var advertised: ByteArray? = null
+    private var waiting: ByteArray? = null
+    private var failedAdvertise: ByteArray? = null
+    private var advertiseFailures = 0
+    private var advertiseEpoch = 0
+    private var activeCallback: AdvertiseCallback? = null
     private var phase = UNDECIDED
     private var sessionId = 0
     private var sessionKey = ByteArray(8)
@@ -117,7 +124,7 @@ class UwbRanger(
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val data = result.scanRecord?.getServiceData(service) ?: return
+            val data = result.scanRecord?.getServiceData(serviceData) ?: return
             val parsed = parse(data) ?: return
             if (parsed.role == ROLE_HELLO && parsed.hash.contentEquals(hash) && parsed.tie == tie) return
             scope.launch { onPeer(parsed) }
@@ -243,7 +250,8 @@ class UwbRanger(
         }
         refreshAdvertise(payload, advertiser)
         if (scanner != null) {
-            val filters = listOf(ScanFilter.Builder().setServiceUuid(service).build())
+            val wm = byteArrayOf('W'.code.toByte(), 'M'.code.toByte())
+            val filters = listOf(ScanFilter.Builder().setServiceData(serviceData, wm).build())
             val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
             try {
                 scanner.startScan(filters, settings, scanCallback)
@@ -258,31 +266,79 @@ class UwbRanger(
     private var advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = null
 
     private fun refreshAdvertise(payload: ByteArray, advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = this.advertiser) {
-        if (advertised != null && advertised.contentEquals(payload)) return
+        if (stopped) return
         val target = advertiser ?: return
-        try {
-            target.stopAdvertising(advertiseCallback)
-        } catch (_: Throwable) {
+        val epoch: Int
+        val callback: AdvertiseCallback
+        val previous: AdvertiseCallback?
+        synchronized(advertiseLock) {
+            if (waiting != null && waiting.contentEquals(payload)) return
+            if (waiting == null && advertised != null && advertised.contentEquals(payload)) return
+            if (failedAdvertise == null || !failedAdvertise.contentEquals(payload)) advertiseFailures = 0
+            advertiseEpoch += 1
+            epoch = advertiseEpoch
+            waiting = payload.copyOf()
+            callback = advertiseCallback(epoch, payload.copyOf())
+            previous = activeCallback
+            activeCallback = callback
+        }
+        if (previous != null) {
+            try {
+                target.stopAdvertising(previous)
+            } catch (_: Throwable) {
+            }
         }
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .setConnectable(false)
             .build()
-        val data = AdvertiseData.Builder().addServiceUuid(service).setIncludeDeviceName(false).build()
-        val response = AdvertiseData.Builder().addServiceData(service, payload).build()
+        // Flags are 3 bytes. 16-bit service data is 2 + 2 + 20. Together that is 27, inside the 31-byte legacy packet.
+        val data = AdvertiseData.Builder()
+            .addServiceData(serviceData, payload)
+            .setIncludeDeviceName(false)
+            .build()
         try {
-            target.startAdvertising(settings, data, response, advertiseCallback)
-            advertised = payload
+            target.startAdvertising(settings, data, null, callback)
         } catch (_: SecurityException) {
+            synchronized(advertiseLock) {
+                if (advertiseEpoch == epoch) waiting = null
+            }
         }
     }
 
-    private val advertiseCallback = object : AdvertiseCallback() {}
+    private fun advertiseCallback(epoch: Int, payload: ByteArray) = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+            synchronized(advertiseLock) {
+                if (epoch != advertiseEpoch) return
+                advertised = payload
+                waiting = null
+                failedAdvertise = null
+                advertiseFailures = 0
+            }
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            val retry = synchronized(advertiseLock) {
+                if (epoch != advertiseEpoch) return
+                waiting = null
+                failedAdvertise = payload
+                advertiseFailures += 1
+                !stopped && advertiseFailures <= 2
+            }
+            if (retry) {
+                try {
+                    scope.launch { refreshAdvertise(payload) }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
 
     private fun stopBle() {
+        val callback = activeCallback
         try {
-            advertiser?.stopAdvertising(advertiseCallback)
+            if (callback != null) advertiser?.stopAdvertising(callback)
         } catch (_: Throwable) {
         }
         try {
