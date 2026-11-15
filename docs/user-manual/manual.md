@@ -10,7 +10,7 @@ A level is one floor, or one flat slice of the building. Pick an existing level 
 
 If the air pressure changes faster than weather, the app asks you to pick the level. It does not pick for you, and it does not say how far you moved. Until you answer, new reports stay on the current level and are marked as waiting. Choose the level you are on, including the one already selected.
 
-A mark is optional. You can type a label. The screen lists the marks for this walk. Marks are not used to line the walk up.
+A mark is optional. You can type a label. The screen lists the marks for this walk. Marks are not used to line the walk up. I am at an AP records that you are standing at the strongest access point in the latest scan. The mark keeps that access point, and the map shows a pin there when the walk has a place for it. If the phone is not already on that access point, and a network there is open, Android asks you before joining. The app does not ask for a password. The screen says when this Android version cannot show an LLDP name for that access point.
 
 The walk list shows walks recorded on this phone, walks you open or receive, and walks in a folder you grant. A zip lists each walk inside it. Share sends one walk as that file, or several walks as a zip. Delete removes this app's copy. A file that only lives outside the app stays where it is and leaves the list. Import reads a file you choose, including one from another phone, and leaves that file's identity as it was.
 

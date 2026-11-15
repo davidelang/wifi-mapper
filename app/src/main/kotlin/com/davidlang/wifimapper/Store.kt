@@ -275,18 +275,44 @@ class WalkRecorder(
     }
 
     @Synchronized
-    fun addMark(clocks: Clocks, label: String?, location: LocationSnapshot?, markBssid: String? = null) {
+    fun addMark(
+        clocks: Clocks,
+        label: String?,
+        location: LocationSnapshot?,
+        markBssid: String? = null,
+        lldp: LldpId? = null,
+    ): Int {
         check(sink != null) { "no open run" }
         val clean = label?.takeIf { it.isNotBlank() }
-        val bssid = markBssid?.trim()?.takeIf { it.isNotEmpty() }
+        val trimmed = markBssid?.trim()?.takeIf { it.isNotEmpty() }
+        val bssid = trimmed?.takeUnless { it.equals(REDACTED_BSSID, ignoreCase = true) }
+        val id = lldp?.stored()
         markNotes += MarkNote(clean ?: "", bssid)
-        append(
+        return append(
             "mark",
             clocks,
             markLabel = clean,
             markBssid = bssid,
             location = location,
             promptFlag = promptOpen,
+            lldpChassis = id?.chassis,
+            lldpPort = id?.port,
+            lldpSystem = id?.system,
+        )
+    }
+
+    /** A later LLDP result for [markSeq]. No position is written. */
+    @Synchronized
+    fun addLldp(clocks: Clocks, markSeq: Int, lldp: LldpId): Int? {
+        val id = lldp.stored() ?: return null
+        check(sink != null) { "no open run" }
+        return append(
+            "lldp",
+            clocks,
+            markSeq = markSeq,
+            lldpChassis = id.chassis,
+            lldpPort = id.port,
+            lldpSystem = id.system,
         )
     }
 
@@ -324,6 +350,10 @@ class WalkRecorder(
         rtt: RttFix? = null,
         uwbResult: UwbSighting? = null,
         uwbRanging: Boolean? = null,
+        lldpChassis: String? = null,
+        lldpPort: String? = null,
+        lldpSystem: String? = null,
+        markSeq: Int? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
         val level = checkNotNull(levelId)
@@ -354,6 +384,10 @@ class WalkRecorder(
             rtt = rtt,
             uwbResult = uwbResult,
             uwbRanging = uwbRanging,
+            lldpChassis = lldpChassis,
+            lldpPort = lldpPort,
+            lldpSystem = lldpSystem,
+            markSeq = markSeq,
         )
         sink.appendLine(line.text())
         return seq

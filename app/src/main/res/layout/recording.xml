@@ -295,6 +295,13 @@
         android:orientation="horizontal">
 
         <Button
+            android:id="@+id/at_ap"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:enabled="false" />
+
+        <Button
             android:id="@+id/fit_map"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -312,6 +319,13 @@
             android:layout_height="wrap_content"
             android:layout_weight="1" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/lldp_note"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp" />
 
     <ScrollView
         android:layout_width="match_parent"

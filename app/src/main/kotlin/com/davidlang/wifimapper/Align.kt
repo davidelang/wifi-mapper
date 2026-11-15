@@ -126,6 +126,80 @@ fun heardForMark(observations: List<BssidObs>): List<BssidObs> {
     return best.values.toList()
 }
 
+/** Loudest row whose BSSID is not the redacted address. */
+fun apForMark(observations: List<BssidObs>): BssidObs? {
+    return heardForMark(observations).firstOrNull { realMac(it.bssid) != null }
+}
+
+fun realMac(raw: String?): String? {
+    val key = raw?.trim()?.lowercase() ?: return null
+    if (key.isEmpty() || key == REDACTED_BSSID) return null
+    return key
+}
+
+/**
+ * The anchor BSSID, each multiple-BSSID profile on that row, and any other
+ * latest-scan row that shares its non-empty MLD address. The redacted address is not a device.
+ */
+fun deviceBssids(anchor: BssidObs, scan: List<BssidObs>): Set<String> {
+    val ids = LinkedHashSet<String>()
+    realMac(anchor.bssid)?.let { ids += it }
+    anchor.mbssid.orEmpty().forEach { profile -> realMac(profile.bssid)?.let { ids += it } }
+    val mld = realMac(anchor.mld)
+    if (mld != null) {
+        for (row in scan) {
+            if (realMac(row.mld) == mld) realMac(row.bssid)?.let { ids += it }
+        }
+    }
+    return ids
+}
+
+fun alreadyOnDevice(association: Association, device: Set<String>): Boolean {
+    if (!association.associated) return false
+    val bssid = realMac(association.bssid) ?: return false
+    return bssid in device
+}
+
+enum class OpenJoin { OPEN, OWE }
+
+/** Open or OWE from the capability string. A passphrase or enterprise network is neither. */
+fun openJoinKind(capabilities: String?): OpenJoin? {
+    if (capabilities.isNullOrBlank()) return null
+    val caps = capabilities.uppercase()
+    val locked = listOf("WEP", "PSK", "SAE", "EAP", "WPA", "WAPI").any { caps.contains(it) }
+    val owe = caps.contains("OWE")
+    if (owe && !locked) return OpenJoin.OWE
+    if (owe || locked) return null
+    if (caps.contains("RSN") || caps.contains("CCMP") || caps.contains("TKIP")) return null
+    return OpenJoin.OPEN
+}
+
+data class JoinTarget(val ssid: String, val bssid: String, val owe: Boolean)
+
+/** The anchor SSID when it is open or OWE, otherwise the strongest other open or OWE SSID on that device. */
+fun joinTarget(anchor: BssidObs, scan: List<BssidObs>): JoinTarget? {
+    val device = deviceBssids(anchor, scan)
+    fun targetOf(row: BssidObs): JoinTarget? {
+        val bssid = realMac(row.bssid) ?: return null
+        if (bssid !in device) return null
+        val ssid = row.ssid?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val kind = openJoinKind(row.capabilities) ?: return null
+        return JoinTarget(ssid, bssid, kind == OpenJoin.OWE)
+    }
+    targetOf(anchor)?.let { return it }
+    for (row in heardForMark(scan)) {
+        if (realMac(row.bssid) == realMac(anchor.bssid)) continue
+        targetOf(row)?.let { return it }
+    }
+    return null
+}
+
+/** Null when the phone is already on that device, or when no open or OWE SSID is on it. */
+fun openJoin(anchor: BssidObs, scan: List<BssidObs>, association: Association): JoinTarget? {
+    if (alreadyOnDevice(association, deviceBssids(anchor, scan))) return null
+    return joinTarget(anchor, scan)
+}
+
 /**
  * Same mark text in both runs is one place. The first placed mark of that text wins.
  * A blank label is not an anchor. Zero marks is an empty list.

@@ -2,6 +2,7 @@ package com.davidlang.wifimapper
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -209,6 +210,47 @@ class LevelMapTest {
         )
         assertTrue(silent.samples.all { it.colorName == DIFF_NONE && it.deltaDb == null })
         assertFalse(differenceLegend(FAR_SAMPLE_M).lowercase().contains("score"))
+    }
+
+    @Test
+    fun apPinUsesTheMarkPlaceAndDoesNotSplitThePath() {
+        val scanA = line(1, ar = tracking(1, 0.0, 0.0, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412)))
+        val mark = line(2, ar = tracking(1, 1.0, 0.0, 2.0)).copy(
+            type = "mark",
+            bssids = null,
+            markBssid = "aa:aa:aa:aa:aa:01",
+            lldpChassis = "chassis-1",
+        )
+        val scanB = line(3, ar = tracking(1, 3.0, 0.0, 4.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -50, 2412)))
+        val later = line(4).copy(
+            type = "lldp",
+            location = null,
+            markSeq = 2,
+            lldpPort = "Gi1/0/1",
+            lldpSystem = "switch-a",
+        )
+        val unplaced = line(5).copy(type = "mark", location = null, markBssid = "bb:bb:bb:bb:bb:02")
+        val redacted = line(6).copy(type = "mark", location = null, markBssid = REDACTED_BSSID)
+        val drawing = drawLevel(
+            listOf(scanA, mark, scanB, later, unplaced, redacted),
+            "L",
+            MapQuery(ShowMode.NONE),
+        )
+        assertEquals(listOf(1, 2, 3), drawing.samples.map { it.seq })
+        assertEquals(listOf(listOf(0, 1, 2)), drawing.paths)
+        assertEquals(1, drawing.pins.size)
+        assertEquals(1.0, drawing.pins[0].x, 0.0)
+        assertEquals(2.0, drawing.pins[0].y, 0.0)
+        assertEquals("aa:aa:aa:aa:aa:01", drawing.pins[0].bssid)
+        val text = drawing.pins[0].lldp
+        assertNotNull(text)
+        assertTrue(text!!.contains("chassis-1"))
+        assertTrue(text.contains("Gi1/0/1"))
+        assertTrue(text.contains("switch-a"))
+        val nowhere = drawLevel(listOf(unplaced), "L", MapQuery(ShowMode.NONE))
+        assertTrue(nowhere.samples.isEmpty())
+        assertTrue(nowhere.pins.isEmpty())
+        assertTrue(nowhere.paths.isEmpty())
     }
 
     private fun tracking(generation: Int, tx: Double, ty: Double, tz: Double) =

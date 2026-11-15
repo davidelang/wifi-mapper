@@ -683,7 +683,11 @@ class LevelMapActivity : Activity() {
             val (x, y) = similarity.apply(sample.x, sample.y)
             sample.copy(x = x, y = y)
         }
-        return LevelDrawing(moved, raw.paths)
+        val movedPins = raw.pins.map { pin ->
+            val (x, y) = similarity.apply(pin.x, pin.y)
+            pin.copy(x = x, y = y)
+        }
+        return LevelDrawing(moved, raw.paths, movedPins)
     }
 
     /** Raw pose plus the similarity while it is applied, so the overlay matches transformedMapPoints. */

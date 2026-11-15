@@ -19,9 +19,13 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.MacAddress
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.ScanResult
+import android.net.wifi.WifiNetworkSpecifier
 import android.net.wifi.SupplicantState
 import android.net.wifi.WifiManager
 import android.net.wifi.rtt.RangingRequest
@@ -317,6 +321,14 @@ fun wifiAddresses(context: Context): List<IpAddress> {
     return out.distinctBy { it.address }.sortedBy { it.address }
 }
 
+/**
+ * This compile SDK's WifiInfo and LinkProperties expose no LLDP neighbor.
+ * There is no chassis id, port id, or system name to store. The phone MAC is not read.
+ */
+fun lldpNeighborOnSdk(): Boolean = false
+
+fun readLinkLldp(): LldpId? = null
+
 fun sampleAssociation(context: Context): Association {
     val wifi = context.getSystemService(WifiManager::class.java)
     val info = try {
@@ -390,6 +402,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var lastAssociation: Association? = null
     private var uwbRanger: UwbRanger? = null
     private val ranging = RangingPump()
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private val joinLock = Any()
+    private var joinCallback: ConnectivityManager.NetworkCallback? = null
+    private val lldpWritten = HashSet<Int>()
 
     private val scanReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
@@ -456,6 +472,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         pauseMs = options.pauseMs
         lastAssociation = options.association
         lastAttemptDoneElapsed = SystemClock.elapsedRealtimeNanos()
+        synchronized(joinLock) { lldpWritten.clear() }
         previousKey = null
         ranging.reset(options.rttTimeoutMs)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -493,7 +510,75 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (!on) ar = null
     }
 
+    fun rememberLldp(markSeq: Int) {
+        synchronized(joinLock) { lldpWritten += markSeq }
+    }
+
+    /**
+     * Asks the system to join one open or OWE SSID. No passphrase is set, and saved networks are not changed.
+     * WifiNetworkSpecifier is API 29. Older releases keep the mark and do not join.
+     */
+    fun requestOpenJoin(ssid: String, bssid: String, owe: Boolean, markSeq: Int) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val specifier = try {
+            val builder = WifiNetworkSpecifier.Builder().setSsid(ssid)
+            val mac = realMac(bssid)
+            if (mac != null) builder.setBssid(MacAddress.fromString(mac))
+            if (owe) builder.setIsEnhancedOpen(true)
+            builder.build()
+        } catch (_: Throwable) {
+            return
+        }
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(specifier)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = noteArrived(markSeq)
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = noteArrived(markSeq)
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = noteArrived(markSeq)
+        }
+        synchronized(joinLock) {
+            val previous = joinCallback
+            joinCallback = callback
+            if (previous != null) {
+                try {
+                    connectivity?.unregisterNetworkCallback(previous)
+                } catch (_: Throwable) {
+                }
+            }
+            try {
+                connectivity?.requestNetwork(request, callback)
+            } catch (_: Throwable) {
+                if (joinCallback === callback) joinCallback = null
+            }
+        }
+    }
+
+    fun releaseApJoin() {
+        val callback = synchronized(joinLock) {
+            val current = joinCallback
+            joinCallback = null
+            current
+        } ?: return
+        try {
+            connectivity?.unregisterNetworkCallback(callback)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun noteArrived(markSeq: Int) {
+        synchronized(joinLock) {
+            if (markSeq in lldpWritten) return
+        }
+        val id = readLinkLldp()?.stored() ?: return
+        val wrote = writeSeq { recorder.addLldp(clocks(), markSeq, id) ?: error("empty lldp") }
+        if (wrote != null) synchronized(joinLock) { lldpWritten += markSeq }
+    }
+
     fun stop() {
+        releaseApJoin()
         synchronized(sleepLock) {
             if (!running) {
                 ranging.abandonAll()
@@ -590,6 +675,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 lastAssociation = sample
             }
             gate.openAttempt()
+            releaseApJoin()
             val started = try {
                 wifi?.startScan() == true
             } catch (_: SecurityException) {

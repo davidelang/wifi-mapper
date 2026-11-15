@@ -79,7 +79,18 @@ data class MapSample(
     val deltaDb: Int? = null,
 )
 
-data class LevelDrawing(val samples: List<MapSample>, val paths: List<List<Int>>) {
+data class ApPin(
+    val x: Double,
+    val y: Double,
+    val bssid: String,
+    val lldp: String?,
+)
+
+data class LevelDrawing(
+    val samples: List<MapSample>,
+    val paths: List<List<Int>>,
+    val pins: List<ApPin> = emptyList(),
+) {
     companion object {
         val EMPTY = LevelDrawing(emptyList(), emptyList())
     }
@@ -183,7 +194,7 @@ fun drawLevel(
             association = line.association,
         )
     }
-    return LevelDrawing(samples, pathsOf(samples))
+    return LevelDrawing(samples, pathsOf(samples), apPins(lines, levelId, query))
 }
 
 /** Loudest observation that passes [query], or null when none do. */
@@ -299,7 +310,47 @@ fun differenceDrawing(
     val spots = ArrayList<MapSample>()
     for (sample in base.samples) spots += diffSpot(sample, other.samples, farM, ownIsBase = true)
     for (sample in other.samples) spots += diffSpot(sample, base.samples, farM, ownIsBase = false)
-    return LevelDrawing(spots, emptyList())
+    return LevelDrawing(spots, emptyList(), base.pins + other.pins)
+}
+
+/** Chassis, port, and system name. A blank part is left out. */
+internal fun lldpCaption(chassis: String?, port: String?, system: String?): String? {
+    val parts = ArrayList<String>(3)
+    chassis?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+    port?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+    system?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+    if (parts.isEmpty()) return null
+    return parts.joinToString(" ")
+}
+
+/**
+ * A mark that names a real BSSID and has a place. The pin is not a path sample.
+ * LLDP text comes from the mark or from a later lldp line with that mark_seq.
+ */
+internal fun apPins(lines: List<RecordedLine>, levelId: String, query: MapQuery): List<ApPin> {
+    val later = HashMap<Int, RecordedLine>()
+    for (line in lines) {
+        if (line.type != "lldp") continue
+        val seq = line.markSeq ?: continue
+        later[seq] = line
+    }
+    val pins = ArrayList<ApPin>()
+    for (line in lines) {
+        if (line.level != levelId || line.type != "mark") continue
+        val bssid = line.markBssid?.trim()?.takeIf { realMac(it) != null } ?: continue
+        val utc = line.clocks.utcMs
+        if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
+        if (query.toUtcMs != null && utc > query.toUtcMs) continue
+        val placed = drawPlace(line) ?: continue
+        val extra = later[line.seq]
+        val text = lldpCaption(
+            extra?.lldpChassis?.takeIf { it.isNotBlank() } ?: line.lldpChassis,
+            extra?.lldpPort?.takeIf { it.isNotBlank() } ?: line.lldpPort,
+            extra?.lldpSystem?.takeIf { it.isNotBlank() } ?: line.lldpSystem,
+        )
+        pins += ApPin(placed.x, placed.y, bssid, text)
+    }
+    return pins
 }
 
 private fun diffSpot(own: MapSample, others: List<MapSample>, farM: Double, ownIsBase: Boolean): MapSample {

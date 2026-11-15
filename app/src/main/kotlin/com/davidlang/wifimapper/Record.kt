@@ -50,6 +50,21 @@ data class Association(
     companion object
 }
 
+/** Chassis id, port id, and system name. A missing part is omitted. */
+data class LldpId(
+    val chassis: String? = null,
+    val port: String? = null,
+    val system: String? = null,
+)
+
+fun LldpId.stored(): LldpId? {
+    val chassis = chassis?.trim()?.takeIf { it.isNotEmpty() }
+    val port = port?.trim()?.takeIf { it.isNotEmpty() }
+    val system = system?.trim()?.takeIf { it.isNotEmpty() }
+    if (chassis == null && port == null && system == null) return null
+    return LldpId(chassis, port, system)
+}
+
 data class ChainRssi(val id: Int, val rssi: Int)
 
 data class RttFix(
@@ -190,6 +205,10 @@ data class RecordedLine(
     val mapX: Double? = null,
     val mapY: Double? = null,
     val sourceRun: String? = null,
+    val lldpChassis: String? = null,
+    val lldpPort: String? = null,
+    val lldpSystem: String? = null,
+    val markSeq: Int? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -223,6 +242,10 @@ data class RecordedLine(
         o.putValue("map_x", mapX)
         o.putValue("map_y", mapY)
         o.putValue("source_run", sourceRun)
+        o.putValue("lldp_chassis", lldpChassis)
+        o.putValue("lldp_port", lldpPort)
+        o.putValue("lldp_system", lldpSystem)
+        o.putValue("mark_seq", markSeq)
         return o
     }
 
@@ -266,6 +289,10 @@ data class RecordedLine(
                 mapX = o.optDoubleOrNull("map_x"),
                 mapY = o.optDoubleOrNull("map_y"),
                 sourceRun = o.optStringOrNull("source_run"),
+                lldpChassis = o.optStringOrNull("lldp_chassis"),
+                lldpPort = o.optStringOrNull("lldp_port"),
+                lldpSystem = o.optStringOrNull("lldp_system"),
+                markSeq = o.optIntOrNull("mark_seq"),
             )
         }
     }

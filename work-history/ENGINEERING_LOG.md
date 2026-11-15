@@ -92,3 +92,9 @@
 ## 2026-11-15 - Combine and compare walks
 
 - Implementing map-compare-20261114-2336-plan.md: draw stored map points, write a combined walk from aligned runs, and compare two level maps by flip, side by side, and difference color.
+
+## 2026-11-15 - I am at an AP execution start
+
+- Approved plan: sandbox/plans/map-at-ap-20261115-0249-plan.md
+- Work: one live-map button records the loudest real AP at the current snapshot, joins an open or OWE SSID only through the system dialog, and stores LLDP only when the SDK exposes it
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

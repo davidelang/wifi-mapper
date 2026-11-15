@@ -62,6 +62,7 @@ class RecordingActivity : Activity() {
     private lateinit var showPick: Spinner
     private lateinit var showSsid: EditText
     private lateinit var followButton: Button
+    private lateinit var atApButton: Button
     private lateinit var hiddenList: LinearLayout
     private lateinit var thresholdGreen: EditText
     private lateinit var thresholdYellow: EditText
@@ -366,6 +367,31 @@ class RecordingActivity : Activity() {
         refresh()
     }
 
+    private fun atAp() {
+        if (app.recorder.openRunId == null) return
+        val scan = app.recorder.latestScan
+        val row = apForMark(scan)
+        if (row == null) {
+            notice = S("There is no scan yet.")
+            refresh()
+            return
+        }
+        notice = null
+        val clocks = app.hub?.clocks() ?: nowClocks(null)
+        val snap = app.hub?.snapshot()
+        val known = readLinkLldp()?.stored()
+        val seq = app.recorder.addMark(clocks, markLabel.text?.toString(), snap, row.bssid, known)
+        if (known != null) app.hub?.rememberLldp(seq)
+        val association = try {
+            sampleAssociation(this)
+        } catch (_: Throwable) {
+            Association(associated = false)
+        }
+        val target = openJoin(row, scan, association)
+        if (target != null) app.hub?.requestOpenJoin(target.ssid, target.bssid, target.owe, seq)
+        refresh()
+    }
+
     private fun shareSelected() {
         val chosen = walkItems.filter { it.key in selected }
         if (chosen.isEmpty()) {
@@ -639,6 +665,7 @@ class RecordingActivity : Activity() {
             ""
         }
         refreshMarkChoices()
+        atApButton.isEnabled = recording
         val listed = app.recorder.marks
         marks.text = if (listed.isEmpty()) {
             S("No marks")
@@ -721,6 +748,14 @@ class RecordingActivity : Activity() {
                 if (!showBind) refreshMap()
             }
         })
+        atApButton = findViewById(R.id.at_ap)
+        atApButton.text = S("I am at an AP")
+        atApButton.setOnClickListener { atAp() }
+        findViewById<TextView>(R.id.lldp_note).text = if (lldpNeighborOnSdk()) {
+            ""
+        } else {
+            S("LLDP is not available on this Android version.")
+        }
         findViewById<Button>(R.id.fit_map).apply {
             text = S("Fit")
             setOnClickListener {

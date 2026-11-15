@@ -210,6 +210,12 @@ class WalkCodecTest {
         assertEquals("door", h.recorder.marks[0].label)
         assertEquals("aa:aa:aa:aa:aa:01", h.recorder.marks[0].bssid)
         assertNull(h.recorder.marks[1].bssid)
+        h.recorder.addMark(clocks(), "redacted", null, REDACTED_BSSID)
+        val skipped = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.last { it.type == "mark" }
+        assertEquals("redacted", skipped.markLabel)
+        assertNull(skipped.markBssid)
+        assertFalse(skipped.toJson().has("mark_bssid"))
+        assertFalse(skipped.text().contains(REDACTED_BSSID))
         h.recorder.close()
         h.recorder.start(level, info(), clocks())
         assertTrue(h.recorder.latestScan.isEmpty())
@@ -702,6 +708,110 @@ class WalkCodecTest {
         assertFalse(run.has("steps_off"))
         assertEquals(false, run.getJSONObject("association").getBoolean("associated"))
         assertFalse(containsJsonNull(run))
+    }
+
+    @Test
+    fun atApMarkStoresTheLoudestRealBssidAndALaterLldpLine() {
+        val redacted = radio(REDACTED_BSSID, -10, "hidden", "[ESS]")
+        val locked = radio("aa:aa:aa:aa:aa:01", -30, "cafe", "[WPA2-PSK-CCMP][ESS]", mld = "bb:bb:bb:bb:bb:01").copy(
+            mbssid = listOf(MbssidProfile("aa:aa:aa:aa:aa:09", "guest")),
+        )
+        val open = radio("cc:cc:cc:cc:cc:02", -40, "cafe-open", "[ESS]", mld = "bb:bb:bb:bb:bb:01")
+        val owe = radio("dd:dd:dd:dd:dd:03", -50, "owe-net", "[RSN-OWE-CCMP][ESS]", mld = "bb:bb:bb:bb:bb:01")
+        val stranger = radio("ee:ee:ee:ee:ee:04", -60, "street", "[ESS]", mld = "ff:ff:ff:ff:ff:05")
+        val scan = listOf(redacted, locked, open, owe, stranger)
+        assertEquals("aa:aa:aa:aa:aa:01", apForMark(scan)!!.bssid)
+        assertNull(apForMark(listOf(redacted)))
+        val device = deviceBssids(locked, scan)
+        assertEquals(setOf("aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:09", "cc:cc:cc:cc:cc:02", "dd:dd:dd:dd:dd:03"), device)
+        assertFalse(REDACTED_BSSID in device)
+        assertFalse("ee:ee:ee:ee:ee:04" in device)
+        assertTrue(alreadyOnDevice(Association(associated = true, bssid = "aa:aa:aa:aa:aa:09"), device))
+        assertFalse(alreadyOnDevice(Association(associated = true, bssid = REDACTED_BSSID), device))
+        assertFalse(alreadyOnDevice(Association(associated = false, bssid = "aa:aa:aa:aa:aa:01"), device))
+        assertNull(openJoin(locked, scan, Association(associated = true, bssid = "cc:cc:cc:cc:cc:02")))
+        val joined = openJoin(locked, scan, Association(associated = false))
+        assertEquals("cafe-open", joined!!.ssid)
+        assertEquals("cc:cc:cc:cc:cc:02", joined.bssid)
+        assertFalse(joined.owe)
+        val loudOpen = locked.copy(ssid = "lobby", capabilities = "[ESS]")
+        val preferred = joinTarget(loudOpen, listOf(loudOpen, owe))
+        assertEquals("lobby", preferred!!.ssid)
+        assertEquals("aa:aa:aa:aa:aa:01", preferred.bssid)
+        assertFalse(preferred.owe)
+        val oweOnly = joinTarget(locked.copy(mld = null, mbssid = null), listOf(owe.copy(mld = null)))
+        assertNull(oweOnly)
+        val oweTarget = joinTarget(owe, listOf(owe))
+        assertEquals("owe-net", oweTarget!!.ssid)
+        assertTrue(oweTarget.owe)
+        assertNull(joinTarget(locked.copy(mld = null, mbssid = null), listOf(locked.copy(mld = null, mbssid = null))))
+        assertNull(openJoinKind("[WPA2-PSK-CCMP][ESS]"))
+        assertNull(openJoinKind("[RSN-SAE-CCMP][ESS]"))
+        assertNull(openJoinKind(null))
+        assertFalse(lldpNeighborOnSdk())
+        assertNull(readLinkLldp())
+
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        val placed = h.recorder.addMark(
+            clocks(),
+            "  ",
+            LocationSnapshot(steps = StepSample(1L, 0.0, 0.7, 1.0, 2.0)),
+            "aa:aa:aa:aa:aa:01",
+            LldpId("chassis-1", " ", "switch-a"),
+        )
+        val mark = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.last()
+        assertEquals(placed, mark.seq)
+        assertEquals("mark", mark.type)
+        assertNull(mark.markLabel)
+        assertEquals("aa:aa:aa:aa:aa:01", mark.markBssid)
+        assertEquals("chassis-1", mark.lldpChassis)
+        assertNull(mark.lldpPort)
+        assertEquals("switch-a", mark.lldpSystem)
+        assertFalse(mark.toJson().has("mark_seq"))
+        assertFalse(mark.toJson().has("lldp_port"))
+        assertFalse(mark.text().contains("mac_address"))
+        assertEquals(2.0, mark.location!!.steps!!.y, 0.0)
+        val bare = h.recorder.addMark(clocks(), "door", null, "cc:cc:cc:cc:cc:02", null)
+        assertNull(h.recorder.addLldp(clocks(), bare, LldpId(" ", null, null)))
+        val laterSeq = h.recorder.addLldp(clocks(), bare, LldpId("chassis-2", "Gi1/0/1", null))
+        val rows = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }
+        val later = rows.last()
+        assertEquals(laterSeq, later.seq)
+        assertEquals("lldp", later.type)
+        assertEquals(bare, later.markSeq)
+        assertEquals("chassis-2", later.lldpChassis)
+        assertEquals("Gi1/0/1", later.lldpPort)
+        assertNull(later.lldpSystem)
+        assertNull(later.location)
+        assertNull(later.markBssid)
+        assertFalse(later.toJson().has("map_x"))
+        assertFalse(later.toJson().has("map_y"))
+        assertFalse(later.text().contains("mac_address"))
+        assertFalse(later.text().contains(REDACTED_BSSID))
+        val again = RecordedLine.parse(later.text())
+        assertTrue(jsonEquals(later.toJson(), again.toJson()))
+        val onMark = rows.last { it.seq == placed }
+        assertEquals("chassis-1", RecordedLine.parse(onMark.text()).lldpChassis)
+    }
+
+    private fun radio(
+        bssid: String,
+        rssi: Int,
+        ssid: String?,
+        capabilities: String?,
+        mld: String? = null,
+    ): BssidObs {
+        return BssidObs(
+            bssid = bssid,
+            rssi = rssi,
+            freqMhz = 2412,
+            heardUs = 1L,
+            ssid = ssid,
+            capabilities = capabilities,
+            mld = mld,
+        )
     }
 
     private fun scanLine(obs: BssidObs, location: LocationSnapshot? = null): RecordedLine {

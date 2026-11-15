@@ -90,6 +90,10 @@ class LevelMapView @JvmOverloads constructor(
         strokeWidth = dp(2f)
         color = Color.rgb(106, 27, 154)
     }
+    private val pinText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(106, 27, 154)
+        textSize = dp(11f)
+    }
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
     private val scaleDetector = ScaleGestureDetector(context, ScaleListener())
 
@@ -139,6 +143,8 @@ class LevelMapView @JvmOverloads constructor(
         drawFloor(canvas, transform)
         drawWalk(canvas, transform, drawing, null, line, dot, lastDot = markLast)
         drawWalk(canvas, transform, overlay, overlayTransform, overlayLine, overlayDot, lastDot = true)
+        drawApPins(canvas, transform, drawing.pins, null)
+        drawApPins(canvas, transform, overlay.pins, overlayTransform)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -304,10 +310,30 @@ class LevelMapView @JvmOverloads constructor(
         return if (sim == null) sample.x to sample.y else sim.apply(sample.x, sample.y)
     }
 
+    /** A cross and the BSSID, not a coverage blob. LLDP text sits with the BSSID. */
+    private fun drawApPins(canvas: Canvas, transform: Xform, pins: List<ApPin>, sim: Similarity?) {
+        val arm = dp(7f)
+        for (pin in pins) {
+            val world = if (sim == null) pin.x to pin.y else sim.apply(pin.x, pin.y)
+            val (sx, sy) = transform.toScreen(world.first, world.second)
+            canvas.drawLine(sx - arm, sy - arm, sx + arm, sy + arm, pinPaint)
+            canvas.drawLine(sx - arm, sy + arm, sx + arm, sy - arm, pinPaint)
+            var y = sy + arm + pinText.textSize
+            canvas.drawText(pin.bssid, sx + arm, y, pinText)
+            val lldp = pin.lldp
+            if (!lldp.isNullOrBlank()) {
+                y += pinText.textSize
+                canvas.drawText(lldp, sx + arm, y, pinText)
+            }
+        }
+    }
+
     private fun bounds(): List<Pair<Double, Double>> {
         val points = ArrayList<Pair<Double, Double>>()
         for (sample in drawing.samples) points += sample.x to sample.y
+        for (pin in drawing.pins) points += pin.x to pin.y
         for (sample in overlay.samples) points += overlayTransform.apply(sample.x, sample.y)
+        for (pin in overlay.pins) points += overlayTransform.apply(pin.x, pin.y)
         val plan = floor
         if (plan != null && !plan.hidden && plan.bitmap.width > 0 && plan.bitmap.height > 0) {
             val w = plan.bitmap.width.toDouble()
