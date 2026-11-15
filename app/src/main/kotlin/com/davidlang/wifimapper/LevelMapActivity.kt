@@ -83,6 +83,7 @@ class LevelMapActivity : Activity() {
     private var floorSim = Similarity.IDENTITY
     private var floorPins = mutableListOf<Pair<Double, Double>>()
     private var floorHidden = false
+    private var floorSourceRun: String? = null
     private var floorLevel: String? = null
     private lateinit var residualView: TextView
     private lateinit var scaleNote: TextView
@@ -132,9 +133,11 @@ class LevelMapActivity : Activity() {
             when (map.gesture) {
                 LevelMapView.Gesture.MOVE_WALK -> showSimilarity(similarity.nudge(nudge))
                 LevelMapView.Gesture.MOVE_PLAN -> {
-                    floorSim = floorSim.nudge(nudge)
-                    saveFloor()
-                    render()
+                    if (!floorEditBlocked(floorNudgeWrites(floorSourceRun, floorPicture(), walkRunId()))) {
+                        floorSim = floorSim.nudge(nudge)
+                        saveFloor()
+                        render()
+                    }
                 }
                 else -> Unit
             }
@@ -304,10 +307,13 @@ class LevelMapActivity : Activity() {
             else -> legendText(thresholds)
         }
         val bitmap = floorBitmap
-        val floorOverlay = if (bitmap == null) {
-            null
-        } else {
+        val floorOverlay = if (
+            bitmap != null &&
+            floorShownInPicture(floorSourceRun, floorPicture(), walkRunId())
+        ) {
             LevelMapView.FloorOverlay(bitmap, floorSim, floorPins.toList(), floorHidden)
+        } else {
+            null
         }
         otherMap.visibility = if (compare == CompareMode.BESIDE) View.VISIBLE else View.GONE
         map.show(
@@ -705,12 +711,17 @@ class LevelMapActivity : Activity() {
         hideFloor.text = S("Hide floor plan")
         hideFloor.setOnCheckedChangeListener { _, checked ->
             if (checked == floorHidden) return@setOnCheckedChangeListener
+            if (floorEditBlocked(floorNudgeWrites(floorSourceRun, floorPicture(), walkRunId()))) {
+                hideFloor.isChecked = floorHidden
+                return@setOnCheckedChangeListener
+            }
             floorHidden = checked
             saveFloor()
             if (ready) render()
         }
         parent.addView(hideFloor, 25)
         parent.addView(button(S("Clear pins")) {
+            if (floorEditBlocked(floorNudgeWrites(floorSourceRun, floorPicture(), walkRunId()))) return@button
             floorPins.clear()
             saveFloor()
             render()
@@ -1159,6 +1170,13 @@ class LevelMapActivity : Activity() {
 
     private fun pinFloor(x: Double, y: Double) {
         val bitmap = floorBitmap ?: return
+        val picture = floorPicture()
+        val runId = walkRunId()
+        if (!floorPinWrites(floorSourceRun, picture, runId)) {
+            tellNotLinedUp()
+            return
+        }
+        if (!floorShownInPicture(floorSourceRun, picture, runId)) floorPins.clear()
         if (floorPins.size >= 3) return
         floorPins += x to y
         val fit = fitImageToPins(bitmap.width, bitmap.height, floorPins)
@@ -1361,20 +1379,50 @@ class LevelMapActivity : Activity() {
             floorBitmap = null
             floorPins.clear()
             floorHidden = false
+            floorSourceRun = null
             floorSim = Similarity.IDENTITY
         } else {
             floorBitmap = loaded.first
             floorSim = loaded.second.transform
             floorPins = loaded.second.pins.toMutableList()
             floorHidden = loaded.second.hidden
+            floorSourceRun = loaded.second.sourceRun
         }
         if (this::hideFloor.isInitialized) hideFloor.isChecked = floorHidden
+    }
+
+    private fun walkRunId(): String {
+        val named = lines.firstOrNull { it.type == "run" && it.run.isNotEmpty() }
+        if (named != null) return named.run
+        return lines.firstOrNull { it.run.isNotEmpty() }?.run.orEmpty()
+    }
+
+    /** A venue similarity on screen is the level frame. Otherwise this walk's own picture. */
+    private fun floorPicture(): FloorPicture {
+        val level = selectedLevel() ?: return FloorPicture.OWN
+        val venueSim = venueSimByLevel[level] ?: return FloorPicture.OWN
+        val venue = venueByLevel[level] ?: return FloorPicture.OWN
+        if (!venue.hasPlaces()) return FloorPicture.OWN
+        return FloorPicture.VENUE
+    }
+
+    /** True when an existing image must not be rewritten. Says the walk is not lined up. */
+    private fun floorEditBlocked(allowed: Boolean): Boolean {
+        if (floorBitmap == null || allowed) return false
+        tellNotLinedUp()
+        return true
+    }
+
+    private fun tellNotLinedUp() {
+        residualView.text = S("This walk is not lined up.")
     }
 
     private fun saveFloor() {
         val level = floorLevel ?: selectedLevel() ?: return
         if (floorBitmap == null) return
-        FloorPlans.saveMeta(this, level, FloorMeta(floorSim, floorPins.toList(), floorHidden))
+        val source = floorSourceRunForPicture(floorPicture(), walkRunId())
+        floorSourceRun = source
+        FloorPlans.saveMeta(this, level, FloorMeta(floorSim, floorPins.toList(), floorHidden, source))
     }
 
     private fun markSameConditions() {

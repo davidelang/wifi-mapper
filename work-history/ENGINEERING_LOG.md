@@ -174,3 +174,8 @@
 - Approved plan: sandbox/plans/venue-ssid-map-20261115-1055-plan.md
 - Work: save marked building SSIDs and radio positions per level, and load them as the reference frame on a later walk
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - floor plan level frame execution start
+
+- Approved plan: sandbox/plans/floor-level-frame-20261115-1142-plan.md
+- Work: keep a floor image in the level frame; do not draw or rewrite it from another walk's own picture

@@ -614,6 +614,51 @@ class AlignTest {
     }
 
     @Test
+    fun floorMetaKeepsSourceRunOnlyForTheWalksOwnPicture() {
+        val sim = Similarity(tx = 2.0, ty = 3.0, radians = 0.0, scale = 0.5)
+        val pins = listOf(1.0 to 2.0, 3.0 to 4.0)
+        val own = FloorMeta(sim, pins, false, "walk-a")
+        val text = own.toJson().toString()
+        assertTrue(text.contains("\"source_run\":\"walk-a\""))
+        val parsed = FloorMeta.parse(text)
+        assertEquals("walk-a", parsed.sourceRun)
+        assertEquals(pins, parsed.pins)
+        assertEquals(2.0, parsed.transform.tx, 0.0)
+        val venue = FloorMeta(sim, pins, true, null)
+        val venueText = venue.toJson().toString()
+        assertFalse(venueText.contains("source_run"))
+        assertNull(FloorMeta.parse(venueText).sourceRun)
+        assertTrue(FloorMeta.parse(venueText).hidden)
+        val legacy = """{"tx":1,"ty":0,"radians":0,"scale":1,"hidden":false,"pins":[{"x":4,"y":5}]}"""
+        val old = FloorMeta.parse(legacy)
+        assertNull(old.sourceRun)
+        assertEquals(4.0, old.pins.single().first, 0.0)
+        assertNull(FloorMeta.parse("""{"tx":0,"ty":0,"radians":0,"scale":1,"hidden":false,"pins":[],"source_run":""}""").sourceRun)
+    }
+
+    @Test
+    fun floorImageStaysInTheLevelFrame() {
+        assertTrue(floorShownInPicture("walk-a", FloorPicture.OWN, "walk-a"))
+        assertTrue(floorNudgeWrites("walk-a", FloorPicture.OWN, "walk-a"))
+        assertTrue(floorPinWrites("walk-a", FloorPicture.OWN, "walk-a"))
+        assertEquals("walk-a", floorSourceRunForPicture(FloorPicture.OWN, "walk-a"))
+        assertTrue(floorShownInPicture(null, FloorPicture.VENUE, "walk-b"))
+        assertTrue(floorNudgeWrites(null, FloorPicture.VENUE, "walk-b"))
+        assertNull(floorSourceRunForPicture(FloorPicture.VENUE, "walk-b"))
+        assertFalse(floorShownInPicture(null, FloorPicture.OWN, "walk-b"))
+        assertFalse(floorNudgeWrites(null, FloorPicture.OWN, "walk-b"))
+        assertFalse(floorPinWrites(null, FloorPicture.OWN, "walk-b"))
+        assertFalse(floorShownInPicture("walk-a", FloorPicture.OWN, "walk-b"))
+        assertFalse(floorNudgeWrites("walk-a", FloorPicture.OWN, "walk-b"))
+        assertFalse(floorPinWrites("walk-a", FloorPicture.OWN, "walk-b"))
+        assertFalse(floorShownInPicture("walk-a", FloorPicture.VENUE, "walk-b"))
+        assertFalse(floorNudgeWrites("walk-a", FloorPicture.VENUE, "walk-b"))
+        assertTrue(floorPinWrites("walk-a", FloorPicture.VENUE, "walk-b"))
+        assertFalse(floorShownInPicture("", FloorPicture.OWN, "walk-a"))
+        assertTrue(floorShownInPicture("", FloorPicture.VENUE, "walk-a"))
+    }
+
+    @Test
     fun heardBssidsAreStrongestFirstWithoutDuplicates() {
         val heard = heardForMark(
             listOf(

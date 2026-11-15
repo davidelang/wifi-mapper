@@ -11,19 +11,24 @@ data class FloorMeta(
     val transform: Similarity,
     val pins: List<Pair<Double, Double>>,
     val hidden: Boolean,
+    /** Run id when the pins were saved from that walk's own picture. Omitted for a venue frame. */
+    val sourceRun: String? = null,
 ) {
     fun toJson(): JSONObject {
         val pinsJson = JSONArray()
         for (pin in pins) {
             pinsJson.put(JSONObject().put("x", pin.first).put("y", pin.second))
         }
-        return JSONObject()
+        val obj = JSONObject()
             .put("tx", transform.tx)
             .put("ty", transform.ty)
             .put("radians", transform.radians)
             .put("scale", transform.scale)
             .put("hidden", hidden)
             .put("pins", pinsJson)
+        val run = sourceRun?.takeIf { it.isNotEmpty() }
+        if (run != null) obj.put("source_run", run)
+        return obj
     }
 
     companion object {
@@ -46,9 +51,46 @@ data class FloorMeta(
                 ),
                 pins = pins,
                 hidden = o.optBoolean("hidden", false),
+                sourceRun = o.optStringOrNull("source_run")?.takeIf { it.isNotEmpty() },
             )
         }
     }
+}
+
+/** The picture on screen. A venue similarity is the level frame. Otherwise the walk's own picture. */
+enum class FloorPicture { OWN, VENUE }
+
+/**
+ * The stored transform is drawn only when this picture is the frame it was saved in.
+ * The walk similarity is not applied to it.
+ */
+fun floorShownInPicture(sourceRun: String?, picture: FloorPicture, walkRunId: String): Boolean {
+    val saved = sourceRun?.takeIf { it.isNotEmpty() }
+    return when (picture) {
+        FloorPicture.VENUE -> saved == null
+        FloorPicture.OWN -> saved != null && saved == walkRunId
+    }
+}
+
+/** A nudge rewrites the file only when the image is already in this picture. */
+fun floorNudgeWrites(sourceRun: String?, picture: FloorPicture, walkRunId: String): Boolean {
+    return floorShownInPicture(sourceRun, picture, walkRunId)
+}
+
+/**
+ * A pin writes when the image is in this picture, or when a venue similarity
+ * is on screen so the new pins are stored in that level frame.
+ * Pins are not saved from another walk's own picture.
+ */
+fun floorPinWrites(sourceRun: String?, picture: FloorPicture, walkRunId: String): Boolean {
+    if (picture == FloorPicture.VENUE) return true
+    return floorShownInPicture(sourceRun, picture, walkRunId)
+}
+
+/** Null omits `source_run`. A venue picture stores pins in the venue frame. */
+fun floorSourceRunForPicture(picture: FloorPicture, walkRunId: String): String? {
+    if (picture == FloorPicture.VENUE) return null
+    return walkRunId.takeIf { it.isNotEmpty() }
 }
 
 /** The floor image stays on this phone. It is not written into the walk file. */
