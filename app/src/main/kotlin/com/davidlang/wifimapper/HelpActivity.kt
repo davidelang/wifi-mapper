@@ -1,7 +1,11 @@
 package com.davidlang.wifimapper
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.TextView
@@ -18,11 +22,83 @@ class HelpActivity : Activity() {
             S("A fast pressure change asks which level you are on and does not pick one."),
             S("Marks are optional and are not used to line the walk up."),
         ).joinToString("\n\n")
+        val notice = findViewById<TextView>(R.id.notice)
+        findViewById<Button>(R.id.send_report).apply {
+            text = S("Send debug report")
+            setOnClickListener {
+                if (sendDebugReport()) notice.text = "" else notice.text = S("No email app was found.")
+            }
+        }
         findViewById<Button>(R.id.open_manual).apply {
             text = S("Manual")
             setOnClickListener {
                 startActivity(Intent(this@HelpActivity, ManualActivity::class.java))
             }
         }
+    }
+
+    /** Version and device fields only. No location, BSSID, walk file, or device id. */
+    private fun debugBody(): String = S(
+        "Version name: %1\$s\nVersion code: %2\$s\nAndroid release: %3\$s\nSDK: %4\$d\nManufacturer: %5\$s\nModel: %6\$s\nABIs: %7\$s\n\n--- Your message below ---",
+        versionName(),
+        versionCode(),
+        Build.VERSION.RELEASE,
+        Build.VERSION.SDK_INT,
+        Build.MANUFACTURER,
+        Build.MODEL,
+        Build.SUPPORTED_ABIS.joinToString(", "),
+    )
+
+    private fun sendDebugReport(): Boolean {
+        val subject = S("Wi-Fi Mapper debug report")
+        val body = debugBody()
+        // mailto is an opaque URI; appendQueryParameter throws. Keep '+' in the address.
+        val address = DEBUG_ADDRESS.replace("+", "%2B")
+        val uri = Uri.parse(
+            "mailto:$address?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}",
+        )
+        val sendTo = Intent(Intent.ACTION_SENDTO, uri).apply {
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(DEBUG_ADDRESS))
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        if (startExternal(sendTo)) return true
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "message/rfc822"
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(DEBUG_ADDRESS))
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        return startExternal(send)
+    }
+
+    private fun startExternal(intent: Intent): Boolean = try {
+        startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    }
+
+    private fun packageInfo() = if (Build.VERSION.SDK_INT >= 33) {
+        packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+    } else {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0)
+    }
+
+    private fun versionName(): String = packageInfo().versionName ?: ""
+
+    private fun versionCode(): String {
+        val info = packageInfo()
+        return if (Build.VERSION.SDK_INT >= 28) {
+            info.longVersionCode.toString()
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toString()
+        }
+    }
+
+    private companion object {
+        const val DEBUG_ADDRESS = "david+wifimapper@lang.hm"
     }
 }

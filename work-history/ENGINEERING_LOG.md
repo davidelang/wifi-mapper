@@ -64,3 +64,9 @@
 - Continuing the sent docs plan after the stopped executor
 - Install the channel-ref design note and manual, keep Help, About, and the reader, and fill the locale catalogs
 - English-only locale filter stays; debug email and Play tips are a later plan
+
+## 2026-11-14 - help email, tips, and locales execution start
+
+- Approved plan: sandbox/plans/help-email-tips-locales-20261114-2100-plan.md
+- Work: Help sends a debug report, About can take a Play tip, and the build packages the shipped locale catalogs
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

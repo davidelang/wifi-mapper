@@ -15,6 +15,15 @@ plugins {
     id("com.android.application")
 }
 
+// en plus each shipped catalog stem. keep-terms.txt and *.override.json are not locales.
+val shippedLocales = file("src/main/i18n").listFiles()
+    ?.asSequence()
+    ?.filter { it.isFile && it.extension == "json" && !it.name.endsWith(".override.json") }
+    ?.map { it.nameWithoutExtension }
+    ?.sorted()
+    ?.toList()
+    ?: emptyList()
+
 android {
     namespace = "com.davidlang.wifimapper"
     compileSdk = 36
@@ -72,7 +81,7 @@ android {
         resValues = false
     }
     androidResources {
-        localeFilters += listOf("en")
+        localeFilters += listOf("en") + shippedLocales
     }
 }
 
@@ -81,6 +90,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("com.android.billingclient:billing-ktx:8.0.0")
     implementation("com.google.ar:core:1.46.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

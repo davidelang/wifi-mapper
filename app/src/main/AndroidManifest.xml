@@ -26,6 +26,18 @@
     <uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />
     <uses-feature android:name="android.hardware.uwb" android:required="false" />
 
+    <!-- Help's debug report must be able to see a mail app (package visibility, Android 11+). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="message/rfc822" />
+        </intent>
+    </queries>
+
     <application
         android:name=".WifiMapperApp"
         android:allowBackup="true"

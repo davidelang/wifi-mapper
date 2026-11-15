@@ -34,6 +34,12 @@ RTT ranges every 802.11mc or 802.11az responder, in batches of the platform cap,
 
 The barometer is stored as pressure. It never selects a level. While a run is open it is watched between scans. A change faster than weather opens one prompt. The starting threshold is 0.15 hPa across 10 seconds, in `levelPromptHpa` and `levelPromptWindowS`. The prompt does not say how far. Lines written while it is unanswered stay on the current level and set `level_prompt`. The user picks the level, including the current one.
 
+## Debug report and tips
+
+Help is the only screen that sends a debug report. The address is david+wifimapper@lang.hm. The seed body is the version name, the version code, the Android release, the SDK integer, the manufacturer, the model, and the ABIs, then a blank line and a place for the user's message. The seed body excludes location, BSSIDs, the walk file, and the device id. About does not send that mail.
+
+About is the only screen that queries Play products `tip_small`, `tip_medium`, and `tip_large`. Billing connects when the user taps Tip, or to finish a tip already recorded on this phone. An ordinary open does not connect. The dependency is `com.android.billingclient:billing-ktx:8.0.0`.
+
 ## Out of this app
 
 Joining to AP logs, coverage colors, a score, roam and disconnect tracking, whether the phone is associated, screen-off recording, syslog, the phone MAC, an NTP query, and pairing or session setup for UWB, BLE channel sounding, or Wi-Fi NAN. Screen-off ends the run.

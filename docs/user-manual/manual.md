@@ -16,9 +16,13 @@ Export copies the closed file to a place you choose. Import reads a file you cho
 
 A foreground phone allows about four Wi-Fi scans in two minutes. Location services must be on, or the BSSID list is empty. On Android 10 and higher you can lift the cap. Turn on Developer options by tapping Build number seven times. Build number is under About phone, or under Software information on phones that put it there. Then turn off Developer options, Networking, Wi-Fi scan throttling. Wording and menu depth differ by phone, and some builds omit the toggle. The app cannot see whether throttling is off. Android 8 and 9 keep the cap and have no such toggle.
 
+Send debug report emails the developer with the app version, the Android version, and the phone model. The message does not contain location, access points, or the walk file.
+
 # About
 
 Wi-Fi Mapper records the walk on this phone. About shows the version. The recording is a text file of one report per Wi-Fi scan. Each report has the scan and one snapshot of the location sources the phone had at that moment.
+
+Tip offers a small, medium, or large tip through Google Play. A build that is not from the Play Store says tips are on the Play Store version.
 
 # Levels and runs
 
