@@ -20,7 +20,7 @@ class HelpActivity : Activity() {
             S("A run records the current level."),
             S("A level change is your choice."),
             S("A fast pressure change asks which level you are on and does not pick one."),
-            S("Marks are optional and are not used to line the walk up."),
+            S("Marks are optional. The same mark label in two walks lines those walks up, and a mark can name a BSSID."),
         ).joinToString("\n\n")
         val notice = findViewById<TextView>(R.id.notice)
         findViewById<Button>(R.id.send_report).apply {

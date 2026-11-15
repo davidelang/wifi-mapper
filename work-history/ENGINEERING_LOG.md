@@ -104,3 +104,9 @@
 - Approved plan: sandbox/plans/map-contention-placement-20261114-2336-plan.md
 - Work: highlight overlapping radios on the opened map, optional live warning tint, estimate unplaced radios from the walk, and refit two walks by SSID group
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - manual matches the map execution start
+
+- Approved plan: sandbox/plans/manual-matches-map-20261115-0351-plan.md
+- Work: describe the level map, dB difference, and mark alignment in the manual and Help, and translate those changed sentences
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
