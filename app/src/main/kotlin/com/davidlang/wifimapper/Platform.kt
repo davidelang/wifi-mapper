@@ -1207,9 +1207,17 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private fun openLldpProcess(): Process? {
         val helper = lldpHelperPath(context.applicationInfo.nativeLibraryDir) ?: return null
         val su = suBinary()
-        return ProcessBuilder(su, "-c", helper)
-            .redirectError(ProcessBuilder.Redirect.DISCARD)
-            .start()
+        val proc = ProcessBuilder(su, "-c", helper).start()
+        Thread({
+            try {
+                val err = proc.errorStream
+                val buf = ByteArray(256)
+                while (err.read(buf) >= 0) {
+                }
+            } catch (_: Throwable) {
+            }
+        }, "lldp-err").apply { isDaemon = true }.start()
+        return proc
     }
 
     private fun onLldpLine(line: String) {
