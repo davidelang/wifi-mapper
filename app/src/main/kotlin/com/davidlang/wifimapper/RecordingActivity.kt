@@ -222,6 +222,18 @@ class RecordingActivity : Activity() {
         outState.putBoolean("follow", following)
     }
 
+    /** A restored unchecked box is the view from before ARCore answered, not a user choice. */
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        val unset = !WalkSettings.arcoreStored(this)
+        if (unset) arcoreOn.setOnCheckedChangeListener(null)
+        super.onRestoreInstanceState(savedInstanceState)
+        if (!unset) return
+        wireArcore()
+        arcoreOn.removeCallbacks(cameraDefaultRetry)
+        cameraChecks = 0
+        settleCameraDefault()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
