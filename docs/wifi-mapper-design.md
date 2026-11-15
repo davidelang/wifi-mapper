@@ -2,7 +2,7 @@
 
 Developer notes. This file stays English. It is not a user manual and it is not translated.
 
-The phone records a walk. Another device can import the file. Other work joins it to AP logs. This app does not draw coverage, compare walks, or score a change.
+The phone records a walk and draws one level of it. Another device can import the file and draw that level the same way. Other work joins the file to AP logs. This app does not compare walks or score a change.
 
 ## Three records
 
@@ -60,6 +60,26 @@ There is no end line. A torn last line is skipped on read. Earlier lines still l
 
 The app lists walks it recorded, walks it imported, and walks in a folder the user granted. Opening a `.json`, `.jsonl`, or `.zip`, or receiving one shared into the app, puts those walks on the list. A zip shows each walk file inside it. One walk shares as that file. Several walks share as a zip of those files. Delete removes the app's copy and does not delete a file that only lives outside the app.
 
+## Level map
+
+One canvas draws one level. The live recording screen and an opened walk use that same drawing. The background is blank. The walk file does not gain a band field, color thresholds, or a hide list. Those stay on this phone.
+
+A dot is the latest fresh position. A thin line joins earlier positions that share a frame. A larger blob is a scan where the current selection was heard. A stretch of the line with no blob was not heard. There is no separate not-heard marker and no gridded heat map.
+
+A sample whose `arcore.tracking` is `TRACKING` is drawn at `tx`, `tz`. A later sample that is not tracking is not joined to that line. It is drawn at `steps.x`, `steps.y` when the steps object is present. A sample with neither object adds no dot and no blob. A missing `arcore` or `steps` object means that source did not update, and the old point is not drawn again.
+
+Before or during a run the user picks one SSID or one BSSID. The choices grow as names are heard. Any SSID is allowed. The pick does not change what is recorded. An SSID blob is the strongest RSSI of that SSID on that scan, on every band. A BSSID blob is that radio only.
+
+After the walk the same canvas takes filters together: SSID, BSSID, strongest heard, band, channel, channel width, generation, an RSSI range, a time span, and the hide list. Strongest heard is the strongest RSSI left on that scan after the other filters. Width is the stored string `20`, `40`, `80`, `160`, `80+80`, or `320`. Generation is the stored string `legacy`, `11n`, `11ac`, `11ax`, `11ad`, or `11be`. A missing width or generation is left out of that filter. It is not filed under a guessed name. Band comes from `freq_mhz`: below 3000 is 2.4, below 5925 is 5, otherwise 6. Hidden names stay hidden on later runs and are not written into a shared file. The app does not group BSSIDs into a physical AP.
+
+The legend shows the color thresholds in use. The user can change them. The same thresholds apply live and after the walk. The defaults, in dBm, are green at −65 and stronger, yellow from −75, orange from −82, and red weaker than −82.
+
+During a run the map follows the walker. Panning or zooming stops following until the user asks to follow again. An opened walk can pan and zoom. The current level is shown. Choosing another level switches the canvas.
+
+Tapping a sample shows the SSID, BSSID, band, channel, width, and RSSI heard there, the time, which frame placed the dot, and the association recorded on that scan.
+
+The recording screen is still where a run starts and stops. The walk list, share, and delete stay. Opening a listed walk shows one level. When the file has more than one level id, the user picks the level.
+
 ## Out of this app
 
-Joining to AP logs, coverage colors, a score, roam and disconnect tracking, syslog, the phone MAC, an NTP query, BLE channel sounding, and Wi-Fi NAN.
+Joining to AP logs, a score, roam and disconnect tracking, syslog, the phone MAC, an NTP query, BLE channel sounding, and Wi-Fi NAN.

@@ -76,3 +76,9 @@
 - Approved plan: sandbox/plans/collection-gaps-20261114-2326-plan.md
 - Work: keep a walk recording until Stop, record scan timing, association, GPS, RTT, and UWB, and list and share walks
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - level map execution start
+
+- Approved plan: sandbox/plans/level-map-20261114-2336-plan.md
+- Work: draw one level as a path and coverage blobs, live and from a stored walk, with filters and thresholds on the phone
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

@@ -35,6 +35,47 @@ object WalkSettings {
 
     fun setArcoreOn(context: Context, value: Boolean) = putBool(context, "arcore", value)
 
+    fun thresholds(context: Context): RssiThresholds {
+        val stored = prefs(context)
+        return RssiThresholds(
+            green = stored.getInt(GREEN, -65),
+            yellow = stored.getInt(YELLOW, -75),
+            orange = stored.getInt(ORANGE, -82),
+        )
+    }
+
+    fun setThresholds(context: Context, thresholds: RssiThresholds) {
+        prefs(context).edit()
+            .putInt(GREEN, thresholds.green)
+            .putInt(YELLOW, thresholds.yellow)
+            .putInt(ORANGE, thresholds.orange)
+            .apply()
+    }
+
+    fun hiddenSsids(context: Context): Set<String> = stringSet(context, HIDDEN_SSIDS)
+
+    fun hiddenBssids(context: Context): Set<String> = stringSet(context, HIDDEN_BSSIDS)
+
+    fun hideSsid(context: Context, ssid: String) {
+        val clean = ssid.trim()
+        if (clean.isEmpty()) return
+        putStringSet(context, HIDDEN_SSIDS, hiddenSsids(context) + clean)
+    }
+
+    fun unhideSsid(context: Context, ssid: String) {
+        putStringSet(context, HIDDEN_SSIDS, hiddenSsids(context) - ssid)
+    }
+
+    fun hideBssid(context: Context, bssid: String) {
+        val clean = bssid.trim().lowercase()
+        if (clean.isEmpty()) return
+        putStringSet(context, HIDDEN_BSSIDS, hiddenBssids(context) + clean)
+    }
+
+    fun unhideBssid(context: Context, bssid: String) {
+        putStringSet(context, HIDDEN_BSSIDS, hiddenBssids(context) - bssid.trim().lowercase())
+    }
+
     private fun choice(context: Context, key: String, fallback: Long, choices: List<Long>): Long {
         val stored = prefs(context).getLong(key, fallback)
         return if (stored in choices) stored else fallback
@@ -48,5 +89,20 @@ object WalkSettings {
         prefs(context).edit().putBoolean(key, value).apply()
     }
 
+    private fun stringSet(context: Context, key: String): Set<String> {
+        val raw = prefs(context).getStringSet(key, emptySet()) ?: emptySet()
+        return raw.toSet()
+    }
+
+    private fun putStringSet(context: Context, key: String, values: Set<String>) {
+        prefs(context).edit().putStringSet(key, HashSet(values)).apply()
+    }
+
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private const val GREEN = "green_dbm"
+    private const val YELLOW = "yellow_dbm"
+    private const val ORANGE = "orange_dbm"
+    private const val HIDDEN_SSIDS = "hidden_ssids"
+    private const val HIDDEN_BSSIDS = "hidden_bssids"
 }

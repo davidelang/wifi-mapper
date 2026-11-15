@@ -8,6 +8,8 @@ import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.view.WindowManager
 import android.widget.AdapterView
@@ -48,7 +50,27 @@ class RecordingActivity : Activity() {
     private var walkItems: List<WalkItem> = emptyList()
     private val selected = HashSet<String>()
     private var listGen = 0
+    private var mapGen = 0
     private val io = Executors.newSingleThreadExecutor()
+    private lateinit var mapView: LevelMapView
+    private lateinit var mapLevel: TextView
+    private lateinit var mapLegend: TextView
+    private lateinit var mapDetail: TextView
+    private lateinit var showMode: Spinner
+    private lateinit var showPick: Spinner
+    private lateinit var showSsid: EditText
+    private lateinit var followButton: Button
+    private lateinit var hiddenList: LinearLayout
+    private lateinit var thresholdGreen: EditText
+    private lateinit var thresholdYellow: EditText
+    private lateinit var thresholdOrange: EditText
+    private var heard = HeardLists(emptyList(), emptyList())
+    private var choiceKey = ""
+    private var choiceMode = -1
+    private var showBind = false
+    private var selectedBssid: String? = null
+    private var following = true
+    private var shownLevel: String? = null
 
     private val onRecorded: () -> Unit = { if (!isDestroyed) refresh() }
     private val stopThisAr: () -> Unit = { arWalker?.stop() }
@@ -154,6 +176,7 @@ class RecordingActivity : Activity() {
             WalkSettings.setPauseMs(this, it)
         }
         blankCover.setOnClickListener { setBlank(false) }
+        bindMap(savedInstanceState)
         val throttle = findViewById<TextView>(R.id.throttle)
         val cap = S("A foreground phone allows about four Wi-Fi scans in two minutes. Location services must be on, or the BSSID list is empty.")
         val how = if (Build.VERSION.SDK_INT >= 29) {
@@ -170,6 +193,14 @@ class RecordingActivity : Activity() {
         refresh()
         refreshWalks()
         if (savedInstanceState == null) takeShared(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("show_ssid", showSsid.text?.toString())
+        outState.putInt("show_mode", showMode.selectedItemPosition)
+        outState.putString("show_bssid", selectedBssid)
+        outState.putBoolean("follow", following)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -479,13 +510,21 @@ class RecordingActivity : Activity() {
                 walkItems = items
                 walks.removeAllViews()
                 for (item in items) {
+                    val row = LinearLayout(this)
+                    row.orientation = LinearLayout.HORIZONTAL
                     val box = CheckBox(this)
+                    box.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     box.text = item.label
                     box.isChecked = item.key in selected
                     box.setOnCheckedChangeListener { _, checked ->
                         if (checked) selected.add(item.key) else selected.remove(item.key)
                     }
-                    walks.addView(box)
+                    val open = Button(this)
+                    open.text = S("Open")
+                    open.setOnClickListener { openWalk(item) }
+                    row.addView(box)
+                    row.addView(open)
+                    walks.addView(row)
                 }
             }
         }
@@ -573,6 +612,240 @@ class RecordingActivity : Activity() {
             }.joinToString("\n")
         }
         applyScreen()
+        refreshMap()
+    }
+
+    private fun bindMap(saved: Bundle?) {
+        mapView = findViewById(R.id.level_map)
+        mapLevel = findViewById(R.id.map_level)
+        mapLegend = findViewById(R.id.map_legend)
+        mapDetail = findViewById(R.id.map_detail)
+        showMode = findViewById(R.id.show_mode)
+        showPick = findViewById(R.id.show_pick)
+        showSsid = findViewById(R.id.show_ssid)
+        followButton = findViewById(R.id.follow_map)
+        hiddenList = findViewById(R.id.hidden_list)
+        thresholdGreen = findViewById(R.id.threshold_green)
+        thresholdYellow = findViewById(R.id.threshold_yellow)
+        thresholdOrange = findViewById(R.id.threshold_orange)
+        findViewById<TextView>(R.id.thresholds_caption).text = S("Thresholds")
+        findViewById<TextView>(R.id.hidden_caption).text = S("Hidden")
+        showSsid.hint = S("SSID")
+        if (saved != null) {
+            following = saved.getBoolean("follow", true)
+            selectedBssid = saved.getString("show_bssid")
+            showSsid.setText(saved.getString("show_ssid").orEmpty())
+        }
+        val modeLabels = listOf(S("SSID"), S("BSSID"))
+        val modeAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, modeLabels)
+        modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        showBind = true
+        showMode.adapter = modeAdapter
+        showMode.setSelection(saved?.getInt("show_mode") ?: 0)
+        showBind = false
+        showMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (showBind) return
+                choiceKey = ""
+                applyShowMode()
+                updateChoices(heard)
+                refreshMap()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        showPick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (showBind) return
+                if (showMode.selectedItemPosition == 0) {
+                    val name = heard.ssids.getOrNull(position) ?: return
+                    if (showSsid.text?.toString() != name) showSsid.setText(name)
+                } else {
+                    selectedBssid = heard.radios.getOrNull(position)?.bssid
+                    refreshMap()
+                }
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        showSsid.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!showBind) refreshMap()
+            }
+        })
+        findViewById<Button>(R.id.fit_map).apply {
+            text = S("Fit")
+            setOnClickListener {
+                following = false
+                followButton.text = S("Follow")
+                mapView.fit()
+            }
+        }
+        followButton.setOnClickListener {
+            following = true
+            followButton.text = S("Following")
+            mapView.follow = true
+        }
+        findViewById<Button>(R.id.hide_show).apply {
+            text = S("Hide")
+            setOnClickListener { hideCurrent() }
+        }
+        findViewById<Button>(R.id.apply_thresholds).apply {
+            text = S("Use these thresholds")
+            setOnClickListener {
+                val next = readThresholds(thresholdGreen, thresholdYellow, thresholdOrange)
+                if (next == null) {
+                    writeThresholds(WalkSettings.thresholds(this@RecordingActivity), thresholdGreen, thresholdYellow, thresholdOrange)
+                    return@setOnClickListener
+                }
+                WalkSettings.setThresholds(this@RecordingActivity, next)
+                refreshMap()
+            }
+        }
+        writeThresholds(WalkSettings.thresholds(this), thresholdGreen, thresholdYellow, thresholdOrange)
+        mapView.follow = following
+        followButton.text = if (following) S("Following") else S("Follow")
+        mapView.onSample = { mapDetail.text = formatSample(it) }
+        mapView.onNavigated = {
+            following = false
+            followButton.text = S("Follow")
+        }
+        applyShowMode()
+        refreshHidden()
+        updateLegend(WalkSettings.thresholds(this))
+    }
+
+    private fun refreshHidden() {
+        fillHiddenList(this, hiddenList) {
+            choiceKey = ""
+            refreshHidden()
+            refreshMap()
+        }
+    }
+
+    private fun applyShowMode() {
+        showSsid.visibility = if (showMode.selectedItemPosition == 0) View.VISIBLE else View.GONE
+    }
+
+    private fun hideCurrent() {
+        if (showMode.selectedItemPosition == 0) {
+            val name = showSsid.text?.toString()?.trim().orEmpty()
+            if (name.isEmpty()) return
+            WalkSettings.hideSsid(this, name)
+            showBind = true
+            showSsid.setText("")
+            showBind = false
+        } else {
+            val bssid = selectedBssid ?: return
+            WalkSettings.hideBssid(this, bssid)
+            selectedBssid = null
+        }
+        choiceKey = ""
+        refreshHidden()
+        refreshMap()
+    }
+
+    private fun openWalk(item: WalkItem) {
+        val intent = Intent(this, LevelMapActivity::class.java)
+        intent.putExtra(LevelMapActivity.EXTRA_KEY, item.key)
+        startActivity(intent)
+    }
+
+    private fun refreshMap() {
+        val gen = ++mapGen
+        val runId = app.recorder.openRunId
+        val levelId = app.recorder.levelId
+        val query = liveQuery()
+        val thresholds = WalkSettings.thresholds(this)
+        updateLegend(thresholds)
+        mapLevel.text = levelCaption(levelId)
+        if (shownLevel != levelId) {
+            val switched = shownLevel != null && levelId != null
+            shownLevel = levelId
+            if (switched) mapView.resetGesture()
+        }
+        if (runId == null || levelId == null) {
+            mapView.follow = following
+            mapView.show(LevelDrawing.EMPTY, thresholds)
+            updateChoices(HeardLists(emptyList(), emptyList()))
+            return
+        }
+        io.execute {
+            val parsed = try {
+                parseWalkText(app.runs.readLines(runId).joinToString("\n"))
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val drawing = drawLevel(parsed, levelId, query)
+            val names = heardChoices(parsed, query.hiddenSsids, query.hiddenBssids)
+            runOnUiThread {
+                if (gen != mapGen || isDestroyed) return@runOnUiThread
+                mapView.follow = following
+                mapView.show(drawing, thresholds)
+                updateChoices(names)
+            }
+        }
+    }
+
+    private fun liveQuery(): MapQuery {
+        val hiddenSsids = WalkSettings.hiddenSsids(this)
+        val hiddenBssids = WalkSettings.hiddenBssids(this)
+        return if (showMode.selectedItemPosition == 0) {
+            val ssid = showSsid.text?.toString()?.trim()?.ifEmpty { null }
+            if (ssid == null) {
+                MapQuery(mode = ShowMode.NONE, hiddenSsids = hiddenSsids, hiddenBssids = hiddenBssids)
+            } else {
+                MapQuery(mode = ShowMode.SSID, ssid = ssid, hiddenSsids = hiddenSsids, hiddenBssids = hiddenBssids)
+            }
+        } else {
+            val bssid = selectedBssid
+            if (bssid.isNullOrEmpty()) {
+                MapQuery(mode = ShowMode.NONE, hiddenSsids = hiddenSsids, hiddenBssids = hiddenBssids)
+            } else {
+                MapQuery(mode = ShowMode.BSSID, bssid = bssid, hiddenSsids = hiddenSsids, hiddenBssids = hiddenBssids)
+            }
+        }
+    }
+
+    private fun updateChoices(next: HeardLists) {
+        heard = next
+        val mode = showMode.selectedItemPosition
+        val key = next.ssids.joinToString("\u0000") + "\u0001" + next.radios.joinToString("\u0000") { it.bssid }
+        if (key == choiceKey && mode == choiceMode) return
+        choiceKey = key
+        choiceMode = mode
+        showBind = true
+        val labels = if (mode == 0) next.ssids else next.radios.map { radioLabel(it) }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        showPick.adapter = adapter
+        var assigned = false
+        if (mode != 0 && next.radios.isNotEmpty()) {
+            val keep = next.radios.indexOfFirst { it.bssid.equals(selectedBssid, ignoreCase = true) }
+            if (keep >= 0) {
+                showPick.setSelection(keep)
+            } else {
+                showPick.setSelection(0)
+                selectedBssid = next.radios[0].bssid
+                assigned = true
+            }
+        }
+        showBind = false
+        applyShowMode()
+        if (assigned) refreshMap()
+    }
+
+    private fun updateLegend(thresholds: RssiThresholds) {
+        mapLegend.text = legendText(thresholds)
+    }
+
+    private fun levelCaption(levelId: String?): String {
+        if (levelId == null) return S("Level")
+        val label = app.recorder.levels().firstOrNull { it.id == levelId }?.label
+        val name = if (label.isNullOrBlank()) levelId else label
+        return S("Level %1\$s", name)
     }
 
     private fun applyScreen() {
