@@ -2,9 +2,11 @@ package com.davidlang.wifimapper
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.zip.ZipInputStream
 
 data class LevelEntry(val id: String, val label: String?)
 
@@ -91,6 +93,11 @@ class DirectoryRuns(val dir: File) {
     }
 
     fun readBytes(runId: String): ByteArray = file(runId).readBytes()
+
+    fun files(): List<File> {
+        val found = dir.listFiles() ?: return emptyList()
+        return found.filter { it.isFile && isWalkName(it.name) }.sortedBy { it.name }
+    }
 }
 
 class WalkRecorder(
@@ -107,6 +114,10 @@ class WalkRecorder(
     var scanLines: Int = 0
         private set
     var observations: Int = 0
+        private set
+    @Volatile var scanTimeouts: Int = 0
+        private set
+    @Volatile var scanRefusals: Int = 0
         private set
     private val distinct = linkedSetOf<String>()
     private val markLabels = mutableListOf<String>()
@@ -150,7 +161,7 @@ class WalkRecorder(
     }
 
     @Synchronized
-    fun start(level: String, info: RunInfo, clocks: Clocks) {
+    fun start(level: String, info: RunInfo, clocks: Clocks, association: Association? = null) {
         check(sink == null) { "a run is already open" }
         steps.reset()
         levelId = level
@@ -159,13 +170,15 @@ class WalkRecorder(
         seq = 0
         scanLines = 0
         observations = 0
+        scanTimeouts = 0
+        scanRefusals = 0
         distinct.clear()
         markLabels.clear()
         prompt.rearm(0.0, null)
         promptOpen = false
         lastPressure = null
         sink = runs.open(run)
-        append("run", clocks, runInfo = info)
+        append("run", clocks, runInfo = info, association = association)
         writeLevel(clocks)
     }
 
@@ -188,12 +201,73 @@ class WalkRecorder(
     fun currentSteps(raw: Long, headingRad: Double?): StepSample? = noteSteps(raw, headingRad)
 
     @Synchronized
-    fun addScan(clocks: Clocks, bssids: List<BssidObs>, location: LocationSnapshot?) {
+    fun addScan(
+        clocks: Clocks,
+        bssids: List<BssidObs>,
+        location: LocationSnapshot?,
+        association: Association? = null,
+        cached: Boolean? = null,
+        resultsUpdated: Boolean? = null,
+    ): Int {
         check(sink != null) { "no open run" }
         scanLines += 1
         observations += bssids.size
         bssids.forEach { distinct += it.bssid }
-        append("scan", clocks, bssids = bssids, location = location, promptFlag = promptOpen)
+        return append(
+            "scan",
+            clocks,
+            bssids = bssids,
+            location = location,
+            promptFlag = promptOpen,
+            association = association,
+            cached = cached,
+            resultsUpdated = resultsUpdated,
+        )
+    }
+
+    @Synchronized
+    fun addScanAttempt(
+        clocks: Clocks,
+        outcome: String,
+        throttled: Boolean,
+        association: Association?,
+        scanTimeoutMs: Long? = null,
+    ): Int {
+        check(sink != null) { "no open run" }
+        if (outcome == "timeout") scanTimeouts += 1
+        if (outcome == "refused") scanRefusals += 1
+        return append(
+            "scan_attempt",
+            clocks,
+            association = association,
+            outcome = outcome,
+            throttled = throttled,
+            scanTimeoutMs = scanTimeoutMs,
+        )
+    }
+
+    @Synchronized
+    fun addAssociation(clocks: Clocks, association: Association): Int {
+        check(sink != null) { "no open run" }
+        return append("association", clocks, association = association)
+    }
+
+    @Synchronized
+    fun addRtt(clocks: Clocks, scanSeq: Int, bssid: String, fix: RttFix): Int {
+        check(sink != null) { "no open run" }
+        return append("rtt", clocks, scanSeq = scanSeq, rttBssid = bssid, rtt = fix)
+    }
+
+    @Synchronized
+    fun addUwb(clocks: Clocks, sighting: UwbSighting): Int {
+        check(sink != null) { "no open run" }
+        return append("uwb", clocks, uwbResult = sighting)
+    }
+
+    @Synchronized
+    fun addUwbState(clocks: Clocks, ranging: Boolean): Int {
+        check(sink != null) { "no open run" }
+        return append("uwb_state", clocks, uwbRanging = ranging)
     }
 
     @Synchronized
@@ -226,7 +300,18 @@ class WalkRecorder(
         bssids: List<BssidObs>? = null,
         location: LocationSnapshot? = null,
         promptFlag: Boolean = false,
-    ) {
+        association: Association? = null,
+        cached: Boolean? = null,
+        resultsUpdated: Boolean? = null,
+        outcome: String? = null,
+        throttled: Boolean? = null,
+        scanTimeoutMs: Long? = null,
+        scanSeq: Int? = null,
+        rttBssid: String? = null,
+        rtt: RttFix? = null,
+        uwbResult: UwbSighting? = null,
+        uwbRanging: Boolean? = null,
+    ): Int {
         val sink = checkNotNull(this.sink)
         val level = checkNotNull(levelId)
         val run = checkNotNull(openRunId)
@@ -244,24 +329,74 @@ class WalkRecorder(
             markLabel = markLabel,
             bssids = bssids,
             location = location,
+            association = association,
+            cached = cached,
+            resultsUpdated = resultsUpdated,
+            outcome = outcome,
+            throttled = throttled,
+            scanTimeoutMs = scanTimeoutMs,
+            scanSeq = scanSeq,
+            rttBssid = rttBssid,
+            rtt = rtt,
+            uwbResult = uwbResult,
+            uwbRanging = uwbRanging,
         )
         sink.appendLine(line.text())
+        return seq
     }
 }
 
 fun importRecording(bytes: ByteArray, catalog: LevelCatalog, dest: File) {
     dest.parentFile?.mkdirs()
     dest.writeBytes(bytes)
-    val text = bytes.toString(Charsets.UTF_8)
-    for (line in text.split('\n')) {
-        if (line.isBlank()) continue
-        val o = try {
-            JSONObject(line)
-        } catch (_: Exception) {
-            continue
-        }
-        val level = o.optStringOrNull("level") ?: continue
-        val label = if (o.optStringOrNull("type") == "level") o.optStringOrNull("level_label") else null
-        catalog.add(level, label)
+    for (line in parseWalkText(bytes.toString(Charsets.UTF_8))) {
+        val label = if (line.type == "level") line.levelLabel else null
+        catalog.add(line.level, label)
     }
+}
+
+/** Reads a walk. A torn last line is skipped. Earlier lines still load. */
+fun parseWalkText(text: String): List<RecordedLine> {
+    val rows = text.split('\n').toMutableList()
+    while (rows.lastOrNull()?.isBlank() == true) rows.removeAt(rows.lastIndex)
+    if (rows.isEmpty()) return emptyList()
+    val out = ArrayList<RecordedLine>(rows.size)
+    for (i in rows.indices) {
+        val row = rows[i]
+        if (row.isBlank()) continue
+        try {
+            out.add(RecordedLine.parse(row))
+        } catch (_: Exception) {
+            if (i != rows.lastIndex) continue
+        }
+    }
+    return out
+}
+
+fun isWalkName(name: String): Boolean {
+    val lower = name.lowercase()
+    return lower.endsWith(".json") || lower.endsWith(".jsonl")
+}
+
+/** Names of walk files in a JSONL or JSON file, or inside a zip. Other entries are left out. */
+fun listWalkNames(fileName: String, bytes: ByteArray): List<String> {
+    val lower = fileName.lowercase()
+    if (isWalkName(lower)) {
+        return if (parseWalkText(bytes.toString(Charsets.UTF_8)).isNotEmpty()) listOf(fileName) else emptyList()
+    }
+    if (!lower.endsWith(".zip")) return emptyList()
+    val names = ArrayList<String>()
+    ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+        var entry = zip.nextEntry
+        while (entry != null) {
+            val name = entry.name
+            if (!entry.isDirectory && isWalkName(name) && !name.startsWith("__MACOSX")) {
+                val body = zip.readBytes()
+                if (parseWalkText(body.toString(Charsets.UTF_8)).isNotEmpty()) names.add(name)
+            }
+            zip.closeEntry()
+            entry = zip.nextEntry
+        }
+    }
+    return names
 }

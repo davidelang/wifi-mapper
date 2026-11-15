@@ -92,6 +92,9 @@ kotlin {
 dependencies {
     implementation("com.android.billingclient:billing-ktx:8.0.0")
     implementation("com.google.ar:core:1.46.0")
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.core.uwb:uwb:1.0.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

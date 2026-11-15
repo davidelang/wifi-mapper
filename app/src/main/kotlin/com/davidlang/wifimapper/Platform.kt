@@ -18,8 +18,11 @@ import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.ConnectivityManager
 import android.net.MacAddress
+import android.net.NetworkCapabilities
 import android.net.wifi.ScanResult
+import android.net.wifi.SupplicantState
 import android.net.wifi.WifiManager
 import android.net.wifi.rtt.RangingRequest
 import android.net.wifi.rtt.RangingResult
@@ -34,7 +37,6 @@ import android.os.SystemClock
 import android.provider.Settings
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 
 fun readCapabilities(context: Context): RunInfo {
     val pm = context.packageManager
@@ -239,51 +241,161 @@ fun toPending(result: ScanResult): PendingAp? {
     return PendingAp(obs, mac, responder)
 }
 
-fun fixOf(location: Location): Fix = Fix(
-    lat = location.latitude,
-    lon = location.longitude,
-    accuracyM = if (location.hasAccuracy()) location.accuracy.toDouble() else null,
-    altitudeM = if (location.hasAltitude()) location.altitude else null,
-    speedMps = if (location.hasSpeed()) location.speed.toDouble() else null,
-    bearingDeg = if (location.hasBearing()) location.bearing.toDouble() else null,
-    timeMs = location.time,
+fun fixOf(location: Location): Fix {
+    val mock = if (Build.VERSION.SDK_INT >= 31) location.isMock else {
+        @Suppress("DEPRECATION")
+        location.isFromMockProvider
+    }
+    return Fix(
+        lat = location.latitude,
+        lon = location.longitude,
+        accuracyM = if (location.hasAccuracy()) location.accuracy.toDouble() else null,
+        altitudeM = if (location.hasAltitude()) location.altitude else null,
+        speedMps = if (location.hasSpeed()) location.speed.toDouble() else null,
+        bearingDeg = if (location.hasBearing()) location.bearing.toDouble() else null,
+        timeMs = location.time,
+        verticalAccuracyM = if (location.hasVerticalAccuracy()) location.verticalAccuracyMeters.toDouble() else null,
+        speedAccuracyMps = if (location.hasSpeedAccuracy()) location.speedAccuracyMetersPerSecond.toDouble() else null,
+        bearingAccuracyDeg = if (location.hasBearingAccuracy()) location.bearingAccuracyDegrees.toDouble() else null,
+        mock = mock,
+    )
+}
+
+fun versionNameOf(context: Context): String? = try {
+    context.packageManager.getPackageInfo(context.packageName, 0).versionName?.takeIf { it.isNotBlank() }
+} catch (_: Throwable) {
+    null
+}
+
+fun automaticTimeOn(context: Context): Boolean? = try {
+    Settings.Global.getInt(context.contentResolver, Settings.Global.AUTO_TIME, 0) == 1
+} catch (_: Throwable) {
+    null
+}
+
+fun throttleOn(wifi: WifiManager?): Boolean {
+    if (Build.VERSION.SDK_INT >= 30 && wifi != null) {
+        return try {
+            wifi.isScanThrottleEnabled
+        } catch (_: Throwable) {
+            true
+        }
+    }
+    return true
+}
+
+fun wifiAddresses(context: Context): List<IpAddress> {
+    val cm = context.getSystemService(ConnectivityManager::class.java) ?: return emptyList()
+    val networks = try {
+        cm.allNetworks
+    } catch (_: Throwable) {
+        return emptyList()
+    }
+    val out = ArrayList<IpAddress>()
+    for (network in networks) {
+        val caps = try {
+            cm.getNetworkCapabilities(network)
+        } catch (_: Throwable) {
+            null
+        } ?: continue
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+        val links = try {
+            cm.getLinkProperties(network)?.linkAddresses
+        } catch (_: Throwable) {
+            null
+        } ?: continue
+        for (link in links) {
+            val host = link.address?.hostAddress?.substringBefore('%') ?: continue
+            val scope = try {
+                addressScope(host)
+            } catch (_: Throwable) {
+                continue
+            }
+            out.add(IpAddress(host, link.prefixLength, scope))
+        }
+    }
+    return out.distinctBy { it.address }.sortedBy { it.address }
+}
+
+fun sampleAssociation(context: Context): Association {
+    val wifi = context.getSystemService(WifiManager::class.java)
+    val info = try {
+        wifi?.connectionInfo
+    } catch (_: Throwable) {
+        null
+    }
+    val connected = info != null && info.networkId != -1 && info.supplicantState == SupplicantState.COMPLETED
+    return associationFacts(
+        connected = connected,
+        ssid = info?.ssid,
+        bssid = info?.bssid,
+        rssi = if (connected) info?.rssi else null,
+        freqMhz = if (connected) info?.frequency else null,
+        addresses = if (connected) wifiAddresses(context) else emptyList(),
+    )
+}
+
+data class SessionOptions(
+    val gps: Boolean,
+    val steps: Boolean,
+    val arcore: Boolean,
+    val uwb: Boolean,
+    val scanTimeoutMs: Long,
+    val rttTimeoutMs: Long,
+    val pauseMs: Long,
+    val association: Association,
 )
 
 class SourceHub(private val context: Context, private val recorder: WalkRecorder) {
     private val main = Handler(Looper.getMainLooper())
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val callbacks: ExecutorService = Executors.newSingleThreadExecutor()
+    private val rangeExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val wifi = context.getSystemService(WifiManager::class.java)
     private val rtt = if (Build.VERSION.SDK_INT >= 28) context.getSystemService(WifiRttManager::class.java) else null
     private val location = context.getSystemService(LocationManager::class.java)
     private val sensors = context.getSystemService(SensorManager::class.java)
     private var scanner: BluetoothLeScanner? = null
-    private var scanCallback: WifiManager.ScanResultsCallback? = null
     private var bleCallback: ScanCallback? = null
     private var previousKey: List<Pair<String, Long>>? = null
-    private val scanGate = Object()
-    private val arrived = ArrayDeque<ArrivedScan>()
-    private var lineHeld = false
-    private var accepting = false
-    private var gps: Fix? = null
-    private var network: Fix? = null
-    private var fused: Fix? = null
-    private var gnss: GnssFix? = null
-    private var gpsUtcOffsetS: Int? = null
-    private var baro: Double? = null
-    private var steps: StepSample? = null
+    private val gate = ScanAttemptGate()
+    private val sleepLock = Object()
+    @Volatile private var gps: Fix? = null
+    @Volatile private var gpsElapsed: Long = 0L
+    @Volatile private var gnss: GnssFix? = null
+    @Volatile private var gpsUtcOffsetS: Int? = null
+    @Volatile private var baro: Double? = null
+    @Volatile private var steps: StepSample? = null
+    @Volatile private var stepsElapsed: Long = 0L
+    @Volatile private var lastAttemptDoneElapsed: Long = 0L
     private var lastRaw: Long? = null
     private var lastHeading: Double? = null
     private val ble = mutableListOf<BleSighting>()
-    private val uwb = mutableListOf<UwbSighting>()
     private val nan = mutableListOf<NanSighting>()
-    @Volatile
-    var ar: ArFix? = null
+    @Volatile private var arFix: ArFix? = null
+    @Volatile private var arElapsed: Long = 0L
+    var ar: ArFix?
+        get() = arFix
+        set(value) {
+            arFix = value
+            if (value != null) arElapsed = SystemClock.elapsedRealtimeNanos()
+        }
     var onLine: (() -> Unit)? = null
-    private var running = false
+    @Volatile private var running = false
+    @Volatile private var generation = 0
+    @Volatile var gpsOn = true
+    @Volatile var stepsOn = true
+    @Volatile var arcoreOn = false
+    private var scanTimeoutMs = WalkConstants.SCAN_TIMEOUT_MS
+    private var pauseMs = WalkConstants.PAUSE_MS
+    private var lastAssociation: Association? = null
+    private var uwbRanger: UwbRanger? = null
+    private val ranging = RangingPump()
 
     private val scanReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
-            if (intent?.action == WifiManager.SCAN_RESULTS_AVAILABLE_ACTION) deliverScan()
+            if (intent?.action != WifiManager.SCAN_RESULTS_AVAILABLE_ACTION) return
+            val updated = intent.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED, false)
+            gate.onBroadcast(updated)
         }
     }
 
@@ -316,10 +428,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
-            when (location.provider) {
-                LocationManager.GPS_PROVIDER -> gps = fixOf(location)
-                LocationManager.NETWORK_PROVIDER -> network = fixOf(location)
-                LocationManager.FUSED_PROVIDER -> fused = fixOf(location)
+            if (location.provider == LocationManager.GPS_PROVIDER) {
+                gps = fixOf(location)
+                gpsElapsed = location.elapsedRealtimeNanos
             }
         }
 
@@ -331,223 +442,255 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     fun clocks(): Clocks = nowClocks(gpsUtcOffsetS)
 
-    fun start() {
-        synchronized(scanGate) {
+    fun start(options: SessionOptions) {
+        val gen = synchronized(sleepLock) {
             if (running) return
             running = true
+            generation += 1
+            generation
         }
+        gpsOn = options.gps
+        stepsOn = options.steps
+        arcoreOn = options.arcore
+        scanTimeoutMs = options.scanTimeoutMs
+        pauseMs = options.pauseMs
+        lastAssociation = options.association
+        lastAttemptDoneElapsed = SystemClock.elapsedRealtimeNanos()
         previousKey = null
+        ranging.reset(options.rttTimeoutMs)
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(scanReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION), Context.RECEIVER_NOT_EXPORTED)
         } else {
             context.registerReceiver(scanReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION))
         }
-        if (Build.VERSION.SDK_INT >= 30 && wifi != null) {
-            val callback = object : WifiManager.ScanResultsCallback() {
-                override fun onScanResultsAvailable() = deliverScan()
-            }
-            scanCallback = callback
-            try {
-                wifi.registerScanResultsCallback(executor, callback)
-            } catch (_: Throwable) {
-                scanCallback = null
-            }
-        }
         startSensors()
-        startLocation()
+        if (gpsOn) startLocation()
         startGnss()
         startBle()
         try {
-            wifi?.startScan()
-        } catch (_: SecurityException) {
+            RecordingService.start(context)
+        } catch (_: Throwable) {
         }
-        main.postDelayed(scanLoop, 30_000)
+        if (options.uwb) startUwb()
+        Thread({ scanLoop(gen) }, "wifi-scan").start()
+    }
+
+    fun setGpsEnabled(on: Boolean) {
+        gpsOn = on
+        if (!running) return
+        if (on) startLocation() else location?.removeUpdates(locationListener)
+    }
+
+    fun setStepsEnabled(on: Boolean) {
+        stepsOn = on
+        if (!running) return
+        val sm = sensors ?: return
+        if (on) registerSteps(sm) else unregisterSteps(sm)
+    }
+
+    fun setArcoreEnabled(on: Boolean) {
+        arcoreOn = on
+        if (!on) ar = null
     }
 
     fun stop() {
-        synchronized(scanGate) {
-            if (!running && !lineHeld && arrived.isEmpty() && !accepting) return
+        synchronized(sleepLock) {
+            if (!running) {
+                ranging.abandonAll()
+                return
+            }
             running = false
+            generation += 1
+            sleepLock.notifyAll()
         }
-        main.removeCallbacks(scanLoop)
+        gate.cancel()
+        ranging.abandonAll()
+        uwbRanger?.stop()
+        uwbRanger = null
         try {
             context.unregisterReceiver(scanReceiver)
         } catch (_: Throwable) {
         }
-        val callback = scanCallback
-        if (callback != null && wifi != null) {
-            try {
-                wifi.unregisterScanResultsCallback(callback)
-            } catch (_: Throwable) {
-            }
-        }
-        scanCallback = null
         sensors?.unregisterListener(sensorListener)
         location?.removeUpdates(locationListener)
         stopGnss()
         stopBle()
-        // Captured lists, and the line in RTT, flush before Stop or screen-off closes the run.
-        // The in-flight read still takes its location snapshot, including these ads.
-        synchronized(scanGate) {
-            while (lineHeld || arrived.isNotEmpty() || accepting) {
-                try {
-                    scanGate.wait()
-                } catch (_: InterruptedException) {
-                }
-            }
-        }
         ble.clear()
     }
 
     fun shutdown() {
         stop()
-        executor.shutdown()
+        callbacks.shutdown()
+        rangeExecutor.shutdown()
+    }
+
+    private fun startUwb() {
+        if (Build.VERSION.SDK_INT < 31) return
+        val ranger = UwbRanger(
+            context = context,
+            deviceId = recorder.deviceId,
+            onState = { rangingNow ->
+                try {
+                    recorder.addUwbState(clocks(), rangingNow)
+                } catch (_: IllegalStateException) {
+                }
+                onLine?.let { main.post(it) }
+            },
+            onResult = { sighting ->
+                try {
+                    recorder.addUwb(clocks(), sighting)
+                } catch (_: IllegalStateException) {
+                }
+                onLine?.let { main.post(it) }
+            },
+        )
+        uwbRanger = ranger
+        ranger.start()
     }
 
     fun snapshot(): LocationSnapshot {
         val bleCopy = if (ble.isEmpty()) null else ble.toList()
-        val uwbCopy = if (uwb.isEmpty()) null else uwb.toList()
         val nanCopy = if (nan.isEmpty()) null else nan.toList()
         ble.clear()
-        uwb.clear()
         nan.clear()
+        val done = lastAttemptDoneElapsed
+        val (gpsOut, gpsUpdating) = fresh(gpsOn, gps, gpsElapsed, done)
+        val (arOut, arUpdating) = fresh(arcoreOn, arFix, arElapsed, done)
+        val (stepsOut, stepsUpdating) = fresh(stepsOn, steps, stepsElapsed, done)
         return LocationSnapshot(
-            gps = gps,
-            network = network,
-            fused = fused,
+            gps = gpsOut,
             gnss = gnss,
-            arcore = ar,
-            steps = steps,
+            arcore = arOut,
+            steps = stepsOut,
             baroHpa = baro,
-            uwb = uwbCopy,
             ble = bleCopy,
             nan = nanCopy,
+            gpsUpdating = gpsUpdating,
+            arcoreUpdating = arUpdating,
+            stepsUpdating = stepsUpdating,
         )
     }
 
-    private val scanLoop = object : Runnable {
-        override fun run() {
-            if (!running) return
-            try {
-                wifi?.startScan()
+    private fun <T> fresh(on: Boolean, value: T?, elapsed: Long, done: Long): Pair<T?, Boolean?> {
+        if (!on) return null to null
+        if (value != null && elapsed > done) return value to null
+        return null to false
+    }
+
+    /** One attempt at a time. The next startScan waits until this one finishes, then the pause. */
+    private fun scanLoop(gen: Int) {
+        while (running && generation == gen) {
+            val sample = try {
+                sampleAssociation(context)
+            } catch (_: Throwable) {
+                Association(associated = false)
+            }
+            if (sample != lastAssociation) {
+                if (!writeLine { recorder.addAssociation(clocks(), sample) }) return
+                lastAssociation = sample
+            }
+            gate.openAttempt()
+            val started = try {
+                wifi?.startScan() == true
             } catch (_: SecurityException) {
+                false
             }
-            main.postDelayed(this, 30_000)
+            if (!running || generation != gen) {
+                gate.closeAttempt()
+                return
+            }
+            if (!started) {
+                gate.closeAttempt()
+                val throttled = throttleOn(wifi)
+                finishAttempt()
+                if (!writeLine { recorder.addScanAttempt(clocks(), "refused", throttled, sample) }) return
+                sleepMs(retryWaitMs(refused = true, throttled = throttled, pauseMs = pauseMs), gen)
+                continue
+            }
+            val deadline = SystemClock.elapsedRealtime() + scanTimeoutMs
+            val got = gate.awaitDelivery(deadline) { running && generation == gen }
+            if (!running || generation != gen) {
+                gate.closeAttempt()
+                return
+            }
+            if (!got) {
+                gate.closeAttempt()
+                val throttled = throttleOn(wifi)
+                finishAttempt()
+                if (!writeLine { recorder.addScanAttempt(clocks(), "timeout", throttled, sample, scanTimeoutMs) }) return
+                sleepMs(retryWaitMs(refused = false, throttled = throttled, pauseMs = pauseMs), gen)
+                continue
+            }
+            val updated = gate.resultsUpdated
+            gate.closeAttempt()
+            val captured = captureArrived()
+            val cached = if (deliveryCached(previousKey, captured.pairs)) true else null
+            previousKey = resultListKey(captured.pairs)
+            val snap = snapshot()
+            finishAttempt()
+            val seq = writeSeq {
+                recorder.addScan(
+                    clocks(),
+                    captured.pending.map { it.obs },
+                    snap,
+                    association = sample,
+                    cached = cached,
+                    resultsUpdated = updated,
+                )
+            }
+            if (seq == null) return
+            val responders = captured.pending.filter { it.responder != null }
+            if (canRange() && responders.isNotEmpty()) ranging.submit(seq, responders)
+            sleepMs(pauseMs, gen)
         }
     }
 
-    private fun deliverScan() {
-        try {
-            executor.execute { handleScan() }
-        } catch (_: RejectedExecutionException) {
+    private fun finishAttempt() {
+        lastAttemptDoneElapsed = SystemClock.elapsedRealtimeNanos()
+    }
+
+    private fun sleepMs(ms: Long, gen: Int) {
+        val end = SystemClock.elapsedRealtime() + ms
+        synchronized(sleepLock) {
+            while (running && generation == gen && SystemClock.elapsedRealtime() < end) {
+                val remain = end - SystemClock.elapsedRealtime()
+                if (remain <= 0L) break
+                try {
+                    sleepLock.wait(remain)
+                } catch (_: InterruptedException) {
+                }
+            }
         }
     }
 
-    /**
-     * One delivery at a time, on [executor]. A fresh result list is copied here, with
-     * clocks and the location snapshot, even while a line is held. The fresh-list check
-     * and [previousKey] update happen before this returns, so the broadcast and the scan
-     * callback cannot both append the same list. The next line is written and ranged
-     * only after the previous line has been flushed.
-     */
-    private fun handleScan() {
-        synchronized(scanGate) {
-            if (!running) return
-            accepting = true
+    private fun writeLine(block: () -> Int): Boolean = writeSeq(block) != null
+
+    private fun writeSeq(block: () -> Int): Int? {
+        if (recorder.openRunId == null) return null
+        return try {
+            val seq = block()
+            onLine?.let { main.post(it) }
+            seq
+        } catch (_: IllegalStateException) {
+            null
         }
-        var captured: ArrivedScan? = null
-        try {
-            captured = captureArrived()
-        } finally {
-            synchronized(scanGate) {
-                accepting = false
-                if (captured != null) arrived.addLast(captured)
-                scanGate.notifyAll()
-            }
-        }
-        pump()
     }
+
+    private class Captured(val pending: List<PendingAp>, val pairs: List<Pair<String, Long>>)
 
     /** Read [WifiManager.scanResults] now. A later read is a different list. */
-    private fun captureArrived(): ArrivedScan? {
-        if (wifi == null || !granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return null
+    private fun captureArrived(): Captured {
+        if (wifi == null || !granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) {
+            return Captured(emptyList(), emptyList())
+        }
         val results = try {
             wifi.scanResults
         } catch (_: SecurityException) {
-            return null
+            return Captured(emptyList(), emptyList())
         }
-        val pairs = results.mapNotNull { result ->
-            val bssid = result.BSSID ?: return@mapNotNull null
-            bssid.lowercase() to result.timestamp
-        }
-        if (!isFreshResultList(previousKey, pairs)) return null
-        previousKey = resultListKey(pairs)
-        return ArrivedScan(clocks(), snapshot(), results.mapNotNull { toPending(it) })
+        val pending = results.mapNotNull { toPending(it) }
+        return Captured(pending, pending.map { it.obs.bssid to it.obs.heardUs })
     }
-
-    private fun pump() {
-        val item = synchronized(scanGate) {
-            if (lineHeld || arrived.isEmpty()) return
-            lineHeld = true
-            arrived.removeFirst()
-        }
-        val pending = item.pending
-        val responders = pending.filter { it.responder != null }
-        if (!canRange() || responders.isEmpty()) {
-            try {
-                publishScan(item.clocks, pending.map { it.obs }, item.location)
-            } finally {
-                releaseHold()
-            }
-            return
-        }
-        var callbackRan = false
-        try {
-            range(responders) { fixes ->
-                callbackRan = true
-                val merged = pending.map { pendingAp ->
-                    val fix = fixes[pendingAp.obs.bssid]
-                    if (fix == null) pendingAp.obs else pendingAp.obs.copy(rtt = fix)
-                }
-                try {
-                    publishScan(item.clocks, merged, item.location)
-                } finally {
-                    releaseHold()
-                }
-            }
-        } catch (_: Throwable) {
-            if (callbackRan) return
-            try {
-                publishScan(item.clocks, pending.map { it.obs }, item.location)
-            } finally {
-                releaseHold()
-            }
-        }
-    }
-
-    private fun publishScan(clocks: Clocks, bssids: List<BssidObs>, location: LocationSnapshot?) {
-        if (recorder.openRunId == null) return
-        try {
-            recorder.addScan(clocks, bssids, location)
-        } catch (_: IllegalStateException) {
-            return
-        }
-        onLine?.let { main.post(it) }
-    }
-
-    private fun releaseHold() {
-        synchronized(scanGate) {
-            lineHeld = false
-            scanGate.notifyAll()
-        }
-        pump()
-    }
-
-    private class ArrivedScan(
-        val clocks: Clocks,
-        val location: LocationSnapshot,
-        val pending: List<PendingAp>,
-    )
 
     private fun canRange(): Boolean {
         if (Build.VERSION.SDK_INT < 28 || rtt == null) return false
@@ -558,47 +701,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } catch (_: Throwable) {
             false
         }
-    }
-
-    private fun range(responders: List<PendingAp>, done: (Map<String, RttFix>) -> Unit) {
-        val manager = rtt ?: return done(emptyMap())
-        val max = RangingRequest.getMaxPeers().coerceAtLeast(1)
-        val chunks = responders.chunked(max)
-        val out = linkedMapOf<String, RttFix>()
-        fun next(index: Int) {
-            if (index >= chunks.size) {
-                done(out)
-                return
-            }
-            val chunk = chunks[index]
-            val builder = RangingRequest.Builder()
-            for (item in chunk) {
-                val config = item.responder ?: continue
-                builder.addResponder(config)
-            }
-            manager.startRanging(builder.build(), executor, object : RangingResultCallback() {
-                override fun onRangingFailure(code: Int) {
-                    for (item in chunk) {
-                        out[item.obs.bssid] = requestedFix(item, "fail")
-                    }
-                    next(index + 1)
-                }
-
-                override fun onRangingResults(results: List<RangingResult>) {
-                    val byMac = results.associateBy { it.macAddress?.toString()?.lowercase() }
-                    for (item in chunk) {
-                        val result = byMac[item.obs.bssid]
-                        out[item.obs.bssid] = if (result == null) {
-                            requestedFix(item, "fail")
-                        } else {
-                            rttFix(item, result)
-                        }
-                    }
-                    next(index + 1)
-                }
-            })
-        }
-        next(0)
     }
 
     private fun requestedFix(item: PendingAp, status: String): RttFix {
@@ -668,6 +770,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (!stepsPermissionGranted(context)) return
         val raw = lastRaw ?: return
         steps = recorder.noteSteps(raw, lastHeading)
+        stepsElapsed = SystemClock.elapsedRealtimeNanos()
     }
 
     private fun startSensors() {
@@ -675,32 +778,38 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         sm.getDefaultSensor(Sensor.TYPE_PRESSURE)?.let {
             sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
-        if (stepsPermissionGranted(context)) {
-            sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let {
-                sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
-            }
-            sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
-                sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
-            }
+        if (stepsOn) registerSteps(sm)
+    }
+
+    private fun registerSteps(sm: SensorManager) {
+        if (!stepsPermissionGranted(context)) return
+        sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let {
+            sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
+        sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
+            sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+    }
+
+    private fun unregisterSteps(sm: SensorManager) {
+        sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let { sm.unregisterListener(sensorListener, it) }
+        sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let { sm.unregisterListener(sensorListener, it) }
     }
 
     private fun startLocation() {
         val lm = location ?: return
+        if (!gpsOn) return
         if (!granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return
         request(lm, LocationManager.GPS_PROVIDER)
-        request(lm, LocationManager.NETWORK_PROVIDER)
-        if (Build.VERSION.SDK_INT >= 31) request(lm, LocationManager.FUSED_PROVIDER)
     }
 
     private fun request(lm: LocationManager, provider: String) {
         try {
             if (Build.VERSION.SDK_INT >= 30) {
-                lm.requestLocationUpdates(provider, 0L, 0f, executor, locationListener)
+                lm.requestLocationUpdates(provider, 0L, 0f, callbacks, locationListener)
             } else {
                 lm.requestLocationUpdates(provider, 0L, 0f, locationListener, Looper.getMainLooper())
             }
-            lm.getLastKnownLocation(provider)?.let { locationListener.onLocationChanged(it) }
         } catch (_: Throwable) {
         }
     }
@@ -724,7 +833,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         gnssStatus = status
         try {
-            if (Build.VERSION.SDK_INT >= 30) lm.registerGnssStatusCallback(executor, status) else lm.registerGnssStatusCallback(status)
+            if (Build.VERSION.SDK_INT >= 30) lm.registerGnssStatusCallback(callbacks, status) else lm.registerGnssStatusCallback(status)
         } catch (_: Throwable) {
             gnssStatus = null
         }
@@ -736,7 +845,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         gnssMeasurements = measurements
         try {
             if (Build.VERSION.SDK_INT >= 30) {
-                lm.registerGnssMeasurementsCallback(executor, measurements)
+                lm.registerGnssMeasurementsCallback(callbacks, measurements)
             } else {
                 lm.registerGnssMeasurementsCallback(measurements)
             }
@@ -839,4 +948,159 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         bleCallback = null
     }
+
+    /**
+     * One startRanging call is one frequency and at most the platform peer cap.
+     * A busy failure is recorded and that group is sent again when a call finishes.
+     * Stop abandons unfinished groups and returns.
+     */
+    private inner class RangingPump {
+        private val lock = Object()
+        private val pending = ArrayDeque<Group>()
+        private val inflight = LinkedHashMap<Int, Group>()
+        private val timeouts = HashMap<Int, Runnable>()
+        private var nextId = 0
+        private var closed = false
+        private var pumping = false
+        private var timeoutMs = WalkConstants.RTT_TIMEOUT_MS
+
+        fun reset(rttTimeoutMs: Long) {
+            synchronized(lock) {
+                closed = false
+                pending.clear()
+                inflight.clear()
+                timeoutMs = rttTimeoutMs
+            }
+        }
+
+        fun submit(scanSeq: Int, responders: List<PendingAp>) {
+            val max = RangingRequest.getMaxPeers().coerceAtLeast(1)
+            val groups = responders.groupBy { it.obs.freqMhz }.values.flatMap { it.chunked(max) }
+            synchronized(lock) {
+                if (closed) {
+                    groups.forEach { record(Group(scanSeq, it, 0, nextId++), "abandoned") }
+                    return
+                }
+                for (peers in groups) pending.add(Group(scanSeq, peers, 0, nextId++))
+            }
+            pump()
+        }
+
+        fun abandonAll() {
+            val groups = synchronized(lock) {
+                closed = true
+                val all = inflight.values.toList() + pending.toList()
+                inflight.clear()
+                pending.clear()
+                all
+            }
+            for (group in groups) {
+                cancelTimeout(group.id)
+                record(group, "abandoned")
+            }
+        }
+
+        private fun pump() {
+            synchronized(lock) {
+                if (pumping) return
+                pumping = true
+            }
+            try {
+                while (running) {
+                    val group = synchronized(lock) {
+                        if (closed || pending.isEmpty()) null else pending.removeFirst()
+                    } ?: break
+                    launch(group)
+                }
+            } finally {
+                val again = synchronized(lock) {
+                    pumping = false
+                    !closed && pending.isNotEmpty() && running
+                }
+                if (again) pump()
+            }
+        }
+
+        private fun launch(group: Group) {
+            val manager = rtt ?: run {
+                record(group, "fail")
+                return
+            }
+            val id = group.id
+            try {
+                val builder = RangingRequest.Builder()
+                for (item in group.peers) {
+                    val config = item.responder ?: continue
+                    builder.addResponder(config)
+                }
+                synchronized(lock) { inflight[id] = group }
+                scheduleTimeout(id)
+                manager.startRanging(builder.build(), rangeExecutor, object : RangingResultCallback() {
+                    override fun onRangingFailure(code: Int) = finished(id, code, null)
+
+                    override fun onRangingResults(results: List<RangingResult>) = finished(id, null, results)
+                })
+            } catch (_: Throwable) {
+                synchronized(lock) { inflight.remove(id) }
+                cancelTimeout(id)
+                retryOrFail(group)
+            }
+        }
+
+        private fun finished(id: Int, code: Int?, results: List<RangingResult>?) {
+            val group = synchronized(lock) { inflight.remove(id) } ?: return
+            cancelTimeout(id)
+            if (results != null) {
+                val byMac = results.associateBy { it.macAddress?.toString()?.lowercase() }
+                val now = clocks()
+                for (item in group.peers) {
+                    val result = byMac[item.obs.bssid]
+                    val fix = if (result == null) requestedFix(item, "fail") else rttFix(item, result)
+                    writeLine { recorder.addRtt(now, group.scanSeq, item.obs.bssid, fix) }
+                }
+            } else if (code == RangingResultCallback.STATUS_CODE_FAIL) {
+                retryOrFail(group)
+            } else {
+                record(group, "fail")
+            }
+            pump()
+        }
+
+        private fun retryOrFail(group: Group) {
+            val again = synchronized(lock) { !closed && group.tries < 2 && running }
+            if (again) {
+                record(group, "busy")
+                group.tries += 1
+                synchronized(lock) { pending.addFirst(group) }
+            } else {
+                record(group, "fail")
+            }
+        }
+
+        private fun scheduleTimeout(id: Int) {
+            val run = Runnable { onTimeout(id) }
+            synchronized(lock) { timeouts[id] = run }
+            main.postDelayed(run, timeoutMs)
+        }
+
+        private fun cancelTimeout(id: Int) {
+            val run = synchronized(lock) { timeouts.remove(id) } ?: return
+            main.removeCallbacks(run)
+        }
+
+        private fun onTimeout(id: Int) {
+            val group = synchronized(lock) { inflight.remove(id) } ?: return
+            record(group, "timeout")
+            pump()
+        }
+
+        private fun record(group: Group, status: String) {
+            val now = clocks()
+            for (item in group.peers) {
+                writeLine { recorder.addRtt(now, group.scanSeq, item.obs.bssid, requestedFix(item, status)) }
+            }
+        }
+    }
+
+    private class Group(val scanSeq: Int, val peers: List<PendingAp>, var tries: Int, val id: Int)
 }

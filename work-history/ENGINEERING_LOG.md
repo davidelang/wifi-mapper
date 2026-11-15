@@ -70,3 +70,9 @@
 - Approved plan: sandbox/plans/help-email-tips-locales-20261114-2100-plan.md
 - Work: Help sends a debug report, About can take a Play tip, and the build packages the shipped locale catalogs
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-14 - collection gaps execution start
+
+- Approved plan: sandbox/plans/collection-gaps-20261114-2326-plan.md
+- Work: keep a walk recording until Stop, record scan timing, association, GPS, RTT, and UWB, and list and share walks
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

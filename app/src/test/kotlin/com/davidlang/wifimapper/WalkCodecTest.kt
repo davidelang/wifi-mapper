@@ -8,8 +8,11 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class WalkCodecTest {
     @Test
@@ -394,6 +397,279 @@ class WalkCodecTest {
         assertEquals(10.0, WalkConstants.LEVEL_PROMPT_WINDOW_S, 0.0)
         assertEquals(0.15, WalkConstants.LEVEL_PROMPT_HPA, 0.0)
         assertEquals(1, WalkConstants.VERSION)
+        assertEquals(15_000L, WalkConstants.SCAN_TIMEOUT_MS)
+        assertEquals(5_000L, WalkConstants.RTT_TIMEOUT_MS)
+        assertEquals(5_000L, WalkConstants.PAUSE_MS)
+        assertEquals(30_000L, WalkConstants.THROTTLE_RETRY_MS)
+    }
+
+    @Test
+    fun cachedScanKeepsTheLineAndStoresResultsUpdated() {
+        val previous = listOf("aa:aa:aa:aa:aa:01" to 5L)
+        assertFalse(deliveryCached(null, previous))
+        assertTrue(deliveryCached(previous, listOf("aa:aa:aa:aa:aa:01" to 5L)))
+        assertFalse(deliveryCached(previous, listOf("aa:aa:aa:aa:aa:01" to 6L)))
+        val gate = ScanAttemptGate()
+        assertFalse(gate.onBroadcast(true))
+        gate.openAttempt()
+        assertTrue(gate.onBroadcast(false))
+        assertFalse(gate.onBroadcast(true))
+        gate.closeAttempt()
+        gate.openAttempt()
+        assertTrue(gate.onBroadcast(true))
+        assertTrue(gate.resultsUpdated)
+        assertEquals(WalkConstants.THROTTLE_RETRY_MS, retryWaitMs(true, true, 5_000L))
+        assertEquals(4_000L, retryWaitMs(true, false, 4_000L))
+        assertEquals(5_000L, retryWaitMs(false, true, 5_000L))
+
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        h.recorder.addScan(
+            clocks(),
+            listOf(ap("aa:aa:aa:aa:aa:01", -40, 5L)),
+            null,
+            cached = true,
+            resultsUpdated = false,
+        )
+        val text = h.runs.readLines(h.recorder.openRunId!!).last()
+        val json = JSONObject(text)
+        assertEquals(true, json.getBoolean("cached"))
+        assertEquals(false, json.getBoolean("results_updated"))
+        val parsed = RecordedLine.parse(text)
+        assertEquals(true, parsed.cached)
+        assertEquals(false, parsed.resultsUpdated)
+        assertEquals("scan", parsed.type)
+    }
+
+    @Test
+    fun timeoutAndRefusalLinesCarryAssociation() {
+        val linked = Association(
+            associated = true,
+            ssid = "lobby",
+            bssid = "aa:bb:cc:dd:ee:01",
+            rssi = -48,
+            freqMhz = 5180,
+            addresses = listOf(IpAddress("192.168.1.9", 24, "unique-local")),
+        )
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        h.recorder.addScanAttempt(clocks(utc = 11L, mono = 12L), "timeout", true, linked, 15_000L)
+        h.recorder.addScanAttempt(clocks(utc = 13L, mono = 14L), "refused", false, linked)
+        val lines = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }
+        val timeout = lines.first { it.getString("outcome") == "timeout" }
+        val refused = lines.first { it.getString("outcome") == "refused" }
+        assertEquals("scan_attempt", timeout.getString("type"))
+        assertEquals(true, timeout.getBoolean("throttled"))
+        assertEquals(15_000L, timeout.getLong("scan_timeout_ms"))
+        assertEquals(11L, timeout.getLong("utc_ms"))
+        assertEquals(12L, timeout.getLong("mono_us"))
+        assertEquals("lobby", timeout.getJSONObject("association").getString("ssid"))
+        assertEquals("refused", refused.getString("outcome"))
+        assertEquals(false, refused.getBoolean("throttled"))
+        assertFalse(refused.has("scan_timeout_ms"))
+        assertEquals(1, h.recorder.scanTimeouts)
+        assertEquals(1, h.recorder.scanRefusals)
+        val again = RecordedLine.parse(timeout.toString())
+        assertEquals("timeout", again.outcome)
+        assertEquals(15_000L, again.scanTimeoutMs)
+        assertEquals("lobby", again.association!!.ssid)
+    }
+
+    @Test
+    fun addressScopeAndAssociationRoundTrip() {
+        assertEquals("unique-local", addressScope("192.168.1.4"))
+        assertEquals("unique-local", addressScope("10.1.2.3"))
+        assertEquals("unique-local", addressScope("100.64.0.2"))
+        assertEquals("global", addressScope("8.8.8.8"))
+        assertEquals("link-local", addressScope("fe80::1"))
+        assertEquals("unique-local", addressScope("fd12::1"))
+        assertEquals("global", addressScope("2001:db8::1"))
+        val redacted = associationFacts(true, "\"<unknown ssid>\"", "02:00:00:00:00:00", -40, 2412, listOf(IpAddress("192.168.0.8", 24, addressScope("192.168.0.8"))))
+        assertTrue(redacted.associated)
+        assertEquals(true, redacted.ssidUnreadable)
+        assertNull(redacted.ssid)
+        assertNull(redacted.bssid)
+        assertEquals("unique-local", redacted.addresses!![0].scope)
+        val gone = associationFacts(false, "lobby", "aa:bb:cc:dd:ee:ff", -20, 2412, emptyList())
+        assertFalse(gone.associated)
+        assertNull(gone.ssid)
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        val startFacts = associationFacts(true, "\"cafe\"", "AA:BB:CC:DD:EE:10", -55, 5745, listOf(IpAddress("fe80::2", 64, "link-local")))
+        h.recorder.start(level, info(), clocks(), startFacts)
+        val run = JSONObject(h.runs.readLines(h.recorder.openRunId!!)[0])
+        val body = run.getJSONObject("association")
+        assertEquals(true, body.getBoolean("associated"))
+        assertEquals("cafe", body.getString("ssid"))
+        assertEquals("aa:bb:cc:dd:ee:10", body.getString("bssid"))
+        val address = body.getJSONArray("addresses").getJSONObject(0)
+        assertEquals("fe80::2", address.getString("address"))
+        assertEquals(64, address.getInt("prefix_length"))
+        assertEquals("link-local", address.getString("scope"))
+        assertFalse(run.toString().contains("02:00:00:00:00:00"))
+        h.recorder.addAssociation(clocks(), Association(associated = false))
+        val short = RecordedLine.parse(h.runs.readLines(h.recorder.openRunId!!).last())
+        assertEquals("association", short.type)
+        assertEquals(false, short.association!!.associated)
+        assertFalse(short.text().contains("\"ssid\""))
+    }
+
+    @Test
+    fun satelliteFixKeepsAccuracyAndStaleOmitsCoordinates() {
+        val fix = Fix(
+            lat = 37.5,
+            lon = -122.2,
+            accuracyM = 4.0,
+            altitudeM = 12.0,
+            speedMps = 1.2,
+            bearingDeg = 90.0,
+            verticalAccuracyM = 6.0,
+            speedAccuracyMps = 0.3,
+            bearingAccuracyDeg = 8.0,
+            mock = false,
+        )
+        val line = scanLine(ap("aa:aa:aa:aa:aa:09", -30, 9L), LocationSnapshot(gps = fix))
+        val gps = RecordedLine.parse(line.text()).location!!.gps!!
+        assertEquals(4.0, gps.accuracyM!!, 0.0)
+        assertEquals(6.0, gps.verticalAccuracyM!!, 0.0)
+        assertEquals(1.2, gps.speedMps!!, 0.0)
+        assertEquals(0.3, gps.speedAccuracyMps!!, 0.0)
+        assertEquals(90.0, gps.bearingDeg!!, 0.0)
+        assertEquals(8.0, gps.bearingAccuracyDeg!!, 0.0)
+        assertEquals(false, gps.mock)
+        val stale = scanLine(ap("aa:aa:aa:aa:aa:09", -30, 9L), LocationSnapshot(gpsUpdating = false))
+        val json = stale.toJson()
+        assertEquals(false, json.getBoolean("gps_updating"))
+        assertFalse(json.has("gps"))
+        assertFalse(json.has("lat"))
+        assertNull(RecordedLine.parse(stale.text()).location!!.gps)
+    }
+
+    @Test
+    fun beidouStaysOutOfGps() {
+        assertEquals("gps", constellationName(1))
+        assertEquals("beidou", constellationName(5))
+        assertEquals("galileo", constellationName(6))
+        val gnss = GnssFix(
+            timeNanos = 3L,
+            byConstellation = linkedMapOf(
+                "gps" to listOf(sat(4, used = true)),
+                "beidou" to listOf(sat(11, used = false)),
+            ),
+        )
+        val line = scanLine(ap("aa:aa:aa:aa:aa:04", -22, 4L), LocationSnapshot(gnss = gnss))
+        val parsed = RecordedLine.parse(line.text()).location!!.gnss!!
+        assertEquals(listOf(4), parsed.byConstellation.getValue("gps").map { it.svid })
+        assertEquals(listOf(11), parsed.byConstellation.getValue("beidou").map { it.svid })
+        assertFalse(parsed.byConstellation.getValue("gps").any { it.svid == 11 })
+    }
+
+    @Test
+    fun rttLineIsTiedToTheScanSeq() {
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        val seq = h.recorder.addScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:07", -61, 7L)), null)
+        h.recorder.addRtt(clocks(), seq, "aa:aa:aa:aa:aa:07", RttFix(status = "success", distanceM = 3.5, mc = true))
+        h.recorder.addRtt(clocks(), seq, "aa:aa:aa:aa:aa:08", RttFix(status = "fail"))
+        val lines = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }
+        val ranges = lines.filter { it.type == "rtt" }
+        assertEquals(listOf(seq, seq), ranges.map { it.scanSeq })
+        assertEquals("aa:aa:aa:aa:aa:07", ranges[0].rttBssid)
+        assertEquals(3.5, ranges[0].rtt!!.distanceM!!, 0.0)
+        assertEquals("fail", ranges[1].rtt!!.status)
+        val json = JSONObject(ranges[0].text())
+        assertEquals(seq, json.getInt("scan_seq"))
+        assertEquals("aa:aa:aa:aa:aa:07", json.getString("bssid"))
+        assertFalse(json.has("rssi"))
+        val scan = lines.first { it.type == "scan" }
+        assertNull(scan.bssids!![0].rtt)
+    }
+
+    @Test
+    fun uwbResultStoresDistanceAndAngle() {
+        val sighting = UwbSighting(address = "ab:cd", distanceM = 1.25, azimuthDeg = 12.0, elevationDeg = -3.0)
+        val line = RecordedLine(
+            seq = 4,
+            type = "uwb",
+            device = "device-1",
+            run = "run-1",
+            level = "level-1",
+            clocks = clocks(),
+            uwbResult = sighting,
+        )
+        val text = line.text()
+        assertFalse(text.contains("rssi"))
+        val parsed = RecordedLine.parse(text)
+        assertEquals("uwb", parsed.type)
+        assertEquals(1.25, parsed.uwbResult!!.distanceM!!, 0.0)
+        assertEquals(12.0, parsed.uwbResult!!.azimuthDeg!!, 0.0)
+        assertEquals(-3.0, parsed.uwbResult!!.elevationDeg!!, 0.0)
+        assertNull(parsed.uwbResult!!.rssi)
+    }
+
+    @Test
+    fun listWalksInsideAZipAndAPlainFileAndSkipATornTail() {
+        val good = scanLine(ap("aa:aa:aa:aa:aa:01", -40, 1L)).text()
+        val torn = good.dropLast(8)
+        val kept = parseWalkText("$good\n$torn")
+        assertEquals(1, kept.size)
+        assertEquals("scan", kept[0].type)
+        val plain = good.toByteArray(Charsets.UTF_8)
+        assertEquals(listOf("walk.jsonl"), listWalkNames("walk.jsonl", plain))
+        val zip = ByteArrayOutputStream()
+        ZipOutputStream(zip).use { out ->
+            out.putNextEntry(ZipEntry("one.jsonl"))
+            out.write(plain)
+            out.closeEntry()
+            out.putNextEntry(ZipEntry("notes/two.json"))
+            out.write(plain)
+            out.closeEntry()
+            out.putNextEntry(ZipEntry("readme.txt"))
+            out.write("not a walk".toByteArray(Charsets.UTF_8))
+            out.closeEntry()
+        }
+        assertEquals(listOf("one.jsonl", "notes/two.json"), listWalkNames("bundle.zip", zip.toByteArray()))
+    }
+
+    @Test
+    fun runLineRecordsTimersVersionAndOffSourcesWithoutAnExtraStartLine() {
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        val facts = Association(associated = false)
+        h.recorder.start(
+            level,
+            info().copy(
+                versionName = "1.2.3",
+                automaticTime = true,
+                scanTimeoutMs = 15_000L,
+                rttTimeoutMs = 5_000L,
+                pauseMs = 5_000L,
+                arcoreOff = true,
+                deviceLabel = "Pixel",
+                uwbRanging = false,
+            ),
+            clocks(),
+            facts,
+        )
+        h.recorder.addScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -50, 100L)), null)
+        val lines = h.runs.readLines(h.recorder.openRunId!!)
+        assertEquals("scan", RecordedLine.parse(lines[2]).type)
+        val run = JSONObject(lines[0])
+        assertEquals("1.2.3", run.getString("version_name"))
+        assertEquals(true, run.getBoolean("automatic_time"))
+        assertEquals(15_000L, run.getLong("scan_timeout_ms"))
+        assertEquals(5_000L, run.getLong("rtt_timeout_ms"))
+        assertEquals(5_000L, run.getLong("pause_ms"))
+        assertEquals(true, run.getBoolean("arcore_off"))
+        assertEquals("Pixel", run.getString("device_label"))
+        assertEquals(false, run.getBoolean("uwb_ranging"))
+        assertFalse(run.has("gps_off"))
+        assertFalse(run.has("steps_off"))
+        assertEquals(false, run.getJSONObject("association").getBoolean("associated"))
+        assertFalse(containsJsonNull(run))
     }
 
     private fun scanLine(obs: BssidObs, location: LocationSnapshot? = null): RecordedLine {

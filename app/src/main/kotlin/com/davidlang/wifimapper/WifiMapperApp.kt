@@ -1,11 +1,7 @@
 package com.davidlang.wifimapper
 
 import android.app.Application
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import java.io.File
@@ -28,30 +24,22 @@ class WifiMapperApp : Application() {
         val catalog = LevelCatalog(File(filesDir, "levels.json"))
         runs = DirectoryRuns(File(filesDir, "runs"))
         recorder = WalkRecorder(runs, catalog, DeviceId.get(this))
-        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(screenOff, filter, RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(screenOff, filter)
-        }
     }
 
-    /** Stop, and the screen turning off, flush, close, and end the one open run. */
+    /** Stop flushes, closes, and ends the one open run. The screen turning off does not. */
     fun endRecording() {
         val id = recorder.openRunId
         stopAr?.invoke()
         hub?.stop()
-        if (id != null) {
+        if (id != null && recorder.openRunId == id) {
             closedFile = runs.file(id)
             recorder.close()
         }
+        try {
+            stopService(Intent(this, RecordingService::class.java))
+        } catch (_: Throwable) {
+        }
         val refresh = ui
         if (refresh != null) main.post(refresh)
-    }
-
-    private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) endRecording()
-        }
     }
 }

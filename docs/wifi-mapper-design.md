@@ -10,7 +10,7 @@ A level is one 2d slice of a building. There are few of them. During a run the u
 
 A run is one walk and one JSONL file.
 
-A scan report is one fresh Wi-Fi result list. There are many. Channel, power, and position may differ from one report to the next, so reports are not merged.
+A scan report is one Wi-Fi result list. A list that matches the previous delivery is written and marked cached. It is not dropped. There are many. Channel, power, and position may differ from one report to the next, so reports are not merged.
 
 A frame is not a fourth record. The step x/y for a level starts the first time this run is on that level, pauses while another level is current, and continues on return. A later run starts a new origin. ARCore stays in ARCore's frame. GPS stays lat/lon. Collection does not convert sources into one shared x/y.
 
@@ -28,7 +28,7 @@ A missing measurement is an omitted key. The file has no JSON null. A real zero 
 
 `rnr` is one entry per neighbor the beacon names: that neighbor's BSSID when the element has one, operating class, channel, and that neighbor's own co-located and same-SSID bits when the BSS Parameters octet is present. `mbssid` is the other BSSIDs that share the radio, derived from the profile index. Neither is a boolean. `mld` is the MLD address of a BSSID the phone heard. The writer does not group BSSIDs by MAC address. No beacon hex is stored.
 
-RTT ranges every 802.11mc or 802.11az responder, in batches of the platform cap, and keeps weak and failed results. Strength is not a reason to skip one. One-sided ranging is not requested.
+RTT ranges every 802.11mc or 802.11az responder. Responders are grouped by frequency. One `startRanging` call is one frequency and at most the platform peer cap. Further calls go out as the platform accepts them. A busy failure is recorded and that group is sent again when a call finishes. The scan line is written when the result list is captured. It does not wait for ranging, and the next scan does not wait either. Each result is its own line, tied to the scan sequence and the BSSID, including weak and failed results. A call with no callback within the RTT timeout is abandoned and recorded. Stop does not wait for ranging. Unfinished ranging is abandoned in the file, and Stop returns. Strength is not a reason to skip one. One-sided ranging is not requested.
 
 ## Level prompt
 
@@ -40,6 +40,26 @@ Help is the only screen that sends a debug report. The address is david+wifimapp
 
 About is the only screen that queries Play products `tip_small`, `tip_medium`, and `tip_large`. Billing connects when the user taps Tip, or to finish a tip already recorded on this phone. An ordinary open does not connect. The dependency is `com.android.billingclient:billing-ktx:8.0.0`.
 
+## While the screen is off
+
+Turning the screen off, locking the phone, or leaving the app does not end the run. No timer ends it. Only Stop ends it, including Stop on the foreground notification. The notification shows that a run is in progress. Scans and the satellite listener keep running while the screen is off. While the recording screen is visible, the screen does not time out on its own. A control can blank the screen, and the run continues. The power button still locks the phone.
+
+## What the walk records
+
+The run line records `versionName`, whether automatic time was on at start, the scan timeout, the RTT timeout, the pause, and which of GPS, ARCore, and steps were off. `device_label` is present when the phone has a name and omitted when it has none.
+
+Association is sampled when the scan is requested: SSID, BSSID, RSSI, and frequency, or not associated. The strings `02:00:00:00:00:00` and `<unknown ssid>` are not stored. An associated network whose SSID cannot be read is distinct from not associated. IPv4 and IPv6 come from that Wi-Fi network, not from the default network. Each address has its prefix length and a scope of link-local, unique-local, or global. Those facts are on the run line at start. A short line is written when they change between scans. The phone MAC is not read.
+
+A scan timeout or a refused `startScan` is its own line, with the outcome, the clocks, and the throttle state. A timeout also stores the limit. While scan throttling is on, a refusal waits 30 seconds. A timeout, and a refusal while throttling is off, wait the pause. Defaults are 15 seconds, 5 seconds, and 5 seconds.
+
+The one satellite position is the GPS provider fix. It is written only when that provider has delivered a new fix since the previous scan completed, compared with elapsed realtime. Otherwise the line says the satellite position is not updating and has no latitude or longitude. `NETWORK_PROVIDER` and `FUSED_PROVIDER` are not requested and are not written. `getLastKnownLocation` is not used. A written fix includes horizontal accuracy, vertical accuracy, speed, speed accuracy, bearing, bearing accuracy, and the mock flag when the platform reports them. Satellite measurements stay grouped by constellation: `gps`, `galileo`, `glonass`, and `beidou`, plus `qzss`, `sbas`, and `irnss` when the phone reports them. A satellite is not placed under another constellation's name. An ARCore pose or a step sample is written only when that source has updated since the previous scan completed. Otherwise the line says that source is not updating and leaves the old pose off. GPS, ARCore, and steps can each be switched off. Off means that source is not started and is not marked as failed. Camera permission is requested when ARCore is turned on, not with the permissions requested at Start.
+
+When the phone has UWB hardware and the UWB service is on, the app sets up a ranging session over the public third-party UWB API and BLE out-of-band parameters. A peer is another phone running this app, or a FiRa MAC 1.3 device that supplies those parameters. Each result records distance and angle for that peer. RSSI is not the measurement. UWB does not delay the Wi-Fi scan. With no peer, or no UWB hardware, the walk continues and the file says UWB is not ranging. Stop ends the session.
+
+There is no end line. A torn last line is skipped on read. Earlier lines still load. A killed run is not badged incomplete.
+
+The app lists walks it recorded, walks it imported, and walks in a folder the user granted. Opening a `.json`, `.jsonl`, or `.zip`, or receiving one shared into the app, puts those walks on the list. A zip shows each walk file inside it. One walk shares as that file. Several walks share as a zip of those files. Delete removes the app's copy and does not delete a file that only lives outside the app.
+
 ## Out of this app
 
-Joining to AP logs, coverage colors, a score, roam and disconnect tracking, whether the phone is associated, screen-off recording, syslog, the phone MAC, an NTP query, and pairing or session setup for UWB, BLE channel sounding, or Wi-Fi NAN. Screen-off ends the run.
+Joining to AP logs, coverage colors, a score, roam and disconnect tracking, syslog, the phone MAC, an NTP query, BLE channel sounding, and Wi-Fi NAN.

@@ -21,6 +21,31 @@ data class RunInfo(
     val arcore: String? = null,
     val locationServices: Boolean? = null,
     val deviceLabel: String? = null,
+    val versionName: String? = null,
+    val automaticTime: Boolean? = null,
+    val scanTimeoutMs: Long? = null,
+    val rttTimeoutMs: Long? = null,
+    val pauseMs: Long? = null,
+    val gpsOff: Boolean? = null,
+    val arcoreOff: Boolean? = null,
+    val stepsOff: Boolean? = null,
+    val uwbRanging: Boolean? = null,
+) {
+    companion object
+}
+
+data class IpAddress(val address: String, val prefixLength: Int, val scope: String) {
+    companion object
+}
+
+data class Association(
+    val associated: Boolean,
+    val ssidUnreadable: Boolean? = null,
+    val ssid: String? = null,
+    val bssid: String? = null,
+    val rssi: Int? = null,
+    val freqMhz: Int? = null,
+    val addresses: List<IpAddress>? = null,
 ) {
     companion object
 }
@@ -70,6 +95,10 @@ data class Fix(
     val speedMps: Double? = null,
     val bearingDeg: Double? = null,
     val timeMs: Long? = null,
+    val verticalAccuracyM: Double? = null,
+    val speedAccuracyMps: Double? = null,
+    val bearingAccuracyDeg: Double? = null,
+    val mock: Boolean? = null,
 ) {
     companion object
 }
@@ -103,7 +132,15 @@ data class ArFix(val tracking: String, val generation: Int, val pose: ArPose) {
     companion object
 }
 
-data class UwbSighting(val address: String, val distanceM: Double? = null, val rssi: Int? = null)
+data class UwbSighting(
+    val address: String,
+    val distanceM: Double? = null,
+    val rssi: Int? = null,
+    val azimuthDeg: Double? = null,
+    val elevationDeg: Double? = null,
+) {
+    companion object
+}
 
 data class NanSighting(val address: String, val distanceM: Double? = null, val rssi: Int? = null)
 
@@ -118,6 +155,9 @@ data class LocationSnapshot(
     val uwb: List<UwbSighting>? = null,
     val ble: List<BleSighting>? = null,
     val nan: List<NanSighting>? = null,
+    val gpsUpdating: Boolean? = null,
+    val arcoreUpdating: Boolean? = null,
+    val stepsUpdating: Boolean? = null,
 ) {
     companion object
 }
@@ -135,6 +175,17 @@ data class RecordedLine(
     val markLabel: String? = null,
     val bssids: List<BssidObs>? = null,
     val location: LocationSnapshot? = null,
+    val association: Association? = null,
+    val cached: Boolean? = null,
+    val resultsUpdated: Boolean? = null,
+    val outcome: String? = null,
+    val throttled: Boolean? = null,
+    val scanTimeoutMs: Long? = null,
+    val scanSeq: Int? = null,
+    val rttBssid: String? = null,
+    val rtt: RttFix? = null,
+    val uwbResult: UwbSighting? = null,
+    val uwbRanging: Boolean? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -153,6 +204,17 @@ data class RecordedLine(
         o.putValue("mark_label", markLabel)
         if (bssids != null) o.put("bssids", JSONArray().apply { bssids.forEach { put(it.toJson()) } })
         location?.write(o)
+        association?.write(o)
+        if (cached == true) o.put("cached", true)
+        if (resultsUpdated != null) o.put("results_updated", resultsUpdated)
+        o.putValue("outcome", outcome)
+        if (throttled != null) o.put("throttled", throttled)
+        o.putValue("scan_timeout_ms", scanTimeoutMs)
+        o.putValue("scan_seq", scanSeq)
+        o.putValue("bssid", rttBssid)
+        rtt?.let { o.put("rtt", it.toJson()) }
+        if (type == "uwb" && uwbResult != null) uwbResult.writeResult(o)
+        if (uwbRanging != null) o.put("uwb_ranging", uwbRanging)
         return o
     }
 
@@ -181,6 +243,17 @@ data class RecordedLine(
                 markLabel = o.optStringOrNull("mark_label"),
                 bssids = bssids,
                 location = LocationSnapshot.parse(o),
+                association = if (o.has("association")) Association.parse(o.getJSONObject("association")) else null,
+                cached = if (o.optBoolOrNull("cached") == true) true else null,
+                resultsUpdated = o.optBoolOrNull("results_updated"),
+                outcome = o.optStringOrNull("outcome"),
+                throttled = o.optBoolOrNull("throttled"),
+                scanTimeoutMs = if (type == "run") null else o.optLongOrNull("scan_timeout_ms"),
+                scanSeq = o.optIntOrNull("scan_seq"),
+                rttBssid = if (type == "rtt") o.optStringOrNull("bssid") else null,
+                rtt = if (type == "rtt" && o.has("rtt")) RttFix.parse(o.getJSONObject("rtt")) else null,
+                uwbResult = if (type == "uwb" && o.has("address")) UwbSighting.parseResult(o) else null,
+                uwbRanging = if (type == "run") null else o.optBoolOrNull("uwb_ranging"),
             )
         }
     }
@@ -202,6 +275,15 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("arcore", arcore)
     o.putValue("location_services", locationServices)
     o.putValue("device_label", deviceLabel)
+    o.putValue("version_name", versionName)
+    if (automaticTime != null) o.put("automatic_time", automaticTime)
+    o.putValue("scan_timeout_ms", scanTimeoutMs)
+    o.putValue("rtt_timeout_ms", rttTimeoutMs)
+    o.putValue("pause_ms", pauseMs)
+    if (gpsOff == true) o.put("gps_off", true)
+    if (arcoreOff == true) o.put("arcore_off", true)
+    if (stepsOff == true) o.put("steps_off", true)
+    if (uwbRanging != null) o.put("uwb_ranging", uwbRanging)
 }
 
 private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
@@ -220,6 +302,15 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     arcore = o.optStringOrNull("arcore"),
     locationServices = o.optBoolOrNull("location_services"),
     deviceLabel = o.optStringOrNull("device_label"),
+    versionName = o.optStringOrNull("version_name"),
+    automaticTime = o.optBoolOrNull("automatic_time"),
+    scanTimeoutMs = o.optLongOrNull("scan_timeout_ms"),
+    rttTimeoutMs = o.optLongOrNull("rtt_timeout_ms"),
+    pauseMs = o.optLongOrNull("pause_ms"),
+    gpsOff = if (o.optBoolOrNull("gps_off") == true) true else null,
+    arcoreOff = if (o.optBoolOrNull("arcore_off") == true) true else null,
+    stepsOff = if (o.optBoolOrNull("steps_off") == true) true else null,
+    uwbRanging = o.optBoolOrNull("uwb_ranging"),
 )
 
 private fun BssidObs.toJson(): JSONObject {
@@ -360,6 +451,10 @@ private fun Fix.toJson(): JSONObject {
     o.putValue("speed_mps", speedMps)
     o.putValue("bearing_deg", bearingDeg)
     o.putValue("time_ms", timeMs)
+    o.putValue("vertical_accuracy_m", verticalAccuracyM)
+    o.putValue("speed_accuracy_mps", speedAccuracyMps)
+    o.putValue("bearing_accuracy_deg", bearingAccuracyDeg)
+    if (mock != null) o.put("mock", mock)
     return o
 }
 
@@ -371,6 +466,10 @@ private fun Fix.Companion.parse(o: JSONObject) = Fix(
     speedMps = o.optDoubleOrNull("speed_mps"),
     bearingDeg = o.optDoubleOrNull("bearing_deg"),
     timeMs = o.optLongOrNull("time_ms"),
+    verticalAccuracyM = o.optDoubleOrNull("vertical_accuracy_m"),
+    speedAccuracyMps = o.optDoubleOrNull("speed_accuracy_mps"),
+    bearingAccuracyDeg = o.optDoubleOrNull("bearing_accuracy_deg"),
+    mock = o.optBoolOrNull("mock"),
 )
 
 private fun GnssFix.toJson(): JSONObject {
@@ -525,8 +624,24 @@ private fun UwbSighting.toJson(): JSONObject {
     o.put("address", address)
     o.putValue("distance_m", distanceM)
     o.putValue("rssi", rssi)
+    o.putValue("azimuth_deg", azimuthDeg)
+    o.putValue("elevation_deg", elevationDeg)
     return o
 }
+
+private fun UwbSighting.writeResult(o: JSONObject) {
+    o.put("address", address)
+    o.putValue("distance_m", distanceM)
+    o.putValue("azimuth_deg", azimuthDeg)
+    o.putValue("elevation_deg", elevationDeg)
+}
+
+private fun UwbSighting.Companion.parseResult(o: JSONObject) = UwbSighting(
+    address = o.getString("address"),
+    distanceM = o.optDoubleOrNull("distance_m"),
+    azimuthDeg = o.optDoubleOrNull("azimuth_deg"),
+    elevationDeg = o.optDoubleOrNull("elevation_deg"),
+)
 
 private fun NanSighting.toJson(): JSONObject {
     val o = JSONObject()
@@ -537,6 +652,9 @@ private fun NanSighting.toJson(): JSONObject {
 }
 
 private fun LocationSnapshot.write(o: JSONObject) {
+    if (gpsUpdating == false) o.put("gps_updating", false)
+    if (arcoreUpdating == false) o.put("arcore_updating", false)
+    if (stepsUpdating == false) o.put("steps_updating", false)
     gps?.let { o.put("gps", it.toJson()) }
     network?.let { o.put("network", it.toJson()) }
     fused?.let { o.put("fused", it.toJson()) }
@@ -555,7 +673,13 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject): LocationSnapshot? {
         val arr = o.getJSONArray("uwb")
         (0 until arr.length()).map {
             val u = arr.getJSONObject(it)
-            UwbSighting(u.getString("address"), u.optDoubleOrNull("distance_m"), u.optIntOrNull("rssi"))
+            UwbSighting(
+                u.getString("address"),
+                u.optDoubleOrNull("distance_m"),
+                u.optIntOrNull("rssi"),
+                u.optDoubleOrNull("azimuth_deg"),
+                u.optDoubleOrNull("elevation_deg"),
+            )
         }
     } else {
         null
@@ -586,11 +710,59 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject): LocationSnapshot? {
         uwb = uwb,
         ble = ble,
         nan = nan,
+        gpsUpdating = o.optBoolOrNull("gps_updating"),
+        arcoreUpdating = o.optBoolOrNull("arcore_updating"),
+        stepsUpdating = o.optBoolOrNull("steps_updating"),
     )
     val empty = snap.gps == null && snap.network == null && snap.fused == null && snap.gnss == null &&
         snap.arcore == null && snap.steps == null && snap.baroHpa == null && snap.uwb == null &&
-        snap.ble == null && snap.nan == null
+        snap.ble == null && snap.nan == null && snap.gpsUpdating == null &&
+        snap.arcoreUpdating == null && snap.stepsUpdating == null
     return if (empty) null else snap
+}
+
+private fun Association.write(o: JSONObject) {
+    val body = JSONObject()
+    body.put("associated", associated)
+    if (ssidUnreadable == true) body.put("ssid_unreadable", true)
+    body.putValue("ssid", ssid)
+    body.putValue("bssid", bssid)
+    body.putValue("rssi", rssi)
+    body.putValue("freq_mhz", freqMhz)
+    if (addresses != null) {
+        body.put("addresses", JSONArray().apply {
+            addresses.forEach {
+                put(
+                    JSONObject()
+                        .put("address", it.address)
+                        .put("prefix_length", it.prefixLength)
+                        .put("scope", it.scope),
+                )
+            }
+        })
+    }
+    o.put("association", body)
+}
+
+private fun Association.Companion.parse(o: JSONObject): Association {
+    val addresses = if (o.has("addresses")) {
+        val arr = o.getJSONArray("addresses")
+        (0 until arr.length()).map {
+            val a = arr.getJSONObject(it)
+            IpAddress(a.getString("address"), a.getInt("prefix_length"), a.getString("scope"))
+        }
+    } else {
+        null
+    }
+    return Association(
+        associated = o.getBoolean("associated"),
+        ssidUnreadable = if (o.optBoolOrNull("ssid_unreadable") == true) true else null,
+        ssid = o.optStringOrNull("ssid"),
+        bssid = o.optStringOrNull("bssid"),
+        rssi = o.optIntOrNull("rssi"),
+        freqMhz = o.optIntOrNull("freq_mhz"),
+        addresses = addresses,
+    )
 }
 
 /** A delivery is fresh when its (bssid, heard_us) list differs from the previous one. The first list is fresh. */
@@ -601,6 +773,115 @@ fun isFreshResultList(previous: List<Pair<String, Long>>?, next: List<Pair<Strin
 
 fun resultListKey(next: List<Pair<String, Long>>): List<Pair<String, Long>> {
     return next.sortedWith(compareBy({ it.first }, { it.second }))
+}
+
+/** A delivery after a new startScan is cached when the (bssid, heard_us) list matches. It is not dropped. */
+fun deliveryCached(previous: List<Pair<String, Long>>?, next: List<Pair<String, Long>>): Boolean {
+    if (previous == null) return false
+    return !isFreshResultList(previous, next)
+}
+
+/**
+ * One open scan attempt accepts one broadcast. A second broadcast before the next
+ * startScan writes nothing. The next open accepts again.
+ */
+class ScanAttemptGate {
+    private val lock = Object()
+    private var open = false
+    private var taken = false
+    var resultsUpdated: Boolean = false
+        private set
+
+    fun openAttempt() = synchronized(lock) {
+        open = true
+        taken = false
+        resultsUpdated = false
+    }
+
+    fun closeAttempt() = synchronized(lock) {
+        open = false
+        taken = false
+    }
+
+    /** @return true when this broadcast is the delivery for the open attempt. */
+    fun onBroadcast(updated: Boolean): Boolean = synchronized(lock) {
+        if (!open || taken) return false
+        taken = true
+        resultsUpdated = updated
+        lock.notifyAll()
+        true
+    }
+
+    fun awaitDelivery(deadlineElapsedMs: Long, stillRunning: () -> Boolean): Boolean = synchronized(lock) {
+        while (open && !taken && stillRunning() && android.os.SystemClock.elapsedRealtime() < deadlineElapsedMs) {
+            val remain = deadlineElapsedMs - android.os.SystemClock.elapsedRealtime()
+            if (remain <= 0) break
+            try {
+                lock.wait(remain)
+            } catch (_: InterruptedException) {
+            }
+        }
+        taken && open
+    }
+
+    fun cancel() = synchronized(lock) {
+        open = false
+        lock.notifyAll()
+    }
+}
+
+/** A refused startScan waits out the throttle interval only while scan throttling is on. */
+fun retryWaitMs(refused: Boolean, throttled: Boolean, pauseMs: Long): Long {
+    if (refused && throttled) return WalkConstants.THROTTLE_RETRY_MS
+    return pauseMs
+}
+
+const val REDACTED_BSSID = "02:00:00:00:00:00"
+const val UNKNOWN_SSID = "<unknown ssid>"
+
+fun addressScope(host: String): String {
+    val address = java.net.InetAddress.getByName(host)
+    if (address.isLinkLocalAddress) return "link-local"
+    if (address is java.net.Inet6Address) {
+        val first = address.address[0].toInt() and 0xff
+        if (first and 0xfe == 0xfc) return "unique-local"
+        return "global"
+    }
+    val b = address.address
+    val a0 = b[0].toInt() and 0xff
+    val a1 = b[1].toInt() and 0xff
+    if (a0 == 10 || (a0 == 192 && a1 == 168) || (a0 == 172 && a1 in 16..31) || (a0 == 100 && a1 in 64..127)) {
+        return "unique-local"
+    }
+    return "global"
+}
+
+/** Drops the redacted BSSID and unknown SSID. An associated network with no readable SSID stays associated. */
+fun associationFacts(
+    connected: Boolean,
+    ssid: String?,
+    bssid: String?,
+    rssi: Int?,
+    freqMhz: Int?,
+    addresses: List<IpAddress>,
+): Association {
+    if (!connected) return Association(associated = false)
+    var cleanSsid = ssid?.trim()
+    if (cleanSsid != null && cleanSsid.length >= 2 && cleanSsid.first() == '"' && cleanSsid.last() == '"') {
+        cleanSsid = cleanSsid.substring(1, cleanSsid.length - 1)
+    }
+    if (cleanSsid.isNullOrEmpty() || cleanSsid == UNKNOWN_SSID) cleanSsid = null
+    var cleanBssid = bssid?.trim()?.lowercase()
+    if (cleanBssid.isNullOrEmpty() || cleanBssid == REDACTED_BSSID) cleanBssid = null
+    return Association(
+        associated = true,
+        ssidUnreadable = if (cleanSsid == null) true else null,
+        ssid = cleanSsid,
+        bssid = cleanBssid,
+        rssi = rssi,
+        freqMhz = freqMhz?.takeIf { it > 0 },
+        addresses = addresses.takeIf { it.isNotEmpty() },
+    )
 }
 
 /** Holds the scan line until ranging finishes. When the device cannot range, writes immediately. */
