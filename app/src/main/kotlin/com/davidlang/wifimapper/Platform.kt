@@ -429,10 +429,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val nan = mutableListOf<NanSighting>()
     @Volatile private var arFix: ArFix? = null
     @Volatile private var arElapsed: Long = 0L
-    private val positionTick = Runnable {
-        if (!running) return@Runnable
-        writePositionNow()
-        if (running) main.postDelayed(positionTick, WalkConstants.POSITION_INTERVAL_MS)
+    private val positionTick: Runnable = object : Runnable {
+        override fun run() {
+            if (!running) return
+            writePositionNow()
+            if (running) main.postDelayed(this, WalkConstants.POSITION_INTERVAL_MS)
+        }
     }
     var ar: ArFix?
         get() = arFix
