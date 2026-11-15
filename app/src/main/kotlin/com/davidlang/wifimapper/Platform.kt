@@ -132,6 +132,14 @@ fun cameraTracking(context: Context): CameraTracking {
 
 fun cameraTrackingPresent(context: Context): Boolean = cameraTracking(context) == CameraTracking.PRESENT
 
+/** UNKNOWN waits. A box that is off, or a source the phone does not have, is not a path. GPS is not a path. */
+fun walkPathUnavailable(cameraOn: Boolean, camera: CameraTracking, stepsOn: Boolean, stepsPresent: Boolean): Boolean {
+    if (camera == CameraTracking.UNKNOWN) return false
+    if (cameraOn && camera == CameraTracking.PRESENT) return false
+    if (stepsOn && stepsPresent) return false
+    return true
+}
+
 fun gpsReceiverPresent(context: Context): Boolean {
     return try {
         val providers = context.getSystemService(LocationManager::class.java)?.allProviders

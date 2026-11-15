@@ -182,6 +182,7 @@ class RecordingActivity : Activity() {
         stepsOn.setOnCheckedChangeListener { _, checked ->
             WalkSettings.setStepsOn(this, checked)
             app.hub?.setStepsEnabled(checked)
+            refresh()
         }
         wireArcore()
         settleCameraDefault()
@@ -596,6 +597,7 @@ class RecordingActivity : Activity() {
             } else {
                 followCameraOn()
             }
+            refresh()
         }
     }
 
@@ -619,6 +621,7 @@ class RecordingActivity : Activity() {
             }
         }
         if (arcoreOn.isChecked) followCameraOn()
+        if (::atApButton.isInitialized) refresh()
     }
 
     private fun followCameraOn() {
@@ -693,7 +696,16 @@ class RecordingActivity : Activity() {
 
     private fun refresh() {
         val recording = app.recorder.openRunId != null
-        status.text = notice ?: if (recording) S("Recording") else S("Not recording")
+        status.text = notice ?: when {
+            recording -> S("Recording")
+            walkPathUnavailable(
+                arcoreOn.isChecked,
+                cameraTracking(this),
+                stepsOn.isChecked,
+                stepCounterPresent(this),
+            ) -> S("Neither camera tracking nor steps will produce a path.")
+            else -> S("Not recording")
+        }
         counts.text = S("Scans: %1\$d", app.recorder.scanLines) +
             "\n" + S("Timeouts: %1\$d", app.recorder.scanTimeouts) +
             "\n" + S("Refusals: %1\$d", app.recorder.scanRefusals) +

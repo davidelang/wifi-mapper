@@ -150,3 +150,9 @@
 - Approved plan: sandbox/plans/file-format-20261115-0851-plan.md
 - Work: one English inventory of app files and every key a walk line writer emits, plus a test that a sample of each line type stays inside that list
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - path ready notice execution start
+
+- Approved plan: sandbox/plans/path-ready-20261115-0851-plan.md
+- Work: before Start, say so when neither camera tracking nor steps will produce a path; Start stays enabled
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
