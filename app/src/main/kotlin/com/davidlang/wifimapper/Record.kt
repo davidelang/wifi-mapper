@@ -224,6 +224,8 @@ data class RecordedLine(
     val lldpPort: String? = null,
     val lldpSystem: String? = null,
     val markSeq: Int? = null,
+    val requestedUs: Long? = null,
+    val bleSighting: BleSighting? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -261,6 +263,15 @@ data class RecordedLine(
         o.putValue("lldp_port", lldpPort)
         o.putValue("lldp_system", lldpSystem)
         o.putValue("mark_seq", markSeq)
+        o.putValue("requested_us", requestedUs)
+        if (type == "ble" && bleSighting != null) {
+            val body = bleSighting.toJson()
+            val keys = body.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                o.put(key, body.get(key))
+            }
+        }
         return o
     }
 
@@ -308,6 +319,12 @@ data class RecordedLine(
                 lldpPort = o.optStringOrNull("lldp_port"),
                 lldpSystem = o.optStringOrNull("lldp_system"),
                 markSeq = o.optIntOrNull("mark_seq"),
+                requestedUs = o.optLongOrNull("requested_us"),
+                bleSighting = if (type == "ble" && o.has("address") && o.has("placement")) {
+                    BleSighting.parse(o)
+                } else {
+                    null
+                },
             )
         }
     }

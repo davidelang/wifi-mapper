@@ -453,6 +453,89 @@ class LevelMapTest {
         assertTrue(ranged.radiusM < RSSI_ONLY_MIN_RADIUS_M)
         assertEquals(2, ranged.samples.size)
         assertEquals(5.0, ranged.samples[0].ranges.single().distanceM, 0.0)
+        val own = line(8, steps = step(8, 3.0, 0.0)).copy(
+            type = "rtt",
+            bssids = null,
+            rttBssid = "aa:aa:aa:aa:aa:01",
+            rtt = RttFix(status = "success", distanceM = 5.0),
+        )
+        val stationed = radioEstimates(listOf(left, own), "L", query, emptyList(), useStoredMap = true).single()
+        assertFalse(stationed.rssiOnly)
+        assertEquals(-2.0, stationed.x, 0.2)
+        val failedOwn = own.copy(seq = 9, rtt = RttFix(status = "fail", distanceM = 5.0))
+        val noStation = radioEstimates(listOf(left, failedOwn), "L", query, emptyList(), useStoredMap = true).single()
+        assertTrue(noStation.rssiOnly)
+    }
+
+    @Test
+    fun positionTrailIsThePathAndTheBlobUsesHeardTime() {
+        val left = position(1, 1_000L, 0.0)
+        val right = position(2, 3_000L, 10.0)
+        val scan = line(
+            3,
+            steps = step(3, 99.0, 7.0),
+            bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby").copy(heardUs = 2_000L)),
+        ).copy(clocks = Clocks(3_000L, 2_500L), requestedUs = 1_500L)
+        val drawing = drawLevel(listOf(left, right, scan), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
+        assertEquals(listOf(1, 2, 3), drawing.samples.map { it.seq })
+        assertEquals(listOf(listOf(0, 1)), drawing.paths)
+        assertEquals(5.0, drawing.samples[2].x, 0.0)
+        assertNull(drawing.samples[0].blobRssi)
+        assertEquals(-40, drawing.samples[2].blobRssi)
+        val carried = scan.copy(
+            bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby").copy(heardUs = 1_000L)),
+            requestedUs = 1_500L,
+        )
+        val onScan = drawLevel(listOf(left, right, carried), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
+        assertEquals(99.0, onScan.samples[2].x, 0.0)
+        val cameraLo = position(4, 1_000L, 0.0).copy(
+            location = LocationSnapshot(arcore = tracking(1, 0.0, 0.0, 0.0), steps = step(4, 0.0, 0.0)),
+        )
+        val cameraHi = position(5, 3_000L, 10.0).copy(
+            location = LocationSnapshot(arcore = tracking(1, 0.0, 0.0, 4.0), steps = step(5, 10.0, 0.0)),
+        )
+        val mixed = drawLevel(listOf(left, right, cameraLo, cameraHi, scan), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
+        val blob = mixed.samples.first { it.seq == 3 }
+        assertEquals(0.0, blob.x, 0.0)
+        assertEquals(2.0, blob.y, 0.0)
+        assertEquals("ar:1", blob.frameKey)
+        val bare = drawLevel(listOf(scan), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
+        assertEquals(listOf(3), bare.samples.map { it.seq })
+        assertEquals(listOf(listOf(0)), bare.paths)
+        assertEquals(99.0, bare.samples[0].x, 0.0)
+    }
+
+    @Test
+    fun lldpOnTheSameBssidFillsThePin() {
+        val mark = line(1, steps = step(1, 1.0, 2.0)).copy(
+            type = "mark",
+            bssids = null,
+            markBssid = "aa:aa:aa:aa:aa:01",
+            lldpChassis = "old",
+        )
+        val first = line(2).copy(
+            type = "lldp",
+            location = LocationSnapshot(steps = step(2, 1.0, 2.0)),
+            markBssid = "AA:AA:AA:AA:AA:01",
+            lldpPort = "Gi1/0/1",
+        )
+        val later = line(3).copy(
+            type = "lldp",
+            location = LocationSnapshot(steps = step(3, 9.0, 9.0)),
+            markBssid = "aa:aa:aa:aa:aa:01",
+            lldpSystem = "core",
+            lldpPort = "Gi1/0/2",
+        )
+        val bySeq = line(4).copy(type = "lldp", location = null, markSeq = 1, lldpChassis = "new")
+        val pins = apPins(listOf(mark, first, later, bySeq), "L", MapQuery(ShowMode.NONE))
+        assertEquals(1, pins.size)
+        assertEquals(1.0, pins[0].x, 0.0)
+        val text = pins[0].lldp!!
+        assertTrue(text.contains("new"))
+        assertFalse(text.contains("old"))
+        assertTrue(text.contains("Gi1/0/2"))
+        assertFalse(text.contains("Gi1/0/1"))
+        assertTrue(text.contains("core"))
     }
 
     @Test
@@ -662,6 +745,10 @@ class LevelMapTest {
         assertNotNull(solved.similarity)
         assertEquals(-10.0, solved.similarity!!.tx, 0.05)
         assertEquals(0.0, solved.similarity!!.ty, 0.05)
+    }
+
+    private fun position(seq: Int, mono: Long, x: Double): RecordedLine {
+        return line(seq, steps = step(seq, x, 0.0)).copy(type = "position", bssids = null, clocks = Clocks(mono, mono))
     }
 
     private fun step(seq: Int, x: Double, y: Double) = StepSample(seq.toLong(), null, 0.7, x, y)

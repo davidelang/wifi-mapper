@@ -78,6 +78,7 @@ data class MapSample(
     val colorName: String? = null,
     val deltaDb: Int? = null,
     val contenders: List<ContendingRadio> = emptyList(),
+    val pathOnly: Boolean = false,
 )
 
 data class ApPin(
@@ -174,30 +175,53 @@ fun drawLevel(
     query: MapQuery,
     useStoredMap: Boolean = true,
 ): LevelDrawing {
-    val samples = ArrayList<MapSample>()
+    val hasTrail = lines.any { it.level == levelId && it.type == "position" }
+    val path = ArrayList<MapSample>()
+    val blobs = ArrayList<MapSample>()
+    val legacy = ArrayList<MapSample>()
     for (line in lines) {
         if (line.level != levelId) continue
         val utc = line.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        val placed = (if (useStoredMap) drawPlace(line) else placeSample(line)) ?: continue
-        val observations = if (line.type == "scan") line.bssids.orEmpty() else emptyList()
-        val heard = observations.map { toHeard(it) }.filter { !hiddenAp(it, query) }
-        val blob = loudest(observations, query)
-        samples += MapSample(
-            seq = line.seq,
-            x = placed.x,
-            y = placed.y,
-            frame = placed.frame,
-            frameKey = placed.key,
-            utcMs = utc,
-            blobRssi = blob?.rssi,
-            blobBssid = blob?.bssid,
-            heard = heard,
-            association = line.association,
-        )
+        if (!hasTrail) {
+            if (line.type == "rtt" || line.type == "lldp" || line.type == "ble") continue
+            val placed = (if (useStoredMap) drawPlace(line) else placeSample(line)) ?: continue
+            legacy += mapSample(line, placed, query, pathOnly = false)
+            continue
+        }
+        if (line.type == "position") {
+            if (placeSample(line) == null) continue
+            val placed = (if (useStoredMap) drawPlace(line) else placeSample(line)) ?: continue
+            path += mapSample(line, placed, query, pathOnly = true)
+        } else if (line.type == "scan") {
+            val blob = loudest(line.bssids.orEmpty(), query) ?: continue
+            val placed = observationPlace(lines, line, blob, useStoredMap) ?: continue
+            blobs += mapSample(line, placed, query, pathOnly = false)
+        }
     }
-    return LevelDrawing(samples, pathsOf(samples), apPins(lines, levelId, query))
+    val samples = if (hasTrail) path + blobs else legacy
+    val paths = if (hasTrail) pathsOf(path) else pathsOf(samples)
+    return LevelDrawing(samples, paths, apPins(lines, levelId, query))
+}
+
+private fun mapSample(line: RecordedLine, placed: Placed, query: MapQuery, pathOnly: Boolean): MapSample {
+    val observations = if (line.type == "scan") line.bssids.orEmpty() else emptyList()
+    val heard = observations.map { toHeard(it) }.filter { !hiddenAp(it, query) }
+    val blob = if (line.type == "scan") loudest(observations, query) else null
+    return MapSample(
+        seq = line.seq,
+        x = placed.x,
+        y = placed.y,
+        frame = placed.frame,
+        frameKey = placed.key,
+        utcMs = line.clocks.utcMs,
+        blobRssi = blob?.rssi,
+        blobBssid = blob?.bssid,
+        heard = heard,
+        association = line.association,
+        pathOnly = pathOnly,
+    )
 }
 
 /** Loudest observation that passes [query], or null when none do. */
@@ -237,6 +261,99 @@ internal fun placeSample(line: RecordedLine): Placed? {
     }
     val steps = loc.steps ?: return null
     return Placed(steps.x, steps.y, PlaceFrame.STEPS, "steps")
+}
+
+internal data class TrailPlace(val placed: Placed, val snapshot: LocationSnapshot)
+
+/**
+ * Camera bracket wins over a steps bracket. The two frames are not mixed.
+ * [timeUs] outside every same-frame pair returns null.
+ */
+internal fun trailAt(
+    lines: List<RecordedLine>,
+    levelId: String,
+    timeUs: Long,
+    useStoredMap: Boolean,
+): TrailPlace? {
+    data class End(val line: RecordedLine, val x: Double, val y: Double, val frame: PlaceFrame, val key: String)
+    val ends = ArrayList<End>()
+    for (line in lines) {
+        if (line.type != "position" || line.level != levelId) continue
+        val raw = placeSample(line) ?: continue
+        val drawn = if (useStoredMap) drawPlace(line) ?: raw else raw
+        ends += End(line, drawn.x, drawn.y, raw.frame, raw.key)
+    }
+    var best: Pair<End, End>? = null
+    var bestSpan = Long.MAX_VALUE
+    var bestCamera = false
+    val keys = ends.map { it.key }.distinct()
+    for (key in keys) {
+        val camera = key.startsWith("ar:")
+        var lo: End? = null
+        var hi: End? = null
+        for (end in ends) {
+            if (end.key != key) continue
+            val mono = end.line.clocks.monoUs
+            val loMono = lo?.line?.clocks?.monoUs
+            val hiMono = hi?.line?.clocks?.monoUs
+            if (mono <= timeUs && (loMono == null || mono >= loMono)) lo = end
+            if (mono >= timeUs && (hiMono == null || mono <= hiMono)) hi = end
+        }
+        val start = lo ?: continue
+        val stop = hi ?: continue
+        val span = stop.line.clocks.monoUs - start.line.clocks.monoUs
+        val better = when {
+            best == null -> true
+            camera && !bestCamera -> true
+            camera == bestCamera && span < bestSpan -> true
+            else -> false
+        }
+        if (better) {
+            best = start to stop
+            bestSpan = span
+            bestCamera = camera
+        }
+    }
+    val pair = best ?: return null
+    val (lo, hi) = pair
+    val span = (hi.line.clocks.monoUs - lo.line.clocks.monoUs).toDouble()
+    val t = if (span <= 0.0) 0.0 else ((timeUs - lo.line.clocks.monoUs) / span).coerceIn(0.0, 1.0)
+    val x = lo.x + (hi.x - lo.x) * t
+    val y = lo.y + (hi.y - lo.y) * t
+    return TrailPlace(Placed(x, y, lo.frame, lo.key), between(lo.line, hi.line, t, lo.key))
+}
+
+/** Carried-over rows and times with no same-frame bracket stay on the scan. */
+internal fun observationPlace(
+    lines: List<RecordedLine>,
+    scan: RecordedLine,
+    obs: BssidObs,
+    useStoredMap: Boolean,
+): Placed? {
+    val own = if (useStoredMap) drawPlace(scan) else placeSample(scan)
+    val requested = scan.requestedUs
+    if (requested != null && obs.heardUs < requested) return own
+    return trailAt(lines, scan.level, obs.heardUs, useStoredMap)?.placed ?: own
+}
+
+private fun between(lo: RecordedLine, hi: RecordedLine, t: Double, key: String): LocationSnapshot {
+    if (key.startsWith("ar:")) {
+        val a = lo.location!!.arcore!!
+        val b = hi.location!!.arcore!!
+        val pose = ArPose(
+            a.pose.tx + (b.pose.tx - a.pose.tx) * t,
+            a.pose.ty + (b.pose.ty - a.pose.ty) * t,
+            a.pose.tz + (b.pose.tz - a.pose.tz) * t,
+            a.pose.qx,
+            a.pose.qy,
+            a.pose.qz,
+            a.pose.qw,
+        )
+        return LocationSnapshot(arcore = ArFix("TRACKING", a.generation, pose))
+    }
+    val a = lo.location!!.steps!!
+    val b = hi.location!!.steps!!
+    return LocationSnapshot(steps = a.copy(x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t))
 }
 
 private fun pathsOf(samples: List<MapSample>): List<List<Int>> {
@@ -311,8 +428,10 @@ fun differenceDrawing(
     farM: Double = FAR_SAMPLE_M,
 ): LevelDrawing {
     val spots = ArrayList<MapSample>()
-    for (sample in base.samples) spots += diffSpot(sample, other.samples, farM, ownIsBase = true)
-    for (sample in other.samples) spots += diffSpot(sample, base.samples, farM, ownIsBase = false)
+    val baseSpots = base.samples.filter { !it.pathOnly }
+    val otherSpots = other.samples.filter { !it.pathOnly }
+    for (sample in baseSpots) spots += diffSpot(sample, otherSpots, farM, ownIsBase = true)
+    for (sample in otherSpots) spots += diffSpot(sample, baseSpots, farM, ownIsBase = false)
     return LevelDrawing(spots, emptyList(), base.pins + other.pins)
 }
 
@@ -328,32 +447,57 @@ internal fun lldpCaption(chassis: String?, port: String?, system: String?): Stri
 
 /**
  * A mark that names a real BSSID and has a place. The pin is not a path sample.
- * LLDP text comes from the mark or from a later lldp line with that mark_seq.
+ * LLDP text comes from the mark or from an lldp line with the same BSSID on this level.
+ * An lldp line that only has mark_seq still fills the mark with that seq.
+ * The latest non-blank chassis, port, and system name win.
  */
 internal fun apPins(lines: List<RecordedLine>, levelId: String, query: MapQuery): List<ApPin> {
-    val later = HashMap<Int, RecordedLine>()
-    for (line in lines) {
-        if (line.type != "lldp") continue
-        val seq = line.markSeq ?: continue
-        later[seq] = line
-    }
     val pins = ArrayList<ApPin>()
-    for (line in lines) {
-        if (line.level != levelId || line.type != "mark") continue
-        val bssid = line.markBssid?.trim()?.takeIf { realMac(it) != null } ?: continue
-        val utc = line.clocks.utcMs
+    for (mark in lines) {
+        if (mark.level != levelId || mark.type != "mark") continue
+        val bssid = mark.markBssid?.trim()?.takeIf { realMac(it) != null } ?: continue
+        val utc = mark.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        val placed = drawPlace(line) ?: continue
-        val extra = later[line.seq]
-        val text = lldpCaption(
-            extra?.lldpChassis?.takeIf { it.isNotBlank() } ?: line.lldpChassis,
-            extra?.lldpPort?.takeIf { it.isNotBlank() } ?: line.lldpPort,
-            extra?.lldpSystem?.takeIf { it.isNotBlank() } ?: line.lldpSystem,
-        )
-        pins += ApPin(placed.x, placed.y, bssid, text, placed.key)
+        val placed = drawPlace(mark) ?: continue
+        val markAt = indexOf(lines, mark)
+        var chassis = mark.lldpChassis?.trim()?.takeIf { it.isNotEmpty() }
+        var port = mark.lldpPort?.trim()?.takeIf { it.isNotEmpty() }
+        var system = mark.lldpSystem?.trim()?.takeIf { it.isNotEmpty() }
+        var chassisAt = if (chassis != null) markAt else -1
+        var portAt = if (port != null) markAt else -1
+        var systemAt = if (system != null) markAt else -1
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (line.type != "lldp") continue
+            val bySeq = line.markSeq != null && line.markSeq == mark.seq
+            val lineMac = realMac(line.markBssid)
+            val byBssid = line.level == levelId && lineMac != null && lineMac == realMac(bssid)
+            if (!bySeq && !byBssid) continue
+            val nextChassis = line.lldpChassis?.trim()?.takeIf { it.isNotEmpty() }
+            val nextPort = line.lldpPort?.trim()?.takeIf { it.isNotEmpty() }
+            val nextSystem = line.lldpSystem?.trim()?.takeIf { it.isNotEmpty() }
+            if (nextChassis != null && i >= chassisAt) {
+                chassis = nextChassis
+                chassisAt = i
+            }
+            if (nextPort != null && i >= portAt) {
+                port = nextPort
+                portAt = i
+            }
+            if (nextSystem != null && i >= systemAt) {
+                system = nextSystem
+                systemAt = i
+            }
+        }
+        pins += ApPin(placed.x, placed.y, bssid, lldpCaption(chassis, port, system), placed.key)
     }
     return pins
+}
+
+private fun indexOf(lines: List<RecordedLine>, line: RecordedLine): Int {
+    val at = lines.indexOf(line)
+    return if (at < 0) 0 else at
 }
 
 private fun diffSpot(own: MapSample, others: List<MapSample>, farM: Double, ownIsBase: Boolean): MapSample {

@@ -630,9 +630,13 @@ private fun gpsPlaced(
     onMap: Boolean,
 ): List<GpsPoint> {
     val out = ArrayList<GpsPoint>()
+    val seenTime = HashSet<Long>()
     for (line in lines) {
-        if (line.level != levelId || line.type != "scan") continue
+        if (line.level != levelId) continue
+        if (line.type != "scan" && line.type != "position") continue
         val gps = freshSatellite(line, limitM) ?: continue
+        val time = gps.timeMs
+        if (time != null && !seenTime.add(time)) continue
         val placed = anchorPlace(line, onMap) ?: continue
         if (frameKey != null && placed.key != frameKey) continue
         out += GpsPoint(placed.x, placed.y, placed.frame, gps)

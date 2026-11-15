@@ -156,3 +156,9 @@
 - Approved plan: sandbox/plans/path-ready-20261115-0851-plan.md
 - Work: before Start, say so when neither camera tracking nor steps will produce a path; Start stays enabled
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - position trail execution start
+
+- Approved plan: sandbox/plans/position-trail-20261115-0925-plan.md
+- Work: write a position trail while a run is open, put position on rtt, lldp, and ble lines, and place the path from that trail
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

@@ -424,16 +424,25 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     @Volatile private var stepsElapsed: Long = 0L
     @Volatile private var lastAttemptDoneElapsed: Long = 0L
     private var lastRaw: Long? = null
+    private var lastStepRaw: Long? = null
     @Volatile private var lastHeading: Double? = null
-    private val ble = mutableListOf<BleSighting>()
     private val nan = mutableListOf<NanSighting>()
     @Volatile private var arFix: ArFix? = null
     @Volatile private var arElapsed: Long = 0L
+    private val positionTick = Runnable {
+        if (!running) return@Runnable
+        writePositionNow()
+        if (running) main.postDelayed(positionTick, WalkConstants.POSITION_INTERVAL_MS)
+    }
     var ar: ArFix?
         get() = arFix
         set(value) {
+            val previous = arFix
             arFix = value
-            if (value != null) arElapsed = SystemClock.elapsedRealtimeNanos()
+            arElapsed = if (value != null) SystemClock.elapsedRealtimeNanos() else 0L
+            if (previous?.tracking != value?.tracking || previous?.generation != value?.generation) {
+                writePositionNow()
+            }
         }
     var onLine: (() -> Unit)? = null
     @Volatile private var running = false
@@ -516,6 +525,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         pauseMs = options.pauseMs
         lastAssociation = options.association
         lastAttemptDoneElapsed = SystemClock.elapsedRealtimeNanos()
+        lastStepRaw = null
         synchronized(joinLock) { lldpWritten.clear() }
         previousKey = null
         ranging.reset(options.rttTimeoutMs)
@@ -533,6 +543,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } catch (_: Throwable) {
         }
         if (options.uwb) startUwb()
+        main.postDelayed(positionTick, WalkConstants.POSITION_INTERVAL_MS)
         Thread({ scanLoop(gen) }, "wifi-scan").start()
     }
 
@@ -637,6 +648,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             generation += 1
             sleepLock.notifyAll()
         }
+        main.removeCallbacks(positionTick)
         gate.cancel()
         ranging.abandonAll()
         uwbRanger?.stop()
@@ -649,7 +661,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         location?.removeUpdates(locationListener)
         stopGnss()
         stopBle()
-        ble.clear()
     }
 
     fun shutdown() {
@@ -683,9 +694,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     fun snapshot(): LocationSnapshot {
-        val bleCopy = if (ble.isEmpty()) null else ble.toList()
         val nanCopy = if (nan.isEmpty()) null else nan.toList()
-        ble.clear()
         nan.clear()
         val done = lastAttemptDoneElapsed
         val (gpsOut, gpsUpdating) = fresh(gpsOn, gps, gpsElapsed, done)
@@ -697,12 +706,39 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             arcore = arOut,
             steps = stepsOut,
             baroHpa = baro,
-            ble = bleCopy,
             nan = nanCopy,
             gpsUpdating = gpsUpdating,
             arcoreUpdating = arUpdating,
             stepsUpdating = stepsUpdating,
         )
+    }
+
+    /** GPS, camera, and steps aged against the line. No gnss, ble, uwb, or nan. */
+    private fun trailSnapshot(): LocationSnapshot {
+        val now = SystemClock.elapsedRealtimeNanos()
+        val (gpsOut, gpsUpdating) = aged(gpsOn, gps, gpsElapsed, now)
+        val (arOut, arUpdating) = aged(arcoreOn, arFix, arElapsed, now)
+        val (stepsOut, stepsUpdating) = aged(stepsOn, steps, stepsElapsed, now)
+        return LocationSnapshot(
+            gps = gpsOut,
+            arcore = arOut,
+            steps = stepsOut,
+            baroHpa = baro,
+            gpsUpdating = gpsUpdating,
+            arcoreUpdating = arUpdating,
+            stepsUpdating = stepsUpdating,
+        )
+    }
+
+    private fun writePositionNow() {
+        if (!running) return
+        if (!gpsOn && !stepsOn && !arcoreOn) return
+        writeLine { recorder.addPosition(clocks(), trailSnapshot()) }
+    }
+
+    private fun <T> aged(on: Boolean, value: T?, elapsed: Long, now: Long): Pair<T?, Boolean?> {
+        val fresh = value != null && sourceSampleFresh(on, elapsed, now)
+        return (if (fresh) value else null) to sourceUpdatingFlag(on, fresh)
     }
 
     private fun <T> fresh(on: Boolean, value: T?, elapsed: Long, done: Long): Pair<T?, Boolean?> {
@@ -742,6 +778,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 sleepMs(retryWaitMs(refused = true, throttled = throttled, pauseMs = pauseMs), gen)
                 continue
             }
+            val requestedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
             val deadline = SystemClock.elapsedRealtime() + scanTimeoutMs
             val got = gate.awaitDelivery(deadline) { running && generation == gen }
             if (!running || generation != gen) {
@@ -752,7 +789,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 gate.closeAttempt()
                 val throttled = throttleOn(wifi)
                 finishAttempt()
-                if (!writeLine { recorder.addScanAttempt(clocks(), "timeout", throttled, sample, scanTimeoutMs) }) return
+                if (!writeLine {
+                        recorder.addScanAttempt(clocks(), "timeout", throttled, sample, scanTimeoutMs, requestedUs)
+                    }
+                ) return
                 sleepMs(retryWaitMs(refused = false, throttled = throttled, pauseMs = pauseMs), gen)
                 continue
             }
@@ -771,11 +811,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     association = sample,
                     cached = cached,
                     resultsUpdated = updated,
+                    requestedUs = requestedUs,
                 )
             }
             if (seq == null) return
             val responders = captured.pending.filter { it.responder != null }
-            if (canRange() && responders.isNotEmpty()) ranging.submit(seq, responders)
+            if (canRange() && responders.isNotEmpty()) ranging.submit(seq, responders, snap)
             sleepMs(pauseMs, gen)
         }
     }
@@ -904,8 +945,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private fun publishSteps() {
         if (!stepsPermissionGranted(context)) return
         val raw = lastRaw ?: return
-        steps = recorder.noteSteps(raw, lastHeading)
+        val sample = recorder.noteSteps(raw, lastHeading) ?: return
+        val changed = sample.raw != lastStepRaw
+        steps = sample
         stepsElapsed = SystemClock.elapsedRealtimeNanos()
+        lastStepRaw = sample.raw
+        if (changed) writePositionNow()
     }
 
     private fun startSensors() {
@@ -1067,7 +1112,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             override fun onScanResult(callbackType: Int, result: BleScanResult) {
                 val record = result.scanRecord ?: return
                 val address = result.device?.address ?: return
-                ble += parseBleAdvertisement(address, result.rssi, record.bytes)
+                val sightings = parseBleAdvertisement(address, result.rssi, record.bytes)
+                if (sightings.isEmpty()) return
+                val snap = trailSnapshot()
+                val now = clocks()
+                for (sighting in sightings) {
+                    writeLine { recorder.addBle(now, sighting, snap) }
+                }
             }
         }
         bleCallback = callback
@@ -1111,15 +1162,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
         }
 
-        fun submit(scanSeq: Int, responders: List<PendingAp>) {
+        fun submit(scanSeq: Int, responders: List<PendingAp>, scanSnap: LocationSnapshot?) {
             val max = RangingRequest.getMaxPeers().coerceAtLeast(1)
             val groups = responders.groupBy { it.obs.freqMhz }.values.flatMap { it.chunked(max) }
             synchronized(lock) {
                 if (closed) {
-                    groups.forEach { record(Group(scanSeq, it, 0, nextId++), "abandoned") }
+                    groups.forEach { record(Group(scanSeq, it, 0, nextId++, scanSnap), "abandoned") }
                     return
                 }
-                for (peers in groups) pending.add(Group(scanSeq, peers, 0, nextId++))
+                for (peers in groups) pending.add(Group(scanSeq, peers, 0, nextId++, scanSnap))
             }
             pump()
         }
@@ -1196,11 +1247,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             cancelTimeout(id)
             if (results != null) {
                 val byMac = results.associateBy { it.macAddress?.toString()?.lowercase() }
-                val now = clocks()
                 for (item in group.peers) {
                     val result = byMac[item.obs.bssid]
                     val fix = if (result == null) requestedFix(item, "fail") else rttFix(item, result)
-                    writeLine { recorder.addRtt(now, group.scanSeq, item.obs.bssid, fix) }
+                    writeRtt(group, item, fix, result)
                 }
             } else if (code == RangingResultCallback.STATUS_CODE_FAIL) {
                 retryOrFail(group)
@@ -1245,12 +1295,35 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
 
         private fun record(group: Group, status: String) {
-            val now = clocks()
             for (item in group.peers) {
-                writeLine { recorder.addRtt(now, group.scanSeq, item.obs.bssid, requestedFix(item, status)) }
+                writeRtt(group, item, requestedFix(item, status), null)
+            }
+        }
+
+        private fun writeRtt(group: Group, item: PendingAp, fix: RttFix, result: RangingResult?) {
+            val now = clocks()
+            val stamp = result?.let { rangingMonoUs(it) }
+            val whenClocks = if (stamp != null) Clocks(now.utcMs, stamp, now.gpsUtcOffsetS) else now
+            val location = if (stamp != null) recorder.bracketSnapshot(stamp) ?: group.scanSnap else trailSnapshot()
+            writeLine { recorder.addRtt(whenClocks, item.obs.bssid, fix, location) }
+        }
+
+        private fun rangingMonoUs(result: RangingResult): Long? {
+            if (result.status != RangingResult.STATUS_SUCCESS) return null
+            return try {
+                val ms = result.rangingTimestampMillis
+                if (ms <= 0L) null else ms * 1_000L
+            } catch (_: Throwable) {
+                null
             }
         }
     }
 
-    private class Group(val scanSeq: Int, val peers: List<PendingAp>, var tries: Int, val id: Int)
+    private class Group(
+        val scanSeq: Int,
+        val peers: List<PendingAp>,
+        var tries: Int,
+        val id: Int,
+        val scanSnap: LocationSnapshot?,
+    )
 }

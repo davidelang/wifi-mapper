@@ -171,6 +171,25 @@ class AlignTest {
     }
 
     @Test
+    fun positionFixIsAnAnchorAndTheSameTimeIsOne() {
+        val origin = Fix(37.0, -122.0, accuracyM = 5.0, timeMs = 1L)
+        val east = Fix(37.0, -122.0 + metersToLon(100.0, 37.0), accuracyM = 5.0, timeMs = 2L)
+        val reference = listOf(
+            scanAt(1, 0.0, 0.0, origin),
+            scanAt(2, 100.0, 0.0, east),
+        )
+        val early = scanAt(3, 10.0, 0.0, origin).copy(type = "position")
+        val again = scanAt(4, 80.0, 0.0, origin)
+        val far = scanAt(5, 110.0, 0.0, east)
+        val anchors = gpsAnchors(reference, listOf(early, again, far), "L", "L", 15.0)
+        assertEquals(2, anchors.size)
+        val fit = fitSimilarity(anchors, lockScale = true)
+        assertNotNullFit(fit)
+        assertEquals(-10.0, fit!!.tx, 0.05)
+        assertEquals(0.0, fit.ty, 0.05)
+    }
+
+    @Test
     fun alignmentWorksWithNoGps() {
         val reference = listOf(camera(1, 0.0, 0.0, "door"), camera(2, 0.0, 4.0, "hall"))
         val moving = listOf(camera(3, 3.0, 1.0, "door"), camera(4, 3.0, 5.0, "hall"))

@@ -315,9 +315,16 @@ class LevelMapView @JvmOverloads constructor(
             }
         }
         if (!lastDot) return
-        val last = worldOf(samples.last(), sim)
+        val lastSample = pathTail(level) ?: return
+        val last = worldOf(lastSample, sim)
         val (dx, dy) = transform.toScreen(last.first, last.second)
         canvas.drawCircle(dx, dy, dp(5f), dotPaint)
+    }
+
+    private fun pathTail(level: LevelDrawing): MapSample? {
+        val index = level.paths.lastOrNull()?.lastOrNull()
+        if (index != null) return level.samples.getOrNull(index)
+        return level.samples.lastOrNull()
     }
 
     private fun worldOf(sample: MapSample, sim: Similarity?): Pair<Double, Double> {
@@ -479,7 +486,7 @@ class LevelMapView @JvmOverloads constructor(
             min((width - pad * 2) / sx, (height - pad * 2) / sy).toFloat()
         }
         val scale = fit * userScale
-        val last = drawing.samples.lastOrNull()
+        val last = pathTail(drawing)
         return if (follow && last != null) {
             Xform(scale, last.x, last.y, width / 2f, height / 2f)
         } else {

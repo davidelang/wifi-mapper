@@ -45,6 +45,7 @@ data class UsedSample(
     val y: Double,
     val rssi: Int,
     val ranges: List<UsedRange>,
+    val rangeOnly: Boolean = false,
 )
 
 data class RadioEstimate(
@@ -227,7 +228,8 @@ fun contentionOf(
 
 /**
  * One estimate per unpinned radio, from the passing scans that share one frame.
- * A success RTT joined by scan sequence is a range. A fail is not.
+ * A success RTT with its own placeable snapshot is a station at that place.
+ * A success line with only scan_seq stays on that scan. A fail is not a station.
  * Nothing is written back onto [lines].
  */
 fun radioEstimates(
@@ -242,7 +244,7 @@ fun radioEstimates(
     for (pin in pins) {
         pinned += radios.keyOf(realMac(pin.bssid) ?: continue)
     }
-    val ranges = rangesByScan(lines, radios)
+    val ranges = rangesByScan(lines, radios, useStoredMap)
     data class Heard(
         val key: String,
         val macs: Set<String>,
@@ -257,8 +259,8 @@ fun radioEstimates(
         val utc = line.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        val placed = if (useStoredMap) drawPlace(line) else placeSample(line) ?: continue
-        if (placed == null) continue
+        val scanPlace = if (useStoredMap) drawPlace(line) else placeSample(line)
+        if (scanPlace == null) continue
         val passing = line.bssids.orEmpty().filter { passes(it, query) }
         if (passing.isEmpty()) continue
         val byRadio = LinkedHashMap<String, BssidObs>()
@@ -280,15 +282,45 @@ fun radioEstimates(
             } else if (row.ssid.isNullOrEmpty() && !obs.ssid.isNullOrEmpty()) {
                 row.ssid = obs.ssid
             }
+            val heardAt = observationPlace(lines, line, obs, useStoredMap) ?: scanPlace
+            val matched = ranges[line.seq].orEmpty().filter { it.bssid in row.macs }
+            val same = heardAt.key == scanPlace.key && hypot(heardAt.x - scanPlace.x, heardAt.y - scanPlace.y) < 1e-4
             val used = UsedSample(
                 seq = line.seq,
-                x = placed.x,
-                y = placed.y,
+                x = heardAt.x,
+                y = heardAt.y,
                 rssi = obs.rssi,
-                ranges = ranges[line.seq].orEmpty().filter { it.bssid in row.macs },
+                ranges = if (same) matched else emptyList(),
             )
-            row.frames.getOrPut(placed.key) { ArrayList() }.add(used)
+            row.frames.getOrPut(heardAt.key) { ArrayList() }.add(used)
+            if (!same && matched.isNotEmpty()) {
+                row.frames.getOrPut(scanPlace.key) { ArrayList() }.add(
+                    UsedSample(line.seq, scanPlace.x, scanPlace.y, obs.rssi, matched, rangeOnly = true),
+                )
+            }
         }
+    }
+    for (line in lines) {
+        if (line.type != "rtt" || line.level != levelId) continue
+        val utc = line.clocks.utcMs
+        if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
+        if (query.toUtcMs != null && utc > query.toUtcMs) continue
+        val placed = rttStation(line, useStoredMap) ?: continue
+        val mac = realMac(line.rttBssid) ?: continue
+        val key = radios.keyOf(mac)
+        if (key in pinned) continue
+        val row = heard[key] ?: continue
+        val distance = line.rtt?.distanceM ?: continue
+        row.frames.getOrPut(placed.key) { ArrayList() }.add(
+            UsedSample(
+                line.seq,
+                placed.x,
+                placed.y,
+                row.bestRssi,
+                listOf(UsedRange(line.seq, mac, distance)),
+                rangeOnly = true,
+            ),
+        )
     }
     val estimates = ArrayList<RadioEstimate>()
     for (row in heard.values) {
@@ -629,25 +661,27 @@ private fun estimateOf(bssid: String, ssid: String?, frameKey: String, samples: 
 }
 
 private fun weightedCentroid(samples: List<UsedSample>): Pair<Double, Double> {
-    val best = samples.maxOf { it.rssi }
+    val body = samples.filter { !it.rangeOnly }.ifEmpty { samples }
+    val best = body.maxOf { it.rssi }
     var weightSum = 0.0
     var sx = 0.0
     var sy = 0.0
-    for (sample in samples) {
+    for (sample in body) {
         val weight = 10.0.pow((sample.rssi - best) / 10.0)
         weightSum += weight
         sx += weight * sample.x
         sy += weight * sample.y
     }
-    if (weightSum <= 0.0) return samples[0].x to samples[0].y
+    if (weightSum <= 0.0) return body[0].x to body[0].y
     return (sx / weightSum) to (sy / weightSum)
 }
 
 private fun weightedRms(samples: List<UsedSample>, x: Double, y: Double): Double {
-    val best = samples.maxOf { it.rssi }
+    val body = samples.filter { !it.rangeOnly }.ifEmpty { samples }
+    val best = body.maxOf { it.rssi }
     var weightSum = 0.0
     var sum = 0.0
-    for (sample in samples) {
+    for (sample in body) {
         val weight = 10.0.pow((sample.rssi - best) / 10.0)
         val dx = sample.x - x
         val dy = sample.y - y
@@ -790,10 +824,25 @@ private fun rangeResidual(stations: List<Station>, x: Double, y: Double): Double
     return sqrt(sum / stations.size.toDouble())
 }
 
-private fun rangesByScan(lines: List<RecordedLine>, radios: RadioGroups): Map<Int, List<UsedRange>> {
+private fun rttStation(line: RecordedLine, useStoredMap: Boolean): Placed? {
+    if (line.type != "rtt") return null
+    val fix = line.rtt ?: return null
+    if (fix.status != "success") return null
+    val distance = fix.distanceM ?: return null
+    if (!distance.isFinite() || distance < 0.0) return null
+    if (realMac(line.rttBssid) == null) return null
+    return if (useStoredMap) drawPlace(line) else placeSample(line)
+}
+
+private fun rangesByScan(
+    lines: List<RecordedLine>,
+    radios: RadioGroups,
+    useStoredMap: Boolean,
+): Map<Int, List<UsedRange>> {
     val out = HashMap<Int, MutableList<UsedRange>>()
     for (line in lines) {
         if (line.type != "rtt") continue
+        if (rttStation(line, useStoredMap) != null) continue
         val scanSeq = line.scanSeq ?: continue
         val fix = line.rtt ?: continue
         if (fix.status != "success") continue

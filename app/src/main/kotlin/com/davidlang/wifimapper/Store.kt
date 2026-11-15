@@ -124,6 +124,8 @@ class WalkRecorder(
     private var latest = emptyList<BssidObs>()
     private var seq = 0
     private var sink: LineSink? = null
+    private val trail = ArrayList<RecordedLine>()
+    private val marksBySeq = HashMap<Int, OpenMark>()
     private val prompt = LevelPromptDetector()
     private var lastPressure: Pair<Double, Double>? = null
     var promptOpen: Boolean = false
@@ -177,6 +179,8 @@ class WalkRecorder(
         distinct.clear()
         markNotes.clear()
         latest = emptyList()
+        trail.clear()
+        marksBySeq.clear()
         prompt.rearm(0.0, null)
         promptOpen = false
         lastPressure = null
@@ -211,6 +215,7 @@ class WalkRecorder(
         association: Association? = null,
         cached: Boolean? = null,
         resultsUpdated: Boolean? = null,
+        requestedUs: Long? = null,
     ): Int {
         check(sink != null) { "no open run" }
         scanLines += 1
@@ -226,6 +231,7 @@ class WalkRecorder(
             association = association,
             cached = cached,
             resultsUpdated = resultsUpdated,
+            requestedUs = requestedUs,
         )
     }
 
@@ -236,6 +242,7 @@ class WalkRecorder(
         throttled: Boolean,
         association: Association?,
         scanTimeoutMs: Long? = null,
+        requestedUs: Long? = null,
     ): Int {
         check(sink != null) { "no open run" }
         if (outcome == "timeout") scanTimeouts += 1
@@ -247,6 +254,7 @@ class WalkRecorder(
             outcome = outcome,
             throttled = throttled,
             scanTimeoutMs = scanTimeoutMs,
+            requestedUs = requestedUs,
         )
     }
 
@@ -257,9 +265,28 @@ class WalkRecorder(
     }
 
     @Synchronized
-    fun addRtt(clocks: Clocks, scanSeq: Int, bssid: String, fix: RttFix): Int {
+    fun addPosition(clocks: Clocks, location: LocationSnapshot?): Int {
         check(sink != null) { "no open run" }
-        return append("rtt", clocks, scanSeq = scanSeq, rttBssid = bssid, rtt = fix)
+        return append("position", clocks, location = location)
+    }
+
+    /** The trail snapshot whose position lines bracket [timeUs] on the open level, or null. */
+    @Synchronized
+    fun bracketSnapshot(timeUs: Long): LocationSnapshot? {
+        val level = levelId ?: return null
+        return trailAt(trail, level, timeUs, useStoredMap = false)?.snapshot
+    }
+
+    @Synchronized
+    fun addRtt(clocks: Clocks, bssid: String, fix: RttFix, location: LocationSnapshot?): Int {
+        check(sink != null) { "no open run" }
+        return append("rtt", clocks, rttBssid = bssid, rtt = fix, location = location)
+    }
+
+    @Synchronized
+    fun addBle(clocks: Clocks, sighting: BleSighting, location: LocationSnapshot?): Int {
+        check(sink != null) { "no open run" }
+        return append("ble", clocks, location = location, bleSighting = sighting)
     }
 
     @Synchronized
@@ -301,18 +328,21 @@ class WalkRecorder(
         )
     }
 
-    /** A later LLDP result for [markSeq]. No position is written. */
+    /** A later LLDP result for [markSeq]. Copies that mark's place and BSSID. Omits [markSeq]. */
     @Synchronized
     fun addLldp(clocks: Clocks, markSeq: Int, lldp: LldpId): Int? {
         val id = lldp.stored() ?: return null
         check(sink != null) { "no open run" }
+        val mark = marksBySeq[markSeq]
         return append(
             "lldp",
             clocks,
-            markSeq = markSeq,
+            markBssid = mark?.bssid,
+            location = mark?.location,
             lldpChassis = id.chassis,
             lldpPort = id.port,
             lldpSystem = id.system,
+            levelOverride = mark?.level,
         )
     }
 
@@ -323,6 +353,8 @@ class WalkRecorder(
         sink = null
         openRunId = null
         promptOpen = false
+        trail.clear()
+        marksBySeq.clear()
     }
 
     private fun writeLevel(clocks: Clocks) {
@@ -354,9 +386,12 @@ class WalkRecorder(
         lldpPort: String? = null,
         lldpSystem: String? = null,
         markSeq: Int? = null,
+        requestedUs: Long? = null,
+        bleSighting: BleSighting? = null,
+        levelOverride: String? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
-        val level = checkNotNull(levelId)
+        val level = levelOverride ?: checkNotNull(levelId)
         val run = checkNotNull(openRunId)
         seq += 1
         val line = RecordedLine(
@@ -388,10 +423,16 @@ class WalkRecorder(
             lldpPort = lldpPort,
             lldpSystem = lldpSystem,
             markSeq = markSeq,
+            requestedUs = requestedUs,
+            bleSighting = bleSighting,
         )
+        if (type == "position") trail += line
+        if (type == "mark") marksBySeq[seq] = OpenMark(level, location, markBssid)
         sink.appendLine(line.text())
         return seq
     }
+
+    private class OpenMark(val level: String, val location: LocationSnapshot?, val bssid: String?)
 }
 
 fun importRecording(bytes: ByteArray, catalog: LevelCatalog, dest: File) {

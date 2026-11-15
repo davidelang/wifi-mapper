@@ -23,13 +23,13 @@ Sharing writes a temporary copy of the same walk bytes, or a zip of those files,
 
 ## Walk lines
 
-`Store` appends `run`, `level`, `scan`, `scan_attempt`, `association`, `rtt`, `uwb`, `uwb_state`, `mark`, and `lldp`. There is no end line. A torn last line is skipped. Earlier lines still load.
+`Store` appends `run`, `level`, `position`, `scan`, `scan_attempt`, `association`, `rtt`, `uwb`, `uwb_state`, `mark`, `lldp`, and `ble`. There is no end line. A torn last line is skipped. Earlier lines still load.
 
-`RecordedLine.toJson` writes `v`, `seq`, `type`, `device`, `run`, `level`, `utc_ms`, and `mono_us` on every line. `gps_utc_offset_s` is written when the clocks have a GPS-UTC offset.
+`RecordedLine.toJson` writes `v`, `seq`, `type`, `device`, `run`, `level`, `utc_ms`, and `mono_us` on every line. Schema `v` stays 1. `gps_utc_offset_s` is written when the clocks have a GPS-UTC offset.
 
 The phone MAC is not stored. `NETWORK_PROVIDER` and fused location are not written. There is no end line. A torn last line is skipped.
 
-An `rtt` line's `scan_seq` is the `seq` of the scan in that same source file. An `lldp` line's `mark_seq` is the `seq` of the mark in that same source file. A combined file keeps those numbers, sets `source_run` to the original run id, and sets `run` to the new id. A join on `seq` alone can match the other source when two walks share a number.
+An older `rtt` line may still carry `scan_seq`, the `seq` of the scan in that same source file. An older `lldp` line may still carry `mark_seq`, the `seq` of the mark in that same source file. A reader still loads `scan_seq`, `mark_seq`, and a `ble` array inside an old snapshot. A combined file keeps those numbers, sets `source_run` to the original run id, and sets `run` to the new id. A join on `seq` alone can still hit the wrong source in a combined file that contains those old keys.
 
 `map_x` and `map_y` are written on a combined file for a positioned record. `map_azimuth_deg` is written only on a combined UWB line that has a map direction. A recorded walk does not gain those from alignment. `RecordedLine.toJson` also emits `source_run`, `map_x`, and `map_y` when those fields are already set.
 
@@ -41,13 +41,17 @@ An `rtt` line's `scan_seq` is the `seq` of the scan in that same source file. An
 
 `level_label` when the catalog has a name for this level.
 
+### `position`
+
+A location snapshot written while the run is open. The snapshot uses a 2 second source age. It carries `baro` when there is a reading. It does not carry `gnss`, `ble`, `uwb`, or `nan`.
+
 ### `scan`
 
-`bssids`, a location snapshot, an `association` object, `cached` (only `true`), `results_updated`, and `level_prompt` (only `true`, while the level prompt is unanswered).
+`bssids`, a location snapshot, an `association` object, `cached` (only `true`), `results_updated`, `requested_us`, and `level_prompt` (only `true`, while the level prompt is unanswered). `requested_us` is the elapsed-realtime microseconds of the accepted `startScan`. The arrival snapshot is still stored. A new scan does not carry a `ble` array. A snapshot that already has `ble` still parses.
 
 ### `scan_attempt`
 
-`outcome`, `throttled`, and an `association` object. A timeout also writes `scan_timeout_ms`.
+`outcome`, `throttled`, and an `association` object. A timeout also writes `scan_timeout_ms` and `requested_us`. A refused attempt omits `requested_us`.
 
 ### `association`
 
@@ -55,7 +59,7 @@ The `association` object for the sample taken when the facts changed.
 
 ### `rtt`
 
-`scan_seq`, `bssid`, and `rtt`.
+`bssid`, `rtt`, and a location snapshot. `mono_us` is the ranging timestamp in microseconds when the result provides one, and the snapshot is the trail position at that time. Otherwise `mono_us` is the callback time and the snapshot is the current one. If the trail has no bracket at that time, the snapshot is the arrival snapshot of the scan that started that ranging. The line omits `scan_seq`. A reader still loads `scan_seq` when an older line has it, and that key is used only when the line has no placeable snapshot. A fail, a timeout, and an abandoned result are still written.
 
 ### `uwb`
 
@@ -71,7 +75,11 @@ The result is flat on the line: `address`, `distance_m`, `azimuth_deg`, `elevati
 
 ### `lldp`
 
-`mark_seq`, `lldp_chassis`, `lldp_port`, and `lldp_system`. No location snapshot is written.
+`mark_bssid`, a location snapshot copied from the mark being completed, `lldp_chassis`, `lldp_port`, and `lldp_system`. The line omits `mark_seq`. LLDP already known at the press stays on the mark. An empty LLDP value writes no line. A reader still loads `mark_seq` when an older line has it.
+
+### `ble`
+
+One kept sighting: `address`, `rssi`, `tx_power`, `placement`, the clocks, and a phone snapshot under the same 2 second rule as `position`. The map does not draw this line. Scan and mark snapshots do not take these sightings.
 
 ## `association` object
 
@@ -89,7 +97,7 @@ Used on an `rtt` line and inside a BSSID. Keys: `status`, `distance_m`, `distanc
 
 ## Location snapshot
 
-`LocationSnapshot.write` puts the snapshot on the line that carries it (a `scan` or a `mark`). Keys: `gps_updating`, `arcore_updating`, and `steps_updating` (each only when `false`); `gps`, `network`, `fused`, `gnss`, `arcore`, `steps`, `baro`, `uwb`, `ble`, and `nan`.
+`LocationSnapshot.write` puts the snapshot on the line that carries it (a `scan`, a `mark`, a `position`, an `rtt`, an `lldp`, or a `ble` line). Keys: `gps_updating`, `arcore_updating`, and `steps_updating` (each only when `false`); `gps`, `network`, `fused`, `gnss`, `arcore`, `steps`, `baro`, `uwb`, `ble`, and `nan`. A `position` line omits `gnss`, `ble`, `uwb`, and `nan`.
 
 Collection writes the GPS provider fix as `gps`. It does not request `NETWORK_PROVIDER` or fused location, so a recorded line does not gain `network` or `fused`. The writer still emits those two objects when a snapshot already contains them.
 
@@ -103,6 +111,6 @@ A fix (`gps`, and the same shape for `network` and `fused`) has `lat`, `lon`, `a
 
 Each entry in the snapshot's `uwb` array has `address`, `distance_m`, `rssi`, `azimuth_deg`, `elevation_deg`, `heading`, and `map_azimuth_deg`. That array is not the `uwb` line.
 
-A BLE sighting is written in the snapshot's `ble` array, not on its own line. Each sighting has `address`, `rssi`, `tx_power`, and `placement`. `placement` has `kind`, `uuid`, `major`, `minor`, `measured_power`, `namespace`, `instance`, `latitude`, `longitude`, `north_m`, `east_m`, `tx_power`, `floor`, `altitude_m`, `stationary`, and `precision`. `kind` is `ibeacon`, `altbeacon`, `eddystone-uid`, or `indoor`.
+A kept BLE sighting is its own `ble` line. An old snapshot may still carry a `ble` array, and a reader still loads that array. Each sighting has `address`, `rssi`, `tx_power`, and `placement`. `placement` has `kind`, `uuid`, `major`, `minor`, `measured_power`, `namespace`, `instance`, `latitude`, `longitude`, `north_m`, `east_m`, `tx_power`, `floor`, `altitude_m`, `stationary`, and `precision`. `kind` is `ibeacon`, `altbeacon`, `eddystone-uid`, or `indoor`. Advertisements the parser drops are not written.
 
 Each `nan` entry has `address`, `distance_m`, and `rssi`. Collection does not add NAN sightings, so a recorded line omits `nan`. The writer emits the array when the snapshot has one.
