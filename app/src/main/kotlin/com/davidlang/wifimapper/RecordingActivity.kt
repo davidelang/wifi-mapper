@@ -68,6 +68,7 @@ class RecordingActivity : Activity() {
     private var choiceKey = ""
     private var choiceMode = -1
     private var showBind = false
+    private var showPickFromUser = false
     private var selectedBssid: String? = null
     private var following = true
     private var shownLevel: String? = null
@@ -654,9 +655,15 @@ class RecordingActivity : Activity() {
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
+        showPick.setOnTouchListener { _, _ ->
+            showPickFromUser = true
+            false
+        }
         showPick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (showBind) return
+                // A rebuilt adapter selects position 0 after showBind is cleared. That is not a pick.
+                if (showBind || !showPickFromUser) return
+                showPickFromUser = false
                 if (showMode.selectedItemPosition == 0) {
                     val name = heard.ssids.getOrNull(position) ?: return
                     if (showSsid.text?.toString() != name) showSsid.setText(name)
@@ -816,13 +823,18 @@ class RecordingActivity : Activity() {
         if (key == choiceKey && mode == choiceMode) return
         choiceKey = key
         choiceMode = mode
+        showPickFromUser = false
         showBind = true
         val labels = if (mode == 0) next.ssids else next.radios.map { radioLabel(it) }
         val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         showPick.adapter = adapter
         var assigned = false
-        if (mode != 0 && next.radios.isNotEmpty()) {
+        if (mode == 0) {
+            val current = showSsid.text?.toString().orEmpty()
+            val keep = next.ssids.indexOf(current)
+            if (keep >= 0) showPick.setSelection(keep)
+        } else if (next.radios.isNotEmpty()) {
             val keep = next.radios.indexOfFirst { it.bssid.equals(selectedBssid, ignoreCase = true) }
             if (keep >= 0) {
                 showPick.setSelection(keep)
