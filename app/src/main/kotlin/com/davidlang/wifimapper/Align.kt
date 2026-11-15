@@ -520,11 +520,13 @@ private fun sharedPoint(
 ): Pair<Double, Double>? {
     val placed = placeSample(line) ?: return null
     val stretch = StretchKey(line.level, placed.key)
-    val sim = if (part.role == FrameRole.FIRST && placed.key == baseFrameKey(baseLines, line.level)) {
-        Similarity.IDENTITY
-    } else {
-        part.fits[stretch] ?: return null
+    val base = part.role == FrameRole.FIRST && placed.key == baseFrameKey(baseLines, line.level)
+    if (base && stretch !in part.fits) {
+        // The picture on screen is the stored map point when one exists.
+        val drawn = drawPlace(line) ?: return null
+        return drawn.x to drawn.y
     }
+    val sim = part.fits[stretch] ?: return null
     return sim.apply(placed.x, placed.y)
 }
 

@@ -613,6 +613,57 @@ class LevelMapTest {
         assertNull(oneUnchanged.similarity)
     }
 
+    @Test
+    fun refitStaysOnTheSelectedFrame() {
+        val venue = "venue"
+        val reference = heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", venue) +
+            heardPin(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", venue) +
+            heardAr(5, 0.0, 20.0, "cc:cc:cc:cc:cc:03", venue, 2)
+        val moving = heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", venue) +
+            heardPin(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", venue) +
+            heardAr(5, 0.0, 20.0, "cc:cc:cc:cc:cc:03", venue, 2)
+        val query = MapQuery(ShowMode.STRONGEST)
+        val shifted = ssidGroupFit(
+            reference,
+            moving,
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            Similarity(20.0, 0.0, 0.0, 1.0),
+            lockScale = true,
+            anchorFrame = "steps",
+            referenceFrame = "steps",
+        )
+        val counted = shifted.reports.single { it.ssid == venue }
+        assertEquals(1, counted.agree)
+        assertEquals(2, counted.moved)
+        assertNull(shifted.similarity)
+        val alignedRef = heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", venue) +
+            heardPin(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", venue) +
+            heardAr(5, 0.0, 21.9, "cc:cc:cc:cc:cc:03", venue, 2)
+        val alignedMov = heardPin(1, 10.0, 0.0, "aa:aa:aa:aa:aa:01", venue) +
+            heardPin(3, 10.0, 10.0, "bb:bb:bb:bb:bb:02", venue) +
+            heardPin(5, 10.0, 20.0, "cc:cc:cc:cc:cc:03", venue)
+        val solved = ssidGroupFit(
+            alignedRef,
+            alignedMov,
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            Similarity(-10.0, 0.0, 0.0, 1.0),
+            lockScale = true,
+            anchorFrame = "steps",
+            referenceFrame = "steps",
+        )
+        assertNotNull(solved.similarity)
+        assertEquals(-10.0, solved.similarity!!.tx, 0.05)
+        assertEquals(0.0, solved.similarity!!.ty, 0.05)
+    }
+
     private fun step(seq: Int, x: Double, y: Double) = StepSample(seq.toLong(), null, 0.7, x, y)
 
     private fun pinLine(seq: Int, x: Double, y: Double, bssid: String): RecordedLine {
@@ -623,6 +674,14 @@ class LevelMapTest {
         return listOf(
             line(seq, steps = step(seq, x, y), bssids = listOf(obs(bssid, -40, 2412, ssid = ssid))),
             pinLine(seq + 1, x, y, bssid),
+        )
+    }
+
+    private fun heardAr(seq: Int, x: Double, y: Double, bssid: String, ssid: String, generation: Int): List<RecordedLine> {
+        val ar = tracking(generation, x, 0.0, y)
+        return listOf(
+            line(seq, ar = ar, bssids = listOf(obs(bssid, -40, 2412, ssid = ssid))),
+            line(seq + 1, ar = ar).copy(type = "mark", bssids = null, markBssid = bssid),
         )
     }
 

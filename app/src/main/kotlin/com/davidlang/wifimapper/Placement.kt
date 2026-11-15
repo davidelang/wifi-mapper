@@ -326,9 +326,10 @@ fun ssidGroupFit(
     frameFits: Map<String, Similarity> = emptyMap(),
     anchorFrame: String? = null,
     referenceFits: Map<String, Similarity> = emptyMap(),
+    referenceFrame: String? = null,
 ): SsidGroupFit {
-    val ref = placedRadios(reference, referenceLevel, referenceQuery, useStoredMap = referenceFits.isEmpty())
-    val movStored = frameFits.isEmpty() && !current.isApplied()
+    val ref = referenceRadios(reference, referenceLevel, referenceQuery, referenceFits)
+    val movStored = anchorFrame == null && frameFits.isEmpty() && !current.isApplied()
     val mov = placedRadios(moving, movingLevel, movingQuery, useStoredMap = movStored)
     val used = HashSet<Int>()
     data class PairRow(val ref: PlacedRadio, val mov: PlacedRadio, val moved: Boolean, val radiusM: Double)
@@ -348,8 +349,8 @@ fun ssidGroupFit(
         used += best
         val right = mov[best]
         val radius = max(left.radiusM, right.radiusM)
-        val leftDrawn = drawnPoint(left, referenceFits, Similarity.IDENTITY)
-        val rightDrawn = drawnPoint(right, frameFits, current)
+        val leftDrawn = if (left.x == null || left.y == null) null else left.x to left.y
+        val rightDrawn = drawnPoint(right, frameFits, current, anchorFrame)
         val moved = if (leftDrawn == null || rightDrawn == null) {
             false
         } else {
@@ -389,7 +390,9 @@ fun ssidGroupFit(
     for (pair in shared) {
         if (pair.moved) continue
         if (anchorFrame != null && pair.mov.frameKey != anchorFrame) continue
-        val sharedRef = drawnPoint(pair.ref, referenceFits, Similarity.IDENTITY) ?: continue
+        if (referenceFrame != null && pair.ref.frameKey != referenceFrame) continue
+        val sharedRef = if (pair.ref.x == null || pair.ref.y == null) null else pair.ref.x to pair.ref.y
+        if (sharedRef == null) continue
         val x1 = sharedRef.first
         val y1 = sharedRef.second
         val x0 = pair.mov.x ?: continue
@@ -402,6 +405,40 @@ fun ssidGroupFit(
         anchors += AnchorPair(pair.ref.bssid, x0, y0, x1, y1, 1.0 / (radius * radius), "ap")
     }
     return SsidGroupFit(fitSimilarity(anchors, lockScale), reports)
+}
+
+/**
+ * [this] is the stored drawing. A frame in [fits] is drawn from the raw pose in [raw],
+ * including an identity fit. A frame with no fit keeps the stored map point.
+ */
+fun LevelDrawing.placedByFits(raw: LevelDrawing, fits: Map<String, Similarity>): LevelDrawing {
+    if (fits.isEmpty()) return this
+    val rawSamples = raw.samples.associateBy { it.seq }
+    val samples = samples.map { sample ->
+        val sim = fits[sample.frameKey] ?: return@map sample
+        val source = rawSamples[sample.seq] ?: return@map sample
+        val (x, y) = sim.apply(source.x, source.y)
+        if (x == sample.x && y == sample.y) sample else sample.copy(x = x, y = y)
+    }
+    val pins = pins.map { pin ->
+        val sim = fits[pin.frameKey] ?: return@map pin
+        val source = raw.pins.firstOrNull { it.bssid == pin.bssid && it.frameKey == pin.frameKey } ?: return@map pin
+        val (x, y) = sim.apply(source.x, source.y)
+        if (x == pin.x && y == pin.y) pin else pin.copy(x = x, y = y)
+    }
+    val estimates = estimates.map { estimate ->
+        val sim = fits[estimate.frameKey] ?: return@map estimate
+        val source = raw.estimates.firstOrNull { it.bssid == estimate.bssid && it.frameKey == estimate.frameKey }
+            ?: return@map estimate
+        val moved = source.under(sim)
+        moved.copy(
+            samples = source.samples.map { sample ->
+                val (x, y) = sim.apply(sample.x, sample.y)
+                sample.copy(x = x, y = y)
+            },
+        )
+    }
+    return copy(samples = samples, pins = pins, estimates = estimates)
 }
 
 /** Each stretch uses its own similarity. A frame key with no fit stays where it was placed. */
@@ -466,16 +503,44 @@ private data class PlacedRadio(
     val frameKey: String?,
 )
 
-/** Raw radio position after that stretch's fit. An empty fit map uses [fallback] for every frame. */
+/**
+ * Drawn position of one radio. An empty [fits] map uses [fallback] only for [fallbackFrame],
+ * or for every frame when [fallbackFrame] is null. One similarity is not applied to another frame key.
+ */
 private fun drawnPoint(
     radio: PlacedRadio,
     fits: Map<String, Similarity>,
     fallback: Similarity,
+    fallbackFrame: String?,
 ): Pair<Double, Double>? {
     val x = radio.x ?: return null
     val y = radio.y ?: return null
-    val sim = if (fits.isEmpty()) fallback else fits[radio.frameKey] ?: Similarity.IDENTITY
+    val sim = when {
+        fits.isNotEmpty() -> fits[radio.frameKey] ?: Similarity.IDENTITY
+        fallbackFrame == null || radio.frameKey == fallbackFrame -> fallback
+        else -> Similarity.IDENTITY
+    }
     return sim.apply(x, y)
+}
+
+/** Stored map points, except a frame in [fits], which is that fit applied to the raw pose. */
+private fun referenceRadios(
+    lines: List<RecordedLine>,
+    levelId: String,
+    query: MapQuery,
+    fits: Map<String, Similarity>,
+): List<PlacedRadio> {
+    val stored = placedRadios(lines, levelId, query, useStoredMap = true)
+    if (fits.isEmpty()) return stored
+    val raw = placedRadios(lines, levelId, query, useStoredMap = false)
+    return stored.map { radio ->
+        val sim = radio.frameKey?.let { fits[it] } ?: return@map radio
+        val pose = raw.firstOrNull { it.bssid == radio.bssid && it.frameKey == radio.frameKey } ?: return@map radio
+        val x = pose.x ?: return@map radio
+        val y = pose.y ?: return@map radio
+        val (sx, sy) = sim.apply(x, y)
+        radio.copy(x = sx, y = sy)
+    }
 }
 
 private fun placedRadios(

@@ -276,15 +276,29 @@ class LevelMapActivity : Activity() {
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
         val openLevelFits = fitsOnLevel(openFits, level)
-        val drawing = presentWalk(
+        val storedOpen = presentWalk(
             lines,
             level,
             filters,
             contention,
             floorDbm,
             marginDb,
-            useStoredMap = openLevelFits.isEmpty(),
-        ).underFrames(openLevelFits)
+            useStoredMap = true,
+        )
+        val drawing = if (openLevelFits.isEmpty()) {
+            storedOpen
+        } else {
+            val rawOpen = presentWalk(
+                lines,
+                level,
+                filters,
+                contention,
+                floorDbm,
+                marginDb,
+                useStoredMap = false,
+            )
+            storedOpen.placedByFits(rawOpen, openLevelFits)
+        }
         // The time slider is this walk's clock. The other walk uses the same signal filter.
         val otherFilters = filters.copy(fromUtcMs = null, toUtcMs = null)
         val otherShared = otherWalk(otherFilters)
@@ -825,7 +839,10 @@ class LevelMapActivity : Activity() {
         if (movingLines.isEmpty()) return
         val fit = currentGroupFit(level, movingLevel)
         groupReport.text = formatGroupReport(fit.reports)
-        if (selectedStretch?.walk != WalkSide.MOVING) return
+        val pick = selectedStretch
+        if (pick == null || pick.walk != WalkSide.MOVING || pick.key.levelId != movingLevel || pick.key.levelId != level) {
+            return
+        }
         val next = fit.similarity ?: return
         showSimilarity(next)
     }
@@ -833,11 +850,8 @@ class LevelMapActivity : Activity() {
     private fun currentGroupFit(level: String, movingLevel: String): SsidGroupFit {
         val filters = query()
         val pick = selectedStretch
-        val anchor = if (pick != null && pick.walk == WalkSide.MOVING && pick.key.levelId == movingLevel) {
-            pick.key.frameKey
-        } else {
-            null
-        }
+        val onThisLevel = pick != null && pick.walk == WalkSide.MOVING && pick.key.levelId == movingLevel && pick.key.levelId == level
+        val anchor = if (onThisLevel) pick!!.key.frameKey else null
         val baseKey = if (anchor != null) baseFrameKey(lines, level) else null
         val locked = if (anchor != null && baseKey != null) {
             scaleStartsLocked(listOfNotNull(frameKind(baseKey)), listOfNotNull(frameKind(anchor)))
@@ -852,11 +866,12 @@ class LevelMapActivity : Activity() {
             filters,
             filters.copy(fromUtcMs = null, toUtcMs = null),
             ssidRoles,
-            similarity,
+            if (onThisLevel) similarity else Similarity.IDENTITY,
             locked,
             frameFits = fitsOnLevel(liveMovingFits(), movingLevel),
             anchorFrame = anchor,
             referenceFits = fitsOnLevel(openFits, level),
+            referenceFrame = baseKey,
         )
     }
 

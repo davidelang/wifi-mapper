@@ -439,6 +439,58 @@ class AlignTest {
     }
 
     @Test
+    fun combinedFileKeepsThePictureFrame() {
+        val firstA = camera(1, 0.0, 0.0).copy(run = "base", mapX = 5.0, mapY = 6.0)
+        val firstB = camera(2, 9.0, 9.0).copy(run = "base", mapX = 5.0, mapY = 7.0)
+        val stepped = steps(3, 1.0, 1.0).copy(run = "move")
+        val sim = Similarity(tx = 2.0, ty = 3.0, radians = 0.0, scale = 1.0)
+        val firstText = firstA.text() + "\n" + firstB.text() + "\n"
+        val combined = combineWalkText(
+            listOf(
+                CombinePart(firstText, FrameRole.FIRST),
+                CombinePart(stepped.text() + "\n", FrameRole.MOVING, mapOf(StretchKey("L", "steps") to sim)),
+            ),
+            "new-run",
+        )
+        val rows = parseWalkText(combined!!)
+        val screen = drawLevel(listOf(firstA, firstB), "L", MapQuery(ShowMode.NONE))
+        val writtenA = rows.first { it.seq == 1 }
+        val writtenB = rows.first { it.seq == 2 }
+        assertEquals(0.0, writtenA.location!!.arcore!!.pose.tx, 0.0)
+        assertEquals(0.0, writtenA.location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(9.0, writtenB.location!!.arcore!!.pose.tx, 0.0)
+        assertEquals(9.0, writtenB.location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(screen.samples.first { it.seq == 1 }.x, writtenA.mapX!!, 0.0)
+        assertEquals(screen.samples.first { it.seq == 1 }.y, writtenA.mapY!!, 0.0)
+        assertEquals(screen.samples.first { it.seq == 2 }.x, writtenB.mapX!!, 0.0)
+        assertEquals(screen.samples.first { it.seq == 2 }.y, writtenB.mapY!!, 0.0)
+        assertEquals(5.0, writtenA.mapX!!, 0.0)
+        assertEquals(6.0, writtenA.mapY!!, 0.0)
+        assertEquals(5.0, writtenB.mapX!!, 0.0)
+        assertEquals(7.0, writtenB.mapY!!, 0.0)
+        val writtenMove = rows.first { it.seq == 3 }
+        assertEquals(3.0, writtenMove.mapX!!, 0.0)
+        assertEquals(4.0, writtenMove.mapY!!, 0.0)
+        assertEquals(1.0, writtenMove.location!!.steps!!.x, 0.0)
+        assertEquals(1.0, writtenMove.location!!.steps!!.y, 0.0)
+        val storedBase = camera(1, 0.0, 0.0).copy(mapX = 5.0, mapY = 6.0)
+        val storedSteps = steps(2, 1.0, 1.0).copy(mapX = 8.0, mapY = 8.0)
+        val query = MapQuery(ShowMode.NONE)
+        val stored = drawLevel(listOf(storedBase, storedSteps), "L", query, useStoredMap = true)
+        val raw = drawLevel(listOf(storedBase, storedSteps), "L", query, useStoredMap = false)
+        val shift = Similarity(tx = 10.0, ty = 0.0, radians = 0.0, scale = 1.0)
+        val fitted = stored.placedByFits(raw, mapOf("steps" to shift))
+        assertEquals(5.0, fitted.samples.first { it.seq == 1 }.x, 0.0)
+        assertEquals(6.0, fitted.samples.first { it.seq == 1 }.y, 0.0)
+        assertEquals(11.0, fitted.samples.first { it.seq == 2 }.x, 0.0)
+        assertEquals(1.0, fitted.samples.first { it.seq == 2 }.y, 0.0)
+        val identity = stored.placedByFits(raw, mapOf("steps" to Similarity.IDENTITY))
+        assertEquals(5.0, identity.samples.first { it.seq == 1 }.x, 0.0)
+        assertEquals(1.0, identity.samples.first { it.seq == 2 }.x, 0.0)
+        assertEquals(1.0, identity.samples.first { it.seq == 2 }.y, 0.0)
+    }
+
+    @Test
     fun anchorsStayInsideOneStretch() {
         val reference = listOf(camera(1, 0.0, 0.0, "door"), steps(2, 0.0, 4.0, "hall"))
         val moving = listOf(camera(3, 3.0, 1.0, "door"), steps(4, 9.0, 9.0, "hall"))
