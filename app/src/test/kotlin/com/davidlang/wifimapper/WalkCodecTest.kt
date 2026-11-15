@@ -646,6 +646,48 @@ class WalkCodecTest {
         assertEquals(12.0, parsed.uwbResult!!.azimuthDeg!!, 0.0)
         assertEquals(-3.0, parsed.uwbResult!!.elevationDeg!!, 0.0)
         assertNull(parsed.uwbResult!!.rssi)
+        assertNull(parsed.uwbResult!!.heading)
+        assertFalse(JSONObject(text).has("heading"))
+    }
+
+    @Test
+    fun uwbLineRoundTripsHeadingAndOmitsItWhenAbsent() {
+        val withHeading = UwbSighting(
+            address = "ab:cd",
+            distanceM = 1.25,
+            azimuthDeg = 12.0,
+            elevationDeg = -3.0,
+            heading = 1.2,
+        )
+        val present = RecordedLine(
+            seq = 4,
+            type = "uwb",
+            device = "device-1",
+            run = "run-1",
+            level = "level-1",
+            clocks = clocks(),
+            uwbResult = withHeading,
+        )
+        val presentJson = JSONObject(present.text())
+        val presentParsed = RecordedLine.parse(present.text())
+        assertEquals(1.2, presentJson.getDouble("heading"), 0.0)
+        assertEquals(1.2, presentParsed.uwbResult!!.heading!!, 0.0)
+        assertEquals(1.25, presentParsed.uwbResult!!.distanceM!!, 0.0)
+        assertEquals(12.0, presentParsed.uwbResult!!.azimuthDeg!!, 0.0)
+        assertEquals(-3.0, presentParsed.uwbResult!!.elevationDeg!!, 0.0)
+        val nested = scanLine(
+            ap("aa:aa:aa:aa:aa:01", -40, 1L),
+            LocationSnapshot(uwb = listOf(withHeading)),
+        )
+        val nestedParsed = RecordedLine.parse(nested.text())
+        assertEquals(1.2, nestedParsed.location!!.uwb!![0].heading!!, 0.0)
+        assertEquals(1.25, nestedParsed.location!!.uwb!![0].distanceM!!, 0.0)
+        val absent = present.copy(uwbResult = withHeading.copy(heading = null))
+        val absentJson = JSONObject(absent.text())
+        assertFalse(absentJson.has("heading"))
+        assertNull(RecordedLine.parse(absent.text()).uwbResult!!.heading)
+        assertEquals(12.0, absentJson.getDouble("azimuth_deg"), 0.0)
+        assertEquals(-3.0, absentJson.getDouble("elevation_deg"), 0.0)
     }
 
     @Test

@@ -416,7 +416,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     @Volatile private var stepsElapsed: Long = 0L
     @Volatile private var lastAttemptDoneElapsed: Long = 0L
     private var lastRaw: Long? = null
-    private var lastHeading: Double? = null
+    @Volatile private var lastHeading: Double? = null
     private val ble = mutableListOf<BleSighting>()
     private val nan = mutableListOf<NanSighting>()
     @Volatile private var arFix: ArFix? = null
@@ -470,7 +470,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     SensorManager.getRotationMatrixFromVector(r, event.values)
                     SensorManager.getOrientation(r, o)
                     lastHeading = o[0].toDouble()
-                    publishSteps()
+                    if (stepsOn) publishSteps()
                 }
             }
         }
@@ -664,7 +664,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             },
             onResult = { sighting ->
                 try {
-                    recorder.addUwb(clocks(), sighting)
+                    recorder.addUwb(clocks(), sighting.copy(heading = lastHeading))
                 } catch (_: IllegalStateException) {
                 }
                 onLine?.let { main.post(it) }
@@ -905,7 +905,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         sm.getDefaultSensor(Sensor.TYPE_PRESSURE)?.let {
             sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
+        registerRotation(sm)
         if (stepsOn) registerSteps(sm)
+    }
+
+    private fun registerRotation(sm: SensorManager) {
+        sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
+            sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
     }
 
     private fun registerSteps(sm: SensorManager) {
@@ -913,14 +920,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let {
             sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
-        sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
-            sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
-        }
     }
 
     private fun unregisterSteps(sm: SensorManager) {
         sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let { sm.unregisterListener(sensorListener, it) }
-        sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let { sm.unregisterListener(sensorListener, it) }
     }
 
     private fun startLocation() {

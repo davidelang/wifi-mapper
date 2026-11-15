@@ -153,6 +153,7 @@ data class UwbSighting(
     val rssi: Int? = null,
     val azimuthDeg: Double? = null,
     val elevationDeg: Double? = null,
+    val heading: Double? = null,
 ) {
     companion object
 }
@@ -665,6 +666,7 @@ private fun UwbSighting.toJson(): JSONObject {
     o.putValue("rssi", rssi)
     o.putValue("azimuth_deg", azimuthDeg)
     o.putValue("elevation_deg", elevationDeg)
+    o.putValue("heading", heading)
     return o
 }
 
@@ -673,6 +675,7 @@ private fun UwbSighting.writeResult(o: JSONObject) {
     o.putValue("distance_m", distanceM)
     o.putValue("azimuth_deg", azimuthDeg)
     o.putValue("elevation_deg", elevationDeg)
+    o.putValue("heading", heading)
 }
 
 private fun UwbSighting.Companion.parseResult(o: JSONObject) = UwbSighting(
@@ -680,6 +683,7 @@ private fun UwbSighting.Companion.parseResult(o: JSONObject) = UwbSighting(
     distanceM = o.optDoubleOrNull("distance_m"),
     azimuthDeg = o.optDoubleOrNull("azimuth_deg"),
     elevationDeg = o.optDoubleOrNull("elevation_deg"),
+    heading = o.optDoubleOrNull("heading"),
 )
 
 private fun NanSighting.toJson(): JSONObject {
@@ -718,6 +722,7 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject): LocationSnapshot? {
                 u.optIntOrNull("rssi"),
                 u.optDoubleOrNull("azimuth_deg"),
                 u.optDoubleOrNull("elevation_deg"),
+                u.optDoubleOrNull("heading"),
             )
         }
     } else {

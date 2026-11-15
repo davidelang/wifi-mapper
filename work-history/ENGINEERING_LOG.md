@@ -128,3 +128,9 @@
 - Approved plan: sandbox/plans/contention-overlap-20261115-0500-plan.md
 - Work: overlap only when spans share an interior, except the 2.4 GHz 20 MHz channel rule, and color contention only when both radios are the selected SSID
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - uwb heading execution start
+
+- Approved plan: sandbox/plans/uwb-heading-20261115-0500-plan.md
+- Work: record the rotation-vector heading on each UWB line, including when steps are off
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
