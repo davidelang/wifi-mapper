@@ -297,6 +297,7 @@ class RecordingActivity : Activity() {
                 WalkSettings.setArcoreOn(this, false)
                 app.hub?.setArcoreEnabled(false)
                 wireArcore()
+                refresh()
             }
         }
     }
