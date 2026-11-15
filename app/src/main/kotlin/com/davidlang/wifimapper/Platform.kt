@@ -114,6 +114,42 @@ fun arcoreLabel(context: Context): String? {
     }
 }
 
+enum class CameraTracking { PRESENT, ABSENT, UNKNOWN }
+
+/** Camera tracking is usable only when ARCore is installed. A transient check is not a no. */
+fun cameraTracking(context: Context): CameraTracking {
+    return try {
+        val availability = com.google.ar.core.ArCoreApk.getInstance().checkAvailability(context)
+        when {
+            availability == com.google.ar.core.ArCoreApk.Availability.SUPPORTED_INSTALLED -> CameraTracking.PRESENT
+            availability.isTransient -> CameraTracking.UNKNOWN
+            else -> CameraTracking.ABSENT
+        }
+    } catch (_: Throwable) {
+        CameraTracking.ABSENT
+    }
+}
+
+fun cameraTrackingPresent(context: Context): Boolean = cameraTracking(context) == CameraTracking.PRESENT
+
+fun gpsReceiverPresent(context: Context): Boolean {
+    return try {
+        val providers = context.getSystemService(LocationManager::class.java)?.allProviders
+        if (providers != null) return providers.contains(LocationManager.GPS_PROVIDER)
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_LOCATION_GPS)
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+fun stepCounterPresent(context: Context): Boolean {
+    return try {
+        context.getSystemService(SensorManager::class.java)?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null
+    } catch (_: Throwable) {
+        false
+    }
+}
+
 fun locationServicesOn(context: Context, location: LocationManager?): Boolean {
     if (Build.VERSION.SDK_INT >= 28 && location != null) return location.isLocationEnabled
     @Suppress("DEPRECATION")

@@ -2,6 +2,9 @@ package com.davidlang.wifimapper
 
 import android.content.Context
 
+/** A missing walk_settings value follows the phone. A stored true or false stays. */
+fun locationSourceOn(saved: Boolean?, available: Boolean): Boolean = saved ?: available
+
 object WalkSettings {
     private const val PREFS = "walk_settings"
 
@@ -17,11 +20,13 @@ object WalkSettings {
 
     fun pauseMs(context: Context): Long = choice(context, "pause_ms", WalkConstants.PAUSE_MS, pauseChoices())
 
-    fun gpsOn(context: Context): Boolean = prefs(context).getBoolean("gps", true)
+    fun gpsOn(context: Context): Boolean = locationSourceOn(storedBool(context, "gps"), gpsReceiverPresent(context))
 
-    fun stepsOn(context: Context): Boolean = prefs(context).getBoolean("steps", true)
+    fun stepsOn(context: Context): Boolean = locationSourceOn(storedBool(context, "steps"), stepCounterPresent(context))
 
-    fun arcoreOn(context: Context): Boolean = prefs(context).getBoolean("arcore", false)
+    fun arcoreOn(context: Context): Boolean = locationSourceOn(storedBool(context, "arcore"), cameraTrackingPresent(context))
+
+    fun arcoreStored(context: Context): Boolean = prefs(context).contains("arcore")
 
     fun setScanTimeoutMs(context: Context, value: Long) = putLong(context, "scan_timeout_ms", value)
 
@@ -103,6 +108,12 @@ object WalkSettings {
 
     fun unhideBssid(context: Context, bssid: String) {
         putStringSet(context, HIDDEN_BSSIDS, hiddenBssids(context) - bssid.trim().lowercase())
+    }
+
+    private fun storedBool(context: Context, key: String): Boolean? {
+        val stored = prefs(context)
+        if (!stored.contains(key)) return null
+        return stored.getBoolean(key, false)
     }
 
     private fun choice(context: Context, key: String, fallback: Long, choices: List<Long>): Long {

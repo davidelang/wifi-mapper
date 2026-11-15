@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
-import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Config
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
@@ -167,13 +166,7 @@ class ArWalker(
         )
     }
 
-    private fun installed(): Boolean {
-        return try {
-            ArCoreApk.getInstance().checkAvailability(context) == ArCoreApk.Availability.SUPPORTED_INSTALLED
-        } catch (_: Throwable) {
-            false
-        }
-    }
+    private fun installed(): Boolean = cameraTrackingPresent(context)
 
     private fun openSession() {
         if (session != null || textureId == 0) return

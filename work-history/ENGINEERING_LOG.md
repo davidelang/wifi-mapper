@@ -116,3 +116,9 @@
 - Approved plan: sandbox/plans/design-compares-walks-20261115-0420-plan.md
 - Work: the design note opening says the app draws one level and compares two walks of a level, and does not score a change
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - location sources default on execution start
+
+- Approved plan: sandbox/plans/location-defaults-20261115-0500-plan.md
+- Work: GPS, steps, and camera tracking start on when this phone can use them, and a saved choice stays
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

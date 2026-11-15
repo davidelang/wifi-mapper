@@ -48,6 +48,8 @@ class RecordingActivity : Activity() {
     private var notice: String? = null
     private var pendingStart = false
     private var pendingAr = false
+    private var cameraChecks = 0
+    private val cameraDefaultRetry = Runnable { settleCameraDefault() }
     private var blanked = false
     private var walkItems: List<WalkItem> = emptyList()
     private val selected = HashSet<String>()
@@ -182,6 +184,7 @@ class RecordingActivity : Activity() {
             app.hub?.setStepsEnabled(checked)
         }
         wireArcore()
+        settleCameraDefault()
         bindTimeout(R.id.scan_timeout_caption, R.id.scan_timeout, S("Scan timeout"), WalkSettings.scanChoices(), WalkSettings.scanTimeoutMs(this)) {
             WalkSettings.setScanTimeoutMs(this, it)
         }
@@ -240,6 +243,7 @@ class RecordingActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (::arcoreOn.isInitialized) arcoreOn.removeCallbacks(cameraDefaultRetry)
         arWalker?.stop()
         io.shutdown()
         if (app.ui === onRecorded) app.ui = null
@@ -577,12 +581,41 @@ class RecordingActivity : Activity() {
             app.hub?.setArcoreEnabled(checked)
             if (!checked) {
                 arWalker?.stop()
-            } else if (granted(this, Manifest.permission.CAMERA)) {
-                ensureAr()
             } else {
-                pendingAr = true
-                requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
+                followCameraOn()
             }
+        }
+    }
+
+    /** An unset camera box waits until ARCore answers. A stored choice is not replaced. On still asks before the camera starts. */
+    private fun settleCameraDefault() {
+        if (isDestroyed) return
+        if (!WalkSettings.arcoreStored(this)) {
+            val tracking = cameraTracking(this)
+            if (tracking == CameraTracking.UNKNOWN) {
+                if (cameraChecks >= 10) return
+                cameraChecks += 1
+                arcoreOn.postDelayed(cameraDefaultRetry, 200)
+                return
+            }
+            val on = tracking == CameraTracking.PRESENT
+            if (arcoreOn.isChecked != on) {
+                arcoreOn.setOnCheckedChangeListener(null)
+                arcoreOn.isChecked = on
+                wireArcore()
+                app.hub?.setArcoreEnabled(on)
+            }
+        }
+        if (arcoreOn.isChecked) followCameraOn()
+    }
+
+    private fun followCameraOn() {
+        if (!arcoreOn.isChecked) return
+        if (granted(this, Manifest.permission.CAMERA)) {
+            ensureAr()
+        } else if (!pendingAr) {
+            pendingAr = true
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
         }
     }
 
