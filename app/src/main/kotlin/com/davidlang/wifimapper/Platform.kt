@@ -539,17 +539,22 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = noteArrived(markSeq)
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = noteArrived(markSeq)
         }
+        val cm = connectivity ?: return
         synchronized(joinLock) {
             val previous = joinCallback
             joinCallback = callback
             if (previous != null) {
                 try {
-                    connectivity?.unregisterNetworkCallback(previous)
+                    cm.unregisterNetworkCallback(previous)
                 } catch (_: Throwable) {
                 }
             }
             try {
-                connectivity?.requestNetwork(request, callback)
+                cm.requestNetwork(request, callback)
+            } catch (denied: SecurityException) {
+                // Missing CHANGE_NETWORK_STATE. The callback was never registered.
+                if (joinCallback === callback) joinCallback = null
+                throw denied
             } catch (_: Throwable) {
                 if (joinCallback === callback) joinCallback = null
             }
