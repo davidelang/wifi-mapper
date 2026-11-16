@@ -326,7 +326,7 @@ fun radioEstimates(
         val utc = line.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        val placed = rttStation(line, useStoredMap) ?: continue
+        val placed = rttStation(line, useStoredMap, index) ?: continue
         val mac = realMac(line.rttBssid) ?: continue
         val key = radios.keyOf(mac)
         if (key in pinned) continue
