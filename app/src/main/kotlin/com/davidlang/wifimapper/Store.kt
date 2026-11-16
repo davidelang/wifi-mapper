@@ -494,7 +494,7 @@ class WalkRecorder(
     @Synchronized
     fun addUwb(clocks: Clocks, sighting: UwbSighting): Int {
         check(sink != null) { "no open run" }
-        return append("uwb", clocks, uwbResult = sighting)
+        return append("uwb", clocks, uwbResult = sighting, location = bracketSnapshot(clocks.monoUs))
     }
 
     @Synchronized
@@ -749,7 +749,7 @@ class WalkRecorder(
         held += line
         appendedSinceLog += 1
         sink.appendLine(line.text())
-        if (!placing && type in setOf("position", "mark", "anchor", "scan", "rtt")) {
+        if (!placing && type in setOf("position", "mark", "anchor", "scan", "rtt", "uwb")) {
             placing = true
             try {
                 refreshPlacements(clocks)

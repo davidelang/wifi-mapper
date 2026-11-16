@@ -77,7 +77,7 @@ The `association` object for the sample taken when the facts changed.
 
 ### `uwb`
 
-The result is flat on the line: `address`, `distance_m`, `azimuth_deg`, `elevation_deg`, and `heading`. RSSI is not a field on this line. `map_azimuth_deg` is the combined-file key described above. `UwbSighting.writeResult` also emits `map_azimuth_deg` when the sighting already has a map direction.
+The result is flat on the line: `address`, `distance_m`, `azimuth_deg`, `elevation_deg`, and `heading`. RSSI is not a field on this line. `map_azimuth_deg` is the combined-file key described above. `UwbSighting.writeResult` also emits `map_azimuth_deg` when the sighting already has a map direction. When the position trail brackets `mono_us` at write time, the line stores that snapshot. No pose is invented when the bracket is missing.
 
 ### `uwb_state`
 
@@ -117,7 +117,7 @@ Used on an `rtt` line and inside a BSSID. Keys: `status`, `distance_m`, `distanc
 
 ## Location snapshot
 
-`LocationSnapshot.write` puts the snapshot on the line that carries it (a `scan`, a `mark`, a `position`, an `rtt`, an `lldp`, or a `ble` line). Keys: `gps_updating`, `arcore_updating`, and `steps_updating` (each only when `false`); `gps`, `network`, `fused`, `gnss`, `arcore`, `steps`, `baro`, `uwb`, `ble`, and `nan`; `heading`, `heading_frame`, `heading_accuracy_rad`, `declination_deg`, `declination_lat`, `declination_lon`, `declination_alt_m`, `declination_time_ms`, `good_source`, `step_drift_m`, `gps_east_m`, and `gps_north_m`. A `position` line omits `gnss`, `ble`, `uwb`, and `nan`. A `scan`, `mark`, or `rtt` line whose snapshot has no `good_source` stores `unplaced` true and is not drawn. No guessed point is written.
+`LocationSnapshot.write` puts the snapshot on the line that carries it (a `scan`, a `mark`, a `position`, an `rtt`, a `uwb`, an `lldp`, or a `ble` line). Keys: `gps_updating`, `arcore_updating`, and `steps_updating` (each only when `false`); `gps`, `network`, `fused`, `gnss`, `arcore`, `steps`, `baro`, `uwb`, `ble`, and `nan`; `heading`, `heading_frame`, `heading_accuracy_rad`, `declination_deg`, `declination_lat`, `declination_lon`, `declination_alt_m`, `declination_time_ms`, `good_source`, `step_drift_m`, `gps_east_m`, and `gps_north_m`. A `position` line omits `gnss`, `ble`, `uwb`, and `nan`. A `scan`, `mark`, or `rtt` line whose snapshot has no `good_source` stores `unplaced` true and is not drawn. No guessed point is written.
 
 Collection writes the GPS provider fix as `gps`. It does not request `NETWORK_PROVIDER` or fused location, so a recorded line does not gain `network` or `fused`. The writer still emits those two objects when a snapshot already contains them.
 

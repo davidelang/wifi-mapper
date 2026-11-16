@@ -1172,13 +1172,19 @@ private fun uwbSample(
     val sight = line.uwbResult ?: return null
     val distance = sight.distanceM ?: return null
     if (!distance.isFinite() || distance <= 0.0) return null
-    val local = placeSample(line) ?: return null
+    val local = uwbLocal(line, lines) ?: return null
     val key = StretchRef(sourceRunOf(line), line.level, local.key)
     val placement = placed[key] ?: return null
     val yaw = placement.yawRad ?: compassYaw(lines, key) ?: 0.0
     val (wx, wy) = applyPlacement(placement, local.x, local.y, yaw)
     val weight = 1.0 / (settings.uwbMaxErrorM * settings.uwbMaxErrorM).coerceAtLeast(1e-4)
     return RangeSample(line.seq, wx, wy, local.x, local.y, distance, weight, key, null, sight.address)
+}
+
+/** The stored snapshot, or the position-trail bracket at this line. No pose is invented. */
+private fun uwbLocal(line: RecordedLine, lines: List<RecordedLine>): Placed? {
+    placeSample(line)?.let { return it }
+    return trailAt(lines, line.level, line.clocks.monoUs, useStoredMap = false)?.placed
 }
 
 private fun solveNodePosition(obs: List<RangeSample>): Triple<Double, Double, Double>? {
@@ -1285,9 +1291,9 @@ private fun placeFromRanges(
     val angles = ArrayList<AngleSample>()
     for (line in lines) {
         if (sourceRunOf(line) != key.run || line.level != key.level) continue
-        val local = placeSample(line) ?: continue
-        if (local.key != key.frame) continue
         if (line.type == "rtt") {
+            val local = placeSample(line) ?: continue
+            if (local.key != key.frame) continue
             val fix = line.rtt ?: continue
             if (!fix.status.equals("success", ignoreCase = true)) continue
             val distance = fix.distanceM ?: continue
@@ -1300,6 +1306,8 @@ private fun placeFromRanges(
             val weight = 1.0 / (stddev * stddev).coerceAtLeast(1e-4)
             ranges += RangeSample(line.seq, 0.0, 0.0, local.x, local.y, distance, weight, key, node.node.bssid, null)
         } else if (line.type == "uwb") {
+            val local = uwbLocal(line, lines) ?: continue
+            if (local.key != key.frame) continue
             val sight = line.uwbResult ?: continue
             val distance = sight.distanceM ?: continue
             if (!distance.isFinite() || distance <= 0.0) continue

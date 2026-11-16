@@ -374,6 +374,60 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun aRecordedUwbRangeSolvesANode() {
+        val root = java.nio.file.Files.createTempDirectory("stretch-uwb").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1_000L))
+        recorder.addAnchor(Clocks(2, 1_000L), 1, 0.0, null)
+        val lat = 37.0
+        val lon = -122.0
+        val radius = 6_378_137.0
+        fun at(mono: Long, tx: Double, tz: Double, east: Double, north: Double) {
+            val latFix = lat + Math.toDegrees(north / radius)
+            val lonFix = lon + Math.toDegrees(east / (radius * cos(Math.toRadians(lat))))
+            recorder.addPosition(
+                Clocks(mono, mono),
+                LocationSnapshot(
+                    arcore = ArFix("TRACKING", 1, ArPose(tx, 0.0, tz, 0.0, 0.0, 0.0, 1.0)),
+                    gps = Fix(latFix, lonFix, accuracyM = 2.0, timeMs = mono),
+                    heading = 0.0,
+                ),
+            )
+        }
+        fun range(mono: Long, distance: Double?) {
+            recorder.addUwb(Clocks(mono, mono), UwbSighting(address = "uwb-1", distanceM = distance))
+        }
+        at(1_000_000L, 0.0, 0.0, 0.0, 0.0)
+        range(2_000_000L, hypot(5.0, 15.0))
+        at(3_000_000L, 10.0, 0.0, 10.0, 0.0)
+        range(4_000_000L, hypot(5.0, 10.0))
+        at(5_000_000L, 0.0, 10.0, 0.0, 10.0)
+        range(6_000_000L, 10.0)
+        val before = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        assertTrue(before.nodes.none { it.address == "uwb-1" })
+        at(7_000_000L, 0.0, 0.0, 0.0, 0.0)
+        val rows = recorder.recordedLines()
+        val early = rows.filter { it.type == "uwb" && it.uwbResult!!.distanceM != null }
+        assertEquals(3, early.size)
+        assertTrue(early.all { it.location == null })
+        val placed = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val node = placed.nodes.single { it.address == "uwb-1" }
+        assertTrue(abs(node.offsetM) < 1.0)
+        assertTrue(hypot(node.x, node.y - 15.0) < 1.0)
+        val count = rows.count { it.type == "placement" }
+        range(1_000_000L, null)
+        val after = recorder.recordedLines()
+        val latest = after.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        assertEquals(count, after.count { it.type == "placement" })
+        assertEquals(placed.grade, latest.grade)
+        assertEquals(placed.tx, latest.tx, 1e-6)
+        assertEquals(placed.ty, latest.ty, 1e-6)
+        val stored = after.last { it.type == "uwb" && it.uwbResult!!.distanceM == null }
+        assertEquals("arcore", stored.location!!.goodSource)
+    }
+
+    @Test
     fun aSurveyAtZeroOrOnAnotherLevelIsRejected() {
         val mark = pose(2, 1, 1.0, 2.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01")
         val lines = listOf(anchor(1, 1, 0.0), mark)
