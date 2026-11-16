@@ -267,3 +267,7 @@
 ## 2026-11-16 - at-AP rank ignores band
 
 - Implementing at-ap-rssi-rank-20261116-0829-plan.md: after in-range RTT, rank by strongest RSSI. Band is not a rank. The mark stores rank rtt or rssi.
+
+## 2026-11-16 - NTRIP wait uses decoded corrections
+
+- A steady station, satellite set, and ranges lengthens the NTRIP wait. The MSM epoch is not a change. age_ms is receipt minus that epoch in UTC, and a GGA sentence is sent only from the current fix.
