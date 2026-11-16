@@ -884,6 +884,60 @@ class WalkCodecTest {
     }
 
     @Test
+    fun rttBracketDoesNotResetDriftOrWipeAGpsPlace() {
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        h.recorder.noteSteps(100L, 0.0)
+        h.recorder.noteSteps(120L, 0.0)
+        h.recorder.addPosition(clocks(), LocationSnapshot(steps = StepSample(120L, 0.0, 0.75, 0.0, 15.0)))
+        assertTrue(h.recorder.positionLost())
+        assertEquals(15.0, h.recorder.latestPosition()!!.location!!.stepDriftM!!, 1e-9)
+        val camera = LocationSnapshot(
+            arcore = ArFix("TRACKING", 1, ArPose(2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 1.0)),
+            goodSource = "arcore",
+        )
+        h.recorder.addRtt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "success", distanceM = 1.0), camera)
+        h.recorder.addPosition(clocks(), LocationSnapshot(steps = StepSample(120L, 0.0, 0.75, 0.0, 15.0)))
+        assertTrue(h.recorder.positionLost())
+        assertNull(h.recorder.latestPosition()!!.location!!.goodSource)
+        assertEquals(15.0, h.recorder.latestPosition()!!.location!!.stepDriftM!!, 1e-9)
+        val gpsBracket = LocationSnapshot(goodSource = "gps", gpsEastM = 4.0, gpsNorthM = 6.0)
+        val seq = h.recorder.addRtt(
+            clocks(),
+            "aa:aa:aa:aa:aa:02",
+            RttFix(status = "success", distanceM = 2.0),
+            gpsBracket,
+        )
+        val row = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.first { it.seq == seq }
+        assertNull(row.unplaced)
+        assertEquals("gps", row.location!!.goodSource)
+        assertEquals(4.0, row.location!!.gpsEastM!!, 0.0)
+        assertEquals(6.0, row.location!!.gpsNorthM!!, 0.0)
+        val placed = placeSample(row)
+        assertEquals(PlaceFrame.GPS, placed!!.frame)
+        assertEquals(4.0, placed.x, 0.0)
+        assertEquals(6.0, placed.y, 0.0)
+        val scanSnap = LocationSnapshot(
+            arcore = ArFix("TRACKING", 2, ArPose(8.0, 0.0, 9.0, 0.0, 0.0, 0.0, 1.0)),
+            gps = Fix(lat = 37.0, lon = -122.0, accuracyM = 5.0),
+        )
+        h.recorder.addRtt(clocks(), "aa:aa:aa:aa:aa:03", RttFix(status = "success", distanceM = 3.0), scanSnap)
+        h.recorder.addPosition(clocks(), LocationSnapshot(steps = StepSample(120L, 0.0, 0.75, 1.0, 1.0)))
+        assertTrue(h.recorder.positionLost())
+        assertNull(h.recorder.latestPosition()!!.location!!.goodSource)
+        assertEquals(15.0, h.recorder.latestPosition()!!.location!!.stepDriftM!!, 1e-9)
+        h.recorder.addPosition(
+            clocks(),
+            LocationSnapshot(arcore = ArFix("TRACKING", 3, ArPose(1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))),
+        )
+        assertFalse(h.recorder.positionLost())
+        h.recorder.addPosition(clocks(), LocationSnapshot(steps = StepSample(120L, 0.0, 0.75, 1.0, 1.0)))
+        assertEquals("steps", h.recorder.latestPosition()!!.location!!.goodSource)
+        assertEquals(0.0, h.recorder.latestPosition()!!.location!!.stepDriftM!!, 0.0)
+    }
+
+    @Test
     fun uwbResultStoresDistanceAndAngle() {
         val sighting = UwbSighting(address = "ab:cd", distanceM = 1.25, azimuthDeg = 12.0, elevationDeg = -3.0)
         val line = RecordedLine(

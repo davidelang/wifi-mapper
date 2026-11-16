@@ -569,7 +569,7 @@ class WalkRecorder(
         val sink = checkNotNull(this.sink)
         val level = levelOverride ?: checkNotNull(levelId)
         val run = checkNotNull(openRunId)
-        val stamped = if (type == "anchor") location else stamp(location)
+        val stamped = if (type == "anchor") location else stamp(type, location)
         val unplaced = if (type == "scan" || type == "mark" || type == "rtt") {
             if (stamped?.goodSource == null) true else null
         } else {
@@ -622,22 +622,28 @@ class WalkRecorder(
         return seq
     }
 
-    private fun stamp(location: LocationSnapshot?): LocationSnapshot? {
+    /**
+     * A position line is the live sample: it may reset drift.
+     * An observation that already has a place, and every RTT snapshot, does not.
+     * A bracket's good_source and gps meters stay as they are.
+     */
+    private fun stamp(type: String, location: LocationSnapshot?): LocationSnapshot? {
         if (location == null) return null
         val level = levelId ?: return location
+        if (type != "position" && location.goodSource != null) return location
         val gps = location.gps
         val accuracy = gps?.accuracyM
         val gpsOk = gps != null && accuracy != null && accuracy.isFinite() && accuracy <= gpsAnchorLimit()
         val tracking = location.arcore?.tracking == "TRACKING"
         val driftM = drift.meters
         val good = goodSource(tracking, location.steps != null, driftM, stepDriftLimitM, gpsOk)
-        if (tracking || gpsOk) drift.reset()
+        if (type != "rtt" && (tracking || gpsOk)) drift.reset()
         val eastNorth = if (gps != null) gpsMeters(level, gps) else null
         return location.copy(
             goodSource = good,
             stepDriftM = driftM,
-            gpsEastM = eastNorth?.first,
-            gpsNorthM = eastNorth?.second,
+            gpsEastM = eastNorth?.first ?: location.gpsEastM,
+            gpsNorthM = eastNorth?.second ?: location.gpsNorthM,
         )
     }
 
