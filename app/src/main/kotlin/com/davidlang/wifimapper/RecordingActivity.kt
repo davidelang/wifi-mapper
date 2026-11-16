@@ -404,6 +404,20 @@ class RecordingActivity : Activity() {
             arcoreScaleMax = WalkSettings.arcoreScaleMax(this),
             gpsPairFactor = WalkSettings.gpsPairFactor(this),
             directionDisagreeDeg = WalkSettings.directionDisagreeDeg(this),
+            outlierSigma = WalkSettings.outlierSigma(this),
+            venueMaxM = WalkSettings.venueMaxM(this),
+            rttMaxStddevM = WalkSettings.rttMaxStddevM(this),
+            rttMinSuccesses = WalkSettings.rttMinSuccesses(this),
+            rttMaxM = WalkSettings.rttMaxM(this),
+            fitStrongM = WalkSettings.fitStrongM(this),
+            fitWeakM = WalkSettings.fitWeakM(this),
+            uwbMaxErrorM = WalkSettings.uwbMaxErrorM(this),
+            uwbMinCount = WalkSettings.uwbMinCount(this),
+            uwbOffAxisDeg = WalkSettings.uwbOffAxisDeg(this),
+            uwbAngleWeight = WalkSettings.uwbAngleWeight(this),
+            rssiMinAps = WalkSettings.rssiMinAps(this),
+            rssiMinDbm = WalkSettings.rssiMinDbm(this),
+            rssiAgreeDb = WalkSettings.rssiAgreeDb(this),
             wifiIface = identity.iface,
             wifiMac = identity.wifiMac,
             wifiMacSource = identity.wifiMacSource,
@@ -927,10 +941,19 @@ class RecordingActivity : Activity() {
     /** Red only when the latest position has no good source. Not a dialog or a toast. */
     private fun paintPosition() {
         val lost = app.recorder.openRunId != null && app.recorder.positionLost()
+        val near = app.recorder.nearHint()
         if (lost) {
             recordingRoot.setBackgroundColor(Color.RED)
             positionWarning.visibility = View.VISIBLE
-            positionWarning.text = S("You have no position. Go back to a good position and continue.")
+            positionWarning.text = if (near != null) {
+                S("You may be near %1\$s", near)
+            } else {
+                S("You have no position. Go back to a good position and continue.")
+            }
+        } else if (near != null) {
+            recordingRoot.setBackgroundColor(Color.TRANSPARENT)
+            positionWarning.visibility = View.VISIBLE
+            positionWarning.text = S("You may be near %1\$s", near)
         } else {
             recordingRoot.setBackgroundColor(Color.TRANSPARENT)
             positionWarning.visibility = View.GONE

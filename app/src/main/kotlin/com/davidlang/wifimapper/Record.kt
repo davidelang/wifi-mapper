@@ -56,6 +56,20 @@ data class RunInfo(
     val atApMoveM: Double? = null,
     val lldpListen: Boolean? = null,
     val lldpTimeoutMs: Long? = null,
+    val outlierSigma: Double? = null,
+    val venueMaxM: Double? = null,
+    val rttMaxStddevM: Double? = null,
+    val rttMinSuccesses: Int? = null,
+    val rttMaxM: Double? = null,
+    val fitStrongM: Double? = null,
+    val fitWeakM: Double? = null,
+    val uwbMaxErrorM: Double? = null,
+    val uwbMinCount: Int? = null,
+    val uwbOffAxisDeg: Double? = null,
+    val uwbAngleWeight: Double? = null,
+    val rssiMinAps: Int? = null,
+    val rssiMinDbm: Int? = null,
+    val rssiAgreeDb: Double? = null,
 ) {
     companion object
 }
@@ -498,6 +512,20 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("at_ap_move_m", atApMoveM)
     if (lldpListen != null) o.put("lldp_listen", lldpListen)
     o.putValue("lldp_timeout_ms", lldpTimeoutMs)
+    o.putValue("outlier_sigma", outlierSigma)
+    o.putValue("venue_max_m", venueMaxM)
+    o.putValue("rtt_max_stddev_m", rttMaxStddevM)
+    o.putValue("rtt_min_successes", rttMinSuccesses)
+    o.putValue("rtt_max_m", rttMaxM)
+    o.putValue("fit_strong_m", fitStrongM)
+    o.putValue("fit_weak_m", fitWeakM)
+    o.putValue("uwb_max_error_m", uwbMaxErrorM)
+    o.putValue("uwb_min_count", uwbMinCount)
+    o.putValue("uwb_off_axis_deg", uwbOffAxisDeg)
+    o.putValue("uwb_angle_weight", uwbAngleWeight)
+    o.putValue("rssi_min_aps", rssiMinAps)
+    o.putValue("rssi_min_dbm", rssiMinDbm)
+    o.putValue("rssi_agree_db", rssiAgreeDb)
 }
 
 private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
@@ -551,6 +579,20 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     atApMoveM = o.optDoubleOrNull("at_ap_move_m"),
     lldpListen = o.optBoolOrNull("lldp_listen"),
     lldpTimeoutMs = o.optLongOrNull("lldp_timeout_ms"),
+    outlierSigma = o.optDoubleOrNull("outlier_sigma"),
+    venueMaxM = o.optDoubleOrNull("venue_max_m"),
+    rttMaxStddevM = o.optDoubleOrNull("rtt_max_stddev_m"),
+    rttMinSuccesses = o.optIntOrNull("rtt_min_successes"),
+    rttMaxM = o.optDoubleOrNull("rtt_max_m"),
+    fitStrongM = o.optDoubleOrNull("fit_strong_m"),
+    fitWeakM = o.optDoubleOrNull("fit_weak_m"),
+    uwbMaxErrorM = o.optDoubleOrNull("uwb_max_error_m"),
+    uwbMinCount = o.optIntOrNull("uwb_min_count"),
+    uwbOffAxisDeg = o.optDoubleOrNull("uwb_off_axis_deg"),
+    uwbAngleWeight = o.optDoubleOrNull("uwb_angle_weight"),
+    rssiMinAps = o.optIntOrNull("rssi_min_aps"),
+    rssiMinDbm = o.optIntOrNull("rssi_min_dbm"),
+    rssiAgreeDb = o.optDoubleOrNull("rssi_agree_db"),
 )
 
 private fun jsonStrings(values: List<String>): JSONArray {
@@ -859,6 +901,23 @@ private fun StretchPlacement.write(o: JSONObject) {
     o.putValue("accuracy_m", accuracyM)
     if (compassRejected == true) o.put("compass_rejected", true)
     o.putValue("reject_reason", rejectReason)
+    if (rejected.isNotEmpty()) {
+        o.put("rejected_seq", JSONArray().apply {
+            rejected.forEach { put(JSONObject().put("seq", it.seq).put("residual_m", it.residualM)) }
+        })
+    }
+    if (nodes.isNotEmpty()) {
+        o.put("nodes", JSONArray().apply {
+            nodes.forEach { node ->
+                val row = JSONObject().put("x", node.x).put("y", node.y).put("offset_m", node.offsetM)
+                row.putValue("bssid", node.bssid)
+                row.putValue("address", node.address)
+                put(row)
+            }
+        })
+    }
+    o.putValue("rssi_offset_db", rssiOffsetDb)
+    o.putValue("near_label", nearLabel)
 }
 
 private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
@@ -887,6 +946,32 @@ private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
         accuracyM = o.optDoubleOrNull("accuracy_m"),
         compassRejected = if (o.optBoolOrNull("compass_rejected") == true) true else null,
         rejectReason = o.optStringOrNull("reject_reason"),
+        rejected = if (o.has("rejected_seq")) {
+            val arr = o.getJSONArray("rejected_seq")
+            (0 until arr.length()).map { index ->
+                val row = arr.getJSONObject(index)
+                RejectedFix(row.getInt("seq"), row.optDouble("residual_m", 0.0))
+            }
+        } else {
+            emptyList()
+        },
+        nodes = if (o.has("nodes")) {
+            val arr = o.getJSONArray("nodes")
+            (0 until arr.length()).map { index ->
+                val row = arr.getJSONObject(index)
+                SolvedNode(
+                    bssid = row.optStringOrNull("bssid"),
+                    address = row.optStringOrNull("address"),
+                    x = row.optDouble("x", 0.0),
+                    y = row.optDouble("y", 0.0),
+                    offsetM = row.optDouble("offset_m", 0.0),
+                )
+            }
+        } else {
+            emptyList()
+        },
+        rssiOffsetDb = o.optDoubleOrNull("rssi_offset_db"),
+        nearLabel = o.optStringOrNull("near_label"),
     )
 }
 

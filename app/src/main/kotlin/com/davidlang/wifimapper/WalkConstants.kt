@@ -22,6 +22,20 @@ object WalkConstants {
     const val ARCORE_SCALE_MAX = 1.1
     const val GPS_PAIR_FACTOR = 3.0
     const val DIRECTION_DISAGREE_DEG = 20.0
+    const val OUTLIER_SIGMA = 3.0
+    const val VENUE_MAX_M = 100.0
+    const val RTT_MAX_STDDEV_M = 2.0
+    const val RTT_MIN_SUCCESSES = 1
+    const val RTT_MAX_M = 25.0
+    const val FIT_STRONG_M = 5.0
+    const val FIT_WEAK_M = 15.0
+    const val UWB_MAX_ERROR_M = 1.0
+    const val UWB_MIN_COUNT = 3
+    const val UWB_OFF_AXIS_DEG = 60.0
+    const val UWB_ANGLE_WEIGHT = 1.0
+    const val RSSI_MIN_APS = 4
+    const val RSSI_MIN_DBM = -82
+    const val RSSI_AGREE_DB = 10.0
     const val POSITION_INTERVAL_MS = 500L
     const val SOURCE_MAX_AGE_NS = 2_000_000_000L
 

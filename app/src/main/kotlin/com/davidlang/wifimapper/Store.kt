@@ -430,6 +430,33 @@ class WalkRecorder(
 
     fun latestPosition(): RecordedLine? = synchronized(this) { trail.lastOrNull() }
 
+    /** Hint for an unplaced stretch. It does not clear a lost-position screen. */
+    fun nearHint(): String? = synchronized(this) {
+        val level = levelId ?: return null
+        val run = openRunId ?: return null
+        val latest = trail.lastOrNull()
+        val frame = if (latest != null) looseFrame(latest) else null
+        if (frame != null) {
+            val placed = latestPlacement(run, level, frame)
+            if (placed != null && placed.grade == GRADE_UNPLACED && !placed.nearLabel.isNullOrBlank()) {
+                return placed.nearLabel
+            }
+        }
+        var label: String? = null
+        var version = -1
+        for (line in held) {
+            val placement = line.placement ?: continue
+            if (line.level != level || sourceRunOf(line) != run) continue
+            if (placement.grade != GRADE_UNPLACED) continue
+            val near = placement.nearLabel ?: continue
+            if (placement.version >= version) {
+                version = placement.version
+                label = near
+            }
+        }
+        return label
+    }
+
     /** True when a position line exists and it has no good source. No position line is not lost. */
     fun positionLost(): Boolean {
         val latest = latestPosition() ?: return false
@@ -781,6 +808,15 @@ class WalkRecorder(
         val (ox, oy) = applyPlacement(prev, local.x, local.y, oldYaw)
         val (nx, ny) = applyPlacement(next, local.x, local.y, newYaw)
         return hypot(nx - ox, ny - oy)
+    }
+
+    private fun looseFrame(line: RecordedLine): String? {
+        val loc = line.location ?: return null
+        val ar = loc.arcore
+        if (ar != null) return "ar:" + ar.generation
+        if (loc.steps != null) return "steps"
+        if (loc.gpsEastM != null && loc.gpsNorthM != null) return "gps"
+        return null
     }
 
     private fun compassYawOf(run: String, level: String, frame: String): Double {

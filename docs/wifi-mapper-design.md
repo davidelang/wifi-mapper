@@ -72,7 +72,7 @@ A dot is the latest fresh position. A thin line joins earlier positions that sha
 
 A position whose `good_source` is `arcore` is drawn at `tx`, `tz`. `steps` is drawn at `steps.x`, `steps.y`. `gps` is drawn at `gps_east_m`, `gps_north_m`. A line with no `good_source` is not drawn. No guessed point is written. A missing source means that source did not update, and the old point is not drawn again.
 
-The live map redraws from the latest placement. A move over 2 m posts the notice.
+The live map redraws from the latest placement. A move over 2 m posts the notice. The joint pass refits GPS, weighted by 1/σ², and solves responders from strong and solid stretches. RSSI only hints. It does not move the map on its own or raise a grade. An unplaced stretch that overlaps a placed fingerprint can say you may be near that place, and the red background stays.
 
 Before or during a run the user picks one SSID or one BSSID. The choices grow as names are heard. Any SSID is allowed. The pick does not change what is recorded. An SSID blob is the strongest RSSI of that SSID on that scan, on every band. A BSSID blob is that radio only.
 

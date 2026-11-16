@@ -100,6 +100,68 @@ object WalkSettings {
 
     fun setDirectionDisagreeDeg(context: Context, degrees: Double) = putPositive(context, DIRECTION_DISAGREE_DEG, degrees)
 
+    fun outlierSigma(context: Context): Double = positive(context, OUTLIER_SIGMA, WalkConstants.OUTLIER_SIGMA)
+
+    fun setOutlierSigma(context: Context, value: Double) = putPositive(context, OUTLIER_SIGMA, value)
+
+    fun venueMaxM(context: Context): Double = positive(context, VENUE_MAX_M, WalkConstants.VENUE_MAX_M)
+
+    fun setVenueMaxM(context: Context, meters: Double) = putPositive(context, VENUE_MAX_M, meters)
+
+    fun rttMaxStddevM(context: Context): Double = positive(context, RTT_MAX_STDDEV_M, WalkConstants.RTT_MAX_STDDEV_M)
+
+    fun setRttMaxStddevM(context: Context, meters: Double) = putPositive(context, RTT_MAX_STDDEV_M, meters)
+
+    fun rttMinSuccesses(context: Context): Int = count(context, RTT_MIN_SUCCESSES, WalkConstants.RTT_MIN_SUCCESSES)
+
+    fun setRttMinSuccesses(context: Context, count: Double) = putCount(context, RTT_MIN_SUCCESSES, count)
+
+    fun rttMaxM(context: Context): Double = positive(context, RTT_MAX_M, WalkConstants.RTT_MAX_M)
+
+    fun setRttMaxM(context: Context, meters: Double) = putPositive(context, RTT_MAX_M, meters)
+
+    fun fitStrongM(context: Context): Double = positive(context, FIT_STRONG_M, WalkConstants.FIT_STRONG_M)
+
+    fun setFitStrongM(context: Context, meters: Double) = putPositive(context, FIT_STRONG_M, meters)
+
+    fun fitWeakM(context: Context): Double = positive(context, FIT_WEAK_M, WalkConstants.FIT_WEAK_M)
+
+    fun setFitWeakM(context: Context, meters: Double) = putPositive(context, FIT_WEAK_M, meters)
+
+    fun uwbMaxErrorM(context: Context): Double = positive(context, UWB_MAX_ERROR_M, WalkConstants.UWB_MAX_ERROR_M)
+
+    fun setUwbMaxErrorM(context: Context, meters: Double) = putPositive(context, UWB_MAX_ERROR_M, meters)
+
+    fun uwbMinCount(context: Context): Int = count(context, UWB_MIN_COUNT, WalkConstants.UWB_MIN_COUNT)
+
+    fun setUwbMinCount(context: Context, count: Double) = putCount(context, UWB_MIN_COUNT, count)
+
+    fun uwbOffAxisDeg(context: Context): Double = positive(context, UWB_OFF_AXIS_DEG, WalkConstants.UWB_OFF_AXIS_DEG)
+
+    fun setUwbOffAxisDeg(context: Context, degrees: Double) = putPositive(context, UWB_OFF_AXIS_DEG, degrees)
+
+    fun uwbAngleWeight(context: Context): Double = positive(context, UWB_ANGLE_WEIGHT, WalkConstants.UWB_ANGLE_WEIGHT)
+
+    fun setUwbAngleWeight(context: Context, weight: Double) = putPositive(context, UWB_ANGLE_WEIGHT, weight)
+
+    fun rssiMinAps(context: Context): Int = count(context, RSSI_MIN_APS, WalkConstants.RSSI_MIN_APS)
+
+    fun setRssiMinAps(context: Context, count: Double) = putCount(context, RSSI_MIN_APS, count)
+
+    fun rssiMinDbm(context: Context): Int {
+        val stored = prefs(context).getString(RSSI_MIN_DBM, null)?.toDoubleOrNull()
+        return if (stored != null && stored.isFinite()) stored.toInt() else WalkConstants.RSSI_MIN_DBM
+    }
+
+    fun setRssiMinDbm(context: Context, dbm: Double) {
+        if (!dbm.isFinite()) return
+        prefs(context).edit().putString(RSSI_MIN_DBM, dbm.toInt().toString()).apply()
+    }
+
+    fun rssiAgreeDb(context: Context): Double = positive(context, RSSI_AGREE_DB, WalkConstants.RSSI_AGREE_DB)
+
+    fun setRssiAgreeDb(context: Context, db: Double) = putPositive(context, RSSI_AGREE_DB, db)
+
     fun atApConfirm(context: Context): Boolean = storedBool(context, "at_ap_confirm") ?: true
 
     fun atApSsidFilter(context: Context): Boolean = storedBool(context, "at_ap_ssid_filter") ?: true
@@ -128,6 +190,20 @@ object WalkSettings {
         arcoreScaleMax = arcoreScaleMax(context),
         gpsPairFactor = gpsPairFactor(context),
         directionDisagreeDeg = directionDisagreeDeg(context),
+        outlierSigma = outlierSigma(context),
+        venueMaxM = venueMaxM(context),
+        rttMaxStddevM = rttMaxStddevM(context),
+        rttMinSuccesses = rttMinSuccesses(context),
+        rttMaxM = rttMaxM(context),
+        fitStrongM = fitStrongM(context),
+        fitWeakM = fitWeakM(context),
+        uwbMaxErrorM = uwbMaxErrorM(context),
+        uwbMinCount = uwbMinCount(context),
+        uwbOffAxisDeg = uwbOffAxisDeg(context),
+        uwbAngleWeight = uwbAngleWeight(context),
+        rssiMinAps = rssiMinAps(context),
+        rssiMinDbm = rssiMinDbm(context),
+        rssiAgreeDb = rssiAgreeDb(context),
     )
 
     fun thresholds(context: Context): RssiThresholds {
@@ -219,6 +295,16 @@ object WalkSettings {
         prefs(context).edit().putString(key, value.toString()).apply()
     }
 
+    private fun count(context: Context, key: String, fallback: Int): Int {
+        val stored = prefs(context).getString(key, null)?.toDoubleOrNull()
+        return if (stored != null && stored >= 1.0) stored.toInt() else fallback
+    }
+
+    private fun putCount(context: Context, key: String, value: Double) {
+        if (!value.isFinite() || value < 1.0) return
+        prefs(context).edit().putString(key, value.toInt().toString()).apply()
+    }
+
     private fun stringSet(context: Context, key: String): Set<String> {
         val raw = prefs(context).getStringSet(key, emptySet()) ?: emptySet()
         return raw.toSet()
@@ -242,6 +328,20 @@ object WalkSettings {
     private const val ARCORE_SCALE_MAX = "arcore_scale_max"
     private const val GPS_PAIR_FACTOR = "gps_pair_factor"
     private const val DIRECTION_DISAGREE_DEG = "direction_disagree_deg"
+    private const val OUTLIER_SIGMA = "outlier_sigma"
+    private const val VENUE_MAX_M = "venue_max_m"
+    private const val RTT_MAX_STDDEV_M = "rtt_max_stddev_m"
+    private const val RTT_MIN_SUCCESSES = "rtt_min_successes"
+    private const val RTT_MAX_M = "rtt_max_m"
+    private const val FIT_STRONG_M = "fit_strong_m"
+    private const val FIT_WEAK_M = "fit_weak_m"
+    private const val UWB_MAX_ERROR_M = "uwb_max_error_m"
+    private const val UWB_MIN_COUNT = "uwb_min_count"
+    private const val UWB_OFF_AXIS_DEG = "uwb_off_axis_deg"
+    private const val UWB_ANGLE_WEIGHT = "uwb_angle_weight"
+    private const val RSSI_MIN_APS = "rssi_min_aps"
+    private const val RSSI_MIN_DBM = "rssi_min_dbm"
+    private const val RSSI_AGREE_DB = "rssi_agree_db"
     private const val CONTENTION_FLOOR = "contention_floor_dbm"
     private const val CONTENTION_MARGIN = "contention_margin_db"
     private const val CONTENTION_TINT = "contention_tint"

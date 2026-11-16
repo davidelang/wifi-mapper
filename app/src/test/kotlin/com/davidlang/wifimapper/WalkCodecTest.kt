@@ -1704,6 +1704,20 @@ class WalkCodecTest {
         atApMoveM = 2.0,
         lldpListen = true,
         lldpTimeoutMs = 10_000L,
+        outlierSigma = 3.0,
+        venueMaxM = 100.0,
+        rttMaxStddevM = 2.0,
+        rttMinSuccesses = 1,
+        rttMaxM = 25.0,
+        fitStrongM = 5.0,
+        fitWeakM = 15.0,
+        uwbMaxErrorM = 1.0,
+        uwbMinCount = 3,
+        uwbOffAxisDeg = 60.0,
+        uwbAngleWeight = 1.0,
+        rssiMinAps = 4,
+        rssiMinDbm = -82,
+        rssiAgreeDb = 10.0,
     )
 
     private fun fullBssid(fix: RttFix): BssidObs = BssidObs(

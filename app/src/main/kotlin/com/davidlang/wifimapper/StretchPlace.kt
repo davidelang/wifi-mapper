@@ -31,6 +31,20 @@ data class PlaceSettings(
     val arcoreScaleMax: Double = WalkConstants.ARCORE_SCALE_MAX,
     val gpsPairFactor: Double = WalkConstants.GPS_PAIR_FACTOR,
     val directionDisagreeDeg: Double = WalkConstants.DIRECTION_DISAGREE_DEG,
+    val outlierSigma: Double = WalkConstants.OUTLIER_SIGMA,
+    val venueMaxM: Double = WalkConstants.VENUE_MAX_M,
+    val rttMaxStddevM: Double = WalkConstants.RTT_MAX_STDDEV_M,
+    val rttMinSuccesses: Int = WalkConstants.RTT_MIN_SUCCESSES,
+    val rttMaxM: Double = WalkConstants.RTT_MAX_M,
+    val fitStrongM: Double = WalkConstants.FIT_STRONG_M,
+    val fitWeakM: Double = WalkConstants.FIT_WEAK_M,
+    val uwbMaxErrorM: Double = WalkConstants.UWB_MAX_ERROR_M,
+    val uwbMinCount: Int = WalkConstants.UWB_MIN_COUNT,
+    val uwbOffAxisDeg: Double = WalkConstants.UWB_OFF_AXIS_DEG,
+    val uwbAngleWeight: Double = WalkConstants.UWB_ANGLE_WEIGHT,
+    val rssiMinAps: Int = WalkConstants.RSSI_MIN_APS,
+    val rssiMinDbm: Int = WalkConstants.RSSI_MIN_DBM,
+    val rssiAgreeDb: Double = WalkConstants.RSSI_AGREE_DB,
 )
 
 /** Derived transform for one stretch. Raw samples are not rewritten. */
@@ -53,9 +67,23 @@ data class StretchPlacement(
     val accuracyM: Double? = null,
     val compassRejected: Boolean? = null,
     val rejectReason: String? = null,
+    val rejected: List<RejectedFix> = emptyList(),
+    val nodes: List<SolvedNode> = emptyList(),
+    val rssiOffsetDb: Double? = null,
+    val nearLabel: String? = null,
 ) {
     companion object
 }
+
+data class RejectedFix(val seq: Int, val residualM: Double)
+
+data class SolvedNode(
+    val bssid: String? = null,
+    val address: String? = null,
+    val x: Double,
+    val y: Double,
+    val offsetM: Double,
+)
 
 data class SolvedStretch(val run: String, val level: String, val placement: StretchPlacement)
 
@@ -113,7 +141,8 @@ fun sourceRunOf(line: RecordedLine): String = line.sourceRun?.takeIf { it.isNotE
 
 /**
  * One placement per stretch. Older lines are not an input.
- * RTT, UWB, RSSI, and scan lines are not stretch members and are not constraints.
+ * The closed-form pass does not use RTT, UWB, RSSI, or scan lines.
+ * A second pass refits GPS and may place a weaker stretch from RTT or UWB.
  */
 fun solvePlacements(
     lines: List<RecordedLine>,
@@ -153,7 +182,8 @@ fun solvePlacements(
         round += 1
         if (!changed) break
     }
-    return order.map { SolvedStretch(it.run, it.level, known.getValue(it)) }
+    val joint = jointPlacements(lines, venues, settings, order, groups, known)
+    return order.map { SolvedStretch(it.run, it.level, joint.getValue(it)) }
 }
 
 fun placementChanged(prev: StretchPlacement?, next: StretchPlacement): Boolean {
@@ -172,6 +202,9 @@ fun placementChanged(prev: StretchPlacement?, next: StretchPlacement): Boolean {
     if (prev.compassRejected != next.compassRejected || prev.rejectReason != next.rejectReason) return true
     if (fieldChanged(prev.fieldUt, next.fieldUt)) return true
     if (optChanged(prev.headingSpreadRad, next.headingSpreadRad, 0.05)) return true
+    if (prev.rejected != next.rejected || prev.nodes != next.nodes) return true
+    if (optChanged(prev.rssiOffsetDb, next.rssiOffsetDb, 1e-3)) return true
+    if (prev.nearLabel != next.nearLabel) return true
     return false
 }
 
@@ -806,3 +839,905 @@ internal fun wrapPi(rad: Double): Double {
 }
 
 internal fun angDiff(a: Double, b: Double): Double = abs(wrapPi(a - b))
+
+private enum class PointKind { GPS, SURVEY }
+
+private data class WPoint(
+    val seq: Int,
+    val localX: Double,
+    val localY: Double,
+    val worldX: Double,
+    val worldY: Double,
+    val weight: Double,
+    val accuracyM: Double,
+    val kind: PointKind,
+)
+
+private data class Refit(val placement: StretchPlacement, val measured: Boolean)
+
+private data class RangeSample(
+    val seq: Int,
+    val px: Double,
+    val py: Double,
+    val lx: Double,
+    val ly: Double,
+    val distance: Double,
+    val weight: Double,
+    val stretch: StretchRef,
+    val bssid: String?,
+    val address: String?,
+)
+
+private data class AngleSample(
+    val seq: Int,
+    val lx: Double,
+    val ly: Double,
+    val azimuthRad: Double,
+    val elevationDeg: Double,
+    val heading: Double?,
+    val distance: Double,
+    val stretch: StretchRef,
+    val address: String,
+)
+
+private data class NodeFit(
+    val node: SolvedNode,
+    val from: Set<StretchRef>,
+)
+
+private data class Finger(
+    val aps: Map<String, Int>,
+    val ssids: Map<String, String>,
+    val seqs: List<Int>,
+    val device: String,
+)
+
+private fun jointPlacements(
+    lines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+    order: List<StretchRef>,
+    groups: Map<StretchRef, MutableList<RecordedLine>>,
+    closed: Map<StretchRef, StretchPlacement>,
+): Map<StretchRef, StretchPlacement> {
+    val refit = LinkedHashMap<StretchRef, Refit>()
+    val placed = LinkedHashMap<StretchRef, StretchPlacement>()
+    for (key in order) {
+        val fit = refitStretch(key, groups, lines, venues, settings, closed, placed, closed.getValue(key))
+        refit[key] = fit
+        placed[key] = fit.placement
+    }
+    val nodes = solveNodes(lines, placed, settings)
+    val upgraded = LinkedHashMap<StretchRef, StretchPlacement>()
+    val measured = HashMap<StretchRef, Boolean>()
+    for (key in order) {
+        val fit = refit.getValue(key)
+        val raised = placeFromRanges(key, lines, fit.placement, nodes, settings)
+        upgraded[key] = stampNodes(raised, nodes, key)
+        measured[key] = fit.measured || raised.grade != fit.placement.grade || raised.seqs != fit.placement.seqs
+    }
+    val offset = rssiPhoneOffset(lines)
+    return applyRssi(lines, order, upgraded, measured, offset, settings)
+}
+
+private fun refitStretch(
+    key: StretchRef,
+    groups: Map<StretchRef, MutableList<RecordedLine>>,
+    lines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+    closed: Map<StretchRef, StretchPlacement>,
+    soFar: Map<StretchRef, StretchPlacement>,
+    base: StretchPlacement,
+): Refit {
+    val members = groups[key].orEmpty()
+    val gps = gpsPoints(key, members, settings)
+    val survey = surveyPoints(key, lines, venues, settings, closed, soFar, groups)
+    if (gps.isEmpty() && survey.first.isEmpty()) {
+        if (survey.second.isNotEmpty()) {
+            val bridged = bridgeOrUnplaced(key, members, lines, settings, base.fieldUt, base.headingSpreadRad, closed)
+            return Refit(bridged.copy(rejected = survey.second), false)
+        }
+        val measured = false
+        return Refit(base, measured)
+    }
+    val rejected = ArrayList(survey.second)
+    var active = gps + survey.first
+    val yaw = base.yawRad ?: compassYaw(lines, key) ?: 0.0
+    var txTy = weightedTranslation(yaw, base.scale, active)
+    repeat(8) {
+        val tx = txTy.first
+        val ty = txTy.second
+        val worst = active.filter { it.kind == PointKind.GPS }.maxByOrNull { pointResidual(tx, ty, yaw, base.scale, it) / it.accuracyM }
+        if (worst == null) return@repeat
+        val err = pointResidual(tx, ty, yaw, base.scale, worst)
+        if (err <= settings.outlierSigma * worst.accuracyM) return@repeat
+        rejected += RejectedFix(worst.seq, err)
+        active = active.filter { it.seq != worst.seq }
+        if (active.isEmpty()) return@repeat
+        txTy = weightedTranslation(yaw, base.scale, active)
+    }
+    if (active.isEmpty()) {
+        val bridged = bridgeOrUnplaced(key, members, lines, settings, base.fieldUt, base.headingSpreadRad, closed)
+        return Refit(bridged.copy(rejected = rejected), false)
+    }
+    val residual = if (active.size >= 2) pointRms(txTy.first, txTy.second, yaw, base.scale, active) else base.residualM
+    val measured = active.any { it.kind == PointKind.GPS || it.kind == PointKind.SURVEY }
+    return Refit(
+        base.copy(tx = txTy.first, ty = txTy.second, residualM = residual, rejected = rejected),
+        measured,
+    )
+}
+
+private fun gpsPoints(key: StretchRef, members: List<RecordedLine>, settings: PlaceSettings): List<WPoint> {
+    val out = ArrayList<WPoint>()
+    for (line in members) {
+        val gps = goodFix(line, settings) ?: continue
+        val local = placeSample(line) ?: continue
+        if (local.key != key.frame) continue
+        val weight = 1.0 / (gps.accuracy * gps.accuracy)
+        out += WPoint(line.seq, local.x, local.y, gps.east, gps.north, weight, gps.accuracy, PointKind.GPS)
+    }
+    return out
+}
+
+private fun surveyPoints(
+    key: StretchRef,
+    lines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+    closed: Map<StretchRef, StretchPlacement>,
+    soFar: Map<StretchRef, StretchPlacement>,
+    groups: Map<StretchRef, MutableList<RecordedLine>>,
+): Pair<List<WPoint>, List<RejectedFix>> {
+    val venue = venues[key.level] ?: VenueMap.empty()
+    val accepted = ArrayList<WPoint>()
+    val rejected = ArrayList<RejectedFix>()
+    for (line in lines) {
+        if (line.type != "mark" || line.level != key.level || sourceRunOf(line) != key.run) continue
+        val local = placeSample(line) ?: continue
+        if (local.key != key.frame) continue
+        val radio = surveyedRadio(venue, line.markBssid)
+        if (radio == null) {
+            val other = otherLevelRadio(key, line.markBssid, venues) ?: continue
+            rejected += RejectedFix(line.seq, hypot(other.x, other.y))
+            continue
+        }
+        if (abs(radio.x) < 1e-9 && abs(radio.y) < 1e-9) {
+            rejected += RejectedFix(line.seq, 0.0)
+            continue
+        }
+        val nearest = nearestReference(radio.x, radio.y, key, lines, closed, soFar, groups, settings)
+        if (nearest != null && nearest > settings.venueMaxM) {
+            rejected += RejectedFix(line.seq, nearest)
+            continue
+        }
+        val accuracy = max(radio.radiusM, 0.5)
+        accepted += WPoint(
+            line.seq,
+            local.x,
+            local.y,
+            radio.x,
+            radio.y,
+            1.0 / (accuracy * accuracy),
+            accuracy,
+            PointKind.SURVEY,
+        )
+    }
+    return accepted to rejected
+}
+
+private fun otherLevelRadio(key: StretchRef, bssid: String?, venues: Map<String, VenueMap>): VenueRadio? {
+    for ((level, venue) in venues) {
+        if (level == key.level) continue
+        val radio = surveyedRadio(venue, bssid) ?: continue
+        return radio
+    }
+    return null
+}
+
+private fun nearestReference(
+    x: Double,
+    y: Double,
+    key: StretchRef,
+    lines: List<RecordedLine>,
+    closed: Map<StretchRef, StretchPlacement>,
+    soFar: Map<StretchRef, StretchPlacement>,
+    groups: Map<StretchRef, MutableList<RecordedLine>>,
+    settings: PlaceSettings,
+): Double? {
+    var best = Double.POSITIVE_INFINITY
+    var any = false
+    fun take(d: Double) {
+        any = true
+        if (d < best) best = d
+    }
+    for (line in lines) {
+        if (sourceRunOf(line) != key.run) continue
+        val gps = goodFix(line, settings) ?: continue
+        take(hypot(gps.east - x, gps.north - y))
+    }
+    val seen = HashMap<StretchRef, StretchPlacement>()
+    seen.putAll(closed)
+    seen.putAll(soFar)
+    for ((ref, placement) in seen) {
+        if (ref == key || ref.run != key.run || ref.level != key.level) continue
+        if (placement.grade != GRADE_STRONG && placement.grade != GRADE_SOLID) continue
+        val yaw = placement.yawRad ?: compassYaw(lines, ref) ?: 0.0
+        for (row in groups[ref].orEmpty()) {
+            val local = placeSample(row) ?: continue
+            val (wx, wy) = applyPlacement(placement, local.x, local.y, yaw)
+            take(hypot(wx - x, wy - y))
+        }
+    }
+    return if (any) best else null
+}
+
+private fun weightedTranslation(yaw: Double, scale: Double, points: List<WPoint>): Pair<Double, Double> {
+    var wsum = 0.0
+    var tx = 0.0
+    var ty = 0.0
+    val turn = Similarity(radians = yaw, scale = scale)
+    for (point in points) {
+        val (rx, ry) = turn.apply(point.localX, point.localY)
+        tx += point.weight * (point.worldX - rx)
+        ty += point.weight * (point.worldY - ry)
+        wsum += point.weight
+    }
+    if (wsum <= 0.0) return 0.0 to 0.0
+    return (tx / wsum) to (ty / wsum)
+}
+
+private fun pointResidual(tx: Double, ty: Double, yaw: Double, scale: Double, point: WPoint): Double {
+    val (x, y) = Similarity(tx, ty, yaw, scale).apply(point.localX, point.localY)
+    return hypot(x - point.worldX, y - point.worldY)
+}
+
+private fun pointRms(tx: Double, ty: Double, yaw: Double, scale: Double, points: List<WPoint>): Double {
+    var sum = 0.0
+    for (point in points) {
+        val err = pointResidual(tx, ty, yaw, scale, point)
+        sum += err * err
+    }
+    return sqrt(sum / points.size.toDouble())
+}
+
+private fun solveNodes(
+    lines: List<RecordedLine>,
+    placed: Map<StretchRef, StretchPlacement>,
+    settings: PlaceSettings,
+): List<NodeFit> {
+    val ranges = ArrayList<RangeSample>()
+    val uwb = ArrayList<RangeSample>()
+    for (line in lines) {
+        if (line.type == "rtt") {
+            val sample = rttSample(line, lines, placed, settings) ?: continue
+            if (strongStretch(placed, sample.stretch)) ranges += sample
+        } else if (line.type == "uwb") {
+            val sample = uwbSample(line, lines, placed, settings) ?: continue
+            if (strongStretch(placed, sample.stretch)) uwb += sample
+        }
+    }
+    val out = ArrayList<NodeFit>()
+    for ((bssid, rows) in ranges.groupBy { it.bssid }) {
+        if (bssid == null || rows.size < 3) continue
+        val fit = solveNodePosition(rows) ?: continue
+        out += NodeFit(SolvedNode(bssid = bssid, x = fit.first, y = fit.second, offsetM = fit.third), rows.map { it.stretch }.toSet())
+    }
+    for ((address, rows) in uwb.groupBy { it.address }) {
+        if (address == null || rows.size < settings.uwbMinCount) continue
+        val fit = solveNodePosition(rows) ?: continue
+        val rms = nodeRms(rows, fit.first, fit.second, fit.third)
+        if (rms > settings.uwbMaxErrorM) continue
+        out += NodeFit(SolvedNode(address = address, x = fit.first, y = fit.second, offsetM = fit.third), rows.map { it.stretch }.toSet())
+    }
+    return out
+}
+
+private fun strongStretch(placed: Map<StretchRef, StretchPlacement>, key: StretchRef): Boolean {
+    val grade = placed[key]?.grade ?: return false
+    return grade == GRADE_STRONG || grade == GRADE_SOLID
+}
+
+private fun rttSample(
+    line: RecordedLine,
+    lines: List<RecordedLine>,
+    placed: Map<StretchRef, StretchPlacement>,
+    settings: PlaceSettings,
+): RangeSample? {
+    val fix = line.rtt ?: return null
+    if (!fix.status.equals("success", ignoreCase = true)) return null
+    val distance = fix.distanceM ?: return null
+    val stddev = fix.distanceStddevM ?: return null
+    val successes = fix.successes ?: return null
+    if (!distance.isFinite() || distance <= 0.0 || distance > settings.rttMaxM) return null
+    if (!stddev.isFinite() || stddev < 0.0 || stddev > settings.rttMaxStddevM) return null
+    if (successes < settings.rttMinSuccesses) return null
+    val local = placeSample(line) ?: return null
+    val key = StretchRef(sourceRunOf(line), line.level, local.key)
+    val placement = placed[key] ?: return null
+    val yaw = placement.yawRad ?: compassYaw(lines, key) ?: 0.0
+    val (wx, wy) = applyPlacement(placement, local.x, local.y, yaw)
+    val weight = 1.0 / (stddev * stddev).coerceAtLeast(1e-4)
+    val bssid = line.rttBssid ?: return null
+    return RangeSample(line.seq, wx, wy, local.x, local.y, distance, weight, key, bssid, null)
+}
+
+private fun uwbSample(
+    line: RecordedLine,
+    lines: List<RecordedLine>,
+    placed: Map<StretchRef, StretchPlacement>,
+    settings: PlaceSettings,
+): RangeSample? {
+    val sight = line.uwbResult ?: return null
+    val distance = sight.distanceM ?: return null
+    if (!distance.isFinite() || distance <= 0.0) return null
+    val local = placeSample(line) ?: return null
+    val key = StretchRef(sourceRunOf(line), line.level, local.key)
+    val placement = placed[key] ?: return null
+    val yaw = placement.yawRad ?: compassYaw(lines, key) ?: 0.0
+    val (wx, wy) = applyPlacement(placement, local.x, local.y, yaw)
+    val weight = 1.0 / (settings.uwbMaxErrorM * settings.uwbMaxErrorM).coerceAtLeast(1e-4)
+    return RangeSample(line.seq, wx, wy, local.x, local.y, distance, weight, key, null, sight.address)
+}
+
+private fun solveNodePosition(obs: List<RangeSample>): Triple<Double, Double, Double>? {
+    if (obs.size < 3) return null
+    val minX = obs.minOf { it.px - it.distance } - 2.0
+    val maxX = obs.maxOf { it.px + it.distance } + 2.0
+    val minY = obs.minOf { it.py - it.distance } - 2.0
+    val maxY = obs.maxOf { it.py + it.distance } + 2.0
+    val span = max(maxX - minX, maxY - minY).coerceAtLeast(1.0)
+    val step = (span / 24.0).coerceIn(0.5, 2.0)
+    var bestX = obs[0].px
+    var bestY = obs[0].py
+    var best = Double.POSITIVE_INFINITY
+    var y = minY
+    while (y <= maxY) {
+        var x = minX
+        while (x <= maxX) {
+            val cost = nodeCost(obs, x, y, 0.0)
+            if (cost < best) {
+                best = cost
+                bestX = x
+                bestY = y
+            }
+            x += step
+        }
+        y += step
+    }
+    return polishNode(obs, bestX, bestY, 0.0)
+}
+
+private fun nodeCost(obs: List<RangeSample>, x: Double, y: Double, offset: Double): Double {
+    var sum = 0.0
+    var w = 0.0
+    for (row in obs) {
+        val err = hypot(x - row.px, y - row.py) + offset - row.distance
+        sum += row.weight * err * err
+        w += row.weight
+    }
+    if (w <= 0.0) return Double.POSITIVE_INFINITY
+    return sum / w
+}
+
+private fun nodeRms(obs: List<RangeSample>, x: Double, y: Double, offset: Double): Double {
+    var sum = 0.0
+    for (row in obs) {
+        val err = hypot(x - row.px, y - row.py) + offset - row.distance
+        sum += err * err
+    }
+    return sqrt(sum / obs.size.toDouble())
+}
+
+private fun polishNode(obs: List<RangeSample>, x0: Double, y0: Double, b0: Double): Triple<Double, Double, Double>? {
+    var x = x0
+    var y = y0
+    var b = b0
+    repeat(20) {
+        val jt = Array(3) { DoubleArray(3) }
+        val rhs = DoubleArray(3)
+        for (row in obs) {
+            val dx = x - row.px
+            val dy = y - row.py
+            val r = hypot(dx, dy).coerceAtLeast(1e-3)
+            val err = r + b - row.distance
+            val js = doubleArrayOf(dx / r, dy / r, 1.0)
+            for (i in 0..2) {
+                rhs[i] += row.weight * js[i] * err
+                for (k in 0..2) jt[i][k] += row.weight * js[i] * js[k]
+            }
+        }
+        val delta = solveLinear3(jt, rhs) ?: return@repeat
+        if (nodeCost(obs, x - delta[0], y - delta[1], b - delta[2]) <= nodeCost(obs, x, y, b) + 1e-6) {
+            x -= delta[0]
+            y -= delta[1]
+            b -= delta[2]
+        } else {
+            x -= delta[0] * 0.5
+            y -= delta[1] * 0.5
+            b -= delta[2] * 0.5
+        }
+        if (hypot(delta[0], delta[1]) < 1e-3 && abs(delta[2]) < 1e-3) return Triple(x, y, b)
+    }
+    if (!x.isFinite() || !y.isFinite() || !b.isFinite()) return null
+    return Triple(x, y, b)
+}
+
+private fun placeFromRanges(
+    key: StretchRef,
+    lines: List<RecordedLine>,
+    base: StretchPlacement,
+    nodes: List<NodeFit>,
+    settings: PlaceSettings,
+): StretchPlacement {
+    if (base.grade != GRADE_WEAK && base.grade != GRADE_UNPLACED) return base
+    if (nodes.isEmpty()) return base
+    val byBssid = HashMap<String, NodeFit>()
+    val byAddress = HashMap<String, NodeFit>()
+    for (node in nodes) {
+        val bssid = node.node.bssid
+        val address = node.node.address
+        if (bssid != null) byBssid[bssid] = node
+        if (address != null) byAddress[address] = node
+    }
+    val ranges = ArrayList<RangeSample>()
+    val angles = ArrayList<AngleSample>()
+    for (line in lines) {
+        if (sourceRunOf(line) != key.run || line.level != key.level) continue
+        val local = placeSample(line) ?: continue
+        if (local.key != key.frame) continue
+        if (line.type == "rtt") {
+            val fix = line.rtt ?: continue
+            if (!fix.status.equals("success", ignoreCase = true)) continue
+            val distance = fix.distanceM ?: continue
+            val stddev = fix.distanceStddevM ?: continue
+            val successes = fix.successes ?: continue
+            if (!distance.isFinite() || distance <= 0.0 || distance > settings.rttMaxM) continue
+            if (!stddev.isFinite() || stddev < 0.0 || stddev > settings.rttMaxStddevM) continue
+            if (successes < settings.rttMinSuccesses) continue
+            val node = byBssid[line.rttBssid] ?: continue
+            val weight = 1.0 / (stddev * stddev).coerceAtLeast(1e-4)
+            ranges += RangeSample(line.seq, 0.0, 0.0, local.x, local.y, distance, weight, key, node.node.bssid, null)
+        } else if (line.type == "uwb") {
+            val sight = line.uwbResult ?: continue
+            val distance = sight.distanceM ?: continue
+            if (!distance.isFinite() || distance <= 0.0) continue
+            val node = byAddress[sight.address] ?: continue
+            if (!uwbNodeReady(lines, sight.address, settings)) continue
+            val weight = 1.0 / (settings.uwbMaxErrorM * settings.uwbMaxErrorM).coerceAtLeast(1e-4)
+            ranges += RangeSample(line.seq, 0.0, 0.0, local.x, local.y, distance, weight, key, null, sight.address)
+            val elevation = sight.elevationDeg
+            val azimuth = sight.azimuthDeg
+            if (elevation != null && azimuth != null && abs(elevation) <= settings.uwbOffAxisDeg) {
+                angles += AngleSample(
+                    line.seq,
+                    local.x,
+                    local.y,
+                    Math.toRadians(azimuth),
+                    elevation,
+                    sight.heading,
+                    distance,
+                    key,
+                    sight.address,
+                )
+            }
+        }
+    }
+    if (ranges.isEmpty() && angles.isEmpty()) return base
+    val yaw = base.yawRad ?: compassYaw(lines, key) ?: 0.0
+    val angledNodes = angles.map { it.address }.distinct()
+    val headingKnown = angles.any { it.heading != null }
+    val solveHeading = !headingKnown && angledNodes.size >= 2
+    val usableAngles = angles.filter { angle ->
+        if (abs(angle.elevationDeg) > settings.uwbOffAxisDeg) return@filter false
+        if (angledNodes.size < 2 && angle.heading == null) return@filter false
+        true
+    }
+    val fit = fitTranslation(ranges, usableAngles, nodes, yaw, base.scale, solveHeading, settings.uwbAngleWeight)
+    val rms = fit.third
+    val distinct = ranges.map { it.bssid ?: it.address }.filterNotNull().distinct().size
+    val grade = when {
+        distinct >= 3 && rms <= settings.fitStrongM -> GRADE_STRONG
+        angledNodes.size >= 2 && usableAngles.size >= 2 && rms <= settings.fitStrongM -> GRADE_STRONG
+        distinct < 3 && ranges.isNotEmpty() && rms <= settings.fitWeakM -> GRADE_WEAK
+        else -> null
+    } ?: return base
+    val seqs = (ranges.map { it.seq } + usableAngles.map { it.seq }).distinct().sorted()
+    return base.copy(grade = grade, tx = fit.first, ty = fit.second, residualM = rms, seqs = seqs)
+}
+
+private fun uwbNodeReady(lines: List<RecordedLine>, address: String, settings: PlaceSettings): Boolean {
+    var count = 0
+    for (line in lines) {
+        if (line.type != "uwb") continue
+        val sight = line.uwbResult ?: continue
+        if (sight.address != address) continue
+        val distance = sight.distanceM ?: continue
+        if (distance.isFinite() && distance > 0.0) count += 1
+    }
+    return count >= settings.uwbMinCount
+}
+
+private fun fitTranslation(
+    ranges: List<RangeSample>,
+    angles: List<AngleSample>,
+    nodes: List<NodeFit>,
+    yaw: Double,
+    scale: Double,
+    solveHeading: Boolean,
+    angleWeight: Double,
+): Triple<Double, Double, Double> {
+    val nodeAt = HashMap<String, SolvedNode>()
+    for (node in nodes) {
+        val bssid = node.node.bssid
+        val address = node.node.address
+        if (bssid != null) nodeAt[bssid] = node.node
+        if (address != null) nodeAt[address] = node.node
+    }
+    var heading = angles.firstOrNull { it.heading != null }?.heading ?: 0.0
+    val seed = seedTranslation(ranges, nodeAt, yaw, scale)
+    var tx = seed.first
+    var ty = seed.second
+    repeat(if (solveHeading) 8 else 1) {
+        val polished = polishTranslation(ranges, angles, nodeAt, tx, ty, yaw, scale, heading, angleWeight)
+        tx = polished.first
+        ty = polished.second
+        if (solveHeading) heading = headingFromAngles(angles, nodeAt, tx, ty, yaw, scale)
+    }
+    val rms = translationRms(ranges, angles, nodeAt, tx, ty, yaw, scale, heading)
+    return Triple(tx, ty, rms)
+}
+
+private fun seedTranslation(
+    ranges: List<RangeSample>,
+    nodeAt: Map<String, SolvedNode>,
+    yaw: Double,
+    scale: Double,
+): Pair<Double, Double> {
+    if (ranges.isEmpty()) return 0.0 to 0.0
+    val turn = Similarity(radians = yaw, scale = scale)
+    var minX = Double.POSITIVE_INFINITY
+    var maxX = Double.NEGATIVE_INFINITY
+    var minY = Double.POSITIVE_INFINITY
+    var maxY = Double.NEGATIVE_INFINITY
+    for (row in ranges) {
+        val node = nodeAt[row.bssid ?: row.address] ?: continue
+        val (lx, ly) = turn.apply(row.lx, row.ly)
+        minX = minOf(minX, node.x - lx - row.distance)
+        maxX = maxOf(maxX, node.x - lx + row.distance)
+        minY = minOf(minY, node.y - ly - row.distance)
+        maxY = maxOf(maxY, node.y - ly + row.distance)
+    }
+    if (!minX.isFinite()) return 0.0 to 0.0
+    val span = max(maxX - minX, maxY - minY).coerceAtLeast(1.0)
+    val step = (span / 24.0).coerceIn(0.5, 2.0)
+    var bestX = 0.0
+    var bestY = 0.0
+    var best = Double.POSITIVE_INFINITY
+    var y = minY
+    while (y <= maxY) {
+        var x = minX
+        while (x <= maxX) {
+            val cost = translationCost(ranges, nodeAt, x, y, yaw, scale)
+            if (cost < best) {
+                best = cost
+                bestX = x
+                bestY = y
+            }
+            x += step
+        }
+        y += step
+    }
+    return bestX to bestY
+}
+
+private fun translationCost(
+    ranges: List<RangeSample>,
+    nodeAt: Map<String, SolvedNode>,
+    tx: Double,
+    ty: Double,
+    yaw: Double,
+    scale: Double,
+): Double {
+    val sim = Similarity(tx, ty, yaw, scale)
+    var sum = 0.0
+    var n = 0
+    for (row in ranges) {
+        val node = nodeAt[row.bssid ?: row.address] ?: continue
+        val (wx, wy) = sim.apply(row.lx, row.ly)
+        val err = hypot(wx - node.x, wy - node.y) + node.offsetM - row.distance
+        sum += err * err
+        n += 1
+    }
+    if (n == 0) return Double.POSITIVE_INFINITY
+    return sum / n.toDouble()
+}
+
+private fun polishTranslation(
+    ranges: List<RangeSample>,
+    angles: List<AngleSample>,
+    nodeAt: Map<String, SolvedNode>,
+    tx0: Double,
+    ty0: Double,
+    yaw: Double,
+    scale: Double,
+    heading: Double,
+    angleWeight: Double,
+): Pair<Double, Double> {
+    var tx = tx0
+    var ty = ty0
+    repeat(20) {
+        var a00 = 0.0
+        var a01 = 0.0
+        var a11 = 0.0
+        var r0 = 0.0
+        var r1 = 0.0
+        val sim = Similarity(tx, ty, yaw, scale)
+        for (row in ranges) {
+            val node = nodeAt[row.bssid ?: row.address] ?: continue
+            val (wx, wy) = sim.apply(row.lx, row.ly)
+            val dx = wx - node.x
+            val dy = wy - node.y
+            val r = hypot(dx, dy).coerceAtLeast(1e-3)
+            val err = r + node.offsetM - row.distance
+            val j0 = dx / r
+            val j1 = dy / r
+            val w = row.weight
+            a00 += w * j0 * j0
+            a01 += w * j0 * j1
+            a11 += w * j1 * j1
+            r0 += w * j0 * err
+            r1 += w * j1 * err
+        }
+        for (angle in angles) {
+            val node = nodeAt[angle.address] ?: continue
+            val (wx, wy) = sim.apply(angle.lx, angle.ly)
+            val ex = node.x - wx
+            val ny = node.y - wy
+            val r2 = (ex * ex + ny * ny).coerceAtLeast(1e-4)
+            val usedHeading = angle.heading ?: heading
+            val errRad = wrapPi(usedHeading + angle.azimuthRad - atan2(ex, ny))
+            val dist = angle.distance.coerceAtLeast(0.5)
+            val err = errRad * dist
+            val j0 = dist * ny / r2
+            val j1 = -dist * ex / r2
+            val w = angleWeight
+            a00 += w * j0 * j0
+            a01 += w * j0 * j1
+            a11 += w * j1 * j1
+            r0 += w * j0 * err
+            r1 += w * j1 * err
+        }
+        val det = a00 * a11 - a01 * a01
+        if (abs(det) < 1e-12) return@repeat
+        val dtx = (r0 * a11 - r1 * a01) / det
+        val dty = (a00 * r1 - a01 * r0) / det
+        val nextCost = translationCost(ranges, nodeAt, tx - dtx, ty - dty, yaw, scale)
+        val now = translationCost(ranges, nodeAt, tx, ty, yaw, scale)
+        if (nextCost <= now + 1e-6) {
+            tx -= dtx
+            ty -= dty
+        } else {
+            tx -= dtx * 0.5
+            ty -= dty * 0.5
+        }
+        if (hypot(dtx, dty) < 1e-3) return tx to ty
+    }
+    return tx to ty
+}
+
+private fun headingFromAngles(
+    angles: List<AngleSample>,
+    nodeAt: Map<String, SolvedNode>,
+    tx: Double,
+    ty: Double,
+    yaw: Double,
+    scale: Double,
+): Double {
+    val sim = Similarity(tx, ty, yaw, scale)
+    val values = ArrayList<Double>()
+    for (angle in angles) {
+        val node = nodeAt[angle.address] ?: continue
+        val (wx, wy) = sim.apply(angle.lx, angle.ly)
+        values += wrapPi(atan2(node.x - wx, node.y - wy) - angle.azimuthRad)
+    }
+    if (values.isEmpty()) return 0.0
+    return circMean(values)
+}
+
+private fun translationRms(
+    ranges: List<RangeSample>,
+    angles: List<AngleSample>,
+    nodeAt: Map<String, SolvedNode>,
+    tx: Double,
+    ty: Double,
+    yaw: Double,
+    scale: Double,
+    heading: Double,
+): Double {
+    val sim = Similarity(tx, ty, yaw, scale)
+    var sum = 0.0
+    var n = 0
+    for (row in ranges) {
+        val node = nodeAt[row.bssid ?: row.address] ?: continue
+        val (wx, wy) = sim.apply(row.lx, row.ly)
+        val err = hypot(wx - node.x, wy - node.y) + node.offsetM - row.distance
+        sum += err * err
+        n += 1
+    }
+    for (angle in angles) {
+        val node = nodeAt[angle.address] ?: continue
+        val (wx, wy) = sim.apply(angle.lx, angle.ly)
+        val usedHeading = angle.heading ?: heading
+        val errRad = wrapPi(usedHeading + angle.azimuthRad - atan2(node.x - wx, node.y - wy))
+        val err = errRad * angle.distance.coerceAtLeast(0.5)
+        sum += err * err
+        n += 1
+    }
+    if (n == 0) return Double.POSITIVE_INFINITY
+    return sqrt(sum / n.toDouble())
+}
+
+private fun stampNodes(placement: StretchPlacement, nodes: List<NodeFit>, key: StretchRef): StretchPlacement {
+    val used = nodes.filter { key in it.from }.map { it.node }
+    if (used.isEmpty()) return placement
+    return placement.copy(nodes = used)
+}
+
+private data class PhoneOffset(val secondDevice: String, val db: Double)
+
+private fun rssiPhoneOffset(lines: List<RecordedLine>): PhoneOffset? {
+    val devices = lines.map { it.device }.filter { it.isNotEmpty() }.distinct()
+    if (devices.size < 2) return null
+    val first = rssiMap(lines, devices[0])
+    val second = rssiMap(lines, devices[1])
+    val diffs = ArrayList<Double>()
+    for ((bssid, rssi) in first) {
+        val other = second[bssid] ?: continue
+        diffs += (rssi - other).toDouble()
+    }
+    if (diffs.isEmpty()) return null
+    val sorted = diffs.sorted()
+    val mid = sorted.size / 2
+    val db = if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
+    return PhoneOffset(devices[1], db)
+}
+
+private fun rssiMap(lines: List<RecordedLine>, device: String): Map<String, Int> {
+    val out = HashMap<String, Int>()
+    for (line in lines) {
+        if (line.type != "scan" || line.device != device) continue
+        for (obs in line.bssids.orEmpty()) {
+            val mac = realMac(obs.bssid) ?: continue
+            val prev = out[mac]
+            if (prev == null || obs.rssi > prev) out[mac] = obs.rssi
+        }
+    }
+    return out
+}
+
+private fun applyRssi(
+    lines: List<RecordedLine>,
+    order: List<StretchRef>,
+    placed: Map<StretchRef, StretchPlacement>,
+    measured: Map<StretchRef, Boolean>,
+    offset: PhoneOffset?,
+    settings: PlaceSettings,
+): Map<StretchRef, StretchPlacement> {
+    val prints = LinkedHashMap<StretchRef, Finger>()
+    for (key in order) prints[key] = fingerOf(key, lines)
+    val out = LinkedHashMap<StretchRef, StretchPlacement>()
+    for (key in order) {
+        var placement = placed.getValue(key)
+        val mine = prints.getValue(key)
+        var bestCount = 0
+        var bestLabel: String? = null
+        val listed = ArrayList<Int>()
+        for (otherKey in order) {
+            if (otherKey == key || otherKey.level != key.level) continue
+            val otherPlacement = placed[otherKey] ?: continue
+            if (otherPlacement.grade == GRADE_UNPLACED) continue
+            val other = prints.getValue(otherKey)
+            val overlap = rssiOverlap(mine, other, offset, settings)
+            if (overlap.size < settings.rssiMinAps) continue
+            if (measured[key] == true) listed += mine.seqs
+            if (placement.grade == GRADE_UNPLACED && overlap.size > bestCount) {
+                bestCount = overlap.size
+                bestLabel = overlapLabel(overlap, mine, other, otherKey)
+            }
+        }
+        if (listed.isNotEmpty()) {
+            placement = placement.copy(seqs = (placement.seqs + listed).distinct().sorted())
+        }
+        if (bestLabel != null) placement = placement.copy(nearLabel = bestLabel)
+        if (offset != null) placement = placement.copy(rssiOffsetDb = offset.db)
+        out[key] = placement
+    }
+    return out
+}
+
+private fun fingerOf(key: StretchRef, lines: List<RecordedLine>): Finger {
+    val aps = HashMap<String, Int>()
+    val ssids = HashMap<String, String>()
+    val seqs = ArrayList<Int>()
+    var device = ""
+    for (line in lines) {
+        if (line.type != "scan" || line.level != key.level || sourceRunOf(line) != key.run) continue
+        val local = placeSample(line) ?: continue
+        if (local.key != key.frame) continue
+        var hit = false
+        for (obs in line.bssids.orEmpty()) {
+            val mac = realMac(obs.bssid) ?: continue
+            val prev = aps[mac]
+            if (prev == null || obs.rssi > prev) {
+                aps[mac] = obs.rssi
+                val name = obs.ssid?.takeIf { it.isNotBlank() }
+                if (name != null) ssids[mac] = name
+            }
+            hit = true
+        }
+        if (hit) {
+            seqs += line.seq
+            if (device.isEmpty()) device = line.device
+        }
+    }
+    return Finger(aps, ssids, seqs, device)
+}
+
+private fun rssiOverlap(a: Finger, b: Finger, offset: PhoneOffset?, settings: PlaceSettings): List<String> {
+    val out = ArrayList<String>()
+    for ((mac, rssi) in a.aps) {
+        val other = b.aps[mac] ?: continue
+        val left = adjustedRssi(rssi, a.device, offset)
+        val right = adjustedRssi(other, b.device, offset)
+        if (left < settings.rssiMinDbm || right < settings.rssiMinDbm) continue
+        if (abs(left - right) > settings.rssiAgreeDb) continue
+        out += mac
+    }
+    return out
+}
+
+private fun adjustedRssi(rssi: Int, device: String, offset: PhoneOffset?): Double {
+    if (offset == null || device != offset.secondDevice) return rssi.toDouble()
+    return rssi.toDouble() + offset.db
+}
+
+private fun overlapLabel(macs: List<String>, mine: Finger, other: Finger, otherKey: StretchRef): String {
+    var bestMac = macs.first()
+    var best = Int.MIN_VALUE
+    for (mac in macs) {
+        val rssi = minOf(mine.aps[mac] ?: Int.MIN_VALUE, other.aps[mac] ?: Int.MIN_VALUE)
+        if (rssi > best) {
+            best = rssi
+            bestMac = mac
+        }
+    }
+    return mine.ssids[bestMac] ?: other.ssids[bestMac] ?: otherKey.level
+}
+
+private fun solveLinear3(m: Array<DoubleArray>, rhsIn: DoubleArray): DoubleArray? {
+    val a = Array(3) { m[it].copyOf() }
+    val rhs = rhsIn.copyOf()
+    for (col in 0..2) {
+        var pivot = col
+        for (row in col + 1..2) if (abs(a[row][col]) > abs(a[pivot][col])) pivot = row
+        if (abs(a[pivot][col]) < 1e-12) return null
+        val swap = a[col]
+        a[col] = a[pivot]
+        a[pivot] = swap
+        val saved = rhs[col]
+        rhs[col] = rhs[pivot]
+        rhs[pivot] = saved
+        val div = a[col][col]
+        for (k in col..2) a[col][k] /= div
+        rhs[col] /= div
+        for (row in 0..2) {
+            if (row == col) continue
+            val factor = a[row][col]
+            for (k in col..2) a[row][k] -= factor * a[col][k]
+            rhs[row] -= factor * rhs[col]
+        }
+    }
+    return rhs
+}

@@ -10,6 +10,7 @@ import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 
 class StretchPlaceTest {
     @Test
@@ -299,6 +300,109 @@ class StretchPlaceTest {
         assertEquals(alone.tx, withScan.tx, 1e-6)
         assertEquals(alone.ty, withScan.ty, 1e-6)
         assertEquals(alone.scale, withScan.scale, 1e-6)
+    }
+
+    @Test
+    fun threeRangesPlaceAnUnplacedStretch() {
+        val a = "aa:aa:aa:aa:aa:01"
+        val b = "bb:bb:bb:bb:bb:02"
+        val c = "cc:cc:cc:cc:cc:03"
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 2.0),
+            pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 2.0),
+            rttAt(10, 1, 0.0, 0.0, a, 15.0),
+            rttAt(11, 1, 10.0, 0.0, a, hypot(10.0, 15.0)),
+            rttAt(12, 1, 0.0, 10.0, a, 5.0),
+            rttAt(13, 1, 0.0, 0.0, b, 15.0),
+            rttAt(14, 1, 10.0, 0.0, b, 5.0),
+            rttAt(15, 1, 0.0, 10.0, b, hypot(15.0, 10.0)),
+            rttAt(16, 1, 0.0, 0.0, c, hypot(10.0, 10.0)),
+            rttAt(17, 1, 10.0, 0.0, c, 10.0),
+            rttAt(18, 1, 0.0, 10.0, c, 10.0),
+            pose(20, 2, 0.0, 0.0, drift = 100.0),
+            rttAt(21, 2, 0.0, 0.0, a, hypot(5.0, 10.0)),
+            rttAt(22, 2, 0.0, 0.0, b, hypot(10.0, 5.0)),
+            rttAt(23, 2, 0.0, 0.0, c, hypot(5.0, 5.0)),
+        )
+        val solved = solve(lines)
+        val placement = solved.single { it.placement.frame == "ar:2" }.placement
+        assertEquals(GRADE_STRONG, placement.grade)
+        assertTrue(placement.residualM != null && placement.residualM!! < 1.0)
+        assertEquals(listOf(21, 22, 23), placement.seqs)
+        val nodes = solved.single { it.placement.frame == "ar:1" }.placement.nodes
+        assertEquals(3, nodes.size)
+        assertTrue(nodes.all { abs(it.offsetM) < 1.0 })
+    }
+
+    @Test
+    fun aGpsFixPastThreeSigmaStaysInTheFile() {
+        val root = java.nio.file.Files.createTempDirectory("stretch-outlier").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
+        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        val lat = 37.0
+        val lon = -122.0
+        val radius = 6_378_137.0
+        fun at(clock: Long, tx: Double, latFix: Double, lonFix: Double) {
+            recorder.addPosition(
+                Clocks(clock, clock),
+                LocationSnapshot(
+                    arcore = ArFix("TRACKING", 1, ArPose(tx, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                    gps = Fix(latFix, lonFix, accuracyM = 2.0, timeMs = clock),
+                    heading = 0.0,
+                ),
+            )
+        }
+        at(3, 0.0, lat, lon)
+        val lon10 = lon + Math.toDegrees(10.0 / (radius * cos(Math.toRadians(lat))))
+        at(4, 10.0, lat, lon10)
+        val lat40 = lat + Math.toDegrees(40.0 / radius)
+        val lon5 = lon + Math.toDegrees(5.0 / (radius * cos(Math.toRadians(lat))))
+        at(5, 5.0, lat40, lon5)
+        val rows = recorder.recordedLines()
+        val positions = rows.filter { it.type == "position" }
+        assertEquals(3, positions.size)
+        val bad = positions.maxWith(compareBy { it.location!!.gpsNorthM ?: 0.0 })
+        assertTrue(bad.location!!.gpsNorthM!! > 30.0)
+        val placement = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val rejected = placement.rejected.single { it.seq == bad.seq }
+        assertTrue(rejected.residualM > 6.0)
+        assertTrue(rows.any { it.type == "position" && it.seq == bad.seq && it.location!!.gps != null })
+        assertTrue(rows.joinToString("\n") { it.text() }.contains("rejected_seq"))
+    }
+
+    @Test
+    fun aSurveyAtZeroOrOnAnotherLevelIsRejected() {
+        val mark = pose(2, 1, 1.0, 2.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01")
+        val lines = listOf(anchor(1, 1, 0.0), mark)
+        val zero = solve(
+            lines,
+            VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 0.0, 0.0, 1.0, false)), emptyList()),
+        ).single().placement
+        assertEquals(GRADE_UNPLACED, zero.grade)
+        assertEquals(2, zero.rejected.single().seq)
+        val other = solvePlacements(
+            lines,
+            mapOf(
+                "L" to VenueMap.empty(),
+                "B" to VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 4.0, 5.0, 1.0, false)), emptyList()),
+            ),
+            PlaceSettings(),
+            null,
+        ).single().placement
+        assertEquals(GRADE_UNPLACED, other.grade)
+        assertEquals(2, other.rejected.single().seq)
+        assertEquals("mark", lines[1].type)
+    }
+
+    private fun rttAt(seq: Int, generation: Int, x: Double, z: Double, bssid: String, distance: Double): RecordedLine {
+        return pose(seq, generation, x, z).copy(
+            type = "rtt",
+            rttBssid = bssid,
+            rtt = RttFix(status = "success", distanceM = distance, distanceStddevM = 0.2, successes = 1),
+        )
     }
 
     private fun solve(lines: List<RecordedLine>, venue: VenueMap = VenueMap.empty(), field: Double? = null): List<SolvedStretch> {

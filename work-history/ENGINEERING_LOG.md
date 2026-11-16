@@ -210,3 +210,7 @@
 - Store every IE, decode beacon AP names, record on-air Wi-Fi MAC and sent hostname.
 - Fresh scan, rank, confirm card, LLDP only when the beacon has no name.
 - Throttle screen on API 30+ when throttling is on. Format and design docs updated.
+
+## 2026-11-15 - joint placement solve
+
+- Second pass after the closed-form stretch placement: weighted GPS, RTT and UWB, RSSI hint only.
