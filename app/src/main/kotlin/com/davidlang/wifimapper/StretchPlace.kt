@@ -113,7 +113,7 @@ fun sourceRunOf(line: RecordedLine): String = line.sourceRun?.takeIf { it.isNotE
 
 /**
  * One placement per stretch. Older lines are not an input.
- * RTT, UWB, and RSSI are not constraints.
+ * RTT, UWB, RSSI, and scan lines are not stretch members and are not constraints.
  */
 fun solvePlacements(
     lines: List<RecordedLine>,
@@ -123,7 +123,7 @@ fun solvePlacements(
 ): List<SolvedStretch> {
     val groups = LinkedHashMap<StretchRef, MutableList<RecordedLine>>()
     for (line in lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble") continue
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan") continue
         val placed = placeSample(line) ?: continue
         val key = StretchRef(sourceRunOf(line), line.level, placed.key)
         groups.getOrPut(key) { ArrayList() }.add(line)

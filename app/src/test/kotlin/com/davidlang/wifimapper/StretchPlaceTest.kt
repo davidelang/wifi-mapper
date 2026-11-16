@@ -282,6 +282,25 @@ class StretchPlaceTest {
         assertEquals(alone.ty, withRtt.ty, 1e-6)
     }
 
+    @Test
+    fun scanDoesNotChangeAGrade() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 4.0, north = 5.0, accuracy = 3.0),
+        )
+        val alone = solve(lines).single().placement
+        val scan = line(
+            9,
+            "scan",
+            location = pose(9, 1, 30.0, 30.0, east = 80.0, north = 80.0, accuracy = 1.0).location,
+        )
+        val withScan = solve(lines + scan).single().placement
+        assertEquals(alone.grade, withScan.grade)
+        assertEquals(alone.tx, withScan.tx, 1e-6)
+        assertEquals(alone.ty, withScan.ty, 1e-6)
+        assertEquals(alone.scale, withScan.scale, 1e-6)
+    }
+
     private fun solve(lines: List<RecordedLine>, venue: VenueMap = VenueMap.empty(), field: Double? = null): List<SolvedStretch> {
         return solvePlacements(lines, mapOf("L" to venue, "A" to venue, "B" to venue), PlaceSettings(), field)
     }
