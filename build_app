@@ -1462,7 +1462,21 @@ if ! mkdir -p -- "$BUILD_APP_TMP"; then
 fi
 export TMPDIR="$BUILD_APP_TMP"
 export WIFI_MAPPER_TMP="$BUILD_APP_TMP"
-DAEMON_PROPS+=( -Djava.io.tmpdir="$BUILD_APP_TMP" )
+# -D on the gradle command line does not change the daemon JVM's java.io.tmpdir (Gradle treats
+# it as a standard property and does not forward it). org.gradle.jvmargs does: it is the daemon
+# process's JVM arguments. Keep the memory settings from gradle.properties and append the path.
+_jvmargs=""
+if [ -f "$_BA_HERE/gradle.properties" ]; then
+  _jvmargs=$(sed -n 's/^org\.gradle\.jvmargs=//p' "$_BA_HERE/gradle.properties" | head -n 1)
+fi
+if [ -z "$_jvmargs" ]; then
+  _jvmargs="-Xmx2g -Dfile.encoding=UTF-8"
+fi
+case "$_jvmargs" in
+  *-Djava.io.tmpdir=*) ;;
+  *) _jvmargs="$_jvmargs -Djava.io.tmpdir=$BUILD_APP_TMP" ;;
+esac
+DAEMON_PROPS+=( -Djava.io.tmpdir="$BUILD_APP_TMP" -Dorg.gradle.jvmargs="$_jvmargs" )
 
 GRADLE_BASE=( ./gradlew --daemon "${DAEMON_PROPS[@]}" --no-configuration-cache
   -Pandroid.aapt2FromMavenOverride="$_AAPT2"
