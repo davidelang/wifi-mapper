@@ -1184,7 +1184,7 @@ internal fun solveTouched(
     val order = groups.keys.sortedBy { key -> groups.getValue(key).minOf { it.seq } }
     if (order.isEmpty()) return TouchedPlacements(closedKnown, drawnKnown)
     val fresh = lines.filter { it.seq in freshSeqs }
-    var active = HashSet(touchedClosure(lines, groups, fresh, closedKnown, closedKnown, venues, settings))
+    var active = HashSet(touchedClosure(lines, groups, fresh, closedKnown, venues, settings))
     for (key in order) if (key !in closedKnown) active += key
     var closed = HashMap(closedKnown)
     var round = 0
@@ -1210,7 +1210,7 @@ internal fun solveTouched(
         closed = next
         round += 1
         if (!changed) break
-        active.addAll(touchedClosure(lines, groups, fresh, closed, closedKnown, venues, settings))
+        active.addAll(touchedClosure(lines, groups, fresh, closed, venues, settings))
         for (key in order) if (key !in closed) active += key
     }
     val joint = jointPlacements(lines, venues, settings, order, groups, closed, active, drawnKnown)
@@ -1229,7 +1229,6 @@ private fun touchedClosure(
     groups: Map<StretchRef, MutableList<RecordedLine>>,
     fresh: List<RecordedLine>,
     known: Map<StretchRef, StretchPlacement>,
-    baseline: Map<StretchRef, StretchPlacement>,
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
 ): Set<StretchRef> {
@@ -1240,7 +1239,7 @@ private fun touchedClosure(
         grew = false
         for (key in groups.keys) {
             if (key in dirty) continue
-            if (!linkedTo(key, dirty, fresh, groups, lines, known, baseline, venues, settings)) continue
+            if (!linkedTo(key, dirty, fresh, groups, lines, known, venues, settings)) continue
             dirty += key
             grew = true
         }
@@ -1266,7 +1265,6 @@ private fun linkedTo(
     groups: Map<StretchRef, MutableList<RecordedLine>>,
     lines: List<RecordedLine>,
     known: Map<StretchRef, StretchPlacement>,
-    baseline: Map<StretchRef, StretchPlacement>,
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
 ): Boolean {
@@ -1274,23 +1272,18 @@ private fun linkedTo(
     if (sharesRange(key, dirty, fresh, lines, settings)) return true
     if (usesBridgeFrom(key, dirty, groups, lines, known, settings)) return true
     if (unplacedNearScan(key, dirty, lines, known, settings)) return true
-    if (surveyDistanceFromFix(key, fresh, lines, groups, known, baseline, venues, settings)) return true
+    if (surveyDistanceFromFix(key, fresh, lines, venues, settings)) return true
     return false
 }
 
 /**
- * A surveyed mark is kept or dropped at [PlaceSettings.venueMaxM].
- * A fresh fix dirties the stretch when its own east/north crosses that gate, or when solving
- * the fix moves a strong sample across it. The two sides of the sample check use the placement
- * from before this pass and the placement after the fix's stretch was solved.
+ * A surveyed mark is kept or dropped at [PlaceSettings.venueMaxM] in the venue frame.
+ * A fresh fix dirties the stretch when that distance crosses the gate.
  */
 private fun surveyDistanceFromFix(
     key: StretchRef,
     fresh: List<RecordedLine>,
     lines: List<RecordedLine>,
-    groups: Map<StretchRef, MutableList<RecordedLine>>,
-    known: Map<StretchRef, StretchPlacement>,
-    baseline: Map<StretchRef, StretchPlacement>,
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
 ): Boolean {
@@ -1306,13 +1299,8 @@ private fun surveyDistanceFromFix(
         if (local.key != key.frame) continue
         val radio = surveyedRadio(venue, line.markBssid) ?: continue
         if (abs(radio.x) < 1e-9 && abs(radio.y) < 1e-9) continue
-        if (surveyGate(radio.x, radio.y, key, earlier, known, groups, settings) !=
-            surveyGate(radio.x, radio.y, key, lines, known, groups, settings)
-        ) {
-            return true
-        }
-        if (surveyGate(radio.x, radio.y, key, lines, baseline, groups, settings) !=
-            surveyGate(radio.x, radio.y, key, lines, known, groups, settings)
+        if (surveyGate(radio.x, radio.y, key, earlier, venue, settings) !=
+            surveyGate(radio.x, radio.y, key, lines, venue, settings)
         ) {
             return true
         }
@@ -1325,11 +1313,10 @@ private fun surveyGate(
     y: Double,
     key: StretchRef,
     lines: List<RecordedLine>,
-    placed: Map<StretchRef, StretchPlacement>,
-    groups: Map<StretchRef, MutableList<RecordedLine>>,
+    venue: VenueMap,
     settings: PlaceSettings,
 ): Boolean {
-    val nearest = nearestReference(x, y, key, lines, placed, emptyMap(), groups, settings)
+    val nearest = nearestWalkFix(x, y, key, lines, venue, settings)
     return nearest == null || nearest <= settings.venueMaxM
 }
 
