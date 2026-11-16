@@ -19,6 +19,7 @@ data class VenueRadio(
     val radiusM: Double,
     val estimate: Boolean,
     val sourceRun: String,
+    val placed: Boolean = true,
 )
 
 data class VenueGps(
@@ -42,7 +43,7 @@ data class VenueMap(
     val gps: List<VenueGps>,
     val ble: List<VenueBle> = emptyList(),
 ) {
-    fun hasPlaces(): Boolean = radios.isNotEmpty() || gps.isNotEmpty()
+    fun hasPlaces(): Boolean = radios.any { it.placed } || gps.isNotEmpty()
 
     fun toJson(): JSONObject {
         val ssidJson = JSONArray()
@@ -57,10 +58,12 @@ data class VenueMap(
                 .put("bssid", radio.bssid)
                 .put("members", members)
                 .put("ssids", names)
-                .put("x", radio.x)
-                .put("y", radio.y)
-                .put("radius_m", radio.radiusM)
-                .put("estimate", radio.estimate)
+            if (radio.placed) {
+                row.put("x", radio.x)
+                    .put("y", radio.y)
+                    .put("radius_m", radio.radiusM)
+                    .put("estimate", radio.estimate)
+            }
             if (radio.sourceRun.isNotEmpty()) row.put("source_run", radio.sourceRun)
             radioJson.put(row)
         }
@@ -114,43 +117,8 @@ data class VenueMap(
             if (radioArr != null) {
                 for (i in 0 until radioArr.length()) {
                     val row = radioArr.optJSONObject(i) ?: continue
-                    val bssid = realMac(row.optStringOrNull("bssid")) ?: continue
-                    val estimate = row.optBoolOrNull("estimate") ?: continue
-                    val x = row.optDoubleOrNull("x") ?: continue
-                    val y = row.optDoubleOrNull("y") ?: continue
-                    val radius = row.optDoubleOrNull("radius_m") ?: continue
-                    if (!x.isFinite() || !y.isFinite() || !radius.isFinite() || radius < 0.0) continue
-                    val members = ArrayList<String>()
-                    val seenMember = HashSet<String>()
-                    val memberArr = row.optJSONArray("members")
-                    if (memberArr != null) {
-                        for (m in 0 until memberArr.length()) {
-                            val mac = realMac(memberArr.optString(m, "")) ?: continue
-                            if (seenMember.add(mac)) members += mac
-                        }
-                    }
-                    if (bssid !in seenMember) members += bssid
-                    members.sort()
-                    val names = ArrayList<String>()
-                    val seenName = HashSet<String>()
-                    val nameArr = row.optJSONArray("ssids")
-                    if (nameArr != null) {
-                        for (s in 0 until nameArr.length()) {
-                            val name = nameArr.optString(s, "").trim()
-                            if (name.isEmpty() || !seenName.add(name)) continue
-                            names += name
-                        }
-                    }
-                    radios += VenueRadio(
-                        bssid = bssid,
-                        members = members,
-                        ssids = names,
-                        x = x,
-                        y = y,
-                        radiusM = radius,
-                        estimate = estimate,
-                        sourceRun = row.optStringOrNull("source_run").orEmpty(),
-                    )
+                    val radio = parseVenueRadio(row) ?: continue
+                    radios += radio
                 }
             }
             val fixes = ArrayList<VenueGps>()
@@ -188,32 +156,394 @@ data class VenueMap(
     }
 }
 
+private fun parseVenueRadio(row: JSONObject): VenueRadio? {
+    val bssid = realMac(row.optStringOrNull("bssid")) ?: return null
+    val members = ArrayList<String>()
+    val seenMember = HashSet<String>()
+    val memberArr = row.optJSONArray("members")
+    if (memberArr != null) {
+        for (m in 0 until memberArr.length()) {
+            val mac = realMac(memberArr.optString(m, "")) ?: continue
+            if (seenMember.add(mac)) members += mac
+        }
+    }
+    if (bssid !in seenMember) members += bssid
+    members.sort()
+    val names = ArrayList<String>()
+    val seenName = HashSet<String>()
+    val nameArr = row.optJSONArray("ssids")
+    if (nameArr != null) {
+        for (s in 0 until nameArr.length()) {
+            val name = nameArr.optString(s, "").trim()
+            if (name.isEmpty() || !seenName.add(name)) continue
+            names += name
+        }
+    }
+    val hasX = row.has("x") && !row.isNull("x")
+    val hasY = row.has("y") && !row.isNull("y")
+    val hasRadius = row.has("radius_m") && !row.isNull("radius_m")
+    val present = (if (hasX) 1 else 0) + (if (hasY) 1 else 0) + (if (hasRadius) 1 else 0)
+    val source = row.optStringOrNull("source_run").orEmpty()
+    if (present == 0) {
+        return VenueRadio(bssid, members, names, 0.0, 0.0, 0.0, false, source, placed = false)
+    }
+    if (present != 3) return null
+    val estimate = row.optBoolOrNull("estimate") ?: return null
+    val x = row.optDoubleOrNull("x") ?: return null
+    val y = row.optDoubleOrNull("y") ?: return null
+    val radius = row.optDoubleOrNull("radius_m") ?: return null
+    if (!x.isFinite() || !y.isFinite() || !radius.isFinite() || radius < 0.0) return null
+    return VenueRadio(bssid, members, names, x, y, radius, estimate, source, placed = true)
+}
+
+private fun venueRadioMacs(radio: VenueRadio): Set<String> {
+    val macs = HashSet<String>()
+    realMac(radio.bssid)?.let { macs += it }
+    for (member in radio.members) realMac(member)?.let { macs += it }
+    return macs
+}
+
 /** Radios and SSIDs come from [built]. Bluetooth rows stay the ones already stored for the level. */
 fun venueWithKeptBle(built: VenueMap, existing: VenueMap): VenueMap = built.copy(ble = existing.ble)
 
+/**
+ * Keeps an unpositioned radio when the new build did not write that BSSID with a position.
+ * A positioned write of that BSSID drops the unpositioned row. [buildVenue] does not invent one.
+ */
+fun keepUnplacedRadios(built: VenueMap, existing: VenueMap): VenueMap {
+    val taken = HashSet<String>()
+    for (radio in built.radios) {
+        if (radio.placed) taken += venueRadioMacs(radio)
+    }
+    val kept = existing.radios.filter { radio ->
+        !radio.placed && venueRadioMacs(radio).none { it in taken }
+    }
+    if (kept.isEmpty()) return built
+    return built.copy(radios = (built.radios + kept).sortedBy { it.bssid })
+}
+
 data class VenueBuilt(val map: VenueMap, val omitted: List<String>)
 
-/** Level ids use the same character rule as floor-plan file names. */
-fun venueFileName(levelId: String): String {
-    return levelId.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".json"
+/** One stored venue file. The file name is [id], not the level id. */
+data class VenueDoc(
+    val id: String,
+    val level: String,
+    val name: String,
+    val savedMs: Long,
+    val source: String,
+    val originId: String? = null,
+    val map: VenueMap,
+) {
+    fun toJson(): JSONObject {
+        val body = map.toJson()
+        val root = JSONObject()
+        root.put("id", id)
+        root.put("level", level)
+        root.put("name", name)
+        root.put("saved_ms", savedMs)
+        root.put("source", source)
+        if (originId != null) root.put("origin_id", originId)
+        val keys = body.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            root.put(key, body.get(key))
+        }
+        return root
+    }
+
+    companion object {
+        fun parse(text: String): VenueDoc {
+            val root = JSONObject(text)
+            return VenueDoc(
+                id = root.getString("id"),
+                level = root.optStringOrNull("level").orEmpty(),
+                name = root.optStringOrNull("name").orEmpty(),
+                savedMs = root.optLongOrNull("saved_ms") ?: 0L,
+                source = root.optStringOrNull("source").orEmpty(),
+                originId = root.optStringOrNull("origin_id"),
+                map = VenueMap.parse(text),
+            )
+        }
+    }
+}
+
+/** The pick written on a run line or a level line. */
+data class VenueStamp(
+    val none: Boolean,
+    val id: String? = null,
+    val name: String? = null,
+    val savedMs: Long? = null,
+    val source: String? = null,
+) {
+    companion object {
+        fun from(info: RunInfo): VenueStamp? {
+            if (info.venueNone == true) return VenueStamp(true)
+            if (info.venueId == null && info.venueName == null && info.venueSavedMs == null && info.venueSource == null) {
+                return null
+            }
+            return VenueStamp(false, info.venueId, info.venueName, info.venueSavedMs, info.venueSource)
+        }
+
+        fun from(line: RecordedLine): VenueStamp? {
+            if (line.type == "run") return line.runInfo?.let { from(it) }
+            if (line.type != "level") return null
+            if (line.venueNone == true) return VenueStamp(true)
+            if (line.venueId == null && line.venueName == null && line.venueSavedMs == null && line.venueSource == null) {
+                return null
+            }
+            return VenueStamp(false, line.venueId, line.venueName, line.venueSavedMs, line.venueSource)
+        }
+    }
+}
+
+/** A recording-screen row. [Ask] is the unset choice when a level has several files. */
+sealed class VenueRow {
+    data object Ask : VenueRow()
+    data object None : VenueRow()
+    data class File(val doc: VenueDoc) : VenueRow()
+}
+
+/** The file an opened walk starts on. [missing] means the recorded id is not on this phone. */
+data class OpenedVenue(val doc: VenueDoc?, val missing: Boolean)
+
+/** Ids and level ids use the same character rule as floor-plan file names. */
+fun venueFileName(id: String): String {
+    return id.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".json"
+}
+
+fun sameVenueBody(a: VenueMap, b: VenueMap): Boolean {
+    return a.ssids == b.ssids && a.radios == b.radios && a.gps == b.gps && a.ble == b.ble
+}
+
+fun latestVenueStamp(lines: List<RecordedLine>, levelId: String): VenueStamp? {
+    for (index in lines.indices.reversed()) {
+        val line = lines[index]
+        if (line.level != levelId) continue
+        val stamp = VenueStamp.from(line) ?: continue
+        return stamp
+    }
+    return null
+}
+
+/** No venue keys: the only file, or none when the level has several. A missing id starts on none. */
+fun openVenue(lines: List<RecordedLine>, levelId: String, files: List<VenueDoc>): OpenedVenue {
+    val stamp = latestVenueStamp(lines, levelId)
+    if (stamp == null) {
+        return if (files.size == 1) OpenedVenue(files[0], false) else OpenedVenue(null, false)
+    }
+    if (stamp.none) return OpenedVenue(null, false)
+    val doc = files.firstOrNull { it.id == stamp.id }
+    return if (doc == null) OpenedVenue(null, true) else OpenedVenue(doc, false)
+}
+
+/** No files is None. One file is selected, and None stays available. Several files start unset. */
+fun venueRowsFor(files: List<VenueDoc>): List<VenueRow> = when {
+    files.isEmpty() -> listOf(VenueRow.None)
+    files.size == 1 -> listOf(VenueRow.File(files[0]), VenueRow.None)
+    else -> listOf(VenueRow.Ask) + files.map { VenueRow.File(it) } + listOf(VenueRow.None)
+}
+
+fun venueMapRows(files: List<VenueDoc>): List<VenueRow> {
+    return files.map { VenueRow.File(it) } + VenueRow.None
+}
+
+fun venueRowBlocksStart(rows: List<VenueRow>, index: Int): Boolean {
+    return rows.getOrNull(index) is VenueRow.Ask
 }
 
 object VenueFiles {
-    fun load(dir: File, levelId: String): VenueMap {
-        val file = File(dir, venueFileName(levelId))
-        if (!file.isFile) return VenueMap.empty()
-        return try {
-            VenueMap.parse(file.readText(Charsets.UTF_8))
+    internal var writeText: (File, String) -> Unit = { file, text ->
+        file.parentFile?.mkdirs()
+        file.writeText(text, Charsets.UTF_8)
+    }
+
+    /** `"adopted"`, `"absent"`, or `"failed"`. A failure leaves the old path in place. */
+    fun adoptLegacy(dir: File, levelId: String, newId: String): String {
+        val old = File(dir, venueFileName(levelId))
+        if (!old.isFile) return "absent"
+        val text = try {
+            old.readText(Charsets.UTF_8)
         } catch (_: Exception) {
-            VenueMap.empty()
+            return "failed"
+        }
+        val root = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            return "failed"
+        }
+        if (root.has("id") && !root.isNull("id")) return "absent"
+        val map = try {
+            VenueMap.parse(text)
+        } catch (_: Exception) {
+            return "failed"
+        }
+        val saved = old.lastModified()
+        val doc = VenueDoc(newId, levelId, levelId, saved, "saved", null, map)
+        val dest = File(dir, venueFileName(newId))
+        if (dest.absolutePath == old.absolutePath || dest.exists()) return "failed"
+        try {
+            writeText(dest, doc.toJson().toString())
+        } catch (_: Exception) {
+            if (dest.isFile) dest.delete()
+            return "failed"
+        }
+        val back = try {
+            VenueDoc.parse(dest.readText(Charsets.UTF_8))
+        } catch (_: Exception) {
+            dest.delete()
+            return "failed"
+        }
+        if (!sameVenueBody(back.map, map) || back.level != levelId || back.name != levelId || back.source != "saved" || back.savedMs != saved) {
+            dest.delete()
+            return "failed"
+        }
+        if (!old.delete()) {
+            dest.delete()
+            return "failed"
+        }
+        return "adopted"
+    }
+
+    fun list(dir: File, levelId: String, newId: () -> String = { java.util.UUID.randomUUID().toString() }): List<VenueDoc> {
+        adoptLegacy(dir, levelId, newId())
+        val stored = readAll(dir).filter { it.level == levelId }
+        val legacy = legacyDoc(dir, levelId)
+        val rows = if (legacy == null) stored else stored + legacy
+        return rows.sortedWith(compareBy<VenueDoc> { it.savedMs }.thenBy { it.id })
+    }
+
+    fun read(dir: File, id: String): VenueDoc? {
+        if (id.startsWith(LEGACY_PREFIX)) {
+            return legacyDoc(dir, id.removePrefix(LEGACY_PREFIX))
+        }
+        val file = File(dir, venueFileName(id))
+        if (!file.isFile) {
+            return readAll(dir).firstOrNull { it.id == id }
+        }
+        return try {
+            val text = file.readText(Charsets.UTF_8)
+            val root = JSONObject(text)
+            if (!root.has("id") || root.isNull("id")) null else VenueDoc.parse(text)
+        } catch (_: Exception) {
+            null
         }
     }
 
-    fun save(dir: File, levelId: String, map: VenueMap) {
-        val file = File(dir, venueFileName(levelId))
-        file.parentFile?.mkdirs()
-        file.writeText(map.toJson().toString(), Charsets.UTF_8)
+    fun create(dir: File, levelId: String, name: String, source: String, savedMs: Long, id: String, map: VenueMap): VenueDoc {
+        val doc = VenueDoc(id, levelId, name, savedMs, source, null, map)
+        writeDoc(dir, doc)
+        return doc
     }
+
+    /** Updates one id. A legacy path is written as a new file and removed only after it parses back. */
+    fun update(dir: File, doc: VenueDoc, map: VenueMap, savedMs: Long, newId: () -> String = { java.util.UUID.randomUUID().toString() }): VenueDoc {
+        if (doc.id.startsWith(LEGACY_PREFIX)) {
+            val levelId = doc.id.removePrefix(LEGACY_PREFIX)
+            val created = VenueDoc(newId(), levelId, doc.name, savedMs, doc.source, null, map)
+            val dest = File(dir, venueFileName(created.id))
+            writeText(dest, created.toJson().toString())
+            val back = VenueDoc.parse(dest.readText(Charsets.UTF_8))
+            if (!sameVenueBody(back.map, map)) {
+                dest.delete()
+                throw java.io.IOException("venue")
+            }
+            File(dir, venueFileName(levelId)).delete()
+            return created
+        }
+        val next = doc.copy(savedMs = savedMs, map = map)
+        writeDoc(dir, next)
+        return next
+    }
+
+    /**
+     * Stores [text] as a new file. Bytes already in [dir] are not written.
+     * A stored incoming id is kept as [VenueDoc.originId] on the new id.
+     */
+    fun importDoc(
+        dir: File,
+        text: String,
+        displayName: String,
+        screenLevel: String,
+        nowMs: Long,
+        newId: () -> String = { java.util.UUID.randomUUID().toString() },
+    ): VenueDoc {
+        val root = JSONObject(text)
+        val map = VenueMap.parse(text)
+        val incoming = root.optStringOrNull("id")?.takeIf { it.isNotEmpty() }
+        val level = root.optStringOrNull("level")?.takeIf { it.isNotEmpty() } ?: screenLevel
+        val name = if (root.has("name") && !root.isNull("name")) root.getString("name") else displayName
+        val saved = root.optLongOrNull("saved_ms") ?: nowMs
+        val source = if (root.has("source") && !root.isNull("source")) root.getString("source") else displayName
+        var id = if (incoming != null && !idTaken(dir, incoming)) incoming else newId()
+        var guard = 0
+        while (idTaken(dir, id) && guard < 8) {
+            id = newId()
+            guard += 1
+        }
+        val origin = if (incoming != null && id != incoming) incoming else root.optStringOrNull("origin_id")
+        val doc = VenueDoc(id, level, name, saved, source, origin, map)
+        writeDoc(dir, doc)
+        return doc
+    }
+
+    private fun writeDoc(dir: File, doc: VenueDoc) {
+        writeText(File(dir, venueFileName(doc.id)), doc.toJson().toString())
+    }
+
+    private fun idTaken(dir: File, id: String): Boolean {
+        if (readAll(dir).any { it.id == id }) return true
+        return File(dir, venueFileName(id)).exists()
+    }
+
+    private fun readAll(dir: File): List<VenueDoc> {
+        val files = dir.listFiles() ?: return emptyList()
+        val out = ArrayList<VenueDoc>()
+        for (file in files) {
+            if (!file.isFile || !file.name.endsWith(".json")) continue
+            val text = try {
+                file.readText(Charsets.UTF_8)
+            } catch (_: Exception) {
+                continue
+            }
+            val root = try {
+                JSONObject(text)
+            } catch (_: Exception) {
+                continue
+            }
+            if (!root.has("id") || root.isNull("id")) continue
+            val doc = try {
+                VenueDoc.parse(text)
+            } catch (_: Exception) {
+                continue
+            }
+            out += doc
+        }
+        return out
+    }
+
+    private fun legacyDoc(dir: File, levelId: String): VenueDoc? {
+        val old = File(dir, venueFileName(levelId))
+        if (!old.isFile) return null
+        val text = try {
+            old.readText(Charsets.UTF_8)
+        } catch (_: Exception) {
+            return null
+        }
+        val root = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            return null
+        }
+        if (root.has("id") && !root.isNull("id")) return null
+        val map = try {
+            VenueMap.parse(text)
+        } catch (_: Exception) {
+            return null
+        }
+        return VenueDoc(LEGACY_PREFIX + levelId, levelId, levelId, old.lastModified(), "saved", null, map)
+    }
+
+    private const val LEGACY_PREFIX = "legacy:"
 }
 
 /**
@@ -324,7 +654,7 @@ fun venueFit(
     val estimates = radioEstimates(lines, levelId, query, pins, useStoredMap = false)
     val pairs = ArrayList<AnchorPair>()
     for (radio in venue.radios) {
-        if (radio.estimate) continue
+        if (!radio.placed || radio.estimate) continue
         val members = HashSet<String>()
         realMac(radio.bssid)?.let { members += it }
         for (member in radio.members) realMac(member)?.let { members += it }
@@ -370,7 +700,7 @@ fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?): Le
     val moved = walk.under(similarity)
     val covered = HashSet<String>()
     for (radio in venue.radios) {
-        if (radio.estimate) continue
+        if (!radio.placed || radio.estimate) continue
         realMac(radio.bssid)?.let { covered += it }
         for (member in radio.members) realMac(member)?.let { covered += it }
     }
@@ -382,6 +712,7 @@ fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?): Le
     }
     val pins = ArrayList(moved.pins)
     for (radio in venue.radios) {
+        if (!radio.placed) continue
         if (radio.estimate) {
             estimates += RadioEstimate(
                 bssid = radio.bssid,

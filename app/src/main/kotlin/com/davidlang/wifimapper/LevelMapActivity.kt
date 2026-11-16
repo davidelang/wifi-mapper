@@ -4,7 +4,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -106,12 +108,19 @@ class LevelMapActivity : Activity() {
     private var groupSsidKey = ""
     private lateinit var buildingSsidPick: Spinner
     private lateinit var buildingBox: CheckBox
+    private lateinit var venuePick: Spinner
+    private lateinit var venueKnown: TextView
     private var buildingBind = false
+    private var venueBind = false
     private var buildingSsidKey = ""
     private val markedSsids = LinkedHashSet<String>()
     private val venueByLevel = HashMap<String, VenueMap>()
     private val venueSimByLevel = HashMap<String, Similarity>()
     private var venueLevel: String? = null
+    private var venueDocs: List<VenueDoc> = emptyList()
+    private var venueRows: List<VenueRow> = listOf(VenueRow.None)
+    private var venuePickId: String? = null
+    private var pendingExport: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -190,8 +199,17 @@ class LevelMapActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_FLOOR || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
+        if (requestCode == REQ_VENUE_IMPORT) {
+            importVenueResult(uri)
+            return
+        }
+        if (requestCode == REQ_VENUE_EXPORT) {
+            exportVenueResult(uri)
+            return
+        }
+        if (requestCode != REQ_FLOOR) return
         val level = selectedLevel() ?: return
         io.execute {
             val bytes = try {
@@ -830,6 +848,16 @@ class LevelMapActivity : Activity() {
         parent.addView(button(S("Refit")) { refitGroups() })
         groupReport = caption("")
         parent.addView(groupReport)
+        parent.addView(caption(S("Venue file")))
+        venuePick = spinnerView(emptyList())
+        venuePick.onItemSelectedListener = changeListener {
+            if (!venueBind) applyVenuePick()
+        }
+        parent.addView(venuePick)
+        venueKnown = caption("")
+        parent.addView(venueKnown)
+        parent.addView(button(S("Import venue")) { importVenue() })
+        parent.addView(button(S("Export venue")) { exportVenue() })
         parent.addView(caption(S("Building SSID")))
         buildingSsidPick = spinnerView(emptyList())
         buildingSsidPick.onItemSelectedListener = changeListener {
@@ -1372,22 +1400,70 @@ class LevelMapActivity : Activity() {
         if (venueLevel == level) return
         venueLevel = level
         buildingSsidKey = ""
-        val loaded = VenueFiles.load(venueDir(), level)
-        venueByLevel[level] = loaded
+        val files = VenueFiles.list(venueDir(), level)
+        val opened = openVenue(lines, level, files)
+        showVenue(level, opened.doc, opened.missing)
+    }
+
+    private fun showVenue(level: String, doc: VenueDoc?, missing: Boolean) {
+        venueDocs = VenueFiles.list(venueDir(), level)
+        venueRows = venueMapRows(venueDocs)
+        val current = doc?.let { picked -> venueDocs.firstOrNull { it.id == picked.id } }
+        venuePickId = current?.id
+        val map = current?.map ?: VenueMap.empty()
+        venueByLevel[level] = map
         markedSsids.clear()
-        markedSsids.addAll(loaded.ssids)
+        markedSsids.addAll(map.ssids)
+        if (this::venueKnown.isInitialized) venueKnown.text = unplacedVenueNote(map.radios)
+        if (this::venuePick.isInitialized) {
+            val labels = ArrayList(venueRows.map { venueRowLabel(it) })
+            val index = if (current == null) {
+                venueRows.indexOfFirst { it is VenueRow.None }
+            } else {
+                venueRows.indexOfFirst { it is VenueRow.File && it.doc.id == current.id }
+            }
+            venueBind = true
+            venuePick.adapter = spinner(labels)
+            venuePick.setSelection(if (index < 0) 0 else index)
+            venueBind = false
+        }
+        if (missing && this::residualView.isInitialized) {
+            residualView.text = S("That venue file is missing.")
+        }
         if (selectedStretch == null) {
             similarity = venueSimByLevel[level] ?: Similarity.IDENTITY
             if (this::moveEast.isInitialized) writeMoveFields()
         }
     }
 
+    private fun applyVenuePick() {
+        val level = selectedLevel() ?: return
+        val row = venueRows.getOrNull(venuePick.selectedItemPosition)
+        val doc = (row as? VenueRow.File)?.doc
+        if (doc?.id == venuePickId) return
+        venuePickId = doc?.id
+        val map = doc?.map ?: VenueMap.empty()
+        venueByLevel[level] = map
+        markedSsids.clear()
+        markedSsids.addAll(map.ssids)
+        buildingSsidKey = ""
+        venueSimByLevel.remove(level)
+        if (selectedStretch == null) similarity = Similarity.IDENTITY
+        venueKnown.text = unplacedVenueNote(map.radios)
+        render()
+    }
+
+    private fun selectedVenueDoc(): VenueDoc? {
+        val id = venuePickId ?: return null
+        return venueDocs.firstOrNull { it.id == id }
+    }
+
     private fun persistMarks() {
         val level = selectedLevel() ?: return
-        val current = venueByLevel[level] ?: VenueMap.empty()
+        val doc = selectedVenueDoc() ?: return
+        val current = venueByLevel[level] ?: doc.map
         val next = current.copy(ssids = markedSsids.toList())
-        venueByLevel[level] = next
-        if (!writeVenue(level, next) && this::residualView.isInitialized) {
+        if (!writeVenue(doc, next) && this::residualView.isInitialized) {
             residualView.text = S("Could not save the building radios.")
         }
     }
@@ -1407,13 +1483,32 @@ class LevelMapActivity : Activity() {
             plain,
             gpsLimit(),
         ) { screenPoint(it) }
-        val existing = venueByLevel[level] ?: VenueFiles.load(venueDir(), level)
-        val kept = venueWithKeptBle(built.map, existing)
-        if (!writeVenue(level, kept)) {
+        val doc = selectedVenueDoc()
+        val existing = doc?.map ?: VenueMap.empty()
+        val kept = keepUnplacedRadios(venueWithKeptBle(built.map, existing), existing)
+        val wrote = if (doc == null) {
+            try {
+                val created = VenueFiles.create(
+                    venueDir(),
+                    level,
+                    S("Saved"),
+                    "saved",
+                    System.currentTimeMillis(),
+                    UUID.randomUUID().toString(),
+                    kept,
+                )
+                rememberVenue(created)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            writeVenue(doc, kept)
+        }
+        if (!wrote) {
             residualView.text = S("Could not save the building radios.")
             return
         }
-        venueByLevel[level] = kept
         residualView.text = if (built.omitted.isEmpty()) {
             S("Saved for this level.")
         } else {
@@ -1421,13 +1516,112 @@ class LevelMapActivity : Activity() {
         }
     }
 
-    private fun writeVenue(level: String, map: VenueMap): Boolean {
+    private fun writeVenue(doc: VenueDoc, map: VenueMap): Boolean {
         return try {
-            VenueFiles.save(venueDir(), level, map)
+            val saved = VenueFiles.update(venueDir(), doc, map, System.currentTimeMillis())
+            rememberVenue(saved)
             true
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun rememberVenue(saved: VenueDoc) {
+        venueDocs = VenueFiles.list(venueDir(), saved.level)
+        venueRows = venueMapRows(venueDocs)
+        venuePickId = saved.id
+        venueByLevel[saved.level] = saved.map
+        if (this::venueKnown.isInitialized) venueKnown.text = unplacedVenueNote(saved.map.radios)
+        if (!this::venuePick.isInitialized) return
+        val labels = ArrayList(venueRows.map { venueRowLabel(it) })
+        val index = venueRows.indexOfFirst { it is VenueRow.File && it.doc.id == saved.id }
+        venueBind = true
+        venuePick.adapter = spinner(labels)
+        if (index >= 0) venuePick.setSelection(index)
+        venueBind = false
+    }
+
+    private fun importVenue() {
+        if (selectedLevel() == null) return
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.type = "*/*"
+        startActivityForResult(intent, REQ_VENUE_IMPORT)
+    }
+
+    private fun exportVenue() {
+        val doc = selectedVenueDoc() ?: run {
+            residualView.text = S("Pick a venue file.")
+            return
+        }
+        pendingExport = doc.toJson().toString()
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.type = "application/json"
+        intent.putExtra(Intent.EXTRA_TITLE, doc.name + ".json")
+        startActivityForResult(intent, REQ_VENUE_EXPORT)
+    }
+
+    private fun importVenueResult(uri: Uri) {
+        val level = selectedLevel() ?: return
+        val name = displayName(uri)
+        io.execute {
+            val text = try {
+                contentResolver.openInputStream(uri)?.use { it.readBytes() }?.toString(Charsets.UTF_8)
+            } catch (_: Exception) {
+                null
+            }
+            val doc = if (text == null) {
+                null
+            } else {
+                try {
+                    VenueFiles.importDoc(venueDir(), text, name, level, System.currentTimeMillis())
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (doc == null) {
+                    residualView.text = S("Could not read that file.")
+                    return@runOnUiThread
+                }
+                if (doc.level == level) {
+                    buildingSsidKey = ""
+                    venueLevel = level
+                    val files = VenueFiles.list(venueDir(), level)
+                    showVenue(level, files.firstOrNull { it.id == doc.id }, false)
+                    render()
+                }
+            }
+        }
+    }
+
+    private fun exportVenueResult(uri: Uri) {
+        val text = pendingExport ?: return
+        io.execute {
+            val ok = try {
+                contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (!ok) residualView.text = S("Could not write that file.")
+            }
+        }
+    }
+
+    private fun displayName(uri: Uri): String {
+        val cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        cursor?.use {
+            if (it.moveToFirst()) {
+                val name = it.getString(0)
+                if (!name.isNullOrBlank()) return name
+            }
+        }
+        return uri.lastPathSegment ?: "import"
     }
 
     private fun proposeVenue() {
@@ -1842,6 +2036,8 @@ class LevelMapActivity : Activity() {
     companion object {
         const val EXTRA_KEY = "walk_key"
         private const val REQ_FLOOR = 41
+        private const val REQ_VENUE_IMPORT = 42
+        private const val REQ_VENUE_EXPORT = 43
         private val WIDTHS = listOf("20", "40", "80", "160", "80+80", "320")
         private val GENERATIONS = listOf("legacy", "11n", "11ac", "11ax", "11ad", "11be")
     }

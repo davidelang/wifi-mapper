@@ -2,6 +2,7 @@ package com.davidlang.wifimapper
 
 import java.io.File
 import java.nio.file.Files
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.cos
 import org.junit.Assert.assertEquals
@@ -947,16 +948,168 @@ class LevelMapTest {
         assertEquals(listOf("lobby"), built.map.ssids)
         val dir = Files.createTempDirectory("venue-ssid").toFile()
         try {
-            VenueFiles.save(dir, "L", built.map)
-            VenueFiles.save(dir, "M", VenueMap(listOf("other"), emptyList(), emptyList()))
-            assertEquals(listOf("lobby"), VenueFiles.load(dir, "L").ssids)
-            assertEquals(listOf("other"), VenueFiles.load(dir, "M").ssids)
-            assertTrue(VenueFiles.load(dir, "missing").ssids.isEmpty())
+            val first = VenueFiles.create(dir, "L", "Lobby", "saved", 10L, "id-l", built.map)
+            val second = VenueFiles.create(dir, "M", "Other", "saved", 11L, "id-m", VenueMap(listOf("other"), emptyList(), emptyList()))
+            assertEquals(listOf("lobby"), VenueFiles.list(dir, "L").single().map.ssids)
+            assertEquals(listOf("other"), VenueFiles.list(dir, "M").single().map.ssids)
+            assertTrue(VenueFiles.list(dir, "missing").isEmpty())
+            val secondBytes = File(dir, venueFileName(second.id)).readBytes()
             val replacement = VenueMap(listOf("hall"), emptyList(), emptyList())
-            VenueFiles.save(dir, "L", replacement)
-            assertEquals(listOf("hall"), VenueFiles.load(dir, "L").ssids)
-            assertEquals(listOf("L.json", "M.json"), dir.list()?.sorted())
+            VenueFiles.update(dir, first, replacement, 12L)
+            assertEquals(listOf("hall"), VenueFiles.read(dir, "id-l")!!.map.ssids)
+            assertTrue(secondBytes.contentEquals(File(dir, venueFileName(second.id)).readBytes()))
+            assertEquals(listOf("id-l.json", "id-m.json"), dir.list()?.sorted())
         } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun venueFilesAdoptImportAndKeepAnUnplacedRadio() {
+        val dir = Files.createTempDirectory("venue-files").toFile()
+        val previous = VenueFiles.writeText
+        try {
+            val legacyMap = VenueMap(
+                listOf("lobby"),
+                listOf(VenueRadio("aa:aa:aa:aa:aa:01", listOf("aa:aa:aa:aa:aa:01"), listOf("lobby"), 1.0, 2.0, 3.0, false, "r")),
+                emptyList(),
+            )
+            val legacy = File(dir, venueFileName("L"))
+            legacy.writeText(legacyMap.toJson().toString(), Charsets.UTF_8)
+            legacy.setLastModified(1_700_000_000_000L)
+            val expectedMs = legacy.lastModified()
+            assertEquals("adopted", VenueFiles.adoptLegacy(dir, "L", "adopted-id"))
+            assertFalse(legacy.exists())
+            val adopted = VenueFiles.read(dir, "adopted-id")!!
+            assertEquals("L", adopted.name)
+            assertEquals("L", adopted.level)
+            assertEquals("saved", adopted.source)
+            assertEquals(expectedMs, adopted.savedMs)
+            assertTrue(sameVenueBody(legacyMap, adopted.map))
+            val failedDir = Files.createTempDirectory("venue-fail").toFile()
+            try {
+                val old = File(failedDir, venueFileName("L"))
+                old.writeText(legacyMap.toJson().toString(), Charsets.UTF_8)
+                VenueFiles.writeText = { _, _ -> throw java.io.IOException("full") }
+                assertEquals("failed", VenueFiles.adoptLegacy(failedDir, "L", "new-id"))
+                assertTrue(old.isFile)
+                assertFalse(File(failedDir, "new-id.json").exists())
+                assertEquals(listOf("lobby"), VenueFiles.list(failedDir, "L") { "again" }.single().map.ssids)
+                assertTrue(old.isFile)
+            } finally {
+                VenueFiles.writeText = previous
+                failedDir.deleteRecursively()
+            }
+            val kept = File(dir, venueFileName("adopted-id")).readBytes()
+            val imported = VenueFiles.importDoc(
+                dir,
+                """{"id":"fresh","level":"L","name":"Copied","saved_ms":9,"source":"phone-b","ssids":["hall"],"radios":[],"gps":[]}""",
+                "ignored.json",
+                "screen",
+                99L,
+            ) { "generated" }
+            assertTrue(kept.contentEquals(File(dir, venueFileName("adopted-id")).readBytes()))
+            assertEquals("fresh", imported.id)
+            assertEquals("Copied", imported.name)
+            assertEquals(9L, imported.savedMs)
+            assertEquals("phone-b", imported.source)
+            assertNull(imported.originId)
+            val collided = VenueFiles.importDoc(
+                dir,
+                """{"id":"fresh","level":"M","name":"Copied","saved_ms":9,"source":"phone-b","ssids":["other"],"radios":[],"gps":[]}""",
+                "again.json",
+                "screen",
+                100L,
+            ) { "generated-2" }
+            assertEquals("generated-2", collided.id)
+            assertEquals("fresh", collided.originId)
+            assertEquals("Copied", collided.name)
+            assertEquals(9L, collided.savedMs)
+            assertEquals("phone-b", collided.source)
+            assertEquals("M", collided.level)
+            assertTrue(kept.contentEquals(File(dir, venueFileName("adopted-id")).readBytes()))
+            val bare = VenueFiles.importDoc(
+                dir,
+                """{"ssids":["bare"],"radios":[],"gps":[]}""",
+                "from-desk.json",
+                "screen",
+                101L,
+            ) { "generated-3" }
+            assertEquals("generated-3", bare.id)
+            assertEquals("screen", bare.level)
+            assertEquals("from-desk.json", bare.name)
+            assertEquals(101L, bare.savedMs)
+            assertEquals("from-desk.json", bare.source)
+            assertNull(bare.originId)
+            val unplaced = VenueRadio("cc:cc:cc:cc:cc:03", listOf("cc:cc:cc:cc:cc:03"), emptyList(), 0.0, 0.0, 0.0, false, "", placed = false)
+            val positioned = VenueRadio("aa:aa:aa:aa:aa:01", listOf("aa:aa:aa:aa:aa:01"), listOf("lobby"), 4.0, 5.0, 1.0, false, "r")
+            val round = VenueMap.parse(VenueMap(emptyList(), listOf(unplaced, positioned), emptyList()).toJson().toString())
+            val bareRadio = round.radios.first { it.bssid == "cc:cc:cc:cc:cc:03" }
+            assertFalse(bareRadio.placed)
+            val row = JSONObject(VenueMap(emptyList(), listOf(unplaced), emptyList()).toJson().toString()).getJSONArray("radios").getJSONObject(0)
+            assertFalse(row.has("x"))
+            assertFalse(row.has("y"))
+            assertFalse(row.has("radius_m"))
+            assertFalse(row.has("estimate"))
+            assertNull(venueFit(VenueMap(emptyList(), listOf(bareRadio), emptyList()), emptyList(), "L", MapQuery(), 15.0))
+            val drawn = placeVenue(LevelDrawing.EMPTY, VenueMap(emptyList(), listOf(bareRadio), emptyList()), Similarity.IDENTITY)
+            assertTrue(drawn.pins.isEmpty())
+            assertTrue(drawn.estimates.isEmpty())
+            assertNull(surveyedRadio(VenueMap(emptyList(), listOf(bareRadio), emptyList()), "cc:cc:cc:cc:cc:03"))
+            val partial = VenueMap.parse("""{"ssids":[],"radios":[{"bssid":"dd:dd:dd:dd:dd:04","x":1.0,"estimate":false}],"gps":[]}""")
+            assertTrue(partial.radios.isEmpty())
+            val some = VenueMap.parse("""{"ssids":[],"radios":[{"bssid":"dd:dd:dd:dd:dd:04","x":1.0,"y":2.0}],"gps":[]}""")
+            assertTrue(some.radios.isEmpty())
+            val built = VenueMap(listOf("lobby"), listOf(positioned), emptyList())
+            val otherUnplaced = VenueRadio("bb:bb:bb:bb:bb:02", listOf("bb:bb:bb:bb:bb:02"), emptyList(), 0.0, 0.0, 0.0, false, "", placed = false)
+            val sameUnplaced = VenueRadio("aa:aa:aa:aa:aa:01", listOf("aa:aa:aa:aa:aa:01"), emptyList(), 0.0, 0.0, 0.0, false, "", placed = false)
+            val merged = keepUnplacedRadios(built, VenueMap(emptyList(), listOf(unplaced, otherUnplaced, sameUnplaced), emptyList()))
+            assertTrue(merged.radios.any { it.bssid == "bb:bb:bb:bb:bb:02" && !it.placed })
+            assertTrue(merged.radios.any { it.bssid == "cc:cc:cc:cc:cc:03" && !it.placed })
+            assertFalse(merged.radios.any { it.bssid == "aa:aa:aa:aa:aa:01" && !it.placed })
+            val other = VenueFiles.create(dir, "L", "Second", "saved", 20L, "other-id", VenueMap(listOf("keep"), emptyList(), emptyList()))
+            val otherBytes = File(dir, venueFileName(other.id)).readBytes()
+            VenueFiles.update(dir, adopted, built, 50L)
+            assertTrue(otherBytes.contentEquals(File(dir, venueFileName(other.id)).readBytes()))
+            assertEquals(listOf("lobby"), VenueFiles.read(dir, "adopted-id")!!.map.ssids)
+            assertTrue(venueRowsFor(emptyList()).single() is VenueRow.None)
+            assertFalse(venueRowBlocksStart(venueRowsFor(emptyList()), 0))
+            val one = venueRowsFor(listOf(adopted))
+            assertTrue(one[0] is VenueRow.File)
+            assertTrue(one[1] is VenueRow.None)
+            assertFalse(venueRowBlocksStart(one, 0))
+            val many = venueRowsFor(listOf(adopted, other))
+            assertTrue(many.first() is VenueRow.Ask)
+            assertTrue(venueRowBlocksStart(many, 0))
+            assertFalse(venueRowBlocksStart(many, 1))
+            val only = openVenue(emptyList(), "L", listOf(adopted))
+            assertEquals("adopted-id", only.doc!!.id)
+            assertFalse(only.missing)
+            val several = openVenue(emptyList(), "L", listOf(adopted, other))
+            assertNull(several.doc)
+            assertFalse(several.missing)
+            val missing = openVenue(
+                listOf(
+                    RecordedLine(
+                        seq = 1,
+                        type = "level",
+                        device = "d",
+                        run = "r",
+                        level = "L",
+                        clocks = Clocks(1L, 1L),
+                        venueId = "gone",
+                        venueName = "Old",
+                        venueSavedMs = 1L,
+                        venueSource = "saved",
+                    ),
+                ),
+                "L",
+                listOf(adopted),
+            )
+            assertNull(missing.doc)
+            assertTrue(missing.missing)
+        } finally {
+            VenueFiles.writeText = previous
             dir.deleteRecursively()
         }
     }

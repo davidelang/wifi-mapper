@@ -1359,7 +1359,10 @@ class WalkCodecTest {
         assertTrue(old.ble.isEmpty())
         val text = """{"ssids":[],"radios":[{"bssid":"aa:aa:aa:aa:aa:01","estimate":false}],"gps":[],"ble":[{"address":"AA:BB:CC:DD:EE:FF"},{"address":"bb:bb:bb:bb:bb:02","x":1.5,"y":2.5},{"address":"cc:cc:cc:cc:cc:03","x":1.0}]}"""
         val parsed = VenueMap.parse(text)
-        assertTrue(parsed.radios.isEmpty())
+        assertFalse(parsed.radios.single().placed)
+        val radioJson = parsed.toJson().getJSONArray("radios").getJSONObject(0)
+        assertFalse(radioJson.has("estimate"))
+        assertFalse(radioJson.has("x"))
         assertEquals("AA:BB:CC:DD:EE:FF", parsed.ble[0].address)
         assertNull(parsed.ble[0].x)
         assertNull(parsed.ble[0].y)
@@ -1452,6 +1455,56 @@ class WalkCodecTest {
         assertTrue(design.contains("Off leaves UWB and other Bluetooth use running."))
         assertTrue(design.contains("With no list, the box defaults off until the user turns it on."))
         assertTrue(design.contains("The user is never asked to type a MAC."))
+    }
+
+    @Test
+    fun startRecordsNoneOrTheChosenVenueFile() {
+        val h = harness()
+        val level = h.recorder.createLevel("A")
+        val ignored = VenueMap(listOf("lobby"), emptyList(), emptyList())
+        h.recorder.start(level, RunInfo(venueNone = true), clocks(), venue = ignored)
+        val noneLines = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }
+        assertTrue(noneLines[0].getBoolean("venue_none"))
+        assertFalse(noneLines[0].has("venue_id"))
+        assertFalse(noneLines[0].has("venue_name"))
+        assertFalse(noneLines[0].has("venue_saved_ms"))
+        assertFalse(noneLines[0].has("venue_source"))
+        assertEquals("level", noneLines[1].getString("type"))
+        assertTrue(noneLines[1].getBoolean("venue_none"))
+        assertFalse(noneLines[1].has("venue_id"))
+        assertTrue(h.recorder.venueForLevel(level).ssids.isEmpty())
+        h.recorder.close()
+        val h2 = harness()
+        val level2 = h2.recorder.createLevel("B")
+        val map = VenueMap(listOf("lobby"), emptyList(), emptyList(), listOf(VenueBle("aa:bb:cc:dd:ee:ff")))
+        h2.recorder.start(
+            level2,
+            RunInfo(venueId = "v1", venueName = "Lobby", venueSavedMs = 5L, venueSource = "saved"),
+            clocks(),
+            venue = map,
+        )
+        val chosen = h2.runs.readLines(h2.recorder.openRunId!!).map { JSONObject(it) }
+        assertEquals("v1", chosen[0].getString("venue_id"))
+        assertEquals("Lobby", chosen[0].getString("venue_name"))
+        assertEquals(5L, chosen[0].getLong("venue_saved_ms"))
+        assertEquals("saved", chosen[0].getString("venue_source"))
+        assertFalse(chosen[0].has("venue_none"))
+        assertEquals("v1", chosen[1].getString("venue_id"))
+        assertFalse(chosen[1].has("venue_none"))
+        assertEquals(listOf("lobby"), h2.recorder.venueForLevel(level2).ssids)
+        val next = h2.recorder.createLevel("C")
+        h2.recorder.chooseLevel(next, false, clocks(), "C", VenueMap.empty(), VenueStamp(true))
+        val after = h2.runs.readLines(h2.recorder.openRunId!!).map { JSONObject(it) }
+        assertEquals("v1", after[0].getString("venue_id"))
+        assertFalse(after[0].has("venue_none"))
+        val levelLine = after.last { it.getString("type") == "level" }
+        assertTrue(levelLine.getBoolean("venue_none"))
+        assertFalse(levelLine.has("venue_id"))
+        assertFalse(levelLine.has("venue_name"))
+        assertFalse(levelLine.has("venue_saved_ms"))
+        assertFalse(levelLine.has("venue_source"))
+        assertTrue(h2.recorder.venueForLevel(next).ssids.isEmpty())
+        assertEquals(listOf("lobby"), h2.recorder.venueForLevel(level2).ssids)
     }
 
     @Test
@@ -1797,6 +1850,10 @@ class WalkCodecTest {
         ntripMount = "MOUNT",
         ntripIntervalMs = 180_000L,
         ntripMinIntervalMs = 60_000L,
+        venueId = "venue-1",
+        venueName = "Lobby",
+        venueSavedMs = 1_700_000_000_000L,
+        venueSource = "saved",
         checks = StartupChecks(
             locationPermission = true,
             cameraPermission = false,

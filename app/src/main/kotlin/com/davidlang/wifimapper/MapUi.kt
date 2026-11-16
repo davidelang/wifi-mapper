@@ -15,6 +15,21 @@ fun legendText(thresholds: RssiThresholds): String {
         S("Red weaker than %1\$d dBm.", thresholds.orange)
 }
 
+fun venueRowLabel(row: VenueRow): String = when (row) {
+    VenueRow.Ask -> S("Pick a venue file.")
+    VenueRow.None -> S("None")
+    is VenueRow.File -> {
+        val whenText = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(row.doc.savedMs))
+        S("%1\$s, %2\$s, %3\$s", row.doc.name, whenText, row.doc.source)
+    }
+}
+
+fun unplacedVenueNote(radios: List<VenueRadio>): String {
+    val macs = radios.filter { !it.placed }.map { it.bssid }
+    if (macs.isEmpty()) return ""
+    return S("Known and not placed: %1\$s", macs.joinToString(", "))
+}
+
 fun radioLabel(radio: HeardRadio): String {
     val ssid = radio.ssid ?: S("No SSID")
     val channel = radio.channel?.toString() ?: S("no channel")

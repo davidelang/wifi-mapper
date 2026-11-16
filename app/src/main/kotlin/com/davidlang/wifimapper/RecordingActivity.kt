@@ -42,6 +42,7 @@ class RecordingActivity : Activity() {
     private lateinit var permissionNote: TextView
     private lateinit var prompt: TextView
     private lateinit var levels: Spinner
+    private lateinit var venuePick: Spinner
     private lateinit var levelLabel: EditText
     private lateinit var markLabel: EditText
     private lateinit var markBssidPick: Spinner
@@ -53,6 +54,9 @@ class RecordingActivity : Activity() {
     private lateinit var stepsOn: CheckBox
     private lateinit var arcoreOn: CheckBox
     private var levelBind = false
+    private var venueBind = false
+    private var venueRows: List<VenueRow> = listOf(VenueRow.None)
+    private var venueShownLevel: String? = null
     private var bleBind = false
     private var levelIds: List<String> = emptyList()
     private var arWalker: ArWalker? = null
@@ -128,6 +132,7 @@ class RecordingActivity : Activity() {
         permissionNote = findViewById(R.id.permission_note)
         prompt = findViewById(R.id.prompt)
         levels = findViewById(R.id.levels)
+        venuePick = findViewById(R.id.venue_files)
         levelLabel = findViewById(R.id.level_label)
         markLabel = findViewById(R.id.mark_label)
         markBssidPick = findViewById(R.id.mark_bssid)
@@ -143,6 +148,7 @@ class RecordingActivity : Activity() {
         walks = findViewById(R.id.walks)
         blankCover = findViewById(R.id.blank_cover)
         findViewById<TextView>(R.id.level_caption).text = S("Level")
+        findViewById<TextView>(R.id.venue_caption).text = S("Venue file")
         findViewById<TextView>(R.id.marks_caption).text = S("Marks")
         findViewById<TextView>(R.id.walks_caption).text = S("Walks")
         levelLabel.hint = S("Label")
@@ -219,6 +225,14 @@ class RecordingActivity : Activity() {
         levels.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (levelBind) return
+                reloadVenueSpinner(selectedLevel(create = false))
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        venuePick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (venueBind) return
                 applyBleBox(selectedLevel(create = false))
             }
 
@@ -307,6 +321,7 @@ class RecordingActivity : Activity() {
         super.onResume()
         arWalker?.onHostResume()
         checksReady = true
+        if (::venuePick.isInitialized) reloadVenueSpinner(selectedLevel(create = false))
         if (arInstallRequested) requestArcoreInstall()
         refreshStartupChecks()
         applyScreen()
@@ -377,6 +392,12 @@ class RecordingActivity : Activity() {
             refresh()
             return
         }
+        if (venueRowBlocksStart(venueRows, venuePick.selectedItemPosition)) {
+            notice = S("Pick a venue file.")
+            refresh()
+            return
+        }
+        val choice = venueChoice()
         val id = selectedLevel(create = true)
         if (id == null) {
             notice = S("Pick a level before starting.")
@@ -458,13 +479,18 @@ class RecordingActivity : Activity() {
             atApMoveM = WalkSettings.atApMoveM(this),
             lldpListen = WalkSettings.lldpListen(this),
             lldpTimeoutMs = WalkSettings.lldpTimeoutMs(this),
+            venueId = if (choice.first.none) null else choice.first.id,
+            venueName = if (choice.first.none) null else choice.first.name,
+            venueSavedMs = if (choice.first.none) null else choice.first.savedMs,
+            venueSource = if (choice.first.none) null else choice.first.source,
+            venueNone = if (choice.first.none) true else null,
             gpsOff = if (gpsOn.isChecked) null else true,
             stepsOff = if (stepsOn.isChecked) null else true,
             arcoreOff = if (arcoreOn.isChecked) null else true,
             uwbRanging = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31) null else false,
         )
         try {
-            app.recorder.start(id, caps, nowClocks(null), association)
+            app.recorder.start(id, caps, nowClocks(null), association, choice.second)
         } catch (_: IllegalStateException) {
             notice = S("A run is already open.")
             refresh()
@@ -502,11 +528,24 @@ class RecordingActivity : Activity() {
             refresh()
             return
         }
+        if (recording && venueRowBlocksStart(venueRows, venuePick.selectedItemPosition)) {
+            notice = S("Pick a venue file.")
+            refresh()
+            return
+        }
+        val choice = venueChoice()
         val (bleOnNow, bleAllow) = currentBle(id)
         app.recorder.setBleLive(bleOnNow, bleAllow)
         if (recording) app.hub?.applyBle(bleOnNow, bleAllow)
         val clocks = if (recording) app.hub?.clocks() ?: nowClocks(null) else null
-        app.recorder.chooseLevel(id, recording && app.recorder.promptOpen, clocks, levelLabel.text?.toString())
+        app.recorder.chooseLevel(
+            id,
+            recording && app.recorder.promptOpen,
+            clocks,
+            levelLabel.text?.toString(),
+            choice.second,
+            choice.first,
+        )
         reloadLevels(id)
         refresh()
     }
@@ -797,7 +836,52 @@ class RecordingActivity : Activity() {
 
     private fun bleAllowFor(levelId: String?): List<String> {
         if (levelId.isNullOrEmpty()) return emptyList()
-        return bleAllowMacs(VenueFiles.load(File(filesDir, "venue"), levelId).ble.map { it.address })
+        val map = if (::venuePick.isInitialized && venueShownLevel == levelId) {
+            val row = selectedVenueRow()
+            if (row is VenueRow.File) row.doc.map else VenueMap.empty()
+        } else if (app.recorder.openRunId != null && app.recorder.levelId == levelId) {
+            app.recorder.venueForLevel(levelId)
+        } else {
+            VenueMap.empty()
+        }
+        return bleAllowMacs(map.ble.map { it.address })
+    }
+
+    private fun venueDir(): File = File(filesDir, "venue")
+
+    private fun selectedVenueRow(): VenueRow {
+        if (!::venuePick.isInitialized) return VenueRow.None
+        return venueRows.getOrNull(venuePick.selectedItemPosition) ?: VenueRow.None
+    }
+
+    private fun venueChoice(): Pair<VenueStamp, VenueMap> {
+        return when (val row = selectedVenueRow()) {
+            is VenueRow.File -> VenueStamp(false, row.doc.id, row.doc.name, row.doc.savedMs, row.doc.source) to row.doc.map
+            else -> VenueStamp(true) to VenueMap.empty()
+        }
+    }
+
+    private fun reloadVenueSpinner(levelId: String?) {
+        if (!::venuePick.isInitialized) return
+        val same = levelId == venueShownLevel && venuePick.adapter != null
+        val previous = if (same) selectedVenueRow() else null
+        venueShownLevel = levelId
+        val files = if (levelId.isNullOrEmpty()) emptyList() else VenueFiles.list(venueDir(), levelId)
+        venueRows = venueRowsFor(files)
+        val labels = ArrayList(venueRows.map { venueRowLabel(it) })
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        val index = when (previous) {
+            is VenueRow.File -> venueRows.indexOfFirst { it is VenueRow.File && it.doc.id == previous.doc.id }
+            VenueRow.None -> venueRows.indexOfFirst { it is VenueRow.None }
+            VenueRow.Ask -> venueRows.indexOfFirst { it is VenueRow.Ask }
+            null -> 0
+        }.let { if (it < 0) 0 else it }
+        venueBind = true
+        venuePick.adapter = adapter
+        venuePick.setSelection(index)
+        venueBind = false
+        if (::bleOn.isInitialized) applyBleBox(levelId)
     }
 
     private fun refreshStartupChecks() {
@@ -1030,7 +1114,7 @@ class RecordingActivity : Activity() {
         }
         levels.setSelection(selectedIndex)
         levelBind = false
-        if (::bleOn.isInitialized) applyBleBox(selectId)
+        reloadVenueSpinner(selectId)
     }
 
     private fun refreshMarkChoices() {

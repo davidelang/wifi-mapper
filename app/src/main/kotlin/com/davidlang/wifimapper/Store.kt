@@ -183,7 +183,11 @@ class WalkRecorder(
     var placeSettings: () -> PlaceSettings = {
         PlaceSettings(gpsAnchorM = gpsAnchorLimit(), stepDriftM = stepDriftLimitM)
     }
-    var venueForLevel: (String) -> VenueMap = { VenueMap.empty() }
+    private val venueMaps = HashMap<String, VenueMap>()
+    private var venueLive: VenueStamp? = null
+    var venueForLevel: (String) -> VenueMap = { level ->
+        synchronized(this) { venueMaps[level] ?: VenueMap.empty() }
+    }
     @Volatile var fieldUt: Double? = null
     private var placing = false
     private var pendingShift: PlacementShift? = null
@@ -274,9 +278,20 @@ class WalkRecorder(
 
     /** Selects an existing catalog id. Writes a level line only while a run is open. */
     @Synchronized
-    fun chooseLevel(id: String, answerPrompt: Boolean, clocks: Clocks?, label: String? = null) {
+    fun chooseLevel(
+        id: String,
+        answerPrompt: Boolean,
+        clocks: Clocks?,
+        label: String? = null,
+        venue: VenueMap? = null,
+        venueStamp: VenueStamp? = null,
+    ) {
         catalog.add(id, label)
         levelId = id
+        if (venueStamp != null) {
+            venueLive = venueStamp
+            venueMaps[id] = if (venueStamp.none) VenueMap.empty() else (venue ?: VenueMap.empty())
+        }
         if (answerPrompt) {
             val last = lastPressure
             prompt.rearm(last?.first ?: 0.0, last?.second)
@@ -286,7 +301,7 @@ class WalkRecorder(
     }
 
     @Synchronized
-    fun start(level: String, info: RunInfo, clocks: Clocks, association: Association? = null) {
+    fun start(level: String, info: RunInfo, clocks: Clocks, association: Association? = null, venue: VenueMap = VenueMap.empty()) {
         check(sink == null) { "a run is already open" }
         steps.reset()
         drift.clear()
@@ -318,6 +333,10 @@ class WalkRecorder(
         prompt.rearm(0.0, null)
         promptOpen = false
         lastPressure = null
+        venueMaps.clear()
+        venueLive = VenueStamp.from(info)
+        val stamp = venueLive
+        if (stamp != null) venueMaps[level] = if (stamp.none) VenueMap.empty() else venue
         sink = runs.open(run)
         append("run", clocks, runInfo = info, association = association)
         writeLevel(clocks)
@@ -727,6 +746,7 @@ class WalkRecorder(
         val sink = checkNotNull(this.sink)
         val level = levelOverride ?: checkNotNull(levelId)
         val run = checkNotNull(openRunId)
+        val venueStamp = if (type == "level") venueLive else null
         val stamped = if (type == "anchor" || type == "placement" || type == "gnss" || type == "rtcm") {
             location
         } else {
@@ -789,6 +809,11 @@ class WalkRecorder(
             rtcmAgeMs = rtcmAgeMs,
             payloadHex = payloadHex,
             rtcmError = rtcmError,
+            venueId = if (venueStamp != null && venueStamp.none) null else venueStamp?.id,
+            venueName = if (venueStamp != null && venueStamp.none) null else venueStamp?.name,
+            venueSavedMs = if (venueStamp != null && venueStamp.none) null else venueStamp?.savedMs,
+            venueSource = if (venueStamp != null && venueStamp.none) null else venueStamp?.source,
+            venueNone = if (venueStamp?.none == true) true else null,
         )
         if (type == "position") trail += line
         if (type == "mark") marksBySeq[seq] = OpenMark(level, stamped, markBssid)

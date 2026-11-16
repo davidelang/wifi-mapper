@@ -226,3 +226,7 @@
 - Approved plan: sandbox/plans/startup-checks-20261115-2311-plan.md
 - Work: show a check screen only when a startup check fails, offer ARCore install without storing the camera off, and record checks on the run line
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - several venue files per level
+
+- Implementing venue-files-20261115-2338-plan: many venue files per level, adopt the old path, keep unpositioned Wi-Fi radios out of anchors, pick one file or none at start.

@@ -724,10 +724,10 @@ private fun clusterFixes(fixes: List<FixObs>, factor: Double): List<Constraint> 
     }
 }
 
-private fun surveyedRadio(venue: VenueMap, bssid: String?): VenueRadio? {
+internal fun surveyedRadio(venue: VenueMap, bssid: String?): VenueRadio? {
     val mac = realMac(bssid) ?: return null
     return venue.radios.firstOrNull { radio ->
-        !radio.estimate && radio.x.isFinite() && radio.y.isFinite() &&
+        radio.placed && !radio.estimate && radio.x.isFinite() && radio.y.isFinite() &&
             (realMac(radio.bssid) == mac || radio.members.any { realMac(it) == mac })
     }
 }

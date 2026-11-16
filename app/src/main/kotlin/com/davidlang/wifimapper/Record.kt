@@ -75,6 +75,11 @@ data class RunInfo(
     val ntripIntervalMs: Long? = null,
     val ntripMinIntervalMs: Long? = null,
     val checks: StartupChecks? = null,
+    val venueId: String? = null,
+    val venueName: String? = null,
+    val venueSavedMs: Long? = null,
+    val venueSource: String? = null,
+    val venueNone: Boolean? = null,
 ) {
     companion object
 }
@@ -329,6 +334,11 @@ data class RecordedLine(
     val rtcmAgeMs: Long? = null,
     val payloadHex: String? = null,
     val rtcmError: String? = null,
+    val venueId: String? = null,
+    val venueName: String? = null,
+    val venueSavedMs: Long? = null,
+    val venueSource: String? = null,
+    val venueNone: Boolean? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -383,6 +393,16 @@ data class RecordedLine(
             o.putValue("error", bleError)
         }
         if (type == "level" && bleAllow != null) o.put("ble_allow", jsonStrings(bleAllow))
+        if (type == "level") {
+            if (venueNone == true) {
+                o.put("venue_none", true)
+            } else {
+                o.putValue("venue_id", venueId)
+                o.putValue("venue_name", venueName)
+                o.putValue("venue_saved_ms", venueSavedMs)
+                o.putValue("venue_source", venueSource)
+            }
+        }
         if (unplaced == true) o.put("unplaced", true)
         if (type == "anchor" && anchor != null) anchor.write(o)
         if (type == "placement" && placement != null) placement.write(o)
@@ -481,6 +501,11 @@ data class RecordedLine(
                 rtcmAgeMs = if (type == "rtcm") o.optLongOrNull("age_ms") else null,
                 payloadHex = if (type == "rtcm") o.optStringOrNull("payload_hex") else null,
                 rtcmError = if (type == "rtcm") o.optStringOrNull("error") else null,
+                venueId = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_id") else null,
+                venueName = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_name") else null,
+                venueSavedMs = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optLongOrNull("venue_saved_ms") else null,
+                venueSource = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_source") else null,
+                venueNone = if (type == "level" && o.optBoolOrNull("venue_none") == true) true else null,
             )
         }
     }
@@ -539,6 +564,14 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("lldp_timeout_ms", lldpTimeoutMs)
     o.putValue("outlier_sigma", outlierSigma)
     o.putValue("venue_max_m", venueMaxM)
+    if (venueNone == true) {
+        o.put("venue_none", true)
+    } else {
+        o.putValue("venue_id", venueId)
+        o.putValue("venue_name", venueName)
+        o.putValue("venue_saved_ms", venueSavedMs)
+        o.putValue("venue_source", venueSource)
+    }
     o.putValue("rtt_max_stddev_m", rttMaxStddevM)
     o.putValue("rtt_min_successes", rttMinSuccesses)
     o.putValue("rtt_max_m", rttMaxM)
@@ -611,6 +644,11 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     lldpTimeoutMs = o.optLongOrNull("lldp_timeout_ms"),
     outlierSigma = o.optDoubleOrNull("outlier_sigma"),
     venueMaxM = o.optDoubleOrNull("venue_max_m"),
+    venueId = if (o.optBoolOrNull("venue_none") == true) null else o.optStringOrNull("venue_id"),
+    venueName = if (o.optBoolOrNull("venue_none") == true) null else o.optStringOrNull("venue_name"),
+    venueSavedMs = if (o.optBoolOrNull("venue_none") == true) null else o.optLongOrNull("venue_saved_ms"),
+    venueSource = if (o.optBoolOrNull("venue_none") == true) null else o.optStringOrNull("venue_source"),
+    venueNone = if (o.optBoolOrNull("venue_none") == true) true else null,
     rttMaxStddevM = o.optDoubleOrNull("rtt_max_stddev_m"),
     rttMinSuccesses = o.optIntOrNull("rtt_min_successes"),
     rttMaxM = o.optDoubleOrNull("rtt_max_m"),
