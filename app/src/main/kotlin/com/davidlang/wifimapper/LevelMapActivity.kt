@@ -117,6 +117,7 @@ class LevelMapActivity : Activity() {
     private val venueByLevel = HashMap<String, VenueMap>()
     private val venueSimByLevel = HashMap<String, Similarity>()
     private var venueLevel: String? = null
+    private var venueMissing = false
     private var venueDocs: List<VenueDoc> = emptyList()
     private var venueRows: List<VenueRow> = listOf(VenueRow.None)
     private var venuePickId: String? = null
@@ -1177,7 +1178,9 @@ class LevelMapActivity : Activity() {
     private fun refreshResidual(level: String, movingLevel: String?) {
         val pick = selectedStretch
         if (pick == null) {
-            if (movingLines.isEmpty() || movingLevel == null) residualView.text = ""
+            if (movingLines.isEmpty() || movingLevel == null) {
+                residualView.text = if (venueMissing) S("That venue file is missing.") else ""
+            }
             return
         }
         val ends = stretchEnds(pick) ?: return
@@ -1427,6 +1430,7 @@ class LevelMapActivity : Activity() {
             venuePick.setSelection(if (index < 0) 0 else index)
             venueBind = false
         }
+        venueMissing = missing
         if (missing && this::residualView.isInitialized) {
             residualView.text = S("That venue file is missing.")
         }
@@ -1441,6 +1445,7 @@ class LevelMapActivity : Activity() {
         val row = venueRows.getOrNull(venuePick.selectedItemPosition)
         val doc = (row as? VenueRow.File)?.doc
         if (doc?.id == venuePickId) return
+        venueMissing = false
         venuePickId = doc?.id
         val map = doc?.map ?: VenueMap.empty()
         venueByLevel[level] = map
@@ -1527,6 +1532,7 @@ class LevelMapActivity : Activity() {
     }
 
     private fun rememberVenue(saved: VenueDoc) {
+        venueMissing = false
         venueDocs = VenueFiles.list(venueDir(), saved.level)
         venueRows = venueMapRows(venueDocs)
         venuePickId = saved.id
