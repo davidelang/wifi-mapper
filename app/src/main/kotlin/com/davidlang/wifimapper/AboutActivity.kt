@@ -39,7 +39,10 @@ class AboutActivity : Activity() {
         findViewById<Button>(R.id.open_manual).apply {
             text = S("Manual")
             setOnClickListener {
-                startActivity(Intent(this@AboutActivity, ManualActivity::class.java))
+                startActivity(
+                    Intent(this@AboutActivity, ManualActivity::class.java)
+                        .putExtra(MANUAL_SECTION, "Privacy"),
+                )
             }
         }
         // No product query on an ordinary open. Connect only to finish a tip already recorded.

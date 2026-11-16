@@ -36,7 +36,10 @@ class HelpActivity : Activity() {
         findViewById<Button>(R.id.open_manual).apply {
             text = S("Manual")
             setOnClickListener {
-                startActivity(Intent(this@HelpActivity, ManualActivity::class.java))
+                startActivity(
+                    Intent(this@HelpActivity, ManualActivity::class.java)
+                        .putExtra(MANUAL_SECTION, "Privacy"),
+                )
             }
         }
     }

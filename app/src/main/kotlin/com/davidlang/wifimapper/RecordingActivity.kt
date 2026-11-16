@@ -967,11 +967,7 @@ class RecordingActivity : Activity() {
             StartupRowKind.LOCATION_SERVICES -> openSettings(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
             StartupRowKind.WIFI -> openSettings(Intent(Settings.ACTION_WIFI_SETTINGS))
             StartupRowKind.BLUETOOTH -> openSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-            StartupRowKind.BATTERY -> {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                intent.data = Uri.parse("package:$packageName")
-                openSettings(intent)
-            }
+            StartupRowKind.BATTERY -> openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             StartupRowKind.THROTTLE -> openDeveloperSettings()
             StartupRowKind.ARCORE_NOT_INSTALLED,
             StartupRowKind.ARCORE_TOO_OLD,

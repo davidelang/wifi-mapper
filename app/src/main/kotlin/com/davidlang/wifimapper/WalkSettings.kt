@@ -1,6 +1,7 @@
 package com.davidlang.wifimapper
 
 import android.content.Context
+import android.content.SharedPreferences
 
 /** A missing walk_settings value follows the phone. A stored true or false stays. */
 fun locationSourceOn(saved: Boolean?, available: Boolean): Boolean = saved ?: available
@@ -21,6 +22,7 @@ data class NtripConfig(
 
 object WalkSettings {
     private const val PREFS = "walk_settings"
+    private const val CRED_PREFS = "ntrip_credentials"
 
     fun scanChoices(): List<Long> = (8..20).map { it * 1000L }
 
@@ -83,8 +85,8 @@ object WalkSettings {
             host = stored.getString(NTRIP_HOST, "").orEmpty().trim(),
             port = port,
             mount = stored.getString(NTRIP_MOUNT, "").orEmpty().trim(),
-            username = stored.getString(NTRIP_USERNAME, "").orEmpty(),
-            password = stored.getString(NTRIP_PASSWORD, "").orEmpty(),
+            username = creds(context).getString(NTRIP_USERNAME, "").orEmpty(),
+            password = creds(context).getString(NTRIP_PASSWORD, "").orEmpty(),
             intervalMs = if (interval > 0L) interval else WalkConstants.NTRIP_INTERVAL_MS,
             minIntervalMs = if (min > 0L) min else WalkConstants.NTRIP_MIN_INTERVAL_MS,
         )
@@ -104,11 +106,11 @@ object WalkSettings {
     }
 
     fun setNtripUsername(context: Context, username: String) {
-        prefs(context).edit().putString(NTRIP_USERNAME, username).apply()
+        creds(context).edit().putString(NTRIP_USERNAME, username).apply()
     }
 
     fun setNtripPassword(context: Context, password: String) {
-        prefs(context).edit().putString(NTRIP_PASSWORD, password).apply()
+        creds(context).edit().putString(NTRIP_PASSWORD, password).apply()
     }
 
     fun setNtripIntervalMs(context: Context, intervalMs: Long) {
@@ -372,6 +374,29 @@ object WalkSettings {
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun creds(context: Context): SharedPreferences {
+        migrateCredentials(context)
+        return context.getSharedPreferences(CRED_PREFS, Context.MODE_PRIVATE)
+    }
+
+    /** Copies a username or password still stored in walk_settings, then removes those keys. */
+    private fun migrateCredentials(context: Context) {
+        val stored = prefs(context)
+        val hasUser = stored.contains(NTRIP_USERNAME)
+        val hasPassword = stored.contains(NTRIP_PASSWORD)
+        if (!hasUser && !hasPassword) return
+        val cred = context.getSharedPreferences(CRED_PREFS, Context.MODE_PRIVATE)
+        val copy = cred.edit()
+        if (hasUser && !cred.contains(NTRIP_USERNAME)) {
+            copy.putString(NTRIP_USERNAME, stored.getString(NTRIP_USERNAME, "").orEmpty())
+        }
+        if (hasPassword && !cred.contains(NTRIP_PASSWORD)) {
+            copy.putString(NTRIP_PASSWORD, stored.getString(NTRIP_PASSWORD, "").orEmpty())
+        }
+        if (!copy.commit()) return
+        stored.edit().remove(NTRIP_USERNAME).remove(NTRIP_PASSWORD).commit()
+    }
 
     private const val GREEN = "green_dbm"
     private const val YELLOW = "yellow_dbm"

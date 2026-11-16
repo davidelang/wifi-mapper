@@ -9,30 +9,25 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 
 /** Keeps the walk recording after the screen turns off, and offers Stop on the notification. */
 class RecordingService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
+    private val main = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        synchronized(gate) { instance = this }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = notification()
-        if (Build.VERSION.SDK_INT >= 34) {
-            try {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-                )
-            } catch (_: SecurityException) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-            }
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        showForeground()
         if (intent?.action == ACTION_STOP) {
             (application as WifiMapperApp).endRecording()
             return START_NOT_STICKY
@@ -43,9 +38,32 @@ class RecordingService : Service() {
 
     override fun onDestroy() {
         releaseWake()
+        synchronized(gate) {
+            if (instance === this) instance = null
+        }
         val app = application as WifiMapperApp
         if (app.recorder.openRunId != null) app.endRecording()
         super.onDestroy()
+    }
+
+    /** Location for the whole walk. Connected-device is added only while a reason is active. */
+    private fun showForeground() {
+        val notification = notification()
+        if (Build.VERSION.SDK_INT >= 34) {
+            val connected = synchronized(gate) { reasons.isNotEmpty() }
+            val type = if (connected) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            }
+            try {
+                startForeground(NOTIFICATION_ID, notification, type)
+            } catch (_: SecurityException) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
     }
 
     private fun acquireWake() {
@@ -90,12 +108,37 @@ class RecordingService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.davidlang.wifimapper.STOP_RECORDING"
+        const val REASON_UWB = "uwb"
+        const val REASON_AT_AP = "at_ap"
         private const val CHANNEL = "recording"
         private const val NOTIFICATION_ID = 7
+        private val gate = Any()
+        private val reasons = HashSet<String>()
+        private var instance: RecordingService? = null
 
         fun start(context: Context) {
             val intent = Intent(context, RecordingService::class.java)
             context.startForegroundService(intent)
+        }
+
+        /** Drops a previous walk's reasons before this walk starts the service. */
+        fun prepareWalk() {
+            synchronized(gate) { reasons.clear() }
+        }
+
+        /** Updates the running service. A reason set before it exists is applied on start. */
+        fun noteConnectedDevice(reason: String, active: Boolean) {
+            val service = synchronized(gate) {
+                if (active) reasons.add(reason) else reasons.remove(reason)
+                instance
+            } ?: return
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                service.showForeground()
+            } else {
+                service.main.post {
+                    if (synchronized(gate) { instance } === service) service.showForeground()
+                }
+            }
         }
     }
 }

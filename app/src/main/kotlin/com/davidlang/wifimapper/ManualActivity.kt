@@ -7,8 +7,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
+import android.widget.ScrollView
 import android.widget.TextView
 import java.io.IOException
+
+internal const val MANUAL_SECTION = "manual_section"
 
 // Empty hides both web actions. The reader does not upload the manual.
 internal const val MANUAL_LANGUAGE_URL = ""
@@ -21,6 +24,8 @@ class ManualActivity : Activity() {
         title = S("Manual")
         val body = findViewById<TextView>(R.id.body)
         body.text = readBundledManual() ?: S("The manual could not be read.")
+        val section = intent.getStringExtra(MANUAL_SECTION)
+        if (!section.isNullOrEmpty()) body.post { scrollToSection(body, section) }
         val language = findViewById<Button>(R.id.language_web)
         language.text = S("This language on the web")
         val showLanguage = MANUAL_LANGUAGE_URL.isNotEmpty() && !englishLocale()
@@ -47,6 +52,18 @@ class ManualActivity : Activity() {
         } catch (_: IOException) {
             null
         }
+    }
+
+    private fun scrollToSection(body: TextView, section: String, retry: Boolean = true) {
+        val at = body.text?.toString()?.indexOf("# $section") ?: -1
+        if (at < 0) return
+        val layout = body.layout
+        if (layout == null) {
+            if (retry) body.post { scrollToSection(body, section, retry = false) }
+            return
+        }
+        val top = layout.getLineTop(layout.getLineForOffset(at))
+        (body.parent as? ScrollView)?.scrollTo(0, top)
     }
 
     private fun openWeb(url: String) {

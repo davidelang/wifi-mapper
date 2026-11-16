@@ -24,6 +24,10 @@ Wi-Fi Mapper records the walk on this phone. About shows the version. The record
 
 Tip offers a small, medium, or large tip through Google Play. A build that is not from the Play Store says tips are on the Play Store version.
 
+# Privacy
+
+Backup is your own copy of your walk files and your venue files. The caster password and other credentials are not backed up. The app uses the internet to connect to the caster you configured. The billing permission is for tips.
+
 # Levels and runs
 
 Use a level for each 2d slice you walk. A building usually has only a few. Going up or down is a level change. Coming back uses the same level again.

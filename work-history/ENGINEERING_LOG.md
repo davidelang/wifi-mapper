@@ -271,3 +271,9 @@
 ## 2026-11-16 - NTRIP wait uses decoded corrections
 
 - A steady station, satellite set, and ranges lengthens the NTRIP wait. The MSM epoch is not a change. age_ms is receipt minus that epoch in UTC, and a GGA sentence is sent only from the current fix.
+
+## 2026-11-16 - play permissions execution start
+
+- Approved plan: sandbox/plans/play-permissions-20261116-0902-plan.md
+- Work: location foreground type unless UWB or at-AP is active; battery settings list; declare INTERNET; exclude NTRIP credentials from backup; privacy note
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

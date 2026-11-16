@@ -698,6 +698,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         startBle()
         startLldp()
         try {
+            RecordingService.prepareWalk()
             RecordingService.start(context)
         } catch (_: Throwable) {
         }
@@ -779,13 +780,16 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
             try {
                 cm.requestNetwork(request, callback)
+                RecordingService.noteConnectedDevice(RecordingService.REASON_AT_AP, true)
                 true
             } catch (denied: SecurityException) {
                 // Missing CHANGE_NETWORK_STATE. The callback was never registered.
                 if (joinCallback === callback) joinCallback = null
+                RecordingService.noteConnectedDevice(RecordingService.REASON_AT_AP, false)
                 throw denied
             } catch (_: Throwable) {
                 if (joinCallback === callback) joinCallback = null
+                RecordingService.noteConnectedDevice(RecordingService.REASON_AT_AP, false)
                 false
             }
         }
@@ -796,6 +800,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val callback = synchronized(joinLock) {
             val current = joinCallback
             joinCallback = null
+            RecordingService.noteConnectedDevice(RecordingService.REASON_AT_AP, false)
             current
         }
         if (callback != null) {
@@ -830,8 +835,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         main.removeCallbacks(positionTick)
         gate.cancel()
         ranging.abandonAll()
-        uwbRanger?.stop()
+        val ranger = uwbRanger
         uwbRanger = null
+        ranger?.stop()
+        if (ranger != null) RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, false)
         try {
             context.unregisterReceiver(scanReceiver)
         } catch (_: Throwable) {
@@ -873,6 +880,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             },
         )
         uwbRanger = ranger
+        RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, true)
         ranger.start()
     }
 
