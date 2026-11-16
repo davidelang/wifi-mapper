@@ -323,6 +323,7 @@ data class RecordedLine(
     val placement: StretchPlacement? = null,
     val scanAgeMs: Long? = null,
     val proposedBssid: String? = null,
+    val rank: String? = null,
     val chosenBssid: String? = null,
     val markOverride: Boolean? = null,
     val identityMethod: String? = null,
@@ -412,6 +413,7 @@ data class RecordedLine(
         if (type == "placement" && placement != null) placement.write(o)
         o.putValue("scan_age_ms", scanAgeMs)
         o.putValue("proposed_bssid", proposedBssid)
+        o.putValue("rank", rank)
         o.putValue("chosen_bssid", chosenBssid)
         if (markOverride != null) o.put("override", markOverride)
         o.putValue("identity_method", identityMethod)
@@ -489,6 +491,7 @@ data class RecordedLine(
                 placement = if (type == "placement") StretchPlacement.parse(o) else null,
                 scanAgeMs = o.optLongOrNull("scan_age_ms"),
                 proposedBssid = o.optStringOrNull("proposed_bssid"),
+                rank = o.optStringOrNull("rank"),
                 chosenBssid = o.optStringOrNull("chosen_bssid"),
                 markOverride = o.optBoolOrNull("override"),
                 identityMethod = o.optStringOrNull("identity_method"),

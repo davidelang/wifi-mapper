@@ -23,13 +23,98 @@ class AtApTest {
         val strong = rows[3].copy(rssi = -30)
         val ranges = mapOf("aa:aa:aa:aa:aa:01" to 4.0, "aa:aa:aa:aa:aa:02" to 9.0)
         val ranked = rankAtAp(rows + strong, ranges, listOf("lobby"), true, setOf("2.4", "5", "6"), 8.0)
-        assertEquals(listOf("aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02", "aa:aa:aa:aa:aa:04", "aa:aa:aa:aa:aa:03"), ranked.map { it.bssid })
+        assertEquals(listOf("aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:04", "aa:aa:aa:aa:aa:03", "aa:aa:aa:aa:aa:02"), ranked.map { it.bssid })
         assertEquals("2.4", ranked[0].band)
         assertEquals(4.0, ranked[0].distanceM)
+        assertEquals("rtt", atApRankKey(ranked[0], 8.0))
         val all = rankAtAp(rows, emptyMap(), emptyList(), true, setOf("2.4", "5", "6"), 8.0)
         assertTrue(all.any { it.ssid == "other" })
-        val five = rankAtAp(rows, emptyMap(), emptyList(), false, setOf("5"), 8.0)
+        val fiveOnly = listOf(
+            obs("cc:cc:cc:cc:cc:01", -70, 5180, "lobby"),
+            obs("cc:cc:cc:cc:cc:02", -40, 5220, "lobby"),
+            obs("cc:cc:cc:cc:cc:03", -10, 2412, "lobby"),
+        )
+        val five = rankAtAp(fiveOnly, emptyMap(), emptyList(), false, setOf("5"), 8.0)
+        assertEquals(listOf("cc:cc:cc:cc:cc:02", "cc:cc:cc:cc:cc:01"), five.map { it.bssid })
         assertTrue(five.all { it.band == "5" })
+        val mixed = listOf(
+            obs("dd:dd:dd:dd:dd:01", -88, 5955, "lobby"),
+            obs("dd:dd:dd:dd:dd:02", -40, 5180, "lobby"),
+        )
+        val loud = rankAtAp(mixed, emptyMap(), emptyList(), false, setOf("2.4", "5", "6"), 8.0)
+        assertEquals(listOf("dd:dd:dd:dd:dd:02", "dd:dd:dd:dd:dd:01"), loud.map { it.bssid })
+        assertEquals("6", loud[1].band)
+        assertEquals("rssi", atApRankKey(loud[0], 8.0))
+        val nearer = obs("ee:ee:ee:ee:ee:01", -80, 5955, "lobby")
+        val louder = obs("ee:ee:ee:ee:ee:02", -20, 2412, "lobby")
+        val byDistance = rankAtAp(
+            listOf(louder, nearer),
+            mapOf("ee:ee:ee:ee:ee:01" to 3.0, "ee:ee:ee:ee:ee:02" to 8.0),
+            emptyList(),
+            false,
+            setOf("2.4", "5", "6"),
+            8.0,
+        )
+        assertEquals(listOf("ee:ee:ee:ee:ee:01", "ee:ee:ee:ee:ee:02"), byDistance.map { it.bssid })
+        val short = obs("ff:ff:ff:ff:ff:01", -90, 2412, "a")
+        val longIn = obs("ff:ff:ff:ff:ff:02", -30, 5955, "a")
+        val two = rankAtAp(
+            listOf(longIn, short),
+            mapOf("ff:ff:ff:ff:ff:01" to 2.0, "ff:ff:ff:ff:ff:02" to 7.0),
+            emptyList(),
+            false,
+            setOf("2.4", "5", "6"),
+            8.0,
+        )
+        assertEquals(listOf("ff:ff:ff:ff:ff:01", "ff:ff:ff:ff:ff:02"), two.map { it.bssid })
+        val past = rankAtAp(
+            listOf(obs("11:11:11:11:11:01", -90, 5955, "a"), obs("11:11:11:11:11:02", -40, 2412, "a")),
+            mapOf("11:11:11:11:11:01" to 9.0),
+            emptyList(),
+            false,
+            setOf("2.4", "5", "6"),
+            8.0,
+        )
+        assertEquals("11:11:11:11:11:02", past.first().bssid)
+        assertEquals("6", past[1].band)
+        assertEquals("rssi", atApRankKey(past.first(), 8.0))
+        assertEquals("rtt", atApRankKey(past[1].copy(distanceM = 8.0), 8.0))
+    }
+
+    @Test
+    fun markRecordsWhetherRttOrRssiProposedIt() {
+        val h = recorder()
+        val level = h.recorder.createLevel("A")
+        h.recorder.start(level, RunInfo(), clocks())
+        val inRange = AtApCandidate("aa:aa:aa:aa:aa:01", -80, 5955, "6", distanceM = 4.0)
+        val loud = AtApCandidate("aa:aa:aa:aa:aa:02", -40, 5180, "5")
+        h.recorder.addMark(
+            clocks(),
+            null,
+            null,
+            inRange.bssid,
+            proposedBssid = inRange.bssid,
+            chosenBssid = inRange.bssid,
+            rank = atApRankKey(inRange, 8.0),
+            candidates = listOf(inRange, loud),
+        )
+        h.recorder.addMark(
+            clocks(),
+            null,
+            null,
+            loud.bssid,
+            proposedBssid = loud.bssid,
+            chosenBssid = loud.bssid,
+            rank = atApRankKey(loud, 8.0),
+            candidates = listOf(loud, inRange.copy(distanceM = 9.0, band = "6")),
+        )
+        val written = marks(h)
+        assertEquals("rtt", written[0].getString("rank"))
+        assertEquals("6", written[0].getJSONArray("candidates").getJSONObject(0).getString("band"))
+        assertEquals("rssi", written[1].getString("rank"))
+        assertEquals("6", written[1].getJSONArray("candidates").getJSONObject(1).getString("band"))
+        assertEquals("rtt", RecordedLine.parse(written[0].toString()).rank)
+        assertEquals("rssi", RecordedLine.parse(written[1].toString()).rank)
     }
 
     @Test

@@ -263,3 +263,7 @@
 
 - Plan: sandbox/plans/placement-frames-20261116-0743-plan.md
 - Keep venue x/y and walk-local GPS east/north in separate frames, record the GPS origin, and reproject combine from lat/lon
+
+## 2026-11-16 - at-AP rank ignores band
+
+- Implementing at-ap-rssi-rank-20261116-0829-plan.md: after in-range RTT, rank by strongest RSSI. Band is not a rank. The mark stores rank rtt or rssi.

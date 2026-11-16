@@ -1158,6 +1158,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     scanAgeMs = pick.ageMs,
                     proposedBssid = ranked.first().bssid,
                     chosenBssid = chosen.bssid,
+                    rank = atApRankKey(ranked.first(), rttLimit),
                     markOverride = choice.markOverride,
                     identityMethod = resolved.method,
                     moved = atApMoved(startSnap, end, moveLimit),

@@ -603,6 +603,7 @@ class WalkRecorder(
         outcome: String? = null,
         candidates: List<AtApCandidate>? = null,
         posStart: LocationSnapshot? = null,
+        rank: String? = null,
     ): Int {
         check(sink != null) { "no open run" }
         val clean = label?.takeIf { it.isNotBlank() }
@@ -631,6 +632,7 @@ class WalkRecorder(
             bssidMismatch = bssidMismatch,
             candidates = candidates,
             posStart = posStart,
+            rank = rank,
         )
     }
 
@@ -808,6 +810,7 @@ class WalkRecorder(
         bssidMismatch: Boolean? = null,
         candidates: List<AtApCandidate>? = null,
         posStart: LocationSnapshot? = null,
+        rank: String? = null,
         rtcmReceivedMs: Long? = null,
         rtcmAgeMs: Long? = null,
         payloadHex: String? = null,
@@ -871,6 +874,7 @@ class WalkRecorder(
             scanAgeMs = scanAgeMs,
             proposedBssid = proposedBssid,
             chosenBssid = chosenBssid,
+            rank = rank,
             markOverride = markOverride,
             identityMethod = identityMethod,
             moved = moved,

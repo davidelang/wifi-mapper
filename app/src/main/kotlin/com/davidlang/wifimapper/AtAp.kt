@@ -72,7 +72,7 @@ fun atApBandSet(text: String?): Set<String> {
 
 /**
  * One candidate per remaining BSSID. In-range RTT first, shortest distance.
- * Then 6 GHz, 5 GHz, 2.4 GHz, and RSSI only inside a band.
+ * Then the strongest RSSI. Band is not a rank.
  */
 fun rankAtAp(
     observations: List<BssidObs>,
@@ -112,13 +112,13 @@ fun rankAtAp(
     }.thenBy { candidate ->
         val distance = candidate.distanceM
         if (distance != null && distance <= rttAtApM) distance else Double.MAX_VALUE
-    }.thenBy { candidate ->
-        when (candidate.band) {
-            "6" -> 0
-            "5" -> 1
-            else -> 2
-        }
     }.thenByDescending { it.rssi })
+}
+
+/** `rtt` when the proposal won on an in-range distance, otherwise `rssi`. */
+fun atApRankKey(proposal: AtApCandidate, rttAtApM: Double): String {
+    val distance = proposal.distanceM
+    return if (distance != null && distance <= rttAtApM) "rtt" else "rssi"
 }
 
 /**

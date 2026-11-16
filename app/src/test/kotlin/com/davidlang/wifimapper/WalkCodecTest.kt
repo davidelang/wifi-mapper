@@ -1684,6 +1684,7 @@ class WalkCodecTest {
             scanAgeMs = 0L,
             proposedBssid = "aa:bb:cc:dd:ee:02",
             chosenBssid = "aa:bb:cc:dd:ee:02",
+            rank = "rtt",
             markOverride = false,
             identityMethod = "beacon",
             moved = false,
