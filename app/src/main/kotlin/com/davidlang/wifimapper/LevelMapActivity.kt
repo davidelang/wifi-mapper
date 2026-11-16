@@ -706,45 +706,71 @@ class LevelMapActivity : Activity() {
         })
         parent.addView(gpsAccuracy, 22)
         parent.addView(caption(S("meters")), 23)
-        parent.addView(caption(S("Move notice")), 24)
-        parent.addView(placeField(WalkSettings.moveNoticeM(this)) { WalkSettings.setMoveNoticeM(this, it) }, 25)
-        parent.addView(caption(S("ARCore scale min")), 26)
-        parent.addView(placeField(WalkSettings.arcoreScaleMin(this)) { WalkSettings.setArcoreScaleMin(this, it) }, 27)
-        parent.addView(caption(S("ARCore scale max")), 28)
-        parent.addView(placeField(WalkSettings.arcoreScaleMax(this)) { WalkSettings.setArcoreScaleMax(this, it) }, 29)
-        parent.addView(caption(S("GPS pair factor")), 30)
-        parent.addView(placeField(WalkSettings.gpsPairFactor(this)) { WalkSettings.setGpsPairFactor(this, it) }, 31)
-        parent.addView(caption(S("Direction disagree")), 32)
-        parent.addView(placeField(WalkSettings.directionDisagreeDeg(this)) { WalkSettings.setDirectionDisagreeDeg(this, it) }, 33)
-        parent.addView(caption(S("Outlier sigma")), 34)
-        parent.addView(placeField(WalkSettings.outlierSigma(this)) { WalkSettings.setOutlierSigma(this, it) }, 35)
-        parent.addView(caption(S("Venue max")), 36)
-        parent.addView(placeField(WalkSettings.venueMaxM(this)) { WalkSettings.setVenueMaxM(this, it) }, 37)
-        parent.addView(caption(S("RTT max stddev")), 38)
-        parent.addView(placeField(WalkSettings.rttMaxStddevM(this)) { WalkSettings.setRttMaxStddevM(this, it) }, 39)
-        parent.addView(caption(S("RTT min successes")), 40)
-        parent.addView(placeField(WalkSettings.rttMinSuccesses(this).toDouble()) { WalkSettings.setRttMinSuccesses(this, it) }, 41)
-        parent.addView(caption(S("RTT max")), 42)
-        parent.addView(placeField(WalkSettings.rttMaxM(this)) { WalkSettings.setRttMaxM(this, it) }, 43)
-        parent.addView(caption(S("Fit strong")), 44)
-        parent.addView(placeField(WalkSettings.fitStrongM(this)) { WalkSettings.setFitStrongM(this, it) }, 45)
-        parent.addView(caption(S("Fit weak")), 46)
-        parent.addView(placeField(WalkSettings.fitWeakM(this)) { WalkSettings.setFitWeakM(this, it) }, 47)
-        parent.addView(caption(S("UWB max error")), 48)
-        parent.addView(placeField(WalkSettings.uwbMaxErrorM(this)) { WalkSettings.setUwbMaxErrorM(this, it) }, 49)
-        parent.addView(caption(S("UWB min count")), 50)
-        parent.addView(placeField(WalkSettings.uwbMinCount(this).toDouble()) { WalkSettings.setUwbMinCount(this, it) }, 51)
-        parent.addView(caption(S("UWB off axis")), 52)
-        parent.addView(placeField(WalkSettings.uwbOffAxisDeg(this)) { WalkSettings.setUwbOffAxisDeg(this, it) }, 53)
-        parent.addView(caption(S("UWB angle weight")), 54)
-        parent.addView(placeField(WalkSettings.uwbAngleWeight(this)) { WalkSettings.setUwbAngleWeight(this, it) }, 55)
-        parent.addView(caption(S("RSSI min APs")), 56)
-        parent.addView(placeField(WalkSettings.rssiMinAps(this).toDouble()) { WalkSettings.setRssiMinAps(this, it) }, 57)
-        parent.addView(caption(S("RSSI min")), 58)
-        parent.addView(signedField(WalkSettings.rssiMinDbm(this).toDouble()) { WalkSettings.setRssiMinDbm(this, it) }, 59)
-        parent.addView(caption(S("RSSI agree")), 60)
-        parent.addView(placeField(WalkSettings.rssiAgreeDb(this)) { WalkSettings.setRssiAgreeDb(this, it) }, 61)
-        parent.addView(button(S("Import floor plan")) { importFloor() }, 62)
+        val caster = WalkSettings.ntrip(this)
+        parent.addView(caption(S("Caster host")), 24)
+        parent.addView(savedText(caster.host) { WalkSettings.setNtripHost(this, it) }, 25)
+        parent.addView(caption(S("Caster port")), 26)
+        parent.addView(savedText(caster.port.toString(), number = true) { text ->
+            val port = text.toIntOrNull() ?: return@savedText
+            WalkSettings.setNtripPort(this, port)
+        }, 27)
+        parent.addView(caption(S("Mount point")), 28)
+        parent.addView(savedText(caster.mount) { WalkSettings.setNtripMount(this, it) }, 29)
+        parent.addView(caption(S("Caster user")), 30)
+        parent.addView(savedText(caster.username) { WalkSettings.setNtripUsername(this, it) }, 31)
+        parent.addView(caption(S("Caster password")), 32)
+        parent.addView(savedText(caster.password, password = true) { WalkSettings.setNtripPassword(this, it) }, 33)
+        parent.addView(caption(S("Correction interval (s)")), 34)
+        parent.addView(savedText(trimNumber(caster.intervalMs / 1000.0), decimal = true) { text ->
+            val seconds = text.toDoubleOrNull() ?: return@savedText
+            if (!seconds.isFinite() || seconds <= 0.0) return@savedText
+            WalkSettings.setNtripIntervalMs(this, (seconds * 1000.0).toLong())
+        }, 35)
+        parent.addView(caption(S("Minimum correction interval (s)")), 36)
+        parent.addView(savedText(trimNumber(caster.minIntervalMs / 1000.0), decimal = true) { text ->
+            val seconds = text.toDoubleOrNull() ?: return@savedText
+            if (!seconds.isFinite() || seconds <= 0.0) return@savedText
+            WalkSettings.setNtripMinIntervalMs(this, (seconds * 1000.0).toLong())
+        }, 37)
+        parent.addView(caption(S("Move notice")), 38)
+        parent.addView(placeField(WalkSettings.moveNoticeM(this)) { WalkSettings.setMoveNoticeM(this, it) }, 39)
+        parent.addView(caption(S("ARCore scale min")), 40)
+        parent.addView(placeField(WalkSettings.arcoreScaleMin(this)) { WalkSettings.setArcoreScaleMin(this, it) }, 41)
+        parent.addView(caption(S("ARCore scale max")), 42)
+        parent.addView(placeField(WalkSettings.arcoreScaleMax(this)) { WalkSettings.setArcoreScaleMax(this, it) }, 43)
+        parent.addView(caption(S("GPS pair factor")), 44)
+        parent.addView(placeField(WalkSettings.gpsPairFactor(this)) { WalkSettings.setGpsPairFactor(this, it) }, 45)
+        parent.addView(caption(S("Direction disagree")), 46)
+        parent.addView(placeField(WalkSettings.directionDisagreeDeg(this)) { WalkSettings.setDirectionDisagreeDeg(this, it) }, 47)
+        parent.addView(caption(S("Outlier sigma")), 48)
+        parent.addView(placeField(WalkSettings.outlierSigma(this)) { WalkSettings.setOutlierSigma(this, it) }, 49)
+        parent.addView(caption(S("Venue max")), 50)
+        parent.addView(placeField(WalkSettings.venueMaxM(this)) { WalkSettings.setVenueMaxM(this, it) }, 51)
+        parent.addView(caption(S("RTT max stddev")), 52)
+        parent.addView(placeField(WalkSettings.rttMaxStddevM(this)) { WalkSettings.setRttMaxStddevM(this, it) }, 53)
+        parent.addView(caption(S("RTT min successes")), 54)
+        parent.addView(placeField(WalkSettings.rttMinSuccesses(this).toDouble()) { WalkSettings.setRttMinSuccesses(this, it) }, 55)
+        parent.addView(caption(S("RTT max")), 56)
+        parent.addView(placeField(WalkSettings.rttMaxM(this)) { WalkSettings.setRttMaxM(this, it) }, 57)
+        parent.addView(caption(S("Fit strong")), 58)
+        parent.addView(placeField(WalkSettings.fitStrongM(this)) { WalkSettings.setFitStrongM(this, it) }, 59)
+        parent.addView(caption(S("Fit weak")), 60)
+        parent.addView(placeField(WalkSettings.fitWeakM(this)) { WalkSettings.setFitWeakM(this, it) }, 61)
+        parent.addView(caption(S("UWB max error")), 62)
+        parent.addView(placeField(WalkSettings.uwbMaxErrorM(this)) { WalkSettings.setUwbMaxErrorM(this, it) }, 63)
+        parent.addView(caption(S("UWB min count")), 64)
+        parent.addView(placeField(WalkSettings.uwbMinCount(this).toDouble()) { WalkSettings.setUwbMinCount(this, it) }, 65)
+        parent.addView(caption(S("UWB off axis")), 66)
+        parent.addView(placeField(WalkSettings.uwbOffAxisDeg(this)) { WalkSettings.setUwbOffAxisDeg(this, it) }, 67)
+        parent.addView(caption(S("UWB angle weight")), 68)
+        parent.addView(placeField(WalkSettings.uwbAngleWeight(this)) { WalkSettings.setUwbAngleWeight(this, it) }, 69)
+        parent.addView(caption(S("RSSI min APs")), 70)
+        parent.addView(placeField(WalkSettings.rssiMinAps(this).toDouble()) { WalkSettings.setRssiMinAps(this, it) }, 71)
+        parent.addView(caption(S("RSSI min")), 72)
+        parent.addView(signedField(WalkSettings.rssiMinDbm(this).toDouble()) { WalkSettings.setRssiMinDbm(this, it) }, 73)
+        parent.addView(caption(S("RSSI agree")), 74)
+        parent.addView(placeField(WalkSettings.rssiAgreeDb(this)) { WalkSettings.setRssiAgreeDb(this, it) }, 75)
+        parent.addView(button(S("Import floor plan")) { importFloor() }, 76)
         hideFloor = CheckBox(this)
         hideFloor.text = S("Hide floor plan")
         hideFloor.setOnCheckedChangeListener { _, checked ->
@@ -757,18 +783,18 @@ class LevelMapActivity : Activity() {
             saveFloor()
             if (ready) render()
         }
-        parent.addView(hideFloor, 63)
+        parent.addView(hideFloor, 77)
         parent.addView(button(S("Clear pins")) {
             if (floorEditBlocked(floorNudgeWrites(floorSourceRun, floorPicture(), walkRunId()))) return@button
             floorPins.clear()
             saveFloor()
             render()
-        }, 64)
+        }, 78)
         parent.addView(
             caption(S("The first pin is one corner. The second is the next corner. The third is optional.")),
-            65,
+            79,
         )
-        parent.addView(caption(S("Compare")), 66)
+        parent.addView(caption(S("Compare")), 80)
         comparePick = spinnerView(
             listOf(
                 S("Together"),
@@ -779,8 +805,8 @@ class LevelMapActivity : Activity() {
             ),
         )
         comparePick.onItemSelectedListener = changeListener { render() }
-        parent.addView(comparePick, 67)
-        parent.addView(button(S("Same conditions")) { markSameConditions() }, 68)
+        parent.addView(comparePick, 81)
+        parent.addView(button(S("Same conditions")) { markSameConditions() }, 82)
         parent.addView(caption(S("SSID group")))
         groupSsidPick = spinnerView(emptyList())
         groupRolePick = spinnerView(listOf(S("Unchanged"), S("Test"), S("Exclude")))
@@ -1007,6 +1033,32 @@ class LevelMapActivity : Activity() {
                 if (!value.isFinite() || value <= 0.0) return
                 apply(value)
                 if (ready) render()
+            }
+        })
+        return edit
+    }
+
+    private fun savedText(
+        start: String,
+        password: Boolean = false,
+        number: Boolean = false,
+        decimal: Boolean = false,
+        apply: (String) -> Unit,
+    ): EditText {
+        val edit = field("")
+        if (password) {
+            edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        } else if (number) {
+            edit.inputType = InputType.TYPE_CLASS_NUMBER
+        } else if (decimal) {
+            edit.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        edit.setText(start)
+        edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                apply(s?.toString().orEmpty())
             }
         })
         return edit

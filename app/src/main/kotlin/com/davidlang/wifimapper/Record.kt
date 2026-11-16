@@ -70,6 +70,10 @@ data class RunInfo(
     val rssiMinAps: Int? = null,
     val rssiMinDbm: Int? = null,
     val rssiAgreeDb: Double? = null,
+    val ntripHost: String? = null,
+    val ntripMount: String? = null,
+    val ntripIntervalMs: Long? = null,
+    val ntripMinIntervalMs: Long? = null,
 ) {
     companion object
 }
@@ -158,6 +162,7 @@ data class Fix(
     val speedAccuracyMps: Double? = null,
     val bearingAccuracyDeg: Double? = null,
     val mock: Boolean? = null,
+    val source: String? = null,
 ) {
     companion object
 }
@@ -172,6 +177,11 @@ data class GnssSat(
     val state: Int,
     val timeOffsetNs: Double,
     val used: Boolean? = null,
+    val adrM: Double? = null,
+    val adrUncertaintyM: Double? = null,
+    val carrierHz: Double? = null,
+    val azimuthDeg: Double? = null,
+    val elevationDeg: Double? = null,
 ) {
     companion object
 }
@@ -314,6 +324,10 @@ data class RecordedLine(
     val bssidMismatch: Boolean? = null,
     val candidates: List<AtApCandidate>? = null,
     val posStart: LocationSnapshot? = null,
+    val rtcmReceivedMs: Long? = null,
+    val rtcmAgeMs: Long? = null,
+    val payloadHex: String? = null,
+    val rtcmError: String? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -386,6 +400,12 @@ data class RecordedLine(
             posStart.write(child)
             o.put("pos_start", child)
         }
+        if (type == "rtcm") {
+            o.putValue("received_ms", rtcmReceivedMs)
+            o.putValue("age_ms", rtcmAgeMs)
+            o.putValue("payload_hex", payloadHex)
+            o.putValue("error", rtcmError)
+        }
         return o
     }
 
@@ -456,6 +476,10 @@ data class RecordedLine(
                     null
                 },
                 posStart = if (o.has("pos_start")) LocationSnapshot.parse(o.getJSONObject("pos_start"), true) else null,
+                rtcmReceivedMs = if (type == "rtcm") o.optLongOrNull("received_ms") else null,
+                rtcmAgeMs = if (type == "rtcm") o.optLongOrNull("age_ms") else null,
+                payloadHex = if (type == "rtcm") o.optStringOrNull("payload_hex") else null,
+                rtcmError = if (type == "rtcm") o.optStringOrNull("error") else null,
             )
         }
     }
@@ -526,6 +550,10 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("rssi_min_aps", rssiMinAps)
     o.putValue("rssi_min_dbm", rssiMinDbm)
     o.putValue("rssi_agree_db", rssiAgreeDb)
+    o.putValue("ntrip_host", ntripHost)
+    o.putValue("ntrip_mount", ntripMount)
+    o.putValue("ntrip_interval_ms", ntripIntervalMs)
+    o.putValue("ntrip_min_interval_ms", ntripMinIntervalMs)
 }
 
 private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
@@ -593,6 +621,10 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     rssiMinAps = o.optIntOrNull("rssi_min_aps"),
     rssiMinDbm = o.optIntOrNull("rssi_min_dbm"),
     rssiAgreeDb = o.optDoubleOrNull("rssi_agree_db"),
+    ntripHost = o.optStringOrNull("ntrip_host"),
+    ntripMount = o.optStringOrNull("ntrip_mount"),
+    ntripIntervalMs = o.optLongOrNull("ntrip_interval_ms"),
+    ntripMinIntervalMs = o.optLongOrNull("ntrip_min_interval_ms"),
 )
 
 private fun jsonStrings(values: List<String>): JSONArray {
@@ -781,6 +813,7 @@ private fun Fix.toJson(): JSONObject {
     o.putValue("speed_accuracy_mps", speedAccuracyMps)
     o.putValue("bearing_accuracy_deg", bearingAccuracyDeg)
     if (mock != null) o.put("mock", mock)
+    o.putValue("source", source)
     return o
 }
 
@@ -796,6 +829,7 @@ private fun Fix.Companion.parse(o: JSONObject) = Fix(
     speedAccuracyMps = o.optDoubleOrNull("speed_accuracy_mps"),
     bearingAccuracyDeg = o.optDoubleOrNull("bearing_accuracy_deg"),
     mock = o.optBoolOrNull("mock"),
+    source = o.optStringOrNull("source"),
 )
 
 private fun GnssFix.toJson(): JSONObject {
@@ -820,6 +854,9 @@ private fun GnssSat.toJson(): JSONObject {
     o.put("state", state)
     o.put("time_offset_ns", timeOffsetNs)
     o.putValue("used", used)
+    o.putValue("adr_m", adrM)
+    o.putValue("adr_uncertainty_m", adrUncertaintyM)
+    o.putValue("carrier_hz", carrierHz)
     return o
 }
 
@@ -850,6 +887,9 @@ private fun GnssSat.Companion.parse(o: JSONObject) = GnssSat(
     state = o.getInt("state"),
     timeOffsetNs = o.getDouble("time_offset_ns"),
     used = o.optBoolOrNull("used"),
+    adrM = o.optDoubleOrNull("adr_m"),
+    adrUncertaintyM = o.optDoubleOrNull("adr_uncertainty_m"),
+    carrierHz = o.optDoubleOrNull("carrier_hz"),
 )
 
 private fun ArFix.toJson(): JSONObject {

@@ -1449,6 +1449,9 @@ class WalkCodecTest {
                 "run",
                 "level",
                 "position",
+                "gnss",
+                "rtcm",
+                "gps",
                 "scan",
                 "scan_attempt",
                 "association",
@@ -1502,6 +1505,15 @@ class WalkCodecTest {
             altitudeM = 3.0,
         )
         h.recorder.addPosition(clocks(), trailLocation())
+        val gnssSat = sat(1, true).copy(adrM = 12.5, adrUncertaintyM = 0.02, carrierHz = 1_575_420_000.0)
+        h.recorder.addGnss(clocks(), GnssFix(1_000L, -2_000L, 0.5, linkedMapOf("gps" to listOf(gnssSat))))
+        h.recorder.addRtcm(clocks(), 1_700_000_000_000L, 0L, "d300", null)
+        h.recorder.addRtcm(clocks(), 1_700_000_000_000L, null, null, "SocketTimeoutException")
+        h.recorder.addDifferential(
+            clocks(),
+            Fix(lat = 1.0, lon = 2.0, accuracyM = 4.0, source = "differential"),
+            trailLocation(),
+        )
         h.recorder.addAnchor(clocks(), 7, 0.25, 0.01)
         h.recorder.addScan(
             clocks(),
@@ -1718,6 +1730,10 @@ class WalkCodecTest {
         rssiMinAps = 4,
         rssiMinDbm = -82,
         rssiAgreeDb = 10.0,
+        ntripHost = "caster.example",
+        ntripMount = "MOUNT",
+        ntripIntervalMs = 180_000L,
+        ntripMinIntervalMs = 60_000L,
     )
 
     private fun fullBssid(fix: RttFix): BssidObs = BssidObs(

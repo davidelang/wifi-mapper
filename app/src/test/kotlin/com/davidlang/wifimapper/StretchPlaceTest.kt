@@ -40,6 +40,46 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun differentialFixIsEligibleForPlacement() {
+        val fix = pose(3, 1, 1.0, 2.0, east = 10.0, north = 20.0, accuracy = 3.0, type = "gps")
+        val gps = fix.location!!.gps!!.copy(source = "differential")
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0),
+            fix.copy(location = fix.location!!.copy(gps = gps)),
+        )
+        val placement = solve(lines).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(GRADE_STRONG, placement.grade)
+        assertTrue(placement.seqs.contains(3))
+        assertEquals(9.0, placement.tx, 1e-6)
+        assertEquals(18.0, placement.ty, 1e-6)
+    }
+
+    @Test
+    fun differentialFixStaysOutOfTheStopAverage() {
+        val third = pose(
+            3,
+            1,
+            0.0,
+            0.0,
+            east = 30.0,
+            north = 0.0,
+            accuracy = 3.0,
+            utc = 1_500L,
+            mono = 1_500L,
+            type = "gps",
+        )
+        val lines = listOf(
+            pose(1, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0, utc = 1_000L, mono = 1_000L),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0, utc = 2_000L, mono = 2_000L),
+            third.copy(location = third.location!!.copy(gps = third.location!!.gps!!.copy(source = "differential"))),
+        )
+        val placement = solve(lines).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(2, placement.fixCount)
+        assertTrue(placement.seqs.contains(3))
+    }
+
+    @Test
     fun wildScaleStaysUndrawn() {
         val lines = listOf(
             anchor(1, 1, 0.0),

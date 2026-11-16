@@ -554,12 +554,24 @@ private fun absoluteConstraints(
     for (line in members) {
         val gps = goodFix(line, settings) ?: continue
         val local = placeSample(line) ?: continue
-        fixes += FixObs(line.seq, line.clocks.utcMs, line.clocks.monoUs, local.x, local.y, gps.east, gps.north, gps.accuracy)
+        fixes += FixObs(
+            line.seq,
+            line.clocks.utcMs,
+            line.clocks.monoUs,
+            local.x,
+            local.y,
+            gps.east,
+            gps.north,
+            gps.accuracy,
+            line.location?.gps?.source == "differential",
+        )
     }
     val consumed = HashSet<Int>()
     val out = ArrayList<Constraint>()
     for (span in stillSpans(members.filter { it.type == "position" }.sortedBy { it.seq })) {
-        val inStop = fixes.filter { it.monoUs in span.startMono..span.endMono || it.seq in span.seqs }
+        val inStop = fixes.filter {
+            !it.differential && (it.monoUs in span.startMono..span.endMono || it.seq in span.seqs)
+        }
         if (inStop.size < 2) continue
         inStop.forEach { consumed += it.seq }
         out += stopConstraint(inStop)
@@ -593,6 +605,7 @@ private data class FixObs(
     val east: Double,
     val north: Double,
     val accuracy: Double,
+    val differential: Boolean = false,
 )
 
 private data class GoodFix(val east: Double, val north: Double, val accuracy: Double)

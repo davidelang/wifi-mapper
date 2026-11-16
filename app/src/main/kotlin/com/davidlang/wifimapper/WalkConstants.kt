@@ -38,6 +38,11 @@ object WalkConstants {
     const val RSSI_AGREE_DB = 10.0
     const val POSITION_INTERVAL_MS = 500L
     const val SOURCE_MAX_AGE_NS = 2_000_000_000L
+    const val NTRIP_INTERVAL_MS = 180_000L
+    const val NTRIP_MIN_INTERVAL_MS = 60_000L
+    const val NTRIP_MAX_INTERVAL_MS = 30L * 60L * 1000L
+    const val NTRIP_OFFLINE_POLL_MS = 5_000L
+    const val CORRECTION_AGE_M_PER_S = 0.01
 
     /** Restart the unfiltered walk scan before Android downgrades one that runs 30 minutes. */
     const val BLE_SCAN_RESTART_MS = 25L * 60L * 1000L

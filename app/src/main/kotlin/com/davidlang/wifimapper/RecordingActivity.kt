@@ -388,7 +388,14 @@ class RecordingActivity : Activity() {
         val identity = readWifiIdentity(this)
         val sdkNow = Build.VERSION.SDK_INT
         val base = readCapabilities(this)
+        val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
+        val ntrip = WalkSettings.ntrip(this)
         val caps = base.copy(
+            gnssMeasurements = hub.ensureGnss(),
+            ntripHost = ntrip.host.takeIf { it.isNotBlank() },
+            ntripMount = ntrip.mount.takeIf { it.isNotBlank() },
+            ntripIntervalMs = ntrip.intervalMs,
+            ntripMinIntervalMs = ntrip.minIntervalMs,
             versionName = versionNameOf(this),
             automaticTime = automaticTimeOn(this),
             scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
@@ -446,7 +453,6 @@ class RecordingActivity : Activity() {
             refresh()
             return
         }
-        val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
         hub.onLine = onRecorded
         hub.start(
             SessionOptions(

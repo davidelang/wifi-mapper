@@ -16,6 +16,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.GnssMeasurement
 import android.location.GnssMeasurementsEvent
 import android.location.GnssStatus
 import android.location.Location
@@ -43,6 +44,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import java.net.Socket
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -549,6 +551,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         override fun run() {
             if (!running) return
             writePositionNow()
+            publishDueGnss()
             if (running) main.postDelayed(this, WalkConstants.POSITION_INTERVAL_MS)
         }
     }
@@ -689,7 +692,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         startSensors()
         if (gpsOn) startLocation()
-        startGnss()
+        ensureGnss()
         registerScreen()
         ensureBleWorker()
         startBle()
@@ -699,6 +702,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } catch (_: Throwable) {
         }
         if (options.uwb) startUwb()
+        startNtrip()
         main.postDelayed(positionTick, WalkConstants.POSITION_INTERVAL_MS)
         Thread({ scanLoop(gen) }, "wifi-scan").start()
     }
@@ -834,7 +838,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         sensors?.unregisterListener(sensorListener)
         location?.removeUpdates(locationListener)
+        flushGnss()
         stopGnss()
+        stopNtrip()
         stopBle()
         unregisterScreen()
         stopLldp()
@@ -1416,42 +1422,228 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private var gnssMeasurements: GnssMeasurementsEvent.Callback? = null
     private var gnssStatus: GnssStatus.Callback? = null
-    private var usedBySat = mapOf<Pair<String, Int>, Boolean>()
+    private var skyBySat = mapOf<Pair<String, Int>, SkyAngle>()
+    private val gnssGate = GnssSecondGate()
+    @Volatile private var gnssMeasurementsOn: Boolean? = null
+    private val correctionLock = Any()
+    private var storedBase: BaseCorrection? = null
+    private var storedReceivedMs: Long = 0L
+    @Volatile private var ntripIntervalMs: Long = WalkConstants.NTRIP_INTERVAL_MS
+    private var ntripThread: Thread? = null
+    private val ntripLock = Any()
+    private var ntripSocket: Socket? = null
+    @Volatile private var latestEpoch: GnssFix? = null
 
-    private fun startGnss() {
-        val lm = location ?: return
-        if (!granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return
-        val status = object : GnssStatus.Callback() {
-            override fun onSatelliteStatusChanged(status: GnssStatus) {
-                val map = linkedMapOf<Pair<String, Int>, Boolean>()
-                for (i in 0 until status.satelliteCount) {
-                    val name = constellationName(status.getConstellationType(i)) ?: continue
-                    map[name to status.getSvid(i)] = status.usedInFix(i)
+    /** True when the measurement callback is registered. A refusal is false and writes no gnss lines. */
+    fun ensureGnss(): Boolean {
+        gnssMeasurementsOn?.let { return it }
+        return registerGnss()
+    }
+
+    private fun registerGnss(): Boolean {
+        val lm = location
+        if (lm == null || !granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) {
+            gnssMeasurementsOn = false
+            return false
+        }
+        if (gnssStatus == null) {
+            val status = object : GnssStatus.Callback() {
+                override fun onSatelliteStatusChanged(status: GnssStatus) {
+                    val map = linkedMapOf<Pair<String, Int>, SkyAngle>()
+                    for (i in 0 until status.satelliteCount) {
+                        val name = constellationName(status.getConstellationType(i)) ?: continue
+                        map[name to status.getSvid(i)] = SkyAngle(
+                            status.usedInFix(i),
+                            status.getAzimuthDegrees(i).toDouble(),
+                            status.getElevationDegrees(i).toDouble(),
+                        )
+                    }
+                    skyBySat = map
                 }
-                usedBySat = map
+            }
+            gnssStatus = status
+            try {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    lm.registerGnssStatusCallback(callbacks, status)
+                } else {
+                    lm.registerGnssStatusCallback(status)
+                }
+            } catch (_: Throwable) {
+                gnssStatus = null
             }
         }
-        gnssStatus = status
-        try {
-            if (Build.VERSION.SDK_INT >= 30) lm.registerGnssStatusCallback(callbacks, status) else lm.registerGnssStatusCallback(status)
-        } catch (_: Throwable) {
-            gnssStatus = null
+        if (gnssMeasurements != null) {
+            gnssMeasurementsOn = true
+            return true
         }
         val measurements = object : GnssMeasurementsEvent.Callback() {
             override fun onGnssMeasurementsReceived(event: GnssMeasurementsEvent) {
-                gnss = gnssOf(event)
+                val fix = gnssOf(event) ?: return
+                noteGnss(fix)
             }
         }
-        gnssMeasurements = measurements
-        try {
+        val registered = try {
             if (Build.VERSION.SDK_INT >= 30) {
                 lm.registerGnssMeasurementsCallback(callbacks, measurements)
             } else {
                 lm.registerGnssMeasurementsCallback(measurements)
             }
         } catch (_: Throwable) {
-            gnssMeasurements = null
+            false
         }
+        if (!registered) {
+            gnssMeasurements = null
+            gnssMeasurementsOn = false
+            return false
+        }
+        gnssMeasurements = measurements
+        gnssMeasurementsOn = true
+        return true
+    }
+
+    private fun noteGnss(fix: GnssFix) {
+        gnss = fix
+        latestEpoch = fix
+        if (!running || gnssMeasurementsOn != true) return
+        val now = clocks()
+        val emitted = gnssGate.offer(fix, now.utcMs)
+        if (emitted != null) writeGnss(emitted)
+    }
+
+    private fun publishDueGnss() {
+        if (!running || gnssMeasurementsOn != true) return
+        val emitted = gnssGate.due(clocks().utcMs) ?: return
+        writeGnss(emitted)
+    }
+
+    private fun flushGnss() {
+        if (gnssMeasurementsOn != true) return
+        val emitted = gnssGate.flush() ?: return
+        writeGnss(emitted)
+    }
+
+    private fun writeGnss(fix: GnssFix) {
+        val now = clocks()
+        try {
+            recorder.addGnss(now, fix)
+        } catch (_: IllegalStateException) {
+            return
+        }
+        onLine?.let { main.post(it) }
+        writeDifferential(fix, now)
+    }
+
+    private fun writeDifferential(epoch: GnssFix, now: Clocks) {
+        val (base, receivedMs) = synchronized(correctionLock) {
+            val stored = storedBase ?: return
+            stored to storedReceivedMs
+        }
+        val age = now.utcMs - receivedMs
+        val fix = solveCodeDifferential(base, epoch, gps, age, ntripIntervalMs) ?: return
+        try {
+            recorder.addDifferential(now, fix, trailSnapshot())
+        } catch (_: IllegalStateException) {
+            return
+        }
+        onLine?.let { main.post(it) }
+    }
+
+    private fun rememberCorrection(base: BaseCorrection?, receivedMs: Long) {
+        if (base == null) return
+        synchronized(correctionLock) {
+            storedBase = base
+            storedReceivedMs = receivedMs
+        }
+    }
+
+    private fun startNtrip() {
+        val cfg = WalkSettings.ntrip(context)
+        if (cfg.host.isBlank()) return
+        ntripIntervalMs = ntripStartWait(cfg.intervalMs, cfg.minIntervalMs)
+        val thread = Thread({ ntripLoop(cfg) }, "ntrip")
+        ntripThread = thread
+        thread.start()
+    }
+
+    private fun ntripLoop(cfg: NtripConfig) {
+        val schedule = NtripSchedule(cfg.intervalMs, cfg.minIntervalMs)
+        ntripIntervalMs = schedule.waitMs
+        while (running) {
+            if (!networkUp()) {
+                if (!waitMs(WalkConstants.NTRIP_OFFLINE_POLL_MS)) return
+                continue
+            }
+            val fetch = fetchNtripSet(cfg.host, cfg.port, cfg.mount, cfg.username, cfg.password) { socket ->
+                synchronized(ntripLock) { ntripSocket = socket }
+            }
+            synchronized(ntripLock) { ntripSocket = null }
+            if (!running) return
+            val now = System.currentTimeMillis()
+            val error = fetch.error
+            if (error != null) {
+                writeRtcm(now, null, null, error)
+                ntripIntervalMs = schedule.onError()
+            } else {
+                val key = StringBuilder()
+                for (message in fetch.messages) {
+                    val hex = hexBytes(message)
+                    key.append(hex)
+                    writeRtcm(now, 0L, hex, null)
+                }
+                ntripIntervalMs = schedule.onSet(key.toString())
+                val parsed = parseBaseCorrection(fetch.messages)
+                rememberCorrection(parsed, now)
+                val epoch = latestEpoch
+                if (epoch != null) writeDifferential(epoch, clocks())
+            }
+            if (!waitMs(schedule.waitMs)) return
+        }
+    }
+
+    private fun writeRtcm(receivedMs: Long, ageMs: Long?, payloadHex: String?, error: String?) {
+        try {
+            recorder.addRtcm(clocks(), receivedMs, ageMs, payloadHex, error)
+        } catch (_: IllegalStateException) {
+            return
+        }
+        onLine?.let { main.post(it) }
+    }
+
+    private fun networkUp(): Boolean {
+        val cm = connectivity ?: return false
+        return try {
+            cm.allNetworks.isNotEmpty()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun waitMs(ms: Long): Boolean {
+        val end = SystemClock.elapsedRealtime() + ms
+        synchronized(sleepLock) {
+            while (running) {
+                val left = end - SystemClock.elapsedRealtime()
+                if (left <= 0L) return true
+                try {
+                    sleepLock.wait(left)
+                } catch (_: InterruptedException) {
+                    if (!running) return false
+                }
+            }
+        }
+        return false
+    }
+
+    private fun stopNtrip() {
+        synchronized(ntripLock) {
+            try {
+                ntripSocket?.close()
+            } catch (_: Throwable) {
+            }
+            ntripSocket = null
+        }
+        ntripThread?.interrupt()
+        ntripThread = null
     }
 
     private fun stopGnss() {
@@ -1470,7 +1662,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         gnssStatus = null
         gnssMeasurements = null
+        gnssMeasurementsOn = null
     }
+
+    private data class SkyAngle(val used: Boolean, val azimuthDeg: Double, val elevationDeg: Double)
 
     private fun gnssOf(event: GnssMeasurementsEvent): GnssFix? {
         val clock = event.clock
@@ -1488,6 +1683,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 receivedSvTimeNanos = m.receivedSvTimeNanos,
                 constellation = name,
             )
+            val sky = skyBySat[name to m.svid]
+            val adrOk = (m.accumulatedDeltaRangeState and GnssMeasurement.ADR_STATE_VALID) != 0
             val sat = GnssSat(
                 svid = m.svid,
                 signalDbhz = m.cn0DbHz,
@@ -1497,7 +1694,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 receivedSvTimeUncertaintyNs = m.receivedSvTimeUncertaintyNanos,
                 state = m.state,
                 timeOffsetNs = m.timeOffsetNanos,
-                used = usedBySat[name to m.svid],
+                used = sky?.used,
+                adrM = if (adrOk) m.accumulatedDeltaRangeMeters else null,
+                adrUncertaintyM = if (adrOk) m.accumulatedDeltaRangeUncertaintyMeters else null,
+                carrierHz = if (m.hasCarrierFrequencyHz()) m.carrierFrequencyHz.toDouble() else null,
+                azimuthDeg = sky?.azimuthDeg,
+                elevationDeg = sky?.elevationDeg,
             )
             grouped.getOrPut(name) { mutableListOf() }.add(sat)
         }

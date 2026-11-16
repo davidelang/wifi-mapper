@@ -214,3 +214,9 @@
 ## 2026-11-15 - joint placement solve
 
 - Second pass after the closed-form stretch placement: weighted GPS, RTT and UWB, RSSI hint only.
+
+## 2026-11-15 - GNSS corrections execution start
+
+- Approved plan: sandbox/plans/gnss-corrections-20261115-2214-plan.md
+- Work: store raw GNSS epochs and one-shot NTRIP corrections, then a code-differential GPS fix
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

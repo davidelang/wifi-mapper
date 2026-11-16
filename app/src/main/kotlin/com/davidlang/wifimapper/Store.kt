@@ -415,6 +415,40 @@ class WalkRecorder(
         return append("position", clocks, location = location)
     }
 
+    /** One GNSS epoch. Azimuth and elevation stay off the line. */
+    @Synchronized
+    fun addGnss(clocks: Clocks, fix: GnssFix): Int {
+        check(sink != null) { "no open run" }
+        return append("gnss", clocks, location = LocationSnapshot(gnss = fix))
+    }
+
+    /** One RTCM message, or one refusal. The password is not a field. */
+    @Synchronized
+    fun addRtcm(
+        clocks: Clocks,
+        receivedMs: Long,
+        ageMs: Long?,
+        payloadHex: String?,
+        error: String?,
+    ): Int {
+        check(sink != null) { "no open run" }
+        return append(
+            "rtcm",
+            clocks,
+            rtcmReceivedMs = receivedMs,
+            rtcmAgeMs = ageMs,
+            payloadHex = payloadHex,
+            rtcmError = error,
+        )
+    }
+
+    /** A code-differential GPS fix. The Android fix on position lines is left as it is. */
+    @Synchronized
+    fun addDifferential(clocks: Clocks, fix: Fix, pose: LocationSnapshot): Int {
+        check(sink != null) { "no open run" }
+        return append("gps", clocks, location = pose.copy(gps = fix, gnss = null))
+    }
+
     /** One magnetic north anchor for this ARCore generation. A repeat generation writes nothing. */
     @Synchronized
     fun addAnchor(clocks: Clocks, generation: Int, heading: Double?, headingAccuracyRad: Double?): Int? {
@@ -685,11 +719,19 @@ class WalkRecorder(
         bssidMismatch: Boolean? = null,
         candidates: List<AtApCandidate>? = null,
         posStart: LocationSnapshot? = null,
+        rtcmReceivedMs: Long? = null,
+        rtcmAgeMs: Long? = null,
+        payloadHex: String? = null,
+        rtcmError: String? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
         val level = levelOverride ?: checkNotNull(levelId)
         val run = checkNotNull(openRunId)
-        val stamped = if (type == "anchor" || type == "placement") location else stamp(type, location)
+        val stamped = if (type == "anchor" || type == "placement" || type == "gnss" || type == "rtcm") {
+            location
+        } else {
+            stamp(type, location)
+        }
         val unplaced = if (type == "scan" || type == "mark" || type == "rtt") {
             if (stamped?.goodSource == null) true else null
         } else {
@@ -743,13 +785,17 @@ class WalkRecorder(
             bssidMismatch = bssidMismatch,
             candidates = candidates,
             posStart = posStart,
+            rtcmReceivedMs = rtcmReceivedMs,
+            rtcmAgeMs = rtcmAgeMs,
+            payloadHex = payloadHex,
+            rtcmError = rtcmError,
         )
         if (type == "position") trail += line
         if (type == "mark") marksBySeq[seq] = OpenMark(level, stamped, markBssid)
         held += line
         appendedSinceLog += 1
         sink.appendLine(line.text())
-        if (!placing && type in setOf("position", "mark", "anchor", "scan", "rtt", "uwb")) {
+        if (!placing && type in setOf("position", "mark", "anchor", "scan", "rtt", "uwb", "gps")) {
             placing = true
             try {
                 refreshPlacements(clocks)

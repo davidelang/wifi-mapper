@@ -9,6 +9,16 @@ fun locationSourceOn(saved: Boolean?, available: Boolean): Boolean = saved ?: av
 fun bleRecordOn(saved: Boolean?, allowlist: List<String>): Boolean =
     locationSourceOn(saved, allowlist.isNotEmpty())
 
+data class NtripConfig(
+    val host: String,
+    val port: Int,
+    val mount: String,
+    val username: String,
+    val password: String,
+    val intervalMs: Long,
+    val minIntervalMs: Long,
+)
+
 object WalkSettings {
     private const val PREFS = "walk_settings"
 
@@ -62,6 +72,53 @@ object WalkSettings {
     fun setGpsAnchorAccuracyM(context: Context, meters: Double) {
         if (!meters.isFinite() || meters <= 0.0) return
         prefs(context).edit().putString(GPS_ANCHOR_M, meters.toString()).apply()
+    }
+
+    fun ntrip(context: Context): NtripConfig {
+        val stored = prefs(context)
+        val port = stored.getInt(NTRIP_PORT, 2101).let { if (it in 1..65535) it else 2101 }
+        val interval = stored.getLong(NTRIP_INTERVAL_MS, WalkConstants.NTRIP_INTERVAL_MS)
+        val min = stored.getLong(NTRIP_MIN_INTERVAL_MS, WalkConstants.NTRIP_MIN_INTERVAL_MS)
+        return NtripConfig(
+            host = stored.getString(NTRIP_HOST, "").orEmpty().trim(),
+            port = port,
+            mount = stored.getString(NTRIP_MOUNT, "").orEmpty().trim(),
+            username = stored.getString(NTRIP_USERNAME, "").orEmpty(),
+            password = stored.getString(NTRIP_PASSWORD, "").orEmpty(),
+            intervalMs = if (interval > 0L) interval else WalkConstants.NTRIP_INTERVAL_MS,
+            minIntervalMs = if (min > 0L) min else WalkConstants.NTRIP_MIN_INTERVAL_MS,
+        )
+    }
+
+    fun setNtripHost(context: Context, host: String) {
+        prefs(context).edit().putString(NTRIP_HOST, host.trim()).apply()
+    }
+
+    fun setNtripPort(context: Context, port: Int) {
+        if (port !in 1..65535) return
+        prefs(context).edit().putInt(NTRIP_PORT, port).apply()
+    }
+
+    fun setNtripMount(context: Context, mount: String) {
+        prefs(context).edit().putString(NTRIP_MOUNT, mount.trim()).apply()
+    }
+
+    fun setNtripUsername(context: Context, username: String) {
+        prefs(context).edit().putString(NTRIP_USERNAME, username).apply()
+    }
+
+    fun setNtripPassword(context: Context, password: String) {
+        prefs(context).edit().putString(NTRIP_PASSWORD, password).apply()
+    }
+
+    fun setNtripIntervalMs(context: Context, intervalMs: Long) {
+        if (intervalMs <= 0L) return
+        prefs(context).edit().putLong(NTRIP_INTERVAL_MS, intervalMs).apply()
+    }
+
+    fun setNtripMinIntervalMs(context: Context, intervalMs: Long) {
+        if (intervalMs <= 0L) return
+        prefs(context).edit().putLong(NTRIP_MIN_INTERVAL_MS, intervalMs).apply()
     }
 
     fun stepDriftM(context: Context): Double {
@@ -322,6 +379,13 @@ object WalkSettings {
     private const val HIDDEN_SSIDS = "hidden_ssids"
     private const val HIDDEN_BSSIDS = "hidden_bssids"
     private const val GPS_ANCHOR_M = "gps_anchor_m"
+    private const val NTRIP_HOST = "ntrip_host"
+    private const val NTRIP_PORT = "ntrip_port"
+    private const val NTRIP_MOUNT = "ntrip_mount"
+    private const val NTRIP_USERNAME = "ntrip_username"
+    private const val NTRIP_PASSWORD = "ntrip_password"
+    private const val NTRIP_INTERVAL_MS = "ntrip_interval_ms"
+    private const val NTRIP_MIN_INTERVAL_MS = "ntrip_min_interval_ms"
     private const val STEP_DRIFT_M = "step_drift_m"
     private const val MOVE_NOTICE_M = "move_notice_m"
     private const val ARCORE_SCALE_MIN = "arcore_scale_min"
