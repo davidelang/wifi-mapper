@@ -104,7 +104,7 @@ class AtApTest {
     fun everyElementIdIsStoredAndEachDecoderMatches() {
         val cisco = ByteArray(26)
         "LobbyAP".encodeToByteArray().copyInto(cisco, 10)
-        val aruba = byteArrayOf(0x00, 0x0b, 0x86, 0x01, 0x03, 0x00) + "aruba-ap".encodeToByteArray()
+        val aruba = byteArrayOf(0x00, 0x0b, 0x86.toByte(), 0x01, 0x03, 0x00) + "aruba-ap".encodeToByteArray()
         val ruckus = byteArrayOf(0x00, 0x13, 0x92.toByte(), 0x03) + "ruckus-ap".encodeToByteArray()
         val prefix = ByteArray(10)
         val name = "experiment".encodeToByteArray() + ByteArray(11)
