@@ -41,7 +41,7 @@ An older `rtt` line may still carry `scan_seq`, the `seq` of the scan in that sa
 
 ### `level`
 
-`level_label` when the catalog has a name for this level. A level line written while recording is on carries that level's `ble_allow`, the filter in use. An empty array means every heard device was recorded. When recording is off, `ble_allow` is omitted. A level line records the venue choice for the level being entered. A chosen file writes `venue_id`, `venue_name`, `venue_saved_ms`, and `venue_source`, and omits `venue_none`. None writes `venue_none` true and omits those four.
+`level_label` when the catalog has a name for this level. A level line written while recording is on carries that level's `ble_allow`, the filter in use. An empty array means every heard device was recorded. When recording is off, `ble_allow` is omitted. A level line records the venue choice for the level being entered. A chosen file writes `venue_id`, `venue_name`, `venue_saved_ms`, and `venue_source`, and omits `venue_none`. None writes `venue_none` true and omits those four. The first fresh fix of that level also writes `gps_origin_lat` and `gps_origin_lon` on a level line. Later fixes on that level do not move the origin. A later level line for that level repeats the same origin. Omitted keys mean no stored origin. The run line is not rewritten.
 
 ### `position`
 
@@ -67,7 +67,7 @@ One line when an ARCore generation enters `TRACKING`, including after a loss. A 
 
 A derived transform for one stretch. The stretch is the source run, the level, and `frame` (`ar:<generation>`, `steps`, or `gps`). Older `placement` lines stay. The latest `version` for that stretch is the one drawn. Schema `v` stays 1. Raw samples are unchanged.
 
-Keys: `version`, `frame`, `grade`, `tx`, `ty`, `scale`, and `seqs`. `seqs` lists the constraint sequence numbers. `yaw_rad` is present only when the chosen direction is not the raw compass anchor. `residual_m` is present when the fit used two or more constraints. `rejected_scale` is a solved ARCore scale outside `arcore_scale_min` to `arcore_scale_max`; the drawn `scale` stays 1. `field_ut` is the magnetometer magnitude when the platform reports it. `heading_spread_rad` is the spread of headings on the stretch. A stop average also stores `fix_count`, `span_ms`, `spread_m`, and `accuracy_m`. `accuracy_m` is the larger of the mean reported accuracy and `spread_m`. `rejected_seq` lists a GPS fix or surveyed point left out of the fit. Each entry has `seq` and `residual_m`. `nodes` lists an RTT responder or UWB node solved from strong and solid stretches. Each entry has `x`, `y`, and `offset_m`, plus `bssid` or `address`. `rssi_offset_db` is the per-phone RSSI offset when the lines contain two device ids. `near_label` is the hint name when an unplaced stretch has an RSSI overlap. Schema `v` stays 1.
+Keys: `version`, `frame`, `grade`, `tx`, `ty`, `scale`, and `seqs`. `seqs` lists the constraint sequence numbers. `yaw_rad` is present only when the chosen direction is not the raw compass anchor. `residual_m` is present when the fit used two or more constraints. `rejected_scale` is a solved ARCore scale outside `arcore_scale_min` to `arcore_scale_max`; the drawn `scale` stays 1. `field_ut` is the magnetometer magnitude when the platform reports it. `heading_spread_rad` is the spread of headings on the stretch. A stop average also stores `fix_count`, `span_ms`, `spread_m`, and `accuracy_m`. `accuracy_m` is the larger of the mean reported accuracy and `spread_m`. `rejected_seq` lists a GPS fix or surveyed point left out of the fit. Each entry has `seq` and `residual_m`. `reason` on that entry is `far_from_walk`, `unknown_floor`, or `zero` when the fit rejected a surveyed radio. An omitted `reason` is the old reading. `into` is `venue` or `walk`. An omitted `into` is read as `walk`. New lines write `into`. `nodes` lists an RTT responder or UWB node solved from strong and solid stretches. Each entry has `x`, `y`, and `offset_m`, plus `bssid` or `address`. `rssi_offset_db` is the per-phone RSSI offset when the lines contain two device ids. `near_label` is the hint name when an unplaced stretch has an RSSI overlap. Schema `v` stays 1.
 
 `grade` is `unplaced`, `weak`, `strong`, or `solid`. A weak grade stays weak. Two weak chains that agree stay weak. An unplaced stretch is not drawn. `bridge` is written only as `true` on a weak step link between two stretches. A dashed path is that bridge. A weak grade that is not a bridge is drawn solid. The compass is rejected only by the quality rule: two or more agreeing non-compass directions, or one reading whose quality is at least twice the compass. A field outside 25–65 µT does not by itself reject the compass. An undecided conflict keeps the lower grade and omits `yaw_rad`. `compass_rejected` is written only as `true`, with `reject_reason` `two_directions` or `quality`.
 
@@ -146,6 +146,18 @@ Each entry in the snapshot's `uwb` array has `address`, `distance_m`, `rssi`, `a
 A BLE advertisement with an address is its own `ble` line, including one the placement parser does not recognize. An old snapshot may still carry a `ble` array, and a reader still loads that array. Each sighting has `address`, `rssi`, `tx_power`, `placement`, and `adv` when the advertisement bytes were stored. `placement` has `kind`, `uuid`, `major`, `minor`, `measured_power`, `namespace`, `instance`, `latitude`, `longitude`, `north_m`, `east_m`, `tx_power`, `floor`, `altitude_m`, `stationary`, and `precision`. `kind` is `ibeacon`, `altbeacon`, `eddystone-uid`, or `indoor`. An old line with `placement` and no `adv` still parses. A line with no `placement` still parses when it has `address` and `adv`.
 
 Each `nan` entry has `address`, `distance_m`, and `rssi`. Collection does not add NAN sightings, so a recorded line omits `nan`. The writer emits the array when the snapshot has one.
+
+## Frames
+
+ARCore `tx` and `tz` stay in that session's frame. Step `x` is east and `y` is north. Neither frame is rewritten into the other.
+
+`gps_east_m` and `gps_north_m` are meters east and north from the first fresh fix of that level. That fix's latitude and longitude are `gps_origin_lat` and `gps_origin_lon` on a level line. Later fixes on that level do not move the origin. The run line is not rewritten.
+
+Venue `x` and `y` are meters in the venue file. A venue `gps` row is the lat/lon tie: one latitude, one longitude, and the venue `x` and `y` it marks. No row is no tie. A radio, including a radio at 0,0, is not a tie.
+
+A placement's `tx`, `ty`, `yaw_rad`, and `scale` map the stretch into one frame. `into` `venue` means the fit used that tie. `into` `walk` means the fit stayed in the walk-local frame. A missing tie leaves GPS walk-local and does not use a surveyed radio as an absolute constraint.
+
+`map_x` and `map_y` on a combined file are in the first walk's walk-local frame for that level. Another walk's `gps_east_m` is not copied in as if it already used that origin. The point is reprojected from its latitude and longitude through `localMeters`.
 
 ## Reading a line
 

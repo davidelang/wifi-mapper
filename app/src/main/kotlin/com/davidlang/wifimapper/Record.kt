@@ -339,6 +339,8 @@ data class RecordedLine(
     val venueSavedMs: Long? = null,
     val venueSource: String? = null,
     val venueNone: Boolean? = null,
+    val gpsOriginLat: Double? = null,
+    val gpsOriginLon: Double? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -402,6 +404,8 @@ data class RecordedLine(
                 o.putValue("venue_saved_ms", venueSavedMs)
                 o.putValue("venue_source", venueSource)
             }
+            o.putValue("gps_origin_lat", gpsOriginLat)
+            o.putValue("gps_origin_lon", gpsOriginLon)
         }
         if (unplaced == true) o.put("unplaced", true)
         if (type == "anchor" && anchor != null) anchor.write(o)
@@ -506,6 +510,8 @@ data class RecordedLine(
                 venueSavedMs = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optLongOrNull("venue_saved_ms") else null,
                 venueSource = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_source") else null,
                 venueNone = if (type == "level" && o.optBoolOrNull("venue_none") == true) true else null,
+                gpsOriginLat = if (type == "level") o.optDoubleOrNull("gps_origin_lat") else null,
+                gpsOriginLon = if (type == "level") o.optDoubleOrNull("gps_origin_lon") else null,
             )
         }
     }
@@ -984,7 +990,9 @@ private fun StretchPlacement.write(o: JSONObject) {
     o.putValue("reject_reason", rejectReason)
     if (rejected.isNotEmpty()) {
         o.put("rejected_seq", JSONArray().apply {
-            rejected.forEach { put(JSONObject().put("seq", it.seq).put("residual_m", it.residualM)) }
+            rejected.forEach {
+                put(JSONObject().put("seq", it.seq).put("residual_m", it.residualM).putValue("reason", it.reason))
+            }
         })
     }
     if (nodes.isNotEmpty()) {
@@ -1000,6 +1008,7 @@ private fun StretchPlacement.write(o: JSONObject) {
     o.putValue("rssi_offset_db", rssiOffsetDb)
     o.putValue("near_label", nearLabel)
     if (bridge == true) o.put("bridge", true)
+    o.putValue("into", into)
 }
 
 private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
@@ -1032,7 +1041,7 @@ private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
             val arr = o.getJSONArray("rejected_seq")
             (0 until arr.length()).map { index ->
                 val row = arr.getJSONObject(index)
-                RejectedFix(row.getInt("seq"), row.optDouble("residual_m", 0.0))
+                RejectedFix(row.getInt("seq"), row.optDouble("residual_m", 0.0), row.optStringOrNull("reason"))
             }
         } else {
             emptyList()
@@ -1055,6 +1064,7 @@ private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
         rssiOffsetDb = o.optDoubleOrNull("rssi_offset_db"),
         nearLabel = o.optStringOrNull("near_label"),
         bridge = if (o.optBoolOrNull("bridge") == true) true else null,
+        into = o.optStringOrNull("into"),
     )
 }
 

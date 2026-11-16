@@ -185,6 +185,8 @@ class WalkRecorder(
 ) {
     private val drift = DriftMeter()
     private val gpsOrigins = HashMap<String, Fix>()
+    private val originNoted = HashSet<String>()
+    private var originToWrite: String? = null
     var stepDriftLimitM: Double = WalkConstants.STEP_DRIFT_M
         private set
     var gpsAnchorLimit: () -> Double = { WalkConstants.GPS_ANCHOR_ACCURACY_M }
@@ -325,6 +327,8 @@ class WalkRecorder(
         steps.reset()
         drift.clear()
         gpsOrigins.clear()
+        originNoted.clear()
+        originToWrite = null
         anchoredGeneration = null
         fieldUt = null
         pendingShift = null
@@ -748,8 +752,17 @@ class WalkRecorder(
     }
 
     private fun writeLevel(clocks: Clocks) {
+        val id = levelId
+        val origin = if (id != null) gpsOrigins[id] else null
         val allow = if (bleRecordLive) bleAllowLive else null
-        append("level", clocks, levelLabel = levelId?.let { catalog.label(it) }, bleAllow = allow)
+        append(
+            "level",
+            clocks,
+            levelLabel = id?.let { catalog.label(it) },
+            bleAllow = allow,
+            gpsOriginLat = origin?.lat,
+            gpsOriginLon = origin?.lon,
+        )
     }
 
     private fun append(
@@ -799,6 +812,8 @@ class WalkRecorder(
         rtcmAgeMs: Long? = null,
         payloadHex: String? = null,
         rtcmError: String? = null,
+        gpsOriginLat: Double? = null,
+        gpsOriginLon: Double? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
         val level = levelOverride ?: checkNotNull(levelId)
@@ -871,12 +886,18 @@ class WalkRecorder(
             venueSavedMs = if (venueStamp != null && venueStamp.none) null else venueStamp?.savedMs,
             venueSource = if (venueStamp != null && venueStamp.none) null else venueStamp?.source,
             venueNone = if (venueStamp?.none == true) true else null,
+            gpsOriginLat = if (type == "level") gpsOriginLat else null,
+            gpsOriginLon = if (type == "level") gpsOriginLon else null,
         )
         if (type == "position") trail += line
         if (type == "mark") marksBySeq[seq] = OpenMark(level, stamped, markBssid)
         held += line
         appendedSinceLog += 1
         sink.appendLine(line.text())
+        if (type != "level" && originToWrite == level && originNoted.add(level)) {
+            originToWrite = null
+            writeLevel(clocks)
+        }
         if (type in setOf("position", "mark", "anchor", "scan", "rtt", "uwb", "gps")) {
             schedulePlacement(line.seq)
         }
@@ -1063,7 +1084,11 @@ class WalkRecorder(
     }
 
     private fun gpsMeters(level: String, fix: Fix): Pair<Double, Double> {
-        val origin = gpsOrigins.getOrPut(level) { fix }
+        if (level !in gpsOrigins) {
+            gpsOrigins[level] = fix
+            if (level !in originNoted) originToWrite = level
+        }
+        val origin = gpsOrigins.getValue(level)
         return localMeters(fix.lat, fix.lon, origin.lat, origin.lon)
     }
 

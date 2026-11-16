@@ -148,8 +148,8 @@ class StretchPlaceTest {
     fun compassIsRejectedWhenTwoOtherDirectionsAgree() {
         val lines = listOf(
             anchor(1, 1, 0.0),
-            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0),
-            pose(3, 1, 0.0, 10.0, east = 10.0, north = 0.0, accuracy = 3.0),
+            atMeters(pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0), 0.0, 0.0),
+            atMeters(pose(3, 1, 0.0, 10.0, east = 10.0, north = 0.0, accuracy = 3.0), 10.0, 0.0),
             pose(4, 1, 1.0, 0.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01"),
             pose(5, 1, 1.0, 4.0, type = "mark", bssid = "bb:bb:bb:bb:bb:02"),
         )
@@ -159,7 +159,7 @@ class StretchPlaceTest {
                 radio("aa:aa:aa:aa:aa:01", 0.0, -1.0, 2.0, false),
                 radio("bb:bb:bb:bb:bb:02", 4.0, -1.0, 2.0, false),
             ),
-            emptyList(),
+            listOf(originTie()),
             listOf(VenueBle("cc:cc:cc:cc:cc:03")),
         )
         val placement = solve(lines, venue).single().placement
@@ -191,13 +191,15 @@ class StretchPlaceTest {
     }
 
     @Test
-    fun surveyedBssidIsAConstraintAndAnEstimateOrBleIsNot() {
+    fun surveyedBssidIsAConstraintOnlyThroughAGpsTie() {
         val mark = pose(2, 1, 1.0, 2.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01")
         val lines = listOf(anchor(1, 1, 0.0), mark)
-        val surveyed = solve(lines, VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, false)), emptyList()))
+        val untied = solve(lines, VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, false)), emptyList()))
             .single().placement
-        assertEquals(GRADE_STRONG, surveyed.grade)
-        assertEquals(listOf(2), surveyed.seqs)
+        assertEquals(GRADE_WEAK, untied.grade)
+        assertEquals(INTO_WALK, untied.into)
+        assertTrue(untied.rejected.isEmpty())
+        assertFalse(untied.seqs.contains(2))
         val estimate = solve(lines, VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, true)), emptyList()))
             .single().placement
         assertEquals(GRADE_WEAK, estimate.grade)
@@ -208,6 +210,28 @@ class StretchPlaceTest {
         ).single().placement
         assertEquals(GRADE_WEAK, ble.grade)
         assertNull(ble.bridge)
+        val tiedMark = atMeters(
+            pose(3, 1, 1.0, 2.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01"),
+            0.0,
+            0.0,
+        )
+        val tiedFix = atMeters(
+            pose(4, 1, 1.0, 2.0, east = 0.0, north = 0.0, accuracy = 3.0),
+            0.0,
+            0.0,
+        )
+        val tied = solve(
+            listOf(anchor(1, 1, 0.0), tiedMark, tiedFix),
+            VenueMap(
+                emptyList(),
+                listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, false)),
+                listOf(VenueGps(1L, 37.0, -122.0, 3.0, 8.0, 9.0)),
+            ),
+        ).single().placement
+        assertEquals(INTO_VENUE, tied.into)
+        assertTrue(tied.seqs.contains(3))
+        assertTrue(tied.seqs.contains(4))
+        assertTrue(tied.residualM != null && tied.residualM!! < 1.0)
     }
 
     @Test
@@ -497,6 +521,8 @@ class StretchPlaceTest {
         assertEquals(GRADE_WEAK, zero.grade)
         assertNull(zero.bridge)
         assertEquals(2, zero.rejected.single().seq)
+        assertEquals(REJECT_ZERO, zero.rejected.single().reason)
+        assertEquals(INTO_WALK, zero.into)
         val other = solvePlacements(
             lines,
             mapOf(
@@ -509,6 +535,7 @@ class StretchPlaceTest {
         assertEquals(GRADE_WEAK, other.grade)
         assertNull(other.bridge)
         assertEquals(2, other.rejected.single().seq)
+        assertEquals(REJECT_UNKNOWN_FLOOR, other.rejected.single().reason)
         assertEquals("mark", lines[1].type)
     }
 
@@ -911,7 +938,11 @@ class StretchPlaceTest {
         val root = java.nio.file.Files.createTempDirectory("stretch-survey-gps").toFile()
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
-        val venue = VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 150.0, 0.0, 1.0, false)), emptyList())
+        val venue = VenueMap(
+            emptyList(),
+            listOf(radio("aa:aa:aa:aa:aa:01", 150.0, 0.0, 1.0, false)),
+            listOf(VenueGps(7L, 37.0, -122.0, 3.0, 0.0, 0.0)),
+        )
         recorder.venueForLevel = { venue }
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
         val pose = ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
@@ -966,7 +997,11 @@ class StretchPlaceTest {
         val level = recorder.createLevel(null)
         val radioY = 30.0
         val gate = 25.0
-        val venue = VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 0.0, radioY, 1.0, false)), emptyList())
+        val venue = VenueMap(
+            emptyList(),
+            listOf(radio("aa:aa:aa:aa:aa:01", 0.0, radioY, 1.0, false)),
+            listOf(VenueGps(1L, 37.0, -122.0, 5.0, 0.0, 0.0)),
+        )
         recorder.venueForLevel = { venue }
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
         recorder.placeSettings = {
@@ -1008,9 +1043,14 @@ class StretchPlaceTest {
         recorder.joinPlacement()
         val held = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         val stepsHeld = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "steps"))
-        assertEquals(GRADE_STRONG, held.grade)
-        assertEquals(before.tx, held.tx, 1e-6)
-        assertEquals(before.ty, held.ty, 1e-6)
+        val markSeq = recorder.liveWalk().lines.first { it.type == "mark" }.seq
+        assertEquals(GRADE_WEAK, held.grade)
+        assertTrue(hypot(held.tx - before.tx, held.ty - before.ty) > PLACE_WRITE_M)
+        assertFalse(held.seqs.contains(markSeq))
+        val far = held.rejected.single()
+        assertEquals(markSeq, far.seq)
+        assertEquals(REJECT_FAR_FROM_WALK, far.reason)
+        assertEquals(radioY, far.residualM, 1.0)
         assertEquals(stepsBefore.grade, stepsHeld.grade)
         assertEquals(stepsBefore.tx, stepsHeld.tx, 0.0)
         assertEquals(stepsBefore.ty, stepsHeld.ty, 0.0)
@@ -1025,17 +1065,13 @@ class StretchPlaceTest {
             ),
         )
         recorder.joinPlacement()
-        val distances = recorder.liveWalk().lines.mapNotNull { line ->
-            val east = line.location?.gpsEastM ?: return@mapNotNull null
-            val north = line.location?.gpsNorthM ?: return@mapNotNull null
-            hypot(east, north - radioY)
-        }
-        assertEquals(2, distances.size)
-        assertTrue(distances.all { it > gate })
         val after = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         val stepsAfter = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "steps"))
         assertEquals(GRADE_WEAK, after.grade)
-        assertTrue(hypot(after.tx - held.tx, after.ty - held.ty) > PLACE_WRITE_M)
+        assertFalse(after.seqs.contains(markSeq))
+        val stillFar = after.rejected.single()
+        assertEquals(REJECT_FAR_FROM_WALK, stillFar.reason)
+        assertEquals(radioY, stillFar.residualM, 1.0)
         assertEquals(stepsBefore.grade, stepsAfter.grade)
         assertEquals(stepsBefore.tx, stepsAfter.tx, 0.0)
         assertEquals(stepsBefore.ty, stepsAfter.ty, 0.0)
@@ -1173,6 +1209,176 @@ class StretchPlaceTest {
         assertFalse(drawn.samples.single().dashed)
     }
 
+    @Test
+    fun aTiedVenueUsesLatLonAndAFarRadioStoresTheVenueDistance() {
+        val mark = atMeters(pose(2, 1, 0.0, 0.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01"), 0.0, 0.0)
+        val fix = atMeters(pose(3, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0), 0.0, 0.0)
+        val lines = listOf(anchor(1, 1, 0.0), mark, fix)
+        val tie = VenueGps(1L, 37.0, -122.0, 3.0, 1000.0, 2000.0)
+        val same = solve(
+            lines,
+            VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 1000.0, 2000.0, 1.0, false)), listOf(tie)),
+        ).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(INTO_VENUE, same.into)
+        assertTrue(same.seqs.contains(2))
+        assertTrue(same.seqs.contains(3))
+        assertTrue(same.residualM != null && same.residualM!! < 1.0)
+        assertTrue(same.rejected.isEmpty())
+        val far = solve(
+            lines,
+            VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 1200.0, 2000.0, 1.0, false)), listOf(tie)),
+        ).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(INTO_VENUE, far.into)
+        assertFalse(far.seqs.contains(2))
+        val rejected = far.rejected.single()
+        assertEquals(REJECT_FAR_FROM_WALK, rejected.reason)
+        assertEquals(200.0, rejected.residualM, 1.0)
+        assertTrue(abs(rejected.residualM - hypot(1200.0, 2000.0)) > 100.0)
+        val offset = VenueMap(
+            emptyList(),
+            listOf(radio("aa:aa:aa:aa:aa:01", 1050.0, 2000.0, 1.0, false)),
+            listOf(tie),
+        )
+        val kept = solve(lines, offset).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(INTO_VENUE, kept.into)
+        assertTrue(kept.seqs.contains(2))
+        assertTrue(kept.rejected.isEmpty())
+        val dropped = solvePlacements(
+            lines,
+            mapOf("L" to offset, "A" to offset, "B" to offset),
+            PlaceSettings(venueMaxM = 40.0),
+            null,
+        ).single { it.placement.frame == "ar:1" }.placement
+        assertFalse(dropped.seqs.contains(2))
+        assertEquals(REJECT_FAR_FROM_WALK, dropped.rejected.single().reason)
+        assertEquals(50.0, dropped.rejected.single().residualM, 1.0)
+        val untied = solve(
+            lines,
+            VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 1000.0, 2000.0, 1.0, false)), emptyList()),
+        ).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(INTO_WALK, untied.into)
+        assertTrue(untied.rejected.isEmpty())
+        assertFalse(untied.seqs.contains(2))
+        assertTrue(abs(untied.tx) < 1.0)
+        assertTrue(abs(untied.ty) < 1.0)
+    }
+
+    @Test
+    fun anOlderPlacementWithoutIntoIsWalkAndANewLineWritesInto() {
+        val old = line(
+            1,
+            "placement",
+            placement = StretchPlacement(1, "steps", GRADE_WEAK, 0.0, 0.0, 1.0, listOf(2)),
+        )
+        assertFalse(old.text().contains("\"into\""))
+        val parsed = RecordedLine.parse(old.text()).placement!!
+        assertNull(parsed.into)
+        assertFalse(placementChanged(parsed, parsed.copy(into = INTO_WALK)))
+        val fresh = solve(listOf(anchor(1, 1, 0.0), pose(2, 1, 0.0, 0.0))).single().placement
+        assertEquals(INTO_WALK, fresh.into)
+        assertTrue(line(9, "placement", placement = fresh.copy(version = 1)).text().contains("\"into\":\"$INTO_WALK\""))
+    }
+
+    @Test
+    fun theFirstFixWritesTheGpsOriginAndALaterFixKeepsIt() {
+        val root = java.nio.file.Files.createTempDirectory("gps-origin").toFile()
+        val runs = DirectoryRuns(File(root, "runs"))
+        val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
+        val runId = recorder.openRunId!!
+        val runBefore = runs.readLines(runId).first { JSONObject(it).getString("type") == "run" }
+        recorder.addPosition(
+            Clocks(2, 2),
+            LocationSnapshot(gps = Fix(37.0, -122.0, accuracyM = 40.0, timeMs = 1L)),
+        )
+        val afterFirst = runs.readLines(runId).map { RecordedLine.parse(it) }
+        val origins = afterFirst.filter { it.type == "level" && it.gpsOriginLat != null }
+        assertEquals(1, origins.size)
+        assertEquals(37.0, origins.single().gpsOriginLat!!, 0.0)
+        assertEquals(-122.0, origins.single().gpsOriginLon!!, 0.0)
+        val firstFix = afterFirst.last { it.type == "position" }.location!!
+        assertEquals(0.0, firstFix.gpsEastM!!, 1e-6)
+        assertEquals(0.0, firstFix.gpsNorthM!!, 1e-6)
+        assertEquals(runBefore, runs.readLines(runId).first())
+        assertFalse(runBefore.contains("gps_origin"))
+        val north = 30.0
+        val laterLat = 37.0 + Math.toDegrees(north / 6_378_137.0)
+        recorder.addPosition(
+            Clocks(3, 3),
+            LocationSnapshot(gps = Fix(laterLat, -122.0, accuracyM = 5.0, timeMs = 2L)),
+        )
+        val afterLater = runs.readLines(runId).map { RecordedLine.parse(it) }
+        val still = afterLater.filter { it.type == "level" && it.gpsOriginLat != null }
+        assertEquals(1, still.size)
+        assertEquals(37.0, still.single().gpsOriginLat!!, 0.0)
+        assertEquals(-122.0, still.single().gpsOriginLon!!, 0.0)
+        val moved = afterLater.last { it.type == "position" }.location!!
+        assertEquals(0.0, moved.gpsEastM!!, 0.05)
+        assertEquals(north, moved.gpsNorthM!!, 0.05)
+        assertEquals(runBefore, runs.readLines(runId).first())
+        recorder.close()
+    }
+
+    @Test
+    fun combinedGpsUsesTheFirstWalkOrigin() {
+        val lat = 37.0
+        val lon = -122.0
+        val east = 30.0
+        val lon2 = lon + Math.toDegrees(east / (6_378_137.0 * cos(Math.toRadians(lat))))
+        val base = listOf(
+            line(1, "level").copy(gpsOriginLat = lat, gpsOriginLon = lon, run = "base"),
+            gpsAt(2, "base", lat, lon, 0.0, 0.0),
+        )
+        val moving = listOf(
+            line(1, "level").copy(gpsOriginLat = lat, gpsOriginLon = lon2, run = "move"),
+            gpsAt(2, "move", lat, lon2, 0.0, 0.0),
+            gpsAt(3, "move", lat, lon, -east, 0.0),
+            line(
+                4,
+                "placement",
+                run = "move",
+                placement = StretchPlacement(1, "gps", GRADE_WEAK, 50.0, 50.0, 1.0, listOf(3), into = INTO_WALK),
+            ),
+        )
+        val text = combineWalkText(
+            listOf(
+                CombinePart(base.joinToString("\n") { it.text() } + "\n", FrameRole.FIRST),
+                CombinePart(moving.joinToString("\n") { it.text() } + "\n", FrameRole.MOVING),
+            ),
+            "new-run",
+        )
+        assertTrue(text != null)
+        val rows = parseWalkText(text!!)
+        val shared = rows.filter { it.location?.gps?.lat == lat && it.location?.gps?.lon == lon }
+        assertEquals(2, shared.size)
+        for (row in shared) {
+            assertTrue(abs(row.mapX!! - 0.0) < 1.0)
+            assertTrue(abs(row.mapY!! - 0.0) < 1.0)
+        }
+        val second = shared.first { it.sourceRun == "move" }
+        assertEquals(-east, second.location!!.gpsEastM!!, 0.05)
+        assertTrue(abs(second.mapX!! - second.location!!.gpsEastM!!) > 10.0)
+        val origin = rows.first { it.sourceRun == "move" && it.location?.gps?.lon == lon2 }
+        assertEquals(0.0, origin.location!!.gpsEastM!!, 0.0)
+        assertTrue(abs(origin.mapX!! - east) < 1.0)
+        assertTrue(abs(origin.mapY!! - 0.0) < 1.0)
+    }
+
+    private fun gpsAt(seq: Int, run: String, lat: Double, lon: Double, east: Double, north: Double): RecordedLine {
+        return line(
+            seq,
+            "position",
+            run = run,
+            location = LocationSnapshot(
+                gps = Fix(lat, lon, accuracyM = 5.0, timeMs = seq.toLong()),
+                gpsEastM = east,
+                gpsNorthM = north,
+                goodSource = "gps",
+            ),
+        )
+    }
+
     private fun withGpsTime(line: RecordedLine, timeMs: Long?): RecordedLine {
         val gps = line.location!!.gps!!.copy(timeMs = timeMs)
         return line.copy(location = line.location!!.copy(gps = gps))
@@ -1253,6 +1459,17 @@ class StretchPlaceTest {
             utc = utc,
             mono = mono,
         )
+    }
+
+    private fun originTie(): VenueGps = VenueGps(1L, 37.0, -122.0, 3.0, 0.0, 0.0)
+
+    private fun atMeters(line: RecordedLine, east: Double, north: Double): RecordedLine {
+        val gps = line.location?.gps ?: return line
+        val lat0 = 37.0
+        val lon0 = -122.0
+        val lat = lat0 + Math.toDegrees(north / 6_378_137.0)
+        val lon = lon0 + Math.toDegrees(east / (6_378_137.0 * cos(Math.toRadians(lat0))))
+        return line.copy(location = line.location!!.copy(gps = gps.copy(lat = lat, lon = lon)))
     }
 
     private fun radio(bssid: String, x: Double, y: Double, radius: Double, estimate: Boolean): VenueRadio {

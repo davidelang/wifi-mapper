@@ -28,6 +28,14 @@ internal const val PLACE_WRITE_M = 0.25
 internal const val PLACE_WRITE_YAW_DEG = 1.0
 internal const val PLACE_WRITE_SCALE = 0.005
 
+/** The frame a placement maps into. An omitted file key is read as [INTO_WALK]. */
+const val INTO_WALK = "walk"
+const val INTO_VENUE = "venue"
+
+const val REJECT_FAR_FROM_WALK = "far_from_walk"
+const val REJECT_UNKNOWN_FLOOR = "unknown_floor"
+const val REJECT_ZERO = "zero"
+
 /** Test hook. Live passes do not call [solvePlacements]; this counts the full walk solve. */
 internal val fullWalkSolveCount = java.util.concurrent.atomic.AtomicInteger(0)
 internal var countFullWalkSolves = false
@@ -81,11 +89,12 @@ data class StretchPlacement(
     val rssiOffsetDb: Double? = null,
     val nearLabel: String? = null,
     val bridge: Boolean? = null,
+    val into: String? = null,
 ) {
     companion object
 }
 
-data class RejectedFix(val seq: Int, val residualM: Double)
+data class RejectedFix(val seq: Int, val residualM: Double, val reason: String? = null)
 
 data class SolvedNode(
     val bssid: String? = null,
@@ -205,7 +214,7 @@ fun solvePlacements(
                 key,
                 groups.getValue(key),
                 lines,
-                venues[key.level] ?: VenueMap.empty(),
+                venues,
                 settings,
                 fieldUt,
                 shared,
@@ -222,8 +231,8 @@ fun solvePlacements(
 }
 
 /**
- * A live line is written for a grade, bridge, or near-label change, or when the drawn
- * transform moves by more than 0.25 m, 1 degree, or 0.5% of scale.
+ * A live line is written for a grade, bridge, near-label, frame, or rejection change, or when the
+ * drawn transform moves by more than 0.25 m, 1 degree, or 0.5% of scale.
  */
 fun placementLineDue(
     prev: StretchPlacement?,
@@ -235,6 +244,8 @@ fun placementLineDue(
     if (prev.grade != next.grade) return true
     if ((prev.bridge == true) != (next.bridge == true)) return true
     if (prev.nearLabel != next.nearLabel) return true
+    if ((prev.into ?: INTO_WALK) != (next.into ?: INTO_WALK)) return true
+    if (prev.rejected != next.rejected) return true
     if (hypot(prev.tx - next.tx, prev.ty - next.ty) > PLACE_WRITE_M) return true
     if (angDiff(prevDrawnYaw, nextDrawnYaw) > Math.toRadians(PLACE_WRITE_YAW_DEG)) return true
     val scale = max(abs(prev.scale), 1e-9)
@@ -262,6 +273,7 @@ fun placementChanged(prev: StretchPlacement?, next: StretchPlacement): Boolean {
     if (optChanged(prev.rssiOffsetDb, next.rssiOffsetDb, 1e-3)) return true
     if (prev.nearLabel != next.nearLabel) return true
     if (prev.bridge != next.bridge) return true
+    if ((prev.into ?: INTO_WALK) != (next.into ?: INTO_WALK)) return true
     return false
 }
 
@@ -290,6 +302,7 @@ private data class Constraint(
     val worldY: Double,
     val accuracyM: Double,
     val stop: StopStats? = null,
+    val intoVenue: Boolean = false,
 )
 
 private data class StopStats(val fixCount: Int, val spanMs: Long, val spreadM: Double, val accuracyM: Double)
@@ -300,17 +313,19 @@ private fun solveOne(
     key: StretchRef,
     members: List<RecordedLine>,
     lines: List<RecordedLine>,
-    venue: VenueMap,
+    venues: Map<String, VenueMap>,
     settings: PlaceSettings,
     fieldUt: Double?,
     shared: List<Constraint>,
     known: Map<StretchRef, StretchPlacement>,
 ): StretchPlacement {
+    val venue = venues[key.level] ?: VenueMap.empty()
     val spread = headingSpread(members.mapNotNull { it.location?.heading })
-    val absolute = absoluteConstraints(key, members, lines, venue, settings)
+    val absolute = absoluteConstraints(key, members, lines, venue, settings, venues)
     val constraints = absolute + shared.filter { it.seq !in absolute.flatMap { row -> row.seqs }.toSet() }
     if (constraints.isNotEmpty()) {
-        return fitConstraints(key, members, lines, settings, fieldUt, spread, constraints)
+        val into = if (constraints.any { it.intoVenue }) INTO_VENUE else INTO_WALK
+        return fitConstraints(key, members, lines, settings, fieldUt, spread, constraints, into)
     }
     if (key.frame.startsWith("ar:")) {
         return bridgeOrUnplaced(key, members, lines, settings, fieldUt, spread, known)
@@ -326,6 +341,7 @@ private fun fitConstraints(
     fieldUt: Double?,
     spread: Double?,
     constraints: List<Constraint>,
+    into: String,
 ): StretchPlacement {
     val compass = compassYaw(lines, key)
     val compassQ = compassQuality(fieldUt, spread, anchorAccuracy(lines, key))
@@ -377,6 +393,7 @@ private fun fitConstraints(
         accuracyM = stop?.accuracyM,
         compassRejected = if (choice.rejected) true else null,
         rejectReason = choice.reason,
+        into = into,
     )
 }
 
@@ -547,7 +564,7 @@ private fun bridgeOrUnplaced(
     val tx = destX - turned.first
     val ty = destY - turned.second
     return base(key, GRADE_WEAK, tx, ty, 1.0, listOf(end.seq, first.seq).distinct().sorted(), null, fieldUt, spread, null)
-        .copy(bridge = true)
+        .copy(bridge = true, into = placement.into ?: INTO_WALK)
 }
 
 /** The earliest stretch on this run and level. Its origin is the first pose. Its yaw is the compass anchor. */
@@ -643,6 +660,7 @@ private fun base(
         spanMs = stop?.spanMs,
         spreadM = stop?.spreadM,
         accuracyM = stop?.accuracyM,
+        into = INTO_WALK,
     )
 }
 
@@ -652,8 +670,9 @@ private fun absoluteConstraints(
     lines: List<RecordedLine>,
     venue: VenueMap,
     settings: PlaceSettings,
+    venues: Map<String, VenueMap> = emptyMap(),
 ): List<Constraint> {
-    val fixes = collapseGpsTimes(gpsObservations(members, settings))
+    val fixes = collapseGpsTimes(gpsObservations(members, settings, venue))
     val consumed = HashSet<Int>()
     val stops = ArrayList<Constraint>()
     for (span in stillSpans(members.filter { it.type == "position" }.sortedBy { it.seq })) {
@@ -667,14 +686,19 @@ private fun absoluteConstraints(
     }
     val free = fixes.filter { it.timeMs != null && it.seqs.none { seq -> seq in consumed } }
     val gps = mergeGpsConstraints(stops + clusterFixes(free, settings.gpsPairFactor), settings.gpsPairFactor)
+    val tied = venue.gps.isNotEmpty()
     val out = ArrayList<Constraint>()
-    out += gps
-    out += fixes.filter { it.timeMs == null }.map { loneFix(it) }
+    out += if (tied) gps.map { it.copy(intoVenue = true) } else gps
+    out += fixes.filter { it.timeMs == null }.map { lone ->
+        val row = loneFix(lone)
+        if (tied) row.copy(intoVenue = true) else row
+    }
     for (line in lines) {
         if (line.type != "mark" || line.level != key.level || sourceRunOf(line) != key.run) continue
         val local = placeSample(line) ?: continue
         if (local.key != key.frame) continue
-        val radio = surveyedRadio(venue, line.markBssid) ?: continue
+        val decision = surveyDecision(line, key, lines, venue, venues, settings)
+        val radio = decision.radio ?: continue
         out += Constraint(
             line.seq,
             listOf(line.seq),
@@ -683,6 +707,7 @@ private fun absoluteConstraints(
             radio.x,
             radio.y,
             max(radio.radiusM, 0.5),
+            intoVenue = true,
         )
     }
     return out
@@ -857,6 +882,7 @@ private fun collapseOneTime(time: Long, group: List<FixObs>): FixObs {
 private fun gpsObservations(
     members: List<RecordedLine>,
     settings: PlaceSettings,
+    venue: VenueMap = VenueMap.empty(),
     frame: String? = null,
 ): List<FixObs> {
     val out = ArrayList<FixObs>()
@@ -864,20 +890,30 @@ private fun gpsObservations(
         val gps = goodFix(line, settings) ?: continue
         val local = placeSample(line) ?: continue
         if (frame != null && local.key != frame) continue
+        val world = gpsWorld(line, gps.east, gps.north, venue)
         out += FixObs(
             line.seq,
             line.clocks.utcMs,
             line.clocks.monoUs,
             local.x,
             local.y,
-            gps.east,
-            gps.north,
+            world.first,
+            world.second,
             gps.accuracy,
             line.location?.gps?.source == "differential",
             line.location?.gps?.timeMs,
         )
     }
     return out
+}
+
+/** Venue x/y when the venue has a GPS tie. Otherwise the walk-local east/north. */
+private fun gpsWorld(line: RecordedLine, east: Double, north: Double, venue: VenueMap): Pair<Double, Double> {
+    val fix = line.location?.gps
+    if (fix != null && venue.gps.isNotEmpty()) {
+        venueTiePoint(fix.lat, fix.lon, venue.gps)?.let { return it }
+    }
+    return east to north
 }
 
 private fun loneFix(fix: FixObs): Constraint {
@@ -939,28 +975,46 @@ private fun sharedConstraints(
         if (local.key != key.frame) continue
         val label = mark.markLabel?.takeIf { it.isNotBlank() }
         if (label != null) {
-            val linked = linkedWorld(key, label, null, groups, known, lines)
+            val linked = linkedPlacement(key, label, null, groups, known, lines)
             if (linked != null) {
-                out += Constraint(mark.seq, listOf(mark.seq), local.x, local.y, linked.first, linked.second, 1.0)
+                out += Constraint(
+                    mark.seq,
+                    listOf(mark.seq),
+                    local.x,
+                    local.y,
+                    linked.second.first,
+                    linked.second.second,
+                    1.0,
+                    intoVenue = linked.first.into == INTO_VENUE,
+                )
                 continue
             }
         }
         val mac = realMac(mark.markBssid) ?: continue
         if (surveyedRadio(venue, mac) == null) continue
-        val linked = linkedWorld(key, null, mac, groups, known, lines) ?: continue
-        out += Constraint(mark.seq, listOf(mark.seq), local.x, local.y, linked.first, linked.second, 1.0)
+        val linked = linkedPlacement(key, null, mac, groups, known, lines) ?: continue
+        out += Constraint(
+            mark.seq,
+            listOf(mark.seq),
+            local.x,
+            local.y,
+            linked.second.first,
+            linked.second.second,
+            1.0,
+            intoVenue = linked.first.into == INTO_VENUE,
+        )
     }
     return out
 }
 
-private fun linkedWorld(
+private fun linkedPlacement(
     key: StretchRef,
     label: String?,
     mac: String?,
     groups: Map<StretchRef, List<RecordedLine>>,
     known: Map<StretchRef, StretchPlacement>,
     lines: List<RecordedLine>,
-): Pair<Double, Double>? {
+): Pair<StretchPlacement, Pair<Double, Double>>? {
     for ((otherKey, rows) in groups) {
         if (otherKey == key || otherKey.level != key.level || otherKey.run != key.run) continue
         val placement = known[otherKey] ?: continue
@@ -972,7 +1026,7 @@ private fun linkedWorld(
             if (!labelOk && !macOk) continue
             val local = placeSample(row) ?: continue
             val yaw = placement.yawRad ?: compassYaw(lines, otherKey) ?: 0.0
-            return applyPlacement(placement, local.x, local.y, yaw)
+            return placement to applyPlacement(placement, local.x, local.y, yaw)
         }
     }
     return null
@@ -1145,7 +1199,7 @@ internal fun solveTouched(
                 key,
                 groups.getValue(key),
                 lines,
-                venues[key.level] ?: VenueMap.empty(),
+                venues,
                 settings,
                 fieldUt,
                 shared,
@@ -1475,8 +1529,9 @@ private fun refitStretch(
     base: StretchPlacement,
 ): Refit {
     val members = groups[key].orEmpty()
-    val gps = gpsPoints(key, members, settings)
-    val survey = surveyPoints(key, lines, venues, settings, closed, soFar, groups)
+    val venue = venues[key.level] ?: VenueMap.empty()
+    val gps = gpsPoints(key, members, settings, venue)
+    val survey = surveyPoints(key, lines, venues, settings)
     if (gps.isEmpty() && survey.first.isEmpty()) {
         if (survey.second.isNotEmpty()) {
             val bridged = bridgeOrUnplaced(key, members, lines, settings, base.fieldUt, base.headingSpreadRad, closed)
@@ -1507,15 +1562,32 @@ private fun refitStretch(
     }
     val residual = if (active.size >= 2) pointRms(txTy.first, txTy.second, yaw, base.scale, active) else base.residualM
     val measured = active.any { it.kind == PointKind.GPS || it.kind == PointKind.SURVEY }
+    val into = if (venue.gps.isNotEmpty() && (gps.isNotEmpty() || survey.first.isNotEmpty())) {
+        INTO_VENUE
+    } else {
+        base.into ?: INTO_WALK
+    }
     return Refit(
-        base.copy(tx = txTy.first, ty = txTy.second, residualM = residual, rejected = rejected, bridge = null),
+        base.copy(
+            tx = txTy.first,
+            ty = txTy.second,
+            residualM = residual,
+            rejected = rejected,
+            bridge = null,
+            into = into,
+        ),
         measured,
     )
 }
 
-private fun gpsPoints(key: StretchRef, members: List<RecordedLine>, settings: PlaceSettings): List<WPoint> {
+private fun gpsPoints(
+    key: StretchRef,
+    members: List<RecordedLine>,
+    settings: PlaceSettings,
+    venue: VenueMap,
+): List<WPoint> {
     val out = ArrayList<WPoint>()
-    for (fix in collapseGpsTimes(gpsObservations(members, settings, key.frame))) {
+    for (fix in collapseGpsTimes(gpsObservations(members, settings, venue, key.frame))) {
         val weight = 1.0 / (fix.accuracy * fix.accuracy)
         out += WPoint(fix.seq, fix.localX, fix.localY, fix.east, fix.north, weight, fix.accuracy, PointKind.GPS)
     }
@@ -1527,9 +1599,6 @@ private fun surveyPoints(
     lines: List<RecordedLine>,
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
-    closed: Map<StretchRef, StretchPlacement>,
-    soFar: Map<StretchRef, StretchPlacement>,
-    groups: Map<StretchRef, MutableList<RecordedLine>>,
 ): Pair<List<WPoint>, List<RejectedFix>> {
     val venue = venues[key.level] ?: VenueMap.empty()
     val accepted = ArrayList<WPoint>()
@@ -1538,21 +1607,13 @@ private fun surveyPoints(
         if (line.type != "mark" || line.level != key.level || sourceRunOf(line) != key.run) continue
         val local = placeSample(line) ?: continue
         if (local.key != key.frame) continue
-        val radio = surveyedRadio(venue, line.markBssid)
-        if (radio == null) {
-            val other = otherLevelRadio(key, line.markBssid, venues) ?: continue
-            rejected += RejectedFix(line.seq, hypot(other.x, other.y))
+        val decision = surveyDecision(line, key, lines, venue, venues, settings)
+        val reject = decision.reject
+        if (reject != null) {
+            rejected += reject
             continue
         }
-        if (abs(radio.x) < 1e-9 && abs(radio.y) < 1e-9) {
-            rejected += RejectedFix(line.seq, 0.0)
-            continue
-        }
-        val nearest = nearestReference(radio.x, radio.y, key, lines, closed, soFar, groups, settings)
-        if (nearest != null && nearest > settings.venueMaxM) {
-            rejected += RejectedFix(line.seq, nearest)
-            continue
-        }
+        val radio = decision.radio ?: continue
         val accuracy = max(radio.radiusM, 0.5)
         accepted += WPoint(
             line.seq,
@@ -1568,6 +1629,62 @@ private fun surveyPoints(
     return accepted to rejected
 }
 
+private data class SurveyDecision(val radio: VenueRadio? = null, val reject: RejectedFix? = null)
+
+/**
+ * A surveyed radio is a venue-frame constraint only through a GPS tie.
+ * No tie leaves it out. It is not an anchor when it is on another level, at 0,0, or farther than
+ * [PlaceSettings.venueMaxM] from the walk's fixes in the venue frame.
+ */
+private fun surveyDecision(
+    line: RecordedLine,
+    key: StretchRef,
+    lines: List<RecordedLine>,
+    venue: VenueMap,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+): SurveyDecision {
+    val radio = surveyedRadio(venue, line.markBssid)
+    if (radio == null) {
+        val other = otherLevelRadio(key, line.markBssid, venues) ?: return SurveyDecision()
+        return SurveyDecision(reject = RejectedFix(line.seq, hypot(other.x, other.y), REJECT_UNKNOWN_FLOOR))
+    }
+    if (abs(radio.x) < 1e-9 && abs(radio.y) < 1e-9) {
+        return SurveyDecision(reject = RejectedFix(line.seq, 0.0, REJECT_ZERO))
+    }
+    if (venue.gps.isEmpty()) return SurveyDecision()
+    val nearest = nearestWalkFix(radio.x, radio.y, key, lines, venue, settings)
+    if (nearest != null && nearest > settings.venueMaxM) {
+        return SurveyDecision(reject = RejectedFix(line.seq, nearest, REJECT_FAR_FROM_WALK))
+    }
+    return SurveyDecision(radio = radio)
+}
+
+/** Distance in the venue frame from a radio to the nearest GPS fix. Not walk-local east/north. */
+private fun nearestWalkFix(
+    x: Double,
+    y: Double,
+    key: StretchRef,
+    lines: List<RecordedLine>,
+    venue: VenueMap,
+    settings: PlaceSettings,
+): Double? {
+    var best = Double.POSITIVE_INFINITY
+    var any = false
+    for (line in lines) {
+        if (sourceRunOf(line) != key.run || line.level != key.level) continue
+        val fix = line.location?.gps ?: continue
+        val acc = fix.accuracyM ?: continue
+        if (!acc.isFinite() || acc < 0.0 || acc > settings.gpsAnchorM) continue
+        if (!fix.lat.isFinite() || !fix.lon.isFinite()) continue
+        val world = venueTiePoint(fix.lat, fix.lon, venue.gps) ?: continue
+        val distance = hypot(world.first - x, world.second - y)
+        any = true
+        if (distance < best) best = distance
+    }
+    return if (any) best else null
+}
+
 private fun otherLevelRadio(key: StretchRef, bssid: String?, venues: Map<String, VenueMap>): VenueRadio? {
     for ((level, venue) in venues) {
         if (level == key.level) continue
@@ -1575,43 +1692,6 @@ private fun otherLevelRadio(key: StretchRef, bssid: String?, venues: Map<String,
         return radio
     }
     return null
-}
-
-private fun nearestReference(
-    x: Double,
-    y: Double,
-    key: StretchRef,
-    lines: List<RecordedLine>,
-    closed: Map<StretchRef, StretchPlacement>,
-    soFar: Map<StretchRef, StretchPlacement>,
-    groups: Map<StretchRef, MutableList<RecordedLine>>,
-    settings: PlaceSettings,
-): Double? {
-    var best = Double.POSITIVE_INFINITY
-    var any = false
-    fun take(d: Double) {
-        any = true
-        if (d < best) best = d
-    }
-    for (line in lines) {
-        if (sourceRunOf(line) != key.run) continue
-        val gps = goodFix(line, settings) ?: continue
-        take(hypot(gps.east - x, gps.north - y))
-    }
-    val seen = HashMap<StretchRef, StretchPlacement>()
-    seen.putAll(closed)
-    seen.putAll(soFar)
-    for ((ref, placement) in seen) {
-        if (ref == key || ref.run != key.run || ref.level != key.level) continue
-        if (placement.grade != GRADE_STRONG && placement.grade != GRADE_SOLID) continue
-        val yaw = placement.yawRad ?: compassYaw(lines, ref) ?: 0.0
-        for (row in groups[ref].orEmpty()) {
-            val local = placeSample(row) ?: continue
-            val (wx, wy) = applyPlacement(placement, local.x, local.y, yaw)
-            take(hypot(wx - x, wy - y))
-        }
-    }
-    return if (any) best else null
 }
 
 private fun weightedTranslation(yaw: Double, scale: Double, points: List<WPoint>): Pair<Double, Double> {

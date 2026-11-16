@@ -98,6 +98,45 @@ fun localMeters(lat: Double, lon: Double, lat0: Double, lon0: Double): Pair<Doub
 }
 
 /**
+ * Venue x/y for one lat/lon through the venue GPS rows.
+ * One row is a translation from that row. More rows are one similarity on [localMeters].
+ * No row is no tie. A radio is not a tie.
+ */
+internal fun venueTiePoint(lat: Double, lon: Double, gps: List<VenueGps>): Pair<Double, Double>? {
+    if (gps.isEmpty() || !lat.isFinite() || !lon.isFinite()) return null
+    val origin = gps[0]
+    val (east, north) = localMeters(lat, lon, origin.lat, origin.lon)
+    if (gps.size == 1) return (origin.x + east) to (origin.y + north)
+    val pairs = ArrayList<AnchorPair>(gps.size)
+    for (row in gps) {
+        if (!row.lat.isFinite() || !row.lon.isFinite() || !row.x.isFinite() || !row.y.isFinite()) continue
+        val (rowEast, rowNorth) = localMeters(row.lat, row.lon, origin.lat, origin.lon)
+        val acc = if (row.accuracyM.isFinite() && row.accuracyM > 0.0) row.accuracyM else 1.0
+        pairs += AnchorPair("tie", rowEast, rowNorth, row.x, row.y, 1.0 / (acc * acc), "gps")
+    }
+    val sim = if (pairs.size >= 2) fitSimilarity(pairs, lockScale = false) else null
+    if (sim == null) return (origin.x + east) to (origin.y + north)
+    return sim.apply(east, north)
+}
+
+/** The level's stored GPS origin, or the first fix when an older file omitted it. */
+internal fun walkGpsOrigin(lines: List<RecordedLine>, levelId: String): Pair<Double, Double>? {
+    for (line in lines) {
+        if (line.type != "level" || line.level != levelId) continue
+        val lat = line.gpsOriginLat
+        val lon = line.gpsOriginLon
+        if (lat != null && lon != null && lat.isFinite() && lon.isFinite()) return lat to lon
+    }
+    for (line in lines) {
+        if (line.level != levelId) continue
+        val gps = line.location?.gps ?: continue
+        if (!gps.lat.isFinite() || !gps.lon.isFinite()) continue
+        return gps.lat to gps.lon
+    }
+    return null
+}
+
+/**
  * Scale starts at 1 when every placed stretch on both walks is ARCore.
  * A steps stretch on either walk leaves scale free. The step length is assumed.
  */
@@ -640,6 +679,13 @@ private fun sharedPoint(
     index: PlacementIndex?,
 ): Pair<Double, Double>? {
     val placed = placeSample(line) ?: return null
+    if (placed.frame == PlaceFrame.GPS) {
+        val gps = line.location?.gps
+        val origin = if (gps != null) walkGpsOrigin(baseLines, line.level) else null
+        if (gps != null && origin != null) {
+            return localMeters(gps.lat, gps.lon, origin.first, origin.second)
+        }
+    }
     val fromPlacement = placementOrHand(part, line, placed.key, index)
     if (fromPlacement != null) return fromPlacement.apply(placed.x, placed.y)
     val stretch = StretchKey(line.level, placed.key)

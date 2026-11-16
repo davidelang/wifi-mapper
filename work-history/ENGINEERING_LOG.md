@@ -258,3 +258,8 @@
 ## 2026-11-16 - One GPS time is one constraint
 
 - Implementing gps-one-constraint-20261116-0719-plan.md: collapse repeated GPS time_ms into one constraint paired with the pose at that time, apply the same separation test to a stop and a nearby fix, and leave an undirected ARCore stretch unplaced until two separated constraints exist.
+
+## 2026-11-16 - placement frames
+
+- Plan: sandbox/plans/placement-frames-20261116-0743-plan.md
+- Keep venue x/y and walk-local GPS east/north in separate frames, record the GPS origin, and reproject combine from lat/lon
