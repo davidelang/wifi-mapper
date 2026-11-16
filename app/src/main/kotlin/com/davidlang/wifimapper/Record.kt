@@ -32,6 +32,8 @@ data class RunInfo(
     val arcoreOff: Boolean? = null,
     val stepsOff: Boolean? = null,
     val uwbRanging: Boolean? = null,
+    val bleRecord: Boolean? = null,
+    val bleAllow: List<String>? = null,
 ) {
     companion object
 }
@@ -232,6 +234,7 @@ data class RecordedLine(
     val bleAds: List<BleSighting>? = null,
     val bleReason: String? = null,
     val bleError: Int? = null,
+    val bleAllow: List<String>? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -285,6 +288,7 @@ data class RecordedLine(
             o.putValue("reason", bleReason)
             o.putValue("error", bleError)
         }
+        if (type == "level" && bleAllow != null) o.put("ble_allow", jsonStrings(bleAllow))
         return o
     }
 
@@ -337,6 +341,7 @@ data class RecordedLine(
                 bleAds = if (type == "ble" && o.has("ads")) parseBleAds(o.getJSONArray("ads")) else null,
                 bleReason = if (type == "ble_state") o.optStringOrNull("reason") else null,
                 bleError = if (type == "ble_state") o.optIntOrNull("error") else null,
+                bleAllow = if (type == "level" && o.has("ble_allow")) readStrings(o.getJSONArray("ble_allow")) else null,
             )
         }
     }
@@ -369,6 +374,8 @@ private fun RunInfo.write(o: JSONObject) {
     if (arcoreOff == true) o.put("arcore_off", true)
     if (stepsOff == true) o.put("steps_off", true)
     if (uwbRanging != null) o.put("uwb_ranging", uwbRanging)
+    if (bleRecord != null) o.put("ble_record", bleRecord)
+    if (bleRecord == true) o.put("ble_allow", jsonStrings(bleAllow.orEmpty()))
 }
 
 private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
@@ -398,7 +405,21 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     arcoreOff = if (o.optBoolOrNull("arcore_off") == true) true else null,
     stepsOff = if (o.optBoolOrNull("steps_off") == true) true else null,
     uwbRanging = o.optBoolOrNull("uwb_ranging"),
+    bleRecord = o.optBoolOrNull("ble_record"),
+    bleAllow = if (o.has("ble_allow")) readStrings(o.getJSONArray("ble_allow")) else null,
 )
+
+private fun jsonStrings(values: List<String>): JSONArray {
+    val arr = JSONArray()
+    for (value in values) arr.put(value)
+    return arr
+}
+
+private fun readStrings(arr: JSONArray): List<String> {
+    val out = ArrayList<String>(arr.length())
+    for (i in 0 until arr.length()) out += arr.optString(i, "")
+    return out
+}
 
 private fun BssidObs.toJson(): JSONObject {
     val o = JSONObject()

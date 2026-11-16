@@ -30,10 +30,17 @@ data class VenueGps(
     val y: Double,
 )
 
+data class VenueBle(
+    val address: String,
+    val x: Double? = null,
+    val y: Double? = null,
+)
+
 data class VenueMap(
     val ssids: List<String>,
     val radios: List<VenueRadio>,
     val gps: List<VenueGps>,
+    val ble: List<VenueBle> = emptyList(),
 ) {
     fun hasPlaces(): Boolean = radios.isNotEmpty() || gps.isNotEmpty()
 
@@ -69,10 +76,22 @@ data class VenueMap(
                     .put("y", fix.y),
             )
         }
-        return JSONObject()
+        val root = JSONObject()
             .put("ssids", ssidJson)
             .put("radios", radioJson)
             .put("gps", gpsJson)
+        if (ble.isNotEmpty()) {
+            val bleJson = JSONArray()
+            for (row in ble) {
+                val item = JSONObject().put("address", row.address)
+                if (row.x != null && row.y != null && row.x.isFinite() && row.y.isFinite()) {
+                    item.put("x", row.x).put("y", row.y)
+                }
+                bleJson.put(item)
+            }
+            root.put("ble", bleJson)
+        }
+        return root
     }
 
     companion object {
@@ -152,10 +171,25 @@ data class VenueMap(
                     fixes += VenueGps(time, lat, lon, accuracy, x, y)
                 }
             }
-            return VenueMap(ssids, radios, fixes)
+            val ble = ArrayList<VenueBle>()
+            val bleArr = root.optJSONArray("ble")
+            if (bleArr != null) {
+                for (i in 0 until bleArr.length()) {
+                    val row = bleArr.optJSONObject(i) ?: continue
+                    val address = row.optStringOrNull("address")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    val x = row.optDoubleOrNull("x")
+                    val y = row.optDoubleOrNull("y")
+                    val positioned = x != null && y != null && x.isFinite() && y.isFinite()
+                    ble += if (positioned) VenueBle(address, x, y) else VenueBle(address)
+                }
+            }
+            return VenueMap(ssids, radios, fixes, ble)
         }
     }
 }
+
+/** Radios and SSIDs come from [built]. Bluetooth rows stay the ones already stored for the level. */
+fun venueWithKeptBle(built: VenueMap, existing: VenueMap): VenueMap = built.copy(ble = existing.ble)
 
 data class VenueBuilt(val map: VenueMap, val omitted: List<String>)
 

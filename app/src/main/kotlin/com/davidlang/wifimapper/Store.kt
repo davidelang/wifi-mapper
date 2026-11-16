@@ -177,6 +177,8 @@ class WalkRecorder(
         private set
     var levelId: String? = null
         private set
+    private var bleRecordLive = false
+    private var bleAllowLive: List<String> = emptyList()
     var scanLines: Int = 0
         private set
     var observations: Int = 0
@@ -219,6 +221,13 @@ class WalkRecorder(
         val id = UUID.randomUUID().toString()
         catalog.add(id, label)
         return id
+    }
+
+    /** The list the open run is recording. Does not rewrite the run line. */
+    @Synchronized
+    fun setBleLive(on: Boolean, allow: List<String>) {
+        bleRecordLive = on
+        bleAllowLive = allow
     }
 
     /** Selects an existing catalog id. Writes a level line only while a run is open. */
@@ -486,7 +495,8 @@ class WalkRecorder(
     }
 
     private fun writeLevel(clocks: Clocks) {
-        append("level", clocks, levelLabel = levelId?.let { catalog.label(it) })
+        val allow = if (bleRecordLive) bleAllowLive else null
+        append("level", clocks, levelLabel = levelId?.let { catalog.label(it) }, bleAllow = allow)
     }
 
     private fun append(
@@ -520,6 +530,7 @@ class WalkRecorder(
         bleReason: String? = null,
         bleError: Int? = null,
         levelOverride: String? = null,
+        bleAllow: List<String>? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
         val level = levelOverride ?: checkNotNull(levelId)
@@ -559,6 +570,7 @@ class WalkRecorder(
             bleAds = bleAds,
             bleReason = bleReason,
             bleError = bleError,
+            bleAllow = bleAllow,
         )
         if (type == "position") trail += line
         if (type == "mark") marksBySeq[seq] = OpenMark(level, location, markBssid)

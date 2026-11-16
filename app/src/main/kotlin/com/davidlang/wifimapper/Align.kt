@@ -137,6 +137,33 @@ fun realMac(raw: String?): String? {
     return key
 }
 
+private val BLE_MAC = Regex("^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
+
+/** Lowercased 6-byte MAC. The redacted address and any other text are ignored. */
+fun bleDeviceMac(raw: String?): String? {
+    val key = realMac(raw) ?: return null
+    if (!BLE_MAC.matches(key)) return null
+    return key
+}
+
+/** Venue addresses the walk scan may filter on, in file order, without duplicates. */
+fun bleAllowMacs(addresses: Iterable<String>): List<String> {
+    val out = ArrayList<String>()
+    val seen = HashSet<String>()
+    for (raw in addresses) {
+        val mac = bleDeviceMac(raw) ?: continue
+        if (seen.add(mac)) out += mac
+    }
+    return out
+}
+
+/** An empty allowlist keeps every address. A list drops anything that is not on it. */
+fun keptBleAddress(address: String, allow: Set<String>): Boolean {
+    if (allow.isEmpty()) return true
+    val mac = bleDeviceMac(address) ?: return false
+    return mac in allow
+}
+
 /**
  * The anchor BSSID, each multiple-BSSID profile on that row, and any other
  * latest-scan row that shares its non-empty MLD address. The redacted address is not a device.

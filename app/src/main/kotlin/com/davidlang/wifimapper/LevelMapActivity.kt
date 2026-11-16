@@ -1285,11 +1285,13 @@ class LevelMapActivity : Activity() {
             plain,
             gpsLimit(),
         ) { screenPoint(it) }
-        if (!writeVenue(level, built.map)) {
+        val existing = venueByLevel[level] ?: VenueFiles.load(venueDir(), level)
+        val kept = venueWithKeptBle(built.map, existing)
+        if (!writeVenue(level, kept)) {
             residualView.text = S("Could not save the building radios.")
             return
         }
-        venueByLevel[level] = built.map
+        venueByLevel[level] = kept
         residualView.text = if (built.omitted.isEmpty()) {
             S("Saved for this level.")
         } else {

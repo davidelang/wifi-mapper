@@ -185,3 +185,9 @@
 - Approved plan: sandbox/plans/append-only-recording-20261115-1704-plan.md
 - Work: append records and draw the live map from memory; batch Bluetooth advertisements off the main thread; document clocks
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - ble record allowlist execution start
+
+- Approved plan: sandbox/plans/ble-record-allowlist-20261115-1734-plan.md
+- Work: checkbox gates the walk Bluetooth collection scan; venue ble allowlist filters that scan; keep ble entries through save
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

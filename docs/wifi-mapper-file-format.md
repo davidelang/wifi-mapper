@@ -12,11 +12,11 @@ A recorded walk is `filesDir/runs/<run id>.jsonl`. Each line is one JSON object.
 
 A floor-plan image is `filesDir/floorplans/<level>.img`. A floor-plan image is not inside the walk file. The matching `filesDir/floorplans/<level>.json` has `tx`, `ty`, `radians`, `scale`, `hidden`, `pins`, and `source_run` when the floor was saved from a walk's own picture. `source_run` is that walk's run id. It is omitted when the pins were saved from a venue similarity. The pins are in the level frame. Each pin has `x` and `y`. Characters in the level id outside `A-Za-z0-9._-` are replaced with `_` in those two file names.
 
-A level's marked SSIDs and saved radio positions are `filesDir/venue/<level>.json`. That file is not inside the walk and not inside `floorplans/`. Characters in the level id outside `A-Za-z0-9._-` are replaced with `_`. A missing file means no SSID is marked. `ssids` is the marked names. Each `radios` entry is one radio and has `bssid`, `members`, `ssids`, `x`, `y`, `radius_m`, `estimate`, and `source_run`. `estimate` false is a surveyed pin. `estimate` true is a saved estimate. Each `gps` entry is one fresh satellite fix and has `time_ms`, `lat`, `lon`, `accuracy_m`, `x`, and `y`. The same `time_ms` is stored once. Saving this file does not write `map_x`, `map_y`, or any other key into a walk.
+A level's marked SSIDs and saved radio positions are `filesDir/venue/<level>.json`. That file is not inside the walk and not inside `floorplans/`. Characters in the level id outside `A-Za-z0-9._-` are replaced with `_`. A missing file means no SSID is marked. `ssids` is the marked names. Each `radios` entry is one radio and has `bssid`, `members`, `ssids`, `x`, `y`, `radius_m`, `estimate`, and `source_run`. `estimate` false is a surveyed pin. `estimate` true is a saved estimate. Each `gps` entry is one fresh satellite fix and has `time_ms`, `lat`, `lon`, `accuracy_m`, `x`, and `y`. The same `time_ms` is stored once. Each `ble` entry has `address`, plus `x` and `y` only when both are finite. A venue `ble` entry with no position is not an anchor. It is not drawn and a fit does not use it. `buildVenue` does not create `ble` entries. Saving the building writes the built radios and ssids and keeps the `ble` list already in that level's file. A Wi-Fi radio row with no `x`, `y`, or `radius_m` is still skipped. Saving this file does not write `map_x`, `map_y`, or any other key into a walk.
 
 These are preference files, not walk lines:
 
-- `walk_settings` stores `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `gps`, `steps`, `arcore`, `gps_anchor_m`, `green_dbm`, `yellow_dbm`, `orange_dbm`, `contention_floor_dbm`, `contention_margin_db`, `contention_tint`, `hidden_ssids`, and `hidden_bssids`. A missing `gps`, `steps`, or `arcore` value follows the phone. `ble_window_ms` is the Bluetooth batch window. The choices are 1, 2, 5, and 10 seconds. The default is 1000 ms.
+- `walk_settings` stores `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `gps`, `steps`, `arcore`, `ble_record`, `gps_anchor_m`, `green_dbm`, `yellow_dbm`, `orange_dbm`, `contention_floor_dbm`, `contention_margin_db`, `contention_tint`, `hidden_ssids`, and `hidden_bssids`. A missing `gps`, `steps`, or `arcore` value follows the phone. A missing `ble_record` is on when the selected level's venue `ble` list has a MAC, and off when that list is empty. A stored true or false wins on every level. `ble_window_ms` is the Bluetooth batch window. The choices are 1, 2, 5, and 10 seconds. The default is 1000 ms.
 - `walk_library` stores `tree` and `hidden`.
 - `device_id` stores `id`, written once. `device_id` is excluded from backup.
 - `tips` stores `tip_record` as `STATE|time|token`.
@@ -37,11 +37,11 @@ An older `rtt` line may still carry `scan_seq`, the `seq` of the scan in that sa
 
 ### `run`
 
-`RunInfo.write` adds, when set: `sdk`, `model`, `manufacturer`, `wifi`, `wifi_6ghz`, `rtt`, `uwb`, `ble_scan`, `gnss_measurements`, `barometer`, `step_counter`, `rotation_vector`, `arcore`, `location_services`, `device_label`, `version_name`, `automatic_time`, `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `ble_extended`, `gps_off`, `arcore_off`, `steps_off`, and `uwb_ranging`. `gps_off`, `arcore_off`, and `steps_off` are written only as `true`. `ble_window_ms` is the batch window used for that run. `ble_extended` is true when extended advertising was supported, and false when the adapter answered that it was not. The line may include an `association` object.
+`RunInfo.write` adds, when set: `sdk`, `model`, `manufacturer`, `wifi`, `wifi_6ghz`, `rtt`, `uwb`, `ble_scan`, `gnss_measurements`, `barometer`, `step_counter`, `rotation_vector`, `arcore`, `location_services`, `device_label`, `version_name`, `automatic_time`, `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `ble_extended`, `gps_off`, `arcore_off`, `steps_off`, `uwb_ranging`, `ble_record`, and `ble_allow`. `gps_off`, `arcore_off`, and `steps_off` are written only as `true`. `ble_window_ms` is the batch window used for that run. `ble_extended` is true when extended advertising was supported, and false when the adapter answered that it was not. `ble_record` is `true` or `false`, the value at start. When `ble_record` is `true`, `ble_allow` is the filter in use at start. An empty array means every heard device was recorded. When `ble_record` is `false`, `ble_allow` is omitted. A mid-run toggle does not rewrite this line. The line may include an `association` object.
 
 ### `level`
 
-`level_label` when the catalog has a name for this level.
+`level_label` when the catalog has a name for this level. A level line written while recording is on carries that level's `ble_allow`, the filter in use. An empty array means every heard device was recorded. When recording is off, `ble_allow` is omitted.
 
 ### `position`
 
@@ -85,7 +85,7 @@ One `ble` line per window that has at least one advertisement. An empty window w
 
 ### `ble_state`
 
-Not an advertisement. `error` is the platform scan failure code. `reason` is `screen_off` when the screen turns off during a run, and `screen_on` when it turns back on.
+Not an advertisement. `error` is the platform scan failure code. `reason` is `screen_off` when the screen turns off during a run, and `screen_on` when it turns back on. Those screen lines are not written while recording is off. A thrown `startScan` writes `reason` `start_failed` and does not start the scan with a null filter.
 
 ## `association` object
 

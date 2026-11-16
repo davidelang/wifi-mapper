@@ -1043,6 +1043,119 @@ class WalkCodecTest {
     }
 
     @Test
+    fun bleRecordFollowsTheListAndSaveKeepsAnAddressOnlyRow() {
+        assertFalse(bleRecordOn(null, emptyList()))
+        assertTrue(bleRecordOn(null, listOf("aa:bb:cc:dd:ee:ff")))
+        assertFalse(bleRecordOn(false, listOf("aa:bb:cc:dd:ee:ff")))
+        assertTrue(bleRecordOn(true, emptyList()))
+        assertEquals(
+            listOf("aa:bb:cc:dd:ee:ff"),
+            bleAllowMacs(listOf("AA:BB:CC:DD:EE:FF", "02:00:00:00:00:00", "not-a-mac", "aa:bb:cc:dd:ee:ff")),
+        )
+        assertTrue(keptBleAddress("not-a-mac", emptySet()))
+        assertFalse(keptBleAddress("bb:bb:bb:bb:bb:02", setOf("aa:bb:cc:dd:ee:ff")))
+        assertTrue(keptBleAddress("AA:BB:CC:DD:EE:FF", setOf("aa:bb:cc:dd:ee:ff")))
+        val old = VenueMap.parse("""{"ssids":["lobby"],"radios":[],"gps":[]}""")
+        assertEquals(listOf("lobby"), old.ssids)
+        assertTrue(old.ble.isEmpty())
+        val text = """{"ssids":[],"radios":[{"bssid":"aa:aa:aa:aa:aa:01","estimate":false}],"gps":[],"ble":[{"address":"AA:BB:CC:DD:EE:FF"},{"address":"bb:bb:bb:bb:bb:02","x":1.5,"y":2.5},{"address":"cc:cc:cc:cc:cc:03","x":1.0}]}"""
+        val parsed = VenueMap.parse(text)
+        assertTrue(parsed.radios.isEmpty())
+        assertEquals("AA:BB:CC:DD:EE:FF", parsed.ble[0].address)
+        assertNull(parsed.ble[0].x)
+        assertNull(parsed.ble[0].y)
+        assertEquals(1.5, parsed.ble[1].x)
+        assertEquals(2.5, parsed.ble[1].y)
+        assertNull(parsed.ble[2].x)
+        val round = VenueMap.parse(parsed.toJson().toString())
+        assertEquals(parsed.ble, round.ble)
+        val built = buildVenue(emptyList(), "L", MapQuery(), emptyList(), LevelDrawing.EMPTY, 15.0) { null }
+        assertTrue(built.map.ble.isEmpty())
+        val kept = venueWithKeptBle(built.map.copy(ssids = listOf("hall")), parsed)
+        assertEquals(listOf("hall"), kept.ssids)
+        assertEquals(parsed.ble, kept.ble)
+        assertTrue(kept.radios.isEmpty())
+        val anchored = VenueMap(emptyList(), emptyList(), emptyList(), listOf(VenueBle("aa:bb:cc:dd:ee:ff", 3.0, 4.0)))
+        assertNull(venueFit(anchored, emptyList(), "L", MapQuery(), 15.0))
+        val drawn = placeVenue(LevelDrawing.EMPTY, anchored, Similarity.IDENTITY)
+        assertTrue(drawn.pins.isEmpty())
+        assertTrue(drawn.estimates.isEmpty())
+        val off = RecordedLine(
+            seq = 1,
+            type = "run",
+            device = "d",
+            run = "r",
+            level = "L",
+            clocks = clocks(),
+            runInfo = RunInfo(bleRecord = false, bleAllow = listOf("aa:bb:cc:dd:ee:ff")),
+        ).toJson()
+        assertFalse(off.getBoolean("ble_record"))
+        assertFalse(off.has("ble_allow"))
+        val on = RecordedLine(
+            seq = 1,
+            type = "run",
+            device = "d",
+            run = "r",
+            level = "L",
+            clocks = clocks(),
+            runInfo = RunInfo(bleRecord = true, bleAllow = listOf("aa:bb:cc:dd:ee:ff")),
+        ).toJson()
+        assertTrue(on.getBoolean("ble_record"))
+        assertEquals("aa:bb:cc:dd:ee:ff", on.getJSONArray("ble_allow").getString(0))
+        val open = RecordedLine(
+            seq = 1,
+            type = "run",
+            device = "d",
+            run = "r",
+            level = "L",
+            clocks = clocks(),
+            runInfo = RunInfo(bleRecord = true, bleAllow = emptyList()),
+        ).toJson()
+        assertEquals(0, open.getJSONArray("ble_allow").length())
+        val h = harness()
+        val level = h.recorder.createLevel("A")
+        h.recorder.setBleLive(false, listOf("aa:bb:cc:dd:ee:ff"))
+        h.recorder.start(level, RunInfo(bleRecord = false, bleAllow = listOf("aa:bb:cc:dd:ee:ff")), clocks())
+        val lines = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }
+        assertFalse(lines[0].getBoolean("ble_record"))
+        assertFalse(lines[0].has("ble_allow"))
+        assertEquals("level", lines[1].getString("type"))
+        assertFalse(lines[1].has("ble_allow"))
+        h.recorder.setBleLive(true, listOf("bb:bb:bb:bb:bb:02"))
+        val again = JSONObject(h.runs.readLines(h.recorder.openRunId!!)[0])
+        assertFalse(again.getBoolean("ble_record"))
+        assertFalse(again.has("ble_allow"))
+        val next = h.recorder.createLevel("B")
+        h.recorder.chooseLevel(next, false, clocks(), "B")
+        val levelLine = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }.last { it.getString("type") == "level" }
+        assertEquals("bb:bb:bb:bb:bb:02", levelLine.getJSONArray("ble_allow").getString(0))
+        val h2 = harness()
+        val level2 = h2.recorder.createLevel("C")
+        h2.recorder.setBleLive(true, emptyList())
+        h2.recorder.start(level2, RunInfo(bleRecord = true, bleAllow = emptyList()), clocks())
+        val started = h2.runs.readLines(h2.recorder.openRunId!!).map { JSONObject(it) }
+        assertTrue(started[0].getBoolean("ble_record"))
+        assertEquals(0, started[0].getJSONArray("ble_allow").length())
+        assertEquals(0, started[1].getJSONArray("ble_allow").length())
+        val format = fileFormatDoc().readText()
+        assertTrue(format.contains("`ble_record`"))
+        assertTrue(format.contains("`ble_allow`"))
+        assertTrue(format.contains("`ble`"))
+        assertTrue(format.contains("`address`"))
+        assertTrue(format.contains("filter in use"))
+        assertTrue(format.contains("empty array means every heard device was recorded"))
+        assertTrue(format.contains("not an anchor"))
+        assertTrue(format.contains("walk_settings"))
+        assertTrue(format.contains("The phone MAC is not stored."))
+        assertEquals(1, WalkConstants.VERSION)
+        val design = repoFile("docs/wifi-mapper-design.md").readText()
+        assertTrue(design.contains("A checkbox records Bluetooth devices the walk hears."))
+        assertTrue(design.contains("Off leaves UWB and other Bluetooth use running."))
+        assertTrue(design.contains("With no list, the box defaults off until the user turns it on."))
+        assertTrue(design.contains("The phone MAC is not read."))
+    }
+
+    @Test
     fun fileFormatNamesEveryKeyOnASampleOfEachLine() {
         val doc = fileFormatDoc().readText()
         assertTrue(doc.contains("not a translation source"))
@@ -1256,6 +1369,8 @@ class WalkCodecTest {
         bleWindowMs = 1_000L,
         bleExtended = false,
         gpsOff = true,
+        bleRecord = true,
+        bleAllow = listOf("aa:bb:cc:dd:ee:10"),
         arcoreOff = true,
         stepsOff = true,
         uwbRanging = false,

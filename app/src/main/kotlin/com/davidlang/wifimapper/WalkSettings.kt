@@ -5,6 +5,10 @@ import android.content.Context
 /** A missing walk_settings value follows the phone. A stored true or false stays. */
 fun locationSourceOn(saved: Boolean?, available: Boolean): Boolean = saved ?: available
 
+/** Nothing stored is on only when [allowlist] has a MAC. A stored true or false wins. */
+fun bleRecordOn(saved: Boolean?, allowlist: List<String>): Boolean =
+    locationSourceOn(saved, allowlist.isNotEmpty())
+
 object WalkSettings {
     private const val PREFS = "walk_settings"
 
@@ -32,6 +36,8 @@ object WalkSettings {
 
     fun arcoreStored(context: Context): Boolean = prefs(context).contains("arcore")
 
+    fun bleRecordStored(context: Context): Boolean? = storedBool(context, "ble_record")
+
     fun setScanTimeoutMs(context: Context, value: Long) = putLong(context, "scan_timeout_ms", value)
 
     fun setRttTimeoutMs(context: Context, value: Long) = putLong(context, "rtt_timeout_ms", value)
@@ -45,6 +51,8 @@ object WalkSettings {
     fun setStepsOn(context: Context, value: Boolean) = putBool(context, "steps", value)
 
     fun setArcoreOn(context: Context, value: Boolean) = putBool(context, "arcore", value)
+
+    fun setBleRecordOn(context: Context, value: Boolean) = putBool(context, "ble_record", value)
 
     fun gpsAnchorAccuracyM(context: Context): Double {
         val stored = prefs(context).getString(GPS_ANCHOR_M, null)?.toDoubleOrNull()

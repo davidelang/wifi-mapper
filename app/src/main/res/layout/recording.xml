@@ -82,6 +82,11 @@
             android:layout_height="wrap_content" />
 
         <CheckBox
+            android:id="@+id/ble_on"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
+        <CheckBox
             android:id="@+id/steps_on"
             android:layout_width="match_parent"
             android:layout_height="wrap_content" />

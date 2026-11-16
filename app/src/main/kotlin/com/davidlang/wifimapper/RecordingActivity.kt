@@ -42,8 +42,11 @@ class RecordingActivity : Activity() {
     private lateinit var walks: LinearLayout
     private lateinit var blankCover: View
     private lateinit var gpsOn: CheckBox
+    private lateinit var bleOn: CheckBox
     private lateinit var stepsOn: CheckBox
     private lateinit var arcoreOn: CheckBox
+    private var levelBind = false
+    private var bleBind = false
     private var levelIds: List<String> = emptyList()
     private var arWalker: ArWalker? = null
     private var notice: String? = null
@@ -170,9 +173,11 @@ class RecordingActivity : Activity() {
             }
         }
         gpsOn = findViewById(R.id.gps_on)
+        bleOn = findViewById(R.id.ble_on)
         stepsOn = findViewById(R.id.steps_on)
         arcoreOn = findViewById(R.id.arcore_on)
         gpsOn.text = S("GPS")
+        bleOn.text = S("Record Bluetooth devices we hear")
         stepsOn.text = S("Steps")
         arcoreOn.text = S("Camera tracking")
         gpsOn.isChecked = WalkSettings.gpsOn(this)
@@ -181,6 +186,15 @@ class RecordingActivity : Activity() {
         gpsOn.setOnCheckedChangeListener { _, checked ->
             WalkSettings.setGpsOn(this, checked)
             app.hub?.setGpsEnabled(checked)
+        }
+        wireBle()
+        levels.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (levelBind) return
+                applyBleBox(selectedLevel(create = false))
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
         stepsOn.setOnCheckedChangeListener { _, checked ->
             WalkSettings.setStepsOn(this, checked)
@@ -232,8 +246,14 @@ class RecordingActivity : Activity() {
     /** A restored unchecked box is the view from before ARCore answered, not a user choice. */
     override fun onRestoreInstanceState(savedInstanceState: Bundle) {
         val unset = !WalkSettings.arcoreStored(this)
+        val unsetBle = WalkSettings.bleRecordStored(this) == null
         if (unset) arcoreOn.setOnCheckedChangeListener(null)
+        if (unsetBle) bleOn.setOnCheckedChangeListener(null)
         super.onRestoreInstanceState(savedInstanceState)
+        if (unsetBle) {
+            wireBle()
+            applyBleBox(selectedLevel(create = false))
+        }
         if (!unset) return
         wireArcore()
         arcoreOn.removeCallbacks(cameraDefaultRetry)
@@ -325,6 +345,8 @@ class RecordingActivity : Activity() {
         }
         val typed = levelLabel.text?.toString()
         if (levels.selectedItemPosition > 0) app.recorder.chooseLevel(id, false, null, typed)
+        val (bleOnNow, bleAllow) = currentBle(id)
+        app.recorder.setBleLive(bleOnNow, bleAllow)
         val association = try {
             sampleAssociation(this)
         } catch (_: Throwable) {
@@ -340,6 +362,8 @@ class RecordingActivity : Activity() {
             pauseMs = WalkSettings.pauseMs(this),
             bleWindowMs = WalkSettings.bleWindowMs(this),
             bleExtended = leExtendedAdvertising(this),
+            bleRecord = bleOnNow,
+            bleAllow = if (bleOnNow) bleAllow else null,
             gpsOff = if (gpsOn.isChecked) null else true,
             stepsOff = if (stepsOn.isChecked) null else true,
             arcoreOff = if (arcoreOn.isChecked) null else true,
@@ -366,6 +390,8 @@ class RecordingActivity : Activity() {
                 bleWindowMs = caps.bleWindowMs ?: WalkConstants.BLE_WINDOW_MS,
                 bleExtended = caps.bleExtended,
                 association = association,
+                bleRecord = bleOnNow,
+                bleAllow = bleAllow,
             ),
         )
         if (arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
@@ -383,6 +409,9 @@ class RecordingActivity : Activity() {
             refresh()
             return
         }
+        val (bleOnNow, bleAllow) = currentBle(id)
+        app.recorder.setBleLive(bleOnNow, bleAllow)
+        if (recording) app.hub?.applyBle(bleOnNow, bleAllow)
         val clocks = if (recording) app.hub?.clocks() ?: nowClocks(null) else null
         app.recorder.chooseLevel(id, recording && app.recorder.promptOpen, clocks, levelLabel.text?.toString())
         reloadLevels(id)
@@ -602,6 +631,37 @@ class RecordingActivity : Activity() {
         }
     }
 
+    private fun wireBle() {
+        bleOn.setOnCheckedChangeListener { _, checked ->
+            if (bleBind) return@setOnCheckedChangeListener
+            WalkSettings.setBleRecordOn(this, checked)
+            val id = app.recorder.levelId ?: selectedLevel(create = false)
+            val allow = if (checked) bleAllowFor(id) else emptyList()
+            app.recorder.setBleLive(checked, allow)
+            app.hub?.applyBle(checked, allow)
+        }
+    }
+
+    private fun applyBleBox(levelId: String?) {
+        val on = bleRecordOn(WalkSettings.bleRecordStored(this), bleAllowFor(levelId))
+        if (bleOn.isChecked == on) return
+        bleBind = true
+        bleOn.isChecked = on
+        bleBind = false
+    }
+
+    private fun currentBle(levelId: String?): Pair<Boolean, List<String>> {
+        applyBleBox(levelId)
+        val on = bleOn.isChecked
+        val allow = if (on) bleAllowFor(levelId) else emptyList()
+        return on to allow
+    }
+
+    private fun bleAllowFor(levelId: String?): List<String> {
+        if (levelId.isNullOrEmpty()) return emptyList()
+        return bleAllowMacs(VenueFiles.load(File(filesDir, "venue"), levelId).ble.map { it.address })
+    }
+
     private fun wireArcore() {
         arcoreOn.setOnCheckedChangeListener { _, checked ->
             WalkSettings.setArcoreOn(this, checked)
@@ -680,12 +740,15 @@ class RecordingActivity : Activity() {
         }
         val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        levelBind = true
         levels.adapter = adapter
         val selectedIndex = if (selectId == null) 0 else {
             val at = levelIds.indexOf(selectId)
             if (at < 0) 0 else at + 1
         }
         levels.setSelection(selectedIndex)
+        levelBind = false
+        if (::bleOn.isInitialized) applyBleBox(selectId)
     }
 
     private fun refreshMarkChoices() {
