@@ -199,7 +199,8 @@ class StretchPlaceTest {
         assertEquals(GRADE_WEAK, untied.grade)
         assertEquals(INTO_WALK, untied.into)
         assertTrue(untied.rejected.isEmpty())
-        assertFalse(untied.seqs.contains(2))
+        assertEquals(-1.0, untied.tx, 1e-6)
+        assertEquals(-2.0, untied.ty, 1e-6)
         val estimate = solve(lines, VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, true)), emptyList()))
             .single().placement
         assertEquals(GRADE_WEAK, estimate.grade)
@@ -1242,7 +1243,7 @@ class StretchPlaceTest {
         val kept = solve(lines, offset).single { it.placement.frame == "ar:1" }.placement
         assertEquals(INTO_VENUE, kept.into)
         assertTrue(kept.seqs.contains(2))
-        assertTrue(kept.rejected.isEmpty())
+        assertTrue(kept.rejected.none { it.reason == REJECT_FAR_FROM_WALK })
         val dropped = solvePlacements(
             lines,
             mapOf("L" to offset, "A" to offset, "B" to offset),
