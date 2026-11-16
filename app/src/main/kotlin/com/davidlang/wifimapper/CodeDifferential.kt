@@ -479,7 +479,8 @@ private fun decodeMsm(bits: Bits, fineBits: Int, fineScale: Int, extended: Boole
     val roughMs = LongArray(sats.size) { bits.u(8) }
     if (extended) repeat(sats.size) { bits.u(4) }
     val roughMod = LongArray(sats.size) { bits.u(10) }
-    if (extended) repeat(sats.size) { bits.u(10) }
+    // DF399, the rough phase-range rate, is 14 bits. A 10-bit skip shifts every fine pseudorange.
+    if (extended) repeat(sats.size) { bits.u(14) }
     val fine = LongArray(cells.size) { bits.s(fineBits) }
     if (!bits.ok) return null
     val invalidFine = -(1L shl (fineBits - 1))

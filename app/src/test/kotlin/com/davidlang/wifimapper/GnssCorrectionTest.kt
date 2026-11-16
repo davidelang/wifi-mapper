@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.hypot
 import java.io.File
 import java.nio.file.Files
 import kotlin.math.cos
@@ -95,6 +97,65 @@ class GnssCorrectionTest {
     }
 
     @Test
+    fun msm7FinePseudorangeFollowsFourteenBitDf399() {
+        val lightMs = GnssMath.SPEED_OF_LIGHT_MPS * 0.001
+        val rows = listOf(
+            Msm7Sat(1, 80, 0x5, 200, 0x2ABC, 1000),
+            Msm7Sat(2, 81, 0x5, 300, 0x1555, -2000),
+            Msm7Sat(3, 82, 0x5, 400, 0x0FF0, 3000),
+            Msm7Sat(4, 83, 0x5, 500, 0x3111, -4000),
+        )
+        val parsed = parseBaseCorrection(
+            listOf(
+                frameOf("D300133ED02A03B9B6ACAD2E8A0300042E08F6C76101F632B5"),
+                rtcmFrame(msm7(rows)),
+            ),
+        )
+        assertTrue(parsed != null)
+        val expected = LinkedHashMap<Int, Double>()
+        for (row in rows) {
+            val range = (row.roughMs + row.roughMod * Math.pow(2.0, -10.0)) * lightMs +
+                row.fine * Math.pow(2.0, -29.0) * lightMs
+            val skippedTen = (row.roughRate and 0xF).toLong() shl 16
+            val shiftedFine = skippedTen or (row.fine.toLong() ushr 4 and 0xFFFF)
+            val signed = if (shiftedFine and (1L shl 19) != 0L) shiftedFine - (1L shl 20) else shiftedFine
+            val shifted = (row.roughMs + row.roughMod * Math.pow(2.0, -10.0)) * lightMs +
+                signed * Math.pow(2.0, -29.0) * lightMs
+            assertTrue(abs(shifted - range) > 1.0)
+            expected[row.svid] = range
+            assertEquals(range, parsed!!.ranges.getValue(row.svid), 1e-3)
+        }
+        val geo = ecefToGeodetic(parsed!!.x, parsed.y, parsed.z)
+        val sights = listOf(0.0 to 45.0, 90.0 to 40.0, 180.0 to 35.0, 270.0 to 50.0)
+        val sats = rows.mapIndexed { index, row ->
+            GnssSat(
+                svid = row.svid,
+                signalDbhz = 40.0,
+                pseudorangeM = expected.getValue(row.svid),
+                pseudorangeRateMps = 0.0,
+                receivedSvTimeNs = 1L,
+                receivedSvTimeUncertaintyNs = 1L,
+                state = 1,
+                timeOffsetNs = 0.0,
+                azimuthDeg = sights[index].first,
+                elevationDeg = sights[index].second,
+            )
+        }
+        val fix = solveCodeDifferential(
+            parsed,
+            GnssFix(1L, null, null, mapOf("gps" to sats)),
+            null,
+            0L,
+            180_000L,
+        )
+        assertTrue(fix != null)
+        val north = (fix!!.lat - geo[0]) * 111_320.0
+        val east = (fix.lon - geo[1]) * 111_320.0 * cos(Math.toRadians(geo[0]))
+        assertTrue(hypot(north, east) < 5.0)
+        assertEquals("differential", fix.source)
+    }
+
+    @Test
     fun codeDifferentialRecoversTheRoverAndGrowsWithAge() {
         val baseLat = 37.0
         val baseLon = -122.0
@@ -172,6 +233,41 @@ class GnssCorrectionTest {
         )
     }
 
+    private data class Msm7Sat(
+        val svid: Int,
+        val roughMs: Int,
+        val ext: Int,
+        val roughMod: Int,
+        val roughRate: Int,
+        val fine: Int,
+    )
+
+    private fun msm7(rows: List<Msm7Sat>): ByteArray {
+        val ordered = rows.sortedBy { it.svid }
+        val bits = BitWriter()
+        bits.u(12, 1077)
+        bits.u(12, 9)
+        bits.u(30, 0)
+        bits.u(1, 0)
+        bits.u(3, 0)
+        bits.u(7, 0)
+        bits.u(2, 0)
+        bits.u(2, 0)
+        bits.u(1, 0)
+        bits.u(3, 0)
+        var satMask = 0L
+        for (row in ordered) satMask = satMask or (1L shl (64 - row.svid))
+        bits.u(64, satMask)
+        bits.u(32, 1L shl 31)
+        repeat(ordered.size) { bits.u(1, 1) }
+        for (row in ordered) bits.u(8, row.roughMs.toLong())
+        for (row in ordered) bits.u(4, row.ext.toLong())
+        for (row in ordered) bits.u(10, row.roughMod.toLong())
+        for (row in ordered) bits.u(14, row.roughRate.toLong())
+        for (row in ordered) bits.s(20, row.fine.toLong())
+        return bits.bytes()
+    }
+
     private fun msm4(svid: Int, roughMs: Int): ByteArray {
         val bits = BitWriter()
         bits.u(12, 1074)
@@ -218,7 +314,12 @@ class GnssCorrectionTest {
         private val bits = ArrayList<Int>()
 
         fun u(n: Int, value: Long) {
-            for (i in n - 1 downTo 0) bits += ((value shr i) and 1L).toInt()
+            for (i in n - 1 downTo 0) bits += ((value ushr i) and 1L).toInt()
+        }
+
+        fun s(n: Int, value: Long) {
+            val wrapped = if (value < 0L) value + (1L shl n) else value
+            u(n, wrapped)
         }
 
         fun bytes(): ByteArray {
