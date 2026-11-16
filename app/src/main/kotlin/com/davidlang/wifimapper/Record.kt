@@ -335,6 +335,7 @@ data class RecordedLine(
     val rtcmAgeMs: Long? = null,
     val payloadHex: String? = null,
     val rtcmError: String? = null,
+    val rtcmGga: String? = null,
     val venueId: String? = null,
     val venueName: String? = null,
     val venueSavedMs: Long? = null,
@@ -432,6 +433,7 @@ data class RecordedLine(
             o.putValue("age_ms", rtcmAgeMs)
             o.putValue("payload_hex", payloadHex)
             o.putValue("error", rtcmError)
+            o.putValue("gga", rtcmGga)
         }
         return o
     }
@@ -508,6 +510,7 @@ data class RecordedLine(
                 rtcmAgeMs = if (type == "rtcm") o.optLongOrNull("age_ms") else null,
                 payloadHex = if (type == "rtcm") o.optStringOrNull("payload_hex") else null,
                 rtcmError = if (type == "rtcm") o.optStringOrNull("error") else null,
+                rtcmGga = if (type == "rtcm") o.optStringOrNull("gga") else null,
                 venueId = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_id") else null,
                 venueName = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_name") else null,
                 venueSavedMs = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optLongOrNull("venue_saved_ms") else null,

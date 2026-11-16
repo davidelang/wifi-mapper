@@ -30,16 +30,130 @@ class GnssCorrectionTest {
     @Test
     fun aMatchingCorrectionLengthensTheIntervalAndStaysAboveTheMinimum() {
         val schedule = NtripSchedule(180_000L, 60_000L)
-        assertEquals(180_000L, schedule.onSet("same"))
-        assertEquals(360_000L, schedule.onSet("same"))
-        assertEquals(180_000L, schedule.onSet("other"))
+        val same = NtripContent(1.0, 2.0, 3.0, mapOf(1 to 10.0))
+        val other = same.copy(ranges = mapOf(2 to 10.0))
+        assertEquals(180_000L, schedule.onSet(same))
+        assertEquals(360_000L, schedule.onSet(same))
+        assertEquals(180_000L, schedule.onSet(other))
         val floored = NtripSchedule(60_000L, 60_000L)
-        assertEquals(60_000L, floored.onSet("same"))
-        assertEquals(60_000L, floored.onSet("other"))
+        assertEquals(60_000L, floored.onSet(same))
+        assertEquals(60_000L, floored.onSet(other))
         assertEquals(60_000L, ntripWaitAfter(60_000L, matched = false, minMs = 60_000L))
         assertEquals(30L * 60L * 1000L, ntripWaitAfter(20L * 60L * 1000L, matched = true, minMs = 60_000L))
         assertEquals(120_000L, floored.onError())
         assertEquals(60_000L, ntripStartWait(30_000L, 60_000L))
+    }
+
+    @Test
+    fun anEpochOnlyChangeLengthensTheWaitAndARealChangeShortensIt() {
+        val station = frameOf("D300133ED02A03B9B6ACAD2E8A0300042E08F6C76101F632B5")
+        val first = listOf(station, rtcmFrame(msm4(svid = 1, roughMs = 100, epochMs = 10)))
+        val laterEpoch = listOf(station, rtcmFrame(msm4(svid = 1, roughMs = 100, epochMs = 400_000)))
+        val finer = listOf(station, rtcmFrame(msm4(svid = 1, roughMs = 100, epochMs = 400_000, fine = 1)))
+        val otherSat = listOf(station, rtcmFrame(msm4(svid = 2, roughMs = 100, epochMs = 400_000)))
+        assertFalse(first[1].contentEquals(laterEpoch[1]))
+        assertTrue(ntripContent(first).matches(ntripContent(laterEpoch)))
+        val movedRange = abs(ntripContent(first).ranges.getValue(1) - ntripContent(finer).ranges.getValue(1))
+        assertTrue(movedRange > 0.01)
+        assertFalse(ntripContent(first).matches(ntripContent(finer)))
+        assertFalse(ntripContent(first).matches(ntripContent(otherSat)))
+        val schedule = NtripSchedule(180_000L, 60_000L)
+        assertEquals(180_000L, schedule.onSet(ntripContent(first)))
+        assertEquals(360_000L, schedule.onSet(ntripContent(laterEpoch)))
+        assertEquals(180_000L, schedule.onSet(ntripContent(finer)))
+        assertEquals(90_000L, schedule.onSet(ntripContent(otherSat)))
+        val held = ntripContent(first)
+        val near = held.copy(x = held.x!! + 0.005)
+        val far = held.copy(x = held.x!! + 0.02)
+        assertTrue(held.matches(near))
+        assertFalse(held.matches(far))
+        assertTrue(held.matches(held.copy(ranges = mapOf(1 to held.ranges.getValue(1) + 0.005))))
+        assertFalse(held.matches(held.copy(ranges = mapOf(1 to held.ranges.getValue(1) + 0.02))))
+        val stationSchedule = NtripSchedule(180_000L, 60_000L)
+        assertEquals(180_000L, stationSchedule.onSet(held))
+        assertEquals(360_000L, stationSchedule.onSet(near))
+        assertEquals(180_000L, stationSchedule.onSet(far))
+        val floored = NtripSchedule(60_000L, 60_000L)
+        assertEquals(60_000L, floored.onSet(ntripContent(first)))
+        assertEquals(60_000L, floored.onSet(ntripContent(laterEpoch)))
+        assertEquals(60_000L, floored.onSet(ntripContent(finer)))
+        val refused = NtripSchedule(180_000L, 60_000L)
+        assertEquals(180_000L, refused.onSet(held))
+        assertEquals(360_000L, refused.onSet(held))
+        assertEquals(720_000L, refused.onError())
+    }
+
+    @Test
+    fun correctionAgeIsReceiptMinusTheMessageEpoch() {
+        val leap = 18
+        val tow = 5_000L
+        val received = 315964800000L + 604_800_000L + tow + 10_000L - leap * 1000L
+        val age = rtcmAgeMs(received, tow, leap)
+        assertEquals(10_000L, age)
+        assertTrue(age != 0L)
+        val msm = rtcmFrame(msm4(svid = 1, roughMs = 100, epochMs = tow.toInt()))
+        assertEquals(tow, rtcmEpochTowMs(msm))
+        assertEquals(age, rtcmStoredAgeMs(msm, received, leap))
+        assertNull(rtcmStoredAgeMs(msm, received, null))
+        val station = frameOf("D300133ED02A03B9B6ACAD2E8A0300042E08F6C76101F632B5")
+        assertNull(rtcmEpochTowMs(station))
+        assertNull(rtcmStoredAgeMs(station, received, leap))
+        val wrapTow = 604_800_000L - 2_000L
+        val wrapReceived = 315964800000L + 604_800_000L + 1_000L - leap * 1000L
+        assertEquals(3_000L, rtcmAgeMs(wrapReceived, wrapTow, leap))
+        val root = Files.createTempDirectory("gnss-age").toFile()
+        val runs = DirectoryRuns(File(root, "runs"))
+        val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "device")
+        val level = recorder.createLevel("Floor")
+        recorder.start(level, RunInfo(gnssMeasurements = false), Clocks(1L, 1L))
+        val password = "caster-secret"
+        recorder.addRtcm(Clocks(received, 2L, leap), received, age, "aa", null, "gps")
+        recorder.addRtcm(Clocks(received, 3L, leap), received, null, "bb", null, "none")
+        val lines = runs.readLines(recorder.openRunId!!)
+        val aged = lines.first { it.contains("\"payload_hex\":\"aa\"") }
+        val plain = lines.first { it.contains("\"payload_hex\":\"bb\"") }
+        assertTrue(aged.contains("\"age_ms\":$age"))
+        assertTrue(aged.contains("\"gga\":\"gps\""))
+        assertFalse(aged.contains("\"age_ms\":0"))
+        assertFalse(plain.contains("age_ms"))
+        assertTrue(plain.contains("\"gga\":\"none\""))
+        assertFalse(aged.contains(password))
+        assertFalse(plain.contains(password))
+        assertEquals(age, RecordedLine.parse(aged).rtcmAgeMs)
+        assertEquals("gps", RecordedLine.parse(aged).rtcmGga)
+        assertNull(RecordedLine.parse(plain).rtcmAgeMs)
+        assertEquals("none", RecordedLine.parse(plain).rtcmGga)
+    }
+
+    @Test
+    fun aCurrentFixSendsOneGgaAndNoFixSendsNone() {
+        val utc = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(2024, java.util.Calendar.JUNE, 15, 12, 34, 56)
+            set(java.util.Calendar.MILLISECOND, 780)
+        }
+        val fix = Fix(lat = 37.5, lon = -122.25, altitudeM = 12.5, timeMs = utc.timeInMillis)
+        val sentence = ntripGga(fix)
+        assertTrue(sentence != null)
+        assertTrue(sentence!!.startsWith("\$GPGGA,123456.78,3730.0000,N,12215.0000,W,1,,,12.5,M,,M,,"))
+        val star = sentence.lastIndexOf('*')
+        val body = sentence.substring(1, star)
+        var xor = 0
+        for (ch in body) xor = xor xor ch.code
+        assertEquals(java.lang.String.format(java.util.Locale.US, "%02X", xor), sentence.substring(star + 1))
+        assertNull(ntripGga(null))
+        assertNull(ntripGga(Fix(Double.NaN, 0.0, timeMs = utc.timeInMillis)))
+        assertEquals("gps", ntripGgaSource(sentence))
+        assertEquals("none", ntripGgaSource(null))
+        val password = "caster-secret"
+        val sent = String(ntripRequest("MOUNT", "user", password, sentence), Charsets.US_ASCII)
+        assertEquals(1, sent.split("\$GPGGA").size - 1)
+        assertTrue(sent.contains(sentence))
+        assertFalse(sent.contains(password))
+        assertTrue(sent.contains("\r\n\r\n$sentence\r\n"))
+        val quiet = String(ntripRequest("MOUNT", "user", password, null), Charsets.US_ASCII)
+        assertFalse(quiet.contains("GPGGA"))
+        assertFalse(quiet.contains(password))
     }
 
     @Test
@@ -268,11 +382,11 @@ class GnssCorrectionTest {
         return bits.bytes()
     }
 
-    private fun msm4(svid: Int, roughMs: Int): ByteArray {
+    private fun msm4(svid: Int, roughMs: Int, epochMs: Int = 0, fine: Int = 0): ByteArray {
         val bits = BitWriter()
         bits.u(12, 1074)
         bits.u(12, 7)
-        bits.u(30, 0)
+        bits.u(30, epochMs.toLong())
         bits.u(1, 0)
         bits.u(3, 0)
         bits.u(7, 0)
@@ -285,7 +399,7 @@ class GnssCorrectionTest {
         bits.u(1, 1)
         bits.u(8, roughMs.toLong())
         bits.u(10, 0)
-        bits.u(15, 0)
+        bits.s(15, fine.toLong())
         return bits.bytes()
     }
 

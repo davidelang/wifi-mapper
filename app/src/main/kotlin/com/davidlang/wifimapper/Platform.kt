@@ -1574,24 +1574,25 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 if (!waitMs(WalkConstants.NTRIP_OFFLINE_POLL_MS)) return
                 continue
             }
-            val fetch = fetchNtripSet(cfg.host, cfg.port, cfg.mount, cfg.username, cfg.password) { socket ->
+            val sentence = ntripGga(gps)
+            val gga = ntripGgaSource(sentence)
+            val fetch = fetchNtripSet(cfg.host, cfg.port, cfg.mount, cfg.username, cfg.password, sentence) { socket ->
                 synchronized(ntripLock) { ntripSocket = socket }
             }
             synchronized(ntripLock) { ntripSocket = null }
             if (!running) return
             val now = System.currentTimeMillis()
+            val leap = gpsUtcOffsetS
             val error = fetch.error
             if (error != null) {
-                writeRtcm(now, null, null, error)
+                writeRtcm(now, null, null, error, gga)
                 ntripIntervalMs = schedule.onError()
             } else {
-                val key = StringBuilder()
                 for (message in fetch.messages) {
                     val hex = hexBytes(message)
-                    key.append(hex)
-                    writeRtcm(now, 0L, hex, null)
+                    writeRtcm(now, rtcmStoredAgeMs(message, now, leap), hex, null, gga)
                 }
-                ntripIntervalMs = schedule.onSet(key.toString())
+                ntripIntervalMs = schedule.onSet(ntripContent(fetch.messages))
                 val parsed = parseBaseCorrection(fetch.messages)
                 rememberCorrection(parsed, now)
                 val epoch = latestEpoch
@@ -1601,9 +1602,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
     }
 
-    private fun writeRtcm(receivedMs: Long, ageMs: Long?, payloadHex: String?, error: String?) {
+    private fun writeRtcm(receivedMs: Long, ageMs: Long?, payloadHex: String?, error: String?, gga: String) {
         try {
-            recorder.addRtcm(clocks(), receivedMs, ageMs, payloadHex, error)
+            recorder.addRtcm(clocks(), receivedMs, ageMs, payloadHex, error, gga)
         } catch (_: IllegalStateException) {
             return
         }

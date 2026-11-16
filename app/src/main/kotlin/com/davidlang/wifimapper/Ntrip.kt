@@ -6,6 +6,10 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.Base64
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
 
 internal data class NtripFetch(val messages: List<ByteArray>, val error: String?)
 
@@ -16,6 +20,7 @@ internal fun fetchNtripSet(
     mount: String,
     username: String,
     password: String,
+    gga: String? = null,
     bind: (Socket) -> Unit = {},
 ): NtripFetch {
     val socket = Socket()
@@ -24,7 +29,7 @@ internal fun fetchNtripSet(
         socket.connect(InetSocketAddress(host, port), 10_000)
         socket.soTimeout = 8_000
         socket.getOutputStream().apply {
-            write(ntripRequest(mount, username, password))
+            write(ntripRequest(mount, username, password, gga))
             flush()
         }
         val input = socket.getInputStream()
@@ -45,7 +50,7 @@ internal fun fetchNtripSet(
     }
 }
 
-internal fun ntripRequest(mount: String, username: String, password: String): ByteArray {
+internal fun ntripRequest(mount: String, username: String, password: String, gga: String? = null): ByteArray {
     val path = mount.trim().replace("\r", "").replace("\n", "")
     val sb = StringBuilder()
     sb.append("GET /").append(path).append(" HTTP/1.0\r\n")
@@ -57,7 +62,63 @@ internal fun ntripRequest(mount: String, username: String, password: String): By
         sb.append("Authorization: Basic ").append(token).append("\r\n")
     }
     sb.append("\r\n")
+    if (!gga.isNullOrBlank()) {
+        sb.append(gga.replace("\r", "").replace("\n", "")).append("\r\n")
+    }
     return sb.toString().toByteArray(Charsets.US_ASCII)
+}
+
+/** One GGA from the current fix, or null when there is no fix. No position is invented. */
+internal fun ntripGga(fix: Fix?): String? {
+    if (fix == null) return null
+    if (!fix.lat.isFinite() || !fix.lon.isFinite()) return null
+    if (abs(fix.lat) > 90.0 || abs(fix.lon) > 180.0) return null
+    val time = fix.timeMs?.let { nmeaUtc(it) }.orEmpty()
+    val (lat, ns) = nmeaAngle(fix.lat, longitude = false)
+    val (lon, ew) = nmeaAngle(fix.lon, longitude = true)
+    val alt = fix.altitudeM?.takeIf { it.isFinite() }?.let { java.lang.String.format(Locale.US, "%.1f", it) }.orEmpty()
+    val body = "GPGGA,$time,$lat,$ns,$lon,$ew,1,,,$alt,M,,M,,"
+    return "\$${body}*${nmeaChecksum(body)}"
+}
+
+/** `gps` when the request carried a sentence, otherwise `none`. */
+internal fun ntripGgaSource(sentence: String?): String = if (sentence.isNullOrBlank()) "none" else "gps"
+
+private fun nmeaUtc(timeMs: Long): String {
+    val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+    utc.timeInMillis = timeMs
+    return java.lang.String.format(
+        Locale.US,
+        "%02d%02d%02d.%02d",
+        utc.get(Calendar.HOUR_OF_DAY),
+        utc.get(Calendar.MINUTE),
+        utc.get(Calendar.SECOND),
+        utc.get(Calendar.MILLISECOND) / 10,
+    )
+}
+
+private fun nmeaAngle(deg: Double, longitude: Boolean): Pair<String, String> {
+    val hemi = if (longitude) {
+        if (deg < 0.0) "W" else "E"
+    } else {
+        if (deg < 0.0) "S" else "N"
+    }
+    val absDeg = abs(deg)
+    var degrees = Math.floor(absDeg).toInt()
+    var minutes = (absDeg - degrees) * 60.0
+    if (minutes >= 59.99995) {
+        minutes = 0.0
+        degrees += 1
+    }
+    val width = if (longitude) 3 else 2
+    val text = java.lang.String.format(Locale.US, "%0${width}d%07.4f", degrees, minutes)
+    return text to hemi
+}
+
+private fun nmeaChecksum(body: String): String {
+    var xor = 0
+    for (ch in body) xor = xor xor ch.code
+    return java.lang.String.format(Locale.US, "%02X", xor)
 }
 
 private fun readNtripHeader(input: InputStream): Pair<String, ByteArray> {

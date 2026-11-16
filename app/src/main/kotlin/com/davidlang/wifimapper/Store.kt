@@ -477,6 +477,7 @@ class WalkRecorder(
         ageMs: Long?,
         payloadHex: String?,
         error: String?,
+        gga: String? = null,
     ): Int {
         check(sink != null) { "no open run" }
         return append(
@@ -486,6 +487,7 @@ class WalkRecorder(
             rtcmAgeMs = ageMs,
             payloadHex = payloadHex,
             rtcmError = error,
+            rtcmGga = gga,
         )
     }
 
@@ -815,6 +817,7 @@ class WalkRecorder(
         rtcmAgeMs: Long? = null,
         payloadHex: String? = null,
         rtcmError: String? = null,
+        rtcmGga: String? = null,
         gpsOriginLat: Double? = null,
         gpsOriginLon: Double? = null,
     ): Int {
@@ -885,6 +888,7 @@ class WalkRecorder(
             rtcmAgeMs = rtcmAgeMs,
             payloadHex = payloadHex,
             rtcmError = rtcmError,
+            rtcmGga = rtcmGga,
             venueId = if (venueStamp != null && venueStamp.none) null else venueStamp?.id,
             venueName = if (venueStamp != null && venueStamp.none) null else venueStamp?.name,
             venueSavedMs = if (venueStamp != null && venueStamp.none) null else venueStamp?.savedMs,

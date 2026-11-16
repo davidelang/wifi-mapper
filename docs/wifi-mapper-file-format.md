@@ -53,7 +53,7 @@ One epoch, written when the measurement callback is registered (`gnss_measuremen
 
 ### `rtcm`
 
-One RTCM message from one correction set. The fetch connects, takes one set, and disconnects. Keys: `received_ms`, `age_ms`, and `payload_hex`. A refusal or a connection error is one `rtcm` line with `error` set to the status or the exception name, and no payload. The password is not in the walk file, including on an error line. An offline phone writes no error line.
+One RTCM message from one correction set. The fetch connects, takes one set, and disconnects. Keys: `received_ms`, `age_ms`, `payload_hex`, and `gga`. `age_ms` is receipt minus the message epoch. A message with no epoch omits `age_ms`. `gga` is `gps` when the request sent one sentence from the current fix, and `none` when no fix was available. A refusal or a connection error is one `rtcm` line with `error` set to the status or the exception name, and no payload. The password is not in the walk file, including on an error line. An offline phone writes no error line.
 
 ### `gps`
 

@@ -44,17 +44,51 @@ internal class GnssSecondGate {
     }
 }
 
-/** Wait after one NTRIP set. A match doubles. A change steps back toward the minimum. */
+/** Decoded station and ranges. The 30-bit MSM epoch is not compared. */
+internal data class NtripContent(
+    val x: Double?,
+    val y: Double?,
+    val z: Double?,
+    val ranges: Map<Int, Double>,
+) {
+    fun matches(other: NtripContent): Boolean {
+        if (!ntripStationNear(x, y, z, other.x, other.y, other.z)) return false
+        if (ranges.size != other.ranges.size) return false
+        for ((id, range) in ranges) {
+            val otherRange = other.ranges[id] ?: return false
+            if (abs(range - otherRange) > NTRIP_MATCH_M) return false
+        }
+        return true
+    }
+}
+
+private const val NTRIP_MATCH_M = 0.01
+
+private fun ntripStationNear(
+    ax: Double?,
+    ay: Double?,
+    az: Double?,
+    bx: Double?,
+    by: Double?,
+    bz: Double?,
+): Boolean {
+    if (ax == null || ay == null || az == null || bx == null || by == null || bz == null) {
+        return ax == null && ay == null && az == null && bx == null && by == null && bz == null
+    }
+    return hypot(ax - bx, hypot(ay - by, az - bz)) <= NTRIP_MATCH_M
+}
+
+/** Wait after one NTRIP set. A matching decoded set doubles. A change steps back toward the minimum. */
 internal class NtripSchedule(intervalMs: Long, minMs: Long) {
     private val minMs = if (minMs > 0L) minMs else WalkConstants.NTRIP_MIN_INTERVAL_MS
     var waitMs: Long = ntripStartWait(intervalMs, this.minMs)
         private set
-    private var previous: String? = null
+    private var previous: NtripContent? = null
 
-    fun onSet(key: String): Long {
+    fun onSet(content: NtripContent): Long {
         val prev = previous
-        previous = key
-        if (prev != null) waitMs = ntripWaitAfter(waitMs, prev == key, minMs)
+        previous = content
+        if (prev != null) waitMs = ntripWaitAfter(waitMs, prev.matches(content), minMs)
         return waitMs
     }
 
@@ -73,6 +107,75 @@ internal fun ntripStartWait(intervalMs: Long, minMs: Long): Long {
 internal fun ntripWaitAfter(currentMs: Long, matched: Boolean, minMs: Long): Long {
     val next = if (matched) currentMs * 2 else currentMs / 2
     return next.coerceIn(minMs, WalkConstants.NTRIP_MAX_INTERVAL_MS)
+}
+
+/** Station position and ranges from one correction set. The MSM epoch is ignored. */
+internal fun ntripContent(messages: List<ByteArray>): NtripContent {
+    var x: Double? = null
+    var y: Double? = null
+    var z: Double? = null
+    val ranges = linkedMapOf<Int, Double>()
+    for (chunk in messages) {
+        for (frame in splitRtcm(chunk)) {
+            if (frame.size < 6) continue
+            val payload = frame.copyOfRange(3, frame.size - 3)
+            when (val part = decodeRtcmPayload(payload)) {
+                is StationPart -> {
+                    x = part.x
+                    y = part.y
+                    z = part.z
+                }
+                is RangePart -> for ((id, range) in part.ranges) ranges[id] = range
+                null -> Unit
+            }
+        }
+    }
+    return NtripContent(x, y, z, ranges)
+}
+
+/** Milliseconds of GPS week from a GPS MSM frame, or null when the message has no epoch. */
+internal fun rtcmEpochTowMs(message: ByteArray): Long? {
+    val frames = splitRtcm(message)
+    if (frames.size != 1) return null
+    val frame = frames[0]
+    if (frame.size < 6) return null
+    return msmEpochTowMs(frame.copyOfRange(3, frame.size - 3))
+}
+
+private fun msmEpochTowMs(payload: ByteArray): Long? {
+    if (payload.size < 2) return null
+    val bits = Bits(payload)
+    val number = bits.u(12).toInt()
+    if (number != 1074 && number != 1077) return null
+    bits.u(12)
+    val tow = bits.u(30)
+    if (!bits.ok) return null
+    return tow
+}
+
+/** UTC milliseconds of 1980-01-06. Leap seconds come from the GNSS clock, not a table. */
+internal const val GPS_EPOCH_UTC_MS = 315964800000L
+
+internal const val GPS_WEEK_MS = 604_800_000L
+
+/** Receipt UTC milliseconds minus the MSM epoch converted to UTC with the reported leap seconds. */
+internal fun rtcmAgeMs(receivedUtcMs: Long, towMs: Long, leapS: Int): Long {
+    val leapMs = leapS.toLong() * 1000L
+    val gpsMs = receivedUtcMs - GPS_EPOCH_UTC_MS + leapMs
+    val week = Math.floorDiv(gpsMs, GPS_WEEK_MS)
+    var epochGps = week * GPS_WEEK_MS + towMs
+    val ahead = epochGps - gpsMs
+    if (ahead > GPS_WEEK_MS / 2) epochGps -= GPS_WEEK_MS
+    else if (ahead < -(GPS_WEEK_MS / 2)) epochGps += GPS_WEEK_MS
+    val epochUtc = GPS_EPOCH_UTC_MS + epochGps - leapMs
+    return receivedUtcMs - epochUtc
+}
+
+/** Age to store, or null when the message has no epoch or the clock reported no leap seconds. */
+internal fun rtcmStoredAgeMs(message: ByteArray, receivedUtcMs: Long, leapS: Int?): Long? {
+    val tow = rtcmEpochTowMs(message) ?: return null
+    val leap = leapS ?: return null
+    return rtcmAgeMs(receivedUtcMs, tow, leap)
 }
 
 /** False when the walk text contains the caster password. */
