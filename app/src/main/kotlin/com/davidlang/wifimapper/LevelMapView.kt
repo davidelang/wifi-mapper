@@ -284,9 +284,9 @@ class LevelMapView @JvmOverloads constructor(
         val samples = level.samples
         if (samples.isEmpty()) return
         for (sample in samples) {
+            if (!walkCirclePaints(sample)) continue
             val name = sample.colorName
             val rssi = sample.blobRssi
-            if (name == null && rssi == null) continue
             val world = worldOf(sample, sim)
             val (sx, sy) = transform.toScreen(world.first, world.second)
             val radius = transform.scale * BLOB_RADIUS_M

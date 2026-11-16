@@ -213,6 +213,10 @@ fun drawLevel(
     return LevelDrawing(samples, paths, apPins(lines, levelId, query, index))
 }
 
+/** A walk circle is painted when a color or an RSSI is present. */
+internal fun walkCirclePaints(sample: MapSample): Boolean =
+    sample.colorName != null || sample.blobRssi != null
+
 private fun mapSample(line: RecordedLine, placed: Placed, query: MapQuery, pathOnly: Boolean): MapSample {
     val observations = if (line.type == "scan") line.bssids.orEmpty() else emptyList()
     val heard = observations.map { toHeard(it) }.filter { !hiddenAp(it, query) }
@@ -224,13 +228,25 @@ private fun mapSample(line: RecordedLine, placed: Placed, query: MapQuery, pathO
         frame = placed.frame,
         frameKey = placed.key,
         utcMs = line.clocks.utcMs,
-        blobRssi = blob?.rssi,
+        blobRssi = blob?.rssi ?: pauseBleRssi(line),
         blobBssid = blob?.bssid,
         heard = heard,
         association = line.association,
         pathOnly = pathOnly,
         dashed = placed.dashed,
     )
+}
+
+/** Loudest RSSI on a during-pause Bluetooth line. That RSSI is what the walk circle paints. */
+private fun pauseBleRssi(line: RecordedLine): Int? {
+    if (line.type != "ble") return null
+    var best: Int? = null
+    for (ad in line.bleAds.orEmpty()) {
+        if (ad.duringPause != true) continue
+        val current = best
+        if (current == null || ad.rssi > current) best = ad.rssi
+    }
+    return best
 }
 
 /** Loudest observation that passes [query], or null when none do. */

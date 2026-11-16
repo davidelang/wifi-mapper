@@ -635,6 +635,42 @@ class LevelMapTest {
     }
 
     @Test
+    fun duringPauseBleIsPaintedAtTheStartPosition() {
+        val trail = position(1, 1_000L, 0.0)
+        val later = position(2, 3_000L, 10.0)
+        val start = step(9, 4.0, 7.0)
+        val ble = line(3, steps = start).copy(
+            type = "ble",
+            bssids = null,
+            bleAds = listOf(
+                BleSighting("aa:bb:cc:dd:ee:ff", -62, null, duringPause = true),
+                BleSighting("11:22:33:44:55:66", -40, null, duringPause = true),
+                BleSighting("22:33:44:55:66:77", -20, null),
+            ),
+        )
+        val drawing = drawLevel(listOf(trail, later, ble), "L", MapQuery(ShowMode.NONE))
+        val painted = drawing.samples.single { it.seq == 3 }
+        assertTrue(walkCirclePaints(painted))
+        assertEquals(-40, painted.blobRssi)
+        assertEquals(4.0, painted.x, 0.0)
+        assertEquals(7.0, painted.y, 0.0)
+        assertEquals(PlaceFrame.STEPS, painted.frame)
+        val bleIndex = drawing.samples.indexOf(painted)
+        assertTrue(drawing.paths.none { bleIndex in it })
+        val ordinary = ble.copy(
+            seq = 4,
+            bleAds = listOf(BleSighting("aa:bb:cc:dd:ee:ff", -30, null)),
+        )
+        val skipped = drawLevel(listOf(trail, later, ordinary), "L", MapQuery(ShowMode.NONE))
+        assertTrue(skipped.samples.none { it.seq == 4 })
+        val alone = drawLevel(listOf(ble), "L", MapQuery(ShowMode.NONE)).samples.single()
+        assertTrue(walkCirclePaints(alone))
+        assertEquals(4.0, alone.x, 0.0)
+        assertEquals(7.0, alone.y, 0.0)
+        assertEquals(-40, alone.blobRssi)
+    }
+
+    @Test
     fun lldpOnTheSameBssidFillsThePin() {
         val mark = line(1, steps = step(1, 1.0, 2.0)).copy(
             type = "mark",
