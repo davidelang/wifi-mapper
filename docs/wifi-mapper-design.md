@@ -72,6 +72,8 @@ A dot is the latest fresh position. A thin line joins earlier positions that sha
 
 A position whose `good_source` is `arcore` is drawn at `tx`, `tz`. `steps` is drawn at `steps.x`, `steps.y`. `gps` is drawn at `gps_east_m`, `gps_north_m`. A line with no `good_source` is not drawn. No guessed point is written. A missing source means that source did not update, and the old point is not drawn again.
 
+The live map redraws from the latest placement. A move over 2 m posts the notice.
+
 Before or during a run the user picks one SSID or one BSSID. The choices grow as names are heard. Any SSID is allowed. The pick does not change what is recorded. An SSID blob is the strongest RSSI of that SSID on that scan, on every band. A BSSID blob is that radio only.
 
 After the walk the same canvas takes filters together: SSID, BSSID, strongest heard, band, channel, channel width, generation, an RSSI range, a time span, and the hide list. Strongest heard is the strongest RSSI left on that scan after the other filters. Width is the stored string `20`, `40`, `80`, `160`, `80+80`, or `320`. Generation is the stored string `legacy`, `11n`, `11ac`, `11ax`, `11ad`, or `11be`. A missing width or generation is left out of that filter. It is not filed under a guessed name. Band comes from `freq_mhz`: below 3000 is 2.4, below 5925 is 5, otherwise 6. Hidden names stay hidden on later runs and are not written into a shared file. The file does not invent a group id. On the map, a BSSID, the BSSIDs on its `mbssid` list, and any row with the same non-empty `mld` are one radio. A sequential MAC pattern is not a link. The same radio's other SSIDs are not contention with each other.

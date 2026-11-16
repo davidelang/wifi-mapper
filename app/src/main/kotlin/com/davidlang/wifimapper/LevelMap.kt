@@ -79,6 +79,7 @@ data class MapSample(
     val deltaDb: Int? = null,
     val contenders: List<ContendingRadio> = emptyList(),
     val pathOnly: Boolean = false,
+    val dashed: Boolean = false,
 )
 
 data class ApPin(
@@ -176,6 +177,7 @@ fun drawLevel(
     useStoredMap: Boolean = true,
 ): LevelDrawing {
     val hasTrail = lines.any { it.level == levelId && it.type == "position" }
+    val index = if (useStoredMap) placementIndexOf(lines) else null
     val path = ArrayList<MapSample>()
     val blobs = ArrayList<MapSample>()
     val legacy = ArrayList<MapSample>()
@@ -186,23 +188,23 @@ fun drawLevel(
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
         if (!hasTrail) {
             if (line.type == "rtt" || line.type == "lldp" || line.type == "ble") continue
-            val placed = (if (useStoredMap) drawPlace(line) else placeSample(line)) ?: continue
+            val placed = (if (useStoredMap) drawPlace(line, index) else placeSample(line)) ?: continue
             legacy += mapSample(line, placed, query, pathOnly = false)
             continue
         }
         if (line.type == "position") {
             if (placeSample(line) == null) continue
-            val placed = (if (useStoredMap) drawPlace(line) else placeSample(line)) ?: continue
+            val placed = (if (useStoredMap) drawPlace(line, index) else placeSample(line)) ?: continue
             path += mapSample(line, placed, query, pathOnly = true)
         } else if (line.type == "scan") {
             val blob = loudest(line.bssids.orEmpty(), query) ?: continue
-            val placed = observationPlace(lines, line, blob, useStoredMap) ?: continue
+            val placed = observationPlace(lines, line, blob, useStoredMap, index) ?: continue
             blobs += mapSample(line, placed, query, pathOnly = false)
         }
     }
     val samples = if (hasTrail) path + blobs else legacy
     val paths = if (hasTrail) pathsOf(path) else pathsOf(samples)
-    return LevelDrawing(samples, paths, apPins(lines, levelId, query))
+    return LevelDrawing(samples, paths, apPins(lines, levelId, query, index))
 }
 
 private fun mapSample(line: RecordedLine, placed: Placed, query: MapQuery, pathOnly: Boolean): MapSample {
@@ -221,6 +223,7 @@ private fun mapSample(line: RecordedLine, placed: Placed, query: MapQuery, pathO
         heard = heard,
         association = line.association,
         pathOnly = pathOnly,
+        dashed = placed.dashed,
     )
 }
 
@@ -235,21 +238,39 @@ fun loudest(observations: List<BssidObs>, query: MapQuery): BssidObs? {
     return best
 }
 
-internal data class Placed(val x: Double, val y: Double, val frame: PlaceFrame, val key: String)
+internal data class Placed(
+    val x: Double,
+    val y: Double,
+    val frame: PlaceFrame,
+    val key: String,
+    val dashed: Boolean = false,
+)
 
 /**
- * Both stored map coordinates, or else [placeSample].
- * The recorded pose is not changed.
+ * Both stored map coordinates, or else [placeSample] through the latest placement.
+ * The recorded pose is not changed. An unplaced stretch is not drawn once any placement exists.
  */
-internal fun drawPlace(line: RecordedLine): Placed? {
+internal fun drawPlace(line: RecordedLine, index: PlacementIndex? = null): Placed? {
     val x = line.mapX
     val y = line.mapY
+    val raw = placeSample(line)
     if (x != null && y != null) {
-        val raw = placeSample(line)
-        if (raw != null) return raw.copy(x = x, y = y)
-        return Placed(x, y, PlaceFrame.MAP, "map")
+        val dashed = weakPlacement(line, raw?.key, index)
+        if (raw != null) return raw.copy(x = x, y = y, dashed = dashed)
+        return Placed(x, y, PlaceFrame.MAP, "map", dashed)
     }
-    return placeSample(line)
+    if (raw == null) return null
+    if (index == null) return raw
+    val placement = index.get(line, raw.key) ?: return null
+    if (placement.grade == GRADE_UNPLACED) return null
+    val yaw = index.yaw(line, raw.key, placement)
+    val (px, py) = applyPlacement(placement, raw.x, raw.y, yaw)
+    return Placed(px, py, raw.frame, raw.key, placement.grade == GRADE_WEAK)
+}
+
+private fun weakPlacement(line: RecordedLine, frame: String?, index: PlacementIndex?): Boolean {
+    if (frame == null || index == null) return false
+    return index.get(line, frame)?.grade == GRADE_WEAK
 }
 
 /**
@@ -312,6 +333,7 @@ internal fun trailAt(
     levelId: String,
     timeUs: Long,
     useStoredMap: Boolean,
+    index: PlacementIndex? = if (useStoredMap) placementIndexOf(lines) else null,
 ): TrailPlace? {
     val before = LinkedHashMap<String, RecordedLine>()
     val after = LinkedHashMap<String, RecordedLine>()
@@ -350,8 +372,8 @@ internal fun trailAt(
     val hiLine = after[key] ?: return null
     val rawLo = placeSample(loLine) ?: return null
     val rawHi = placeSample(hiLine) ?: return null
-    val drawnLo = if (useStoredMap) drawPlace(loLine) ?: rawLo else rawLo
-    val drawnHi = if (useStoredMap) drawPlace(hiLine) ?: rawHi else rawHi
+    val drawnLo = if (useStoredMap) drawPlace(loLine, index) ?: return null else rawLo
+    val drawnHi = if (useStoredMap) drawPlace(hiLine, index) ?: return null else rawHi
     val span = (hiLine.clocks.monoUs - loLine.clocks.monoUs).toDouble()
     val t = if (span <= 0.0) 0.0 else ((timeUs - loLine.clocks.monoUs) / span).coerceIn(0.0, 1.0)
     val x = drawnLo.x + (drawnHi.x - drawnLo.x) * t
@@ -365,8 +387,9 @@ internal fun observationPlace(
     scan: RecordedLine,
     obs: BssidObs,
     useStoredMap: Boolean,
+    index: PlacementIndex? = if (useStoredMap) placementIndexOf(lines) else null,
 ): Placed? {
-    return trailAt(lines, scan.level, obs.heardUs, useStoredMap)?.placed
+    return trailAt(lines, scan.level, obs.heardUs, useStoredMap, index)?.placed
 }
 
 private fun between(lo: RecordedLine, hi: RecordedLine, t: Double, key: String): LocationSnapshot {
@@ -498,7 +521,12 @@ internal fun lldpCaption(chassis: String?, port: String?, system: String?): Stri
  * An lldp line that only has mark_seq still fills the mark with that seq.
  * The latest non-blank chassis, port, and system name win.
  */
-internal fun apPins(lines: List<RecordedLine>, levelId: String, query: MapQuery): List<ApPin> {
+internal fun apPins(
+    lines: List<RecordedLine>,
+    levelId: String,
+    query: MapQuery,
+    index: PlacementIndex? = null,
+): List<ApPin> {
     val pins = ArrayList<ApPin>()
     for (mark in lines) {
         if (mark.level != levelId || mark.type != "mark") continue
@@ -506,7 +534,7 @@ internal fun apPins(lines: List<RecordedLine>, levelId: String, query: MapQuery)
         val utc = mark.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        val placed = drawPlace(mark) ?: continue
+        val placed = drawPlace(mark, index) ?: continue
         val markAt = indexOf(lines, mark)
         var chassis = mark.lldpChassis?.trim()?.takeIf { it.isNotEmpty() }
         var port = mark.lldpPort?.trim()?.takeIf { it.isNotEmpty() }

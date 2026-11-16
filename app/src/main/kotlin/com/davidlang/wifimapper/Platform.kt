@@ -552,6 +552,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     lastHeadingAccuracy = rotationHeadingAccuracy(event.values)
                     if (stepsOn) publishSteps()
                 }
+                Sensor.TYPE_MAGNETIC_FIELD -> {
+                    val values = event.values
+                    if (values.size >= 3) {
+                        val x = values[0].toDouble()
+                        val y = values[1].toDouble()
+                        val z = values[2].toDouble()
+                        recorder.noteFieldUt(Math.sqrt(x * x + y * y + z * z))
+                    }
+                }
             }
         }
 
@@ -585,6 +594,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         stepsOn = options.steps
         arcoreOn = options.arcore
         recorder.gpsAnchorLimit = { WalkSettings.gpsAnchorAccuracyM(context) }
+        recorder.placeSettings = {
+            WalkSettings.placeSettings(context).copy(stepDriftM = recorder.stepDriftLimitM)
+        }
         scanTimeoutMs = options.scanTimeoutMs
         pauseMs = options.pauseMs
         bleWindowMs = options.bleWindowMs.coerceAtLeast(1L)
@@ -1086,6 +1098,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private fun startSensors() {
         val sm = sensors ?: return
         sm.getDefaultSensor(Sensor.TYPE_PRESSURE)?.let {
+            sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
             sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
         registerRotation(sm)

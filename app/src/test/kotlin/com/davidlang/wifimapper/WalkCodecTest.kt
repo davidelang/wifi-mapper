@@ -1125,7 +1125,7 @@ class WalkCodecTest {
             "aa:aa:aa:aa:aa:01",
             LldpId("chassis-1", " ", "switch-a"),
         )
-        val mark = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.last()
+        val mark = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.last { it.type == "mark" }
         assertEquals(placed, mark.seq)
         assertEquals("mark", mark.type)
         assertNull(mark.markLabel)
@@ -1460,6 +1460,7 @@ class WalkCodecTest {
                 "ble",
                 "ble_state",
                 "anchor",
+                "placement",
             ),
             lines.map { it.getString("type") }.toSet(),
         )
@@ -1554,7 +1555,35 @@ class WalkCodecTest {
         h.recorder.addLldp(clocks(), markSeq, LldpId("chassis-2", "Gi1/0/2", "core"))
         h.recorder.addHeardLldp(clocks(), "aa:bb:cc:dd:ee:02", LldpId("chassis-3", "Te1/0/1", "edge"), trailLocation())
         val written = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }
-        return written + combinedSamples()
+        val rich = RecordedLine(
+            seq = 90,
+            type = "placement",
+            device = "device-1",
+            run = "r",
+            level = level,
+            clocks = clocks(),
+            placement = StretchPlacement(
+                version = 2,
+                frame = "ar:2",
+                grade = "solid",
+                tx = 1.0,
+                ty = 2.0,
+                scale = 1.0,
+                seqs = listOf(3, 4),
+                yawRad = -1.2,
+                residualM = 0.4,
+                rejectedScale = 2.0,
+                fieldUt = 48.0,
+                headingSpreadRad = 0.1,
+                fixCount = 3,
+                spanMs = 1500L,
+                spreadM = 0.8,
+                accuracyM = 2.5,
+                compassRejected = true,
+                rejectReason = "quality",
+            ),
+        )
+        return written + JSONObject(rich.text()) + combinedSamples()
     }
 
     private fun combinedSamples(): List<JSONObject> {
@@ -1631,6 +1660,11 @@ class WalkCodecTest {
         stepsOff = true,
         uwbRanging = false,
         stepDriftM = 10.0,
+        moveNoticeM = 2.0,
+        arcoreScaleMin = 0.9,
+        arcoreScaleMax = 1.1,
+        gpsPairFactor = 3.0,
+        directionDisagreeDeg = 20.0,
     )
 
     private fun fullBssid(fix: RttFix): BssidObs = BssidObs(

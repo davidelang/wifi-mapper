@@ -35,6 +35,11 @@ data class RunInfo(
     val bleRecord: Boolean? = null,
     val bleAllow: List<String>? = null,
     val stepDriftM: Double? = null,
+    val moveNoticeM: Double? = null,
+    val arcoreScaleMin: Double? = null,
+    val arcoreScaleMax: Double? = null,
+    val gpsPairFactor: Double? = null,
+    val directionDisagreeDeg: Double? = null,
 ) {
     companion object
 }
@@ -266,6 +271,7 @@ data class RecordedLine(
     val bleAllow: List<String>? = null,
     val unplaced: Boolean? = null,
     val anchor: NorthAnchor? = null,
+    val placement: StretchPlacement? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -322,6 +328,7 @@ data class RecordedLine(
         if (type == "level" && bleAllow != null) o.put("ble_allow", jsonStrings(bleAllow))
         if (unplaced == true) o.put("unplaced", true)
         if (type == "anchor" && anchor != null) anchor.write(o)
+        if (type == "placement" && placement != null) placement.write(o)
         return o
     }
 
@@ -350,7 +357,7 @@ data class RecordedLine(
                 markLabel = o.optStringOrNull("mark_label"),
                 markBssid = o.optStringOrNull("mark_bssid"),
                 bssids = bssids,
-                location = LocationSnapshot.parse(o, type != "anchor" && type != "run"),
+                location = LocationSnapshot.parse(o, type != "anchor" && type != "run" && type != "placement"),
                 association = if (o.has("association")) Association.parse(o.getJSONObject("association")) else null,
                 cached = if (o.optBoolOrNull("cached") == true) true else null,
                 resultsUpdated = o.optBoolOrNull("results_updated"),
@@ -377,6 +384,7 @@ data class RecordedLine(
                 bleAllow = if (type == "level" && o.has("ble_allow")) readStrings(o.getJSONArray("ble_allow")) else null,
                 unplaced = if (o.optBoolOrNull("unplaced") == true) true else null,
                 anchor = if (type == "anchor") NorthAnchor.parse(o) else null,
+                placement = if (type == "placement") StretchPlacement.parse(o) else null,
             )
         }
     }
@@ -412,6 +420,11 @@ private fun RunInfo.write(o: JSONObject) {
     if (bleRecord != null) o.put("ble_record", bleRecord)
     if (bleRecord == true) o.put("ble_allow", jsonStrings(bleAllow.orEmpty()))
     o.putValue("step_drift_m", stepDriftM)
+    o.putValue("move_notice_m", moveNoticeM)
+    o.putValue("arcore_scale_min", arcoreScaleMin)
+    o.putValue("arcore_scale_max", arcoreScaleMax)
+    o.putValue("gps_pair_factor", gpsPairFactor)
+    o.putValue("direction_disagree_deg", directionDisagreeDeg)
 }
 
 private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
@@ -444,6 +457,11 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     bleRecord = o.optBoolOrNull("ble_record"),
     bleAllow = if (o.has("ble_allow")) readStrings(o.getJSONArray("ble_allow")) else null,
     stepDriftM = o.optDoubleOrNull("step_drift_m"),
+    moveNoticeM = o.optDoubleOrNull("move_notice_m"),
+    arcoreScaleMin = o.optDoubleOrNull("arcore_scale_min"),
+    arcoreScaleMax = o.optDoubleOrNull("arcore_scale_max"),
+    gpsPairFactor = o.optDoubleOrNull("gps_pair_factor"),
+    directionDisagreeDeg = o.optDoubleOrNull("direction_disagree_deg"),
 )
 
 private fun jsonStrings(values: List<String>): JSONArray {
@@ -713,6 +731,56 @@ private fun NorthAnchor.write(o: JSONObject) {
     o.put("heading_frame", headingFrame)
     o.put("source", source)
     o.putValue("heading_accuracy_rad", headingAccuracyRad)
+}
+
+private fun StretchPlacement.write(o: JSONObject) {
+    o.put("version", version)
+    o.put("frame", frame)
+    o.put("grade", grade)
+    o.put("tx", tx)
+    o.put("ty", ty)
+    o.put("scale", scale)
+    o.put("seqs", JSONArray().apply { seqs.forEach { put(it) } })
+    o.putValue("yaw_rad", yawRad)
+    o.putValue("residual_m", residualM)
+    o.putValue("rejected_scale", rejectedScale)
+    o.putValue("field_ut", fieldUt)
+    o.putValue("heading_spread_rad", headingSpreadRad)
+    o.putValue("fix_count", fixCount)
+    o.putValue("span_ms", spanMs)
+    o.putValue("spread_m", spreadM)
+    o.putValue("accuracy_m", accuracyM)
+    if (compassRejected == true) o.put("compass_rejected", true)
+    o.putValue("reject_reason", rejectReason)
+}
+
+private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
+    val seqs = if (o.has("seqs")) {
+        val arr = o.getJSONArray("seqs")
+        (0 until arr.length()).map { arr.getInt(it) }
+    } else {
+        emptyList()
+    }
+    return StretchPlacement(
+        version = o.optInt("version", 1),
+        frame = o.optString("frame"),
+        grade = o.optString("grade", GRADE_UNPLACED),
+        tx = o.optDouble("tx", 0.0),
+        ty = o.optDouble("ty", 0.0),
+        scale = o.optDouble("scale", 1.0),
+        seqs = seqs,
+        yawRad = o.optDoubleOrNull("yaw_rad"),
+        residualM = o.optDoubleOrNull("residual_m"),
+        rejectedScale = o.optDoubleOrNull("rejected_scale"),
+        fieldUt = o.optDoubleOrNull("field_ut"),
+        headingSpreadRad = o.optDoubleOrNull("heading_spread_rad"),
+        fixCount = o.optIntOrNull("fix_count"),
+        spanMs = o.optLongOrNull("span_ms"),
+        spreadM = o.optDoubleOrNull("spread_m"),
+        accuracyM = o.optDoubleOrNull("accuracy_m"),
+        compassRejected = if (o.optBoolOrNull("compass_rejected") == true) true else null,
+        rejectReason = o.optStringOrNull("reject_reason"),
+    )
 }
 
 private fun NorthAnchor.Companion.parse(o: JSONObject) = NorthAnchor(

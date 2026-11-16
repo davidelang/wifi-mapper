@@ -10,6 +10,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.zip.ZipInputStream
+import kotlin.math.hypot
 
 data class LevelEntry(val id: String, val label: String?)
 
@@ -178,6 +179,13 @@ class WalkRecorder(
     var stepDriftLimitM: Double = WalkConstants.STEP_DRIFT_M
         private set
     var gpsAnchorLimit: () -> Double = { WalkConstants.GPS_ANCHOR_ACCURACY_M }
+    var placeSettings: () -> PlaceSettings = {
+        PlaceSettings(gpsAnchorM = gpsAnchorLimit(), stepDriftM = stepDriftLimitM)
+    }
+    var venueForLevel: (String) -> VenueMap = { VenueMap.empty() }
+    @Volatile var fieldUt: Double? = null
+    private var placing = false
+    private var pendingShift: PlacementShift? = null
     private var anchoredGeneration: Int? = null
     var openRunId: String? = null
         private set
@@ -256,6 +264,8 @@ class WalkRecorder(
         drift.clear()
         gpsOrigins.clear()
         anchoredGeneration = null
+        fieldUt = null
+        pendingShift = null
         stepDriftLimitM = info.stepDriftM ?: WalkConstants.STEP_DRIFT_M
         levelId = level
         val run = newRunId()
@@ -493,6 +503,16 @@ class WalkRecorder(
     /** Lines already appended for the open run. The live map reads this and not the file. */
     fun recordedLines(): List<RecordedLine> = synchronized(this) { held.toList() }
 
+    fun noteFieldUt(ut: Double) {
+        if (ut.isFinite() && ut >= 0.0) fieldUt = ut
+    }
+
+    fun takeMapShift(): PlacementShift? = synchronized(this) {
+        val shift = pendingShift
+        pendingShift = null
+        shift
+    }
+
     fun takeAppended(): Int = synchronized(this) {
         val count = appendedSinceLog
         appendedSinceLog = 0
@@ -565,11 +585,12 @@ class WalkRecorder(
         levelOverride: String? = null,
         bleAllow: List<String>? = null,
         anchor: NorthAnchor? = null,
+        placement: StretchPlacement? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
         val level = levelOverride ?: checkNotNull(levelId)
         val run = checkNotNull(openRunId)
-        val stamped = if (type == "anchor") location else stamp(type, location)
+        val stamped = if (type == "anchor" || type == "placement") location else stamp(type, location)
         val unplaced = if (type == "scan" || type == "mark" || type == "rtt") {
             if (stamped?.goodSource == null) true else null
         } else {
@@ -613,13 +634,82 @@ class WalkRecorder(
             bleAllow = bleAllow,
             unplaced = unplaced,
             anchor = anchor,
+            placement = placement,
         )
         if (type == "position") trail += line
         if (type == "mark") marksBySeq[seq] = OpenMark(level, stamped, markBssid)
         held += line
         appendedSinceLog += 1
         sink.appendLine(line.text())
+        if (!placing && type in setOf("position", "mark", "anchor", "scan", "rtt")) {
+            placing = true
+            try {
+                refreshPlacements(clocks)
+            } finally {
+                placing = false
+            }
+        }
         return seq
+    }
+
+    private fun refreshPlacements(clocks: Clocks) {
+        val settings = placeSettings()
+        val venues = HashMap<String, VenueMap>()
+        for (level in held.map { it.level }.distinct()) venues[level] = venueForLevel(level)
+        val solved = solvePlacements(held.toList(), venues, settings, fieldUt)
+        var best = pendingShift
+        for (item in solved) {
+            val prev = latestPlacement(item.run, item.level, item.placement.frame)
+            if (!placementChanged(prev, item.placement)) continue
+            val next = item.placement.copy(version = (prev?.version ?: 0) + 1)
+            if (prev != null) {
+                val moved = shiftMeters(item.run, item.level, prev, next)
+                if (moved != null && moved > settings.moveNoticeM) {
+                    val shift = PlacementShift(next.frame, moved, next.grade)
+                    val current = best
+                    if (current == null || shift.meters > current.meters) best = shift
+                }
+            }
+            append(
+                "placement",
+                clocks,
+                levelOverride = item.level,
+                placement = next,
+            )
+        }
+        pendingShift = best
+    }
+
+    private fun latestPlacement(run: String, level: String, frame: String): StretchPlacement? {
+        var best: StretchPlacement? = null
+        for (line in held) {
+            val placed = line.placement ?: continue
+            if (line.level != level || sourceRunOf(line) != run || placed.frame != frame) continue
+            if (best == null || placed.version >= best.version) best = placed
+        }
+        return best
+    }
+
+    private fun shiftMeters(run: String, level: String, prev: StretchPlacement, next: StretchPlacement): Double? {
+        val sample = held.lastOrNull { line ->
+            sourceRunOf(line) == run && line.level == level && placeSample(line)?.key == prev.frame
+        } ?: return null
+        val local = placeSample(sample) ?: return null
+        val oldYaw = prev.yawRad ?: compassYawOf(run, level, prev.frame)
+        val newYaw = next.yawRad ?: compassYawOf(run, level, next.frame)
+        val (ox, oy) = applyPlacement(prev, local.x, local.y, oldYaw)
+        val (nx, ny) = applyPlacement(next, local.x, local.y, newYaw)
+        return hypot(nx - ox, ny - oy)
+    }
+
+    private fun compassYawOf(run: String, level: String, frame: String): Double {
+        if (frame == "steps" || frame == "gps") return 0.0
+        if (!frame.startsWith("ar:")) return 0.0
+        val generation = frame.removePrefix("ar:").toIntOrNull() ?: return 0.0
+        val heading = held.firstOrNull { line ->
+            line.level == level && sourceRunOf(line) == run && line.anchor?.generation == generation
+        }?.anchor?.heading
+        return if (heading == null) 0.0 else -heading
     }
 
     /**

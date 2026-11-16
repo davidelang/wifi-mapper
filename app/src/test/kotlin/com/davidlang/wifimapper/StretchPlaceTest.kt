@@ -1,0 +1,385 @@
+package com.davidlang.wifimapper
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+
+class StretchPlaceTest {
+    @Test
+    fun oneGpsFixPlacesTheEarlierPartOfAnArcoreStretch() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0),
+            pose(3, 1, 1.0, 2.0, east = 10.0, north = 20.0, accuracy = 3.0),
+        )
+        val placement = solve(lines).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(GRADE_STRONG, placement.grade)
+        assertEquals(1.0, placement.scale, 1e-6)
+        assertNull(placement.yawRad)
+        assertEquals(9.0, placement.tx, 1e-6)
+        assertEquals(18.0, placement.ty, 1e-6)
+        val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
+        val early = drawn.samples.first { it.seq == 2 }
+        val fix = drawn.samples.first { it.seq == 3 }
+        assertEquals(9.0, early.x, 1e-6)
+        assertEquals(18.0, early.y, 1e-6)
+        assertEquals(10.0, fix.x, 1e-6)
+        assertEquals(20.0, fix.y, 1e-6)
+        assertFalse(early.dashed)
+        assertFalse(fix.dashed)
+        assertEquals(0.0, lines[1].location!!.arcore!!.pose.tx, 0.0)
+        assertEquals(1, lines[1].toJson().getInt("v"))
+    }
+
+    @Test
+    fun wildScaleStaysUndrawn() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0),
+            pose(3, 1, 4.0, 0.0, east = 8.0, north = 0.0, accuracy = 1.0),
+        )
+        val placement = solve(lines).single().placement
+        assertEquals(GRADE_SOLID, placement.grade)
+        assertEquals(1.0, placement.scale, 1e-6)
+        assertEquals(2.0, placement.rejectedScale!!, 1e-6)
+        assertNull(placement.yawRad)
+        assertTrue(placement.residualM != null)
+        val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
+        assertEquals(6.0, drawn.samples.first { it.seq == 3 }.x, 1e-6)
+        assertFalse(drawn.samples.first { it.seq == 3 }.dashed)
+    }
+
+    @Test
+    fun shortBridgeStaysWeakAndALongGapIsUnplaced() {
+        val bridged = solve(bridgeLines(drift = 1.0))
+        val steps = bridged.single { it.placement.frame == "steps" }.placement
+        val ar = bridged.single { it.placement.frame == "ar:2" }.placement
+        assertEquals(GRADE_WEAK, steps.grade)
+        assertEquals(GRADE_WEAK, ar.grade)
+        assertNull(ar.yawRad)
+        assertEquals(-0.6, ar.tx, 1e-6)
+        assertEquals(-2.0, ar.ty, 1e-6)
+        val drawn = drawLevel(attach(bridgeLines(1.0)), "L", MapQuery(ShowMode.NONE))
+        assertTrue(drawn.samples.first { it.seq == 2 }.dashed)
+        assertEquals(0.4, drawn.samples.first { it.seq == 3 }.x, 1e-6)
+        assertEquals(0.0, drawn.samples.first { it.seq == 3 }.y, 1e-6)
+        val lost = solve(bridgeLines(drift = 12.0)).single { it.placement.frame == "ar:2" }.placement
+        assertEquals(GRADE_UNPLACED, lost.grade)
+        val hidden = drawLevel(attach(bridgeLines(12.0)), "L", MapQuery(ShowMode.NONE))
+        assertTrue(hidden.samples.none { it.seq == 3 })
+    }
+
+    @Test
+    fun twoWeakChainsStayWeak() {
+        val lines = bridgeLines(1.0) + listOf(
+            pose(4, 1, 0.0, 0.0, type = "mark", label = "door").copy(
+                location = LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0), goodSource = "steps"),
+            ),
+            pose(5, 2, 1.0, 2.0, type = "mark", label = "door", drift = 1.0, stepsAt = 0.4 to 0.0),
+        )
+        val solved = solve(lines)
+        assertEquals(GRADE_WEAK, solved.single { it.placement.frame == "steps" }.placement.grade)
+        assertEquals(GRADE_WEAK, solved.single { it.placement.frame == "ar:2" }.placement.grade)
+        assertEquals(GRADE_WEAK, retainedGrade(GRADE_WEAK, handFit = true))
+        assertEquals(GRADE_WEAK, retainedGrade(null, handFit = true))
+        assertEquals(GRADE_STRONG, retainedGrade(GRADE_STRONG, handFit = true))
+        assertEquals(GRADE_SOLID, retainedGrade(GRADE_SOLID, handFit = false))
+    }
+
+    @Test
+    fun compassIsRejectedWhenTwoOtherDirectionsAgree() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0),
+            pose(3, 1, 0.0, 10.0, east = 10.0, north = 0.0, accuracy = 3.0),
+            pose(4, 1, 1.0, 0.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01"),
+            pose(5, 1, 1.0, 4.0, type = "mark", bssid = "bb:bb:bb:bb:bb:02"),
+        )
+        val venue = VenueMap(
+            emptyList(),
+            listOf(
+                radio("aa:aa:aa:aa:aa:01", 0.0, -1.0, 2.0, false),
+                radio("bb:bb:bb:bb:bb:02", 4.0, -1.0, 2.0, false),
+            ),
+            emptyList(),
+            listOf(VenueBle("cc:cc:cc:cc:cc:03")),
+        )
+        val placement = solve(lines, venue).single().placement
+        assertEquals(true, placement.compassRejected)
+        assertEquals("two_directions", placement.rejectReason)
+        assertEquals(GRADE_SOLID, placement.grade)
+        assertTrue(placement.yawRad != null)
+        assertTrue(abs(placement.yawRad!! - (-PI / 2.0)) < 1e-6)
+        assertEquals(1.0, placement.scale, 1e-6)
+    }
+
+    @Test
+    fun undecidedConflictKeepsTheLowerGradeAndOmitsYaw() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0),
+            pose(3, 1, 0.0, 10.0, east = 10.0, north = 0.0, accuracy = 3.0),
+        )
+        val placement = solve(lines).single().placement
+        assertEquals(GRADE_STRONG, placement.grade)
+        assertNull(placement.yawRad)
+        assertNull(placement.compassRejected)
+        assertNull(placement.rejectReason)
+        val badField = solve(listOf(anchor(1, 1, 0.0), pose(2, 1, 0.0, 0.0, east = 1.0, north = 2.0, accuracy = 3.0)), field = 10.0)
+            .single().placement
+        assertNull(badField.compassRejected)
+        assertEquals(10.0, badField.fieldUt!!, 0.0)
+        assertEquals(GRADE_STRONG, badField.grade)
+    }
+
+    @Test
+    fun surveyedBssidIsAConstraintAndAnEstimateOrBleIsNot() {
+        val mark = pose(2, 1, 1.0, 2.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01")
+        val lines = listOf(anchor(1, 1, 0.0), mark)
+        val surveyed = solve(lines, VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, false)), emptyList()))
+            .single().placement
+        assertEquals(GRADE_STRONG, surveyed.grade)
+        assertEquals(listOf(2), surveyed.seqs)
+        val estimate = solve(lines, VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, true)), emptyList()))
+            .single().placement
+        assertEquals(GRADE_UNPLACED, estimate.grade)
+        val ble = solve(
+            lines,
+            VenueMap(emptyList(), emptyList(), emptyList(), listOf(VenueBle("aa:aa:aa:aa:aa:01"))),
+        ).single().placement
+        assertEquals(GRADE_UNPLACED, ble.grade)
+    }
+
+    @Test
+    fun aStopAveragesFixesAndKeepsTheRawSamples() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 1.0, 2.0, east = 0.0, north = 0.0, accuracy = 4.0, utc = 1_000L, mono = 1_000L, raw = 5L),
+            pose(3, 1, 1.1, 2.0, east = 1.0, north = 0.0, accuracy = 6.0, utc = 2_500L, mono = 2_000L, raw = 5L),
+        )
+        val placement = solve(lines).single().placement
+        assertEquals(2, placement.fixCount)
+        assertEquals(1_500L, placement.spanMs)
+        assertEquals(0.5, placement.spreadM!!, 1e-6)
+        assertEquals(5.0, placement.accuracyM!!, 1e-6)
+        assertEquals(listOf(2, 3), placement.seqs)
+        assertEquals(0.0, lines[1].location!!.gpsEastM!!, 0.0)
+        assertEquals(1.0, lines[2].location!!.gpsEastM!!, 0.0)
+    }
+
+    @Test
+    fun combineKeepsAWeakStretchAndOmitsOnlyTheUnplacedLevel() {
+        val base = line(1, "position", "A", "base", LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0), goodSource = "steps"))
+        val movingSteps = line(2, "position", "A", "move", LocationSnapshot(steps = StepSample(2L, 0.0, 0.75, 1.0, 1.0), goodSource = "steps"))
+        val weak = line(
+            3,
+            "placement",
+            "A",
+            "move",
+            placement = StretchPlacement(1, "steps", GRADE_WEAK, 5.0, 0.0, 1.0, listOf(2)),
+        )
+        val blocked = line(
+            4,
+            "position",
+            "B",
+            "move",
+            LocationSnapshot(arcore = ArFix("TRACKING", 1, ArPose(3.0, 0.0, 4.0, 0.0, 0.0, 0.0, 1.0)), goodSource = "arcore"),
+        )
+        val unplaced = line(
+            5,
+            "placement",
+            "B",
+            "move",
+            placement = StretchPlacement(1, "ar:1", GRADE_UNPLACED, 0.0, 0.0, 1.0),
+        )
+        val text = combineWalkText(
+            listOf(
+                CombinePart(base.text() + "\n", FrameRole.FIRST),
+                CombinePart(listOf(movingSteps, weak, blocked, unplaced).joinToString("\n") { it.text() } + "\n", FrameRole.MOVING),
+            ),
+            "new",
+        )
+        assertTrue(text != null)
+        val rows = parseWalkText(text!!)
+        assertTrue(rows.none { it.level == "B" })
+        assertTrue(rows.any { it.level == "A" && it.type == "position" && it.sourceRun == "move" })
+        val grade = rows.first { it.type == "placement" }.placement!!
+        assertEquals(GRADE_WEAK, grade.grade)
+        val moved = rows.first { it.seq == 2 }
+        assertEquals(6.0, moved.mapX!!, 1e-6)
+        assertEquals(1.0, moved.mapY!!, 1e-6)
+        assertEquals(1.0, moved.location!!.steps!!.x, 0.0)
+    }
+
+    @Test
+    fun aShiftOverTwoMetersIsPendingAndRawSamplesStay() {
+        val root = java.nio.file.Files.createTempDirectory("stretch-place").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
+        recorder.noteFieldUt(40.0)
+        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addPosition(
+            Clocks(3, 3),
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                gps = Fix(37.0, -122.0, accuracyM = 3.0, timeMs = 1L),
+                heading = 0.0,
+            ),
+        )
+        assertNull(recorder.takeMapShift())
+        val lon = -122.0 + Math.toDegrees(10.0 / (6_378_137.0 * cos(Math.toRadians(37.0))))
+        recorder.addPosition(
+            Clocks(4, 4),
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 1, ArPose(0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                gps = Fix(37.0, lon, accuracyM = 3.0, timeMs = 2L),
+                heading = 0.0,
+            ),
+        )
+        val shift = recorder.takeMapShift()
+        assertTrue(shift != null)
+        assertTrue(shift!!.meters > 2.0)
+        assertEquals("ar:1", shift.frame)
+        assertEquals(GRADE_STRONG, shift.grade)
+        val rows = recorder.recordedLines()
+        val latest = rows.last { it.type == "position" }
+        assertEquals(0.05, latest.location!!.arcore!!.pose.tx, 0.0)
+        assertEquals(0.0, latest.location!!.heading!!, 0.0)
+        assertTrue(rows.count { it.type == "placement" && it.placement!!.frame == "ar:1" } >= 2)
+        val placed = rows.last { it.type == "placement" }.placement!!
+        assertEquals(40.0, placed.fieldUt!!, 0.0)
+        assertFalse(rows.last { it.type == "placement" }.text().contains("yaw_rad"))
+        assertTrue(rows.all { it.toJson().getInt("v") == 1 })
+        assertTrue(rows.none { containsJsonNull(JSONObject(it.text())) })
+        val again = RecordedLine.parse(rows.last { it.type == "placement" }.text())
+        assertEquals(placed.grade, again.placement!!.grade)
+        assertEquals(placed.tx, again.placement!!.tx, 0.0)
+    }
+
+    @Test
+    fun rttDoesNotChangeAGrade() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 4.0, north = 5.0, accuracy = 3.0),
+        )
+        val alone = solve(lines).single().placement
+        val rtt = line(
+            9,
+            "rtt",
+            location = pose(9, 1, 30.0, 30.0, east = 80.0, north = 80.0, accuracy = 1.0).location,
+        )
+        val withRtt = solve(lines + rtt).single().placement
+        assertEquals(alone.grade, withRtt.grade)
+        assertEquals(alone.tx, withRtt.tx, 1e-6)
+        assertEquals(alone.ty, withRtt.ty, 1e-6)
+    }
+
+    private fun solve(lines: List<RecordedLine>, venue: VenueMap = VenueMap.empty(), field: Double? = null): List<SolvedStretch> {
+        return solvePlacements(lines, mapOf("L" to venue, "A" to venue, "B" to venue), PlaceSettings(), field)
+    }
+
+    private fun attach(lines: List<RecordedLine>): List<RecordedLine> {
+        val solved = solve(lines)
+        return lines + solved.map {
+            line(20_000 + it.placement.frame.hashCode().and(0xffff), "placement", it.level, it.run, placement = it.placement.copy(version = 1))
+        }
+    }
+
+    private fun bridgeLines(drift: Double): List<RecordedLine> {
+        return listOf(
+            anchor(1, 2, 0.0),
+            line(
+                2,
+                "position",
+                location = LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0), goodSource = "steps", heading = 0.0),
+            ),
+            pose(3, 2, 1.0, 2.0, drift = drift, stepsAt = 0.4 to 0.0),
+        )
+    }
+
+    private fun anchor(seq: Int, generation: Int, heading: Double): RecordedLine {
+        return line(seq, "anchor", anchor = NorthAnchor(generation, heading, "magnetic", "magnetic", null))
+    }
+
+    private fun pose(
+        seq: Int,
+        generation: Int,
+        x: Double,
+        z: Double,
+        east: Double? = null,
+        north: Double? = null,
+        accuracy: Double? = null,
+        utc: Long = 1_000L + seq,
+        mono: Long = 1_000L + seq,
+        raw: Long? = null,
+        drift: Double? = 0.0,
+        stepsAt: Pair<Double, Double>? = null,
+        type: String = "position",
+        label: String? = null,
+        bssid: String? = null,
+    ): RecordedLine {
+        val steps = if (raw != null || stepsAt != null) {
+            StepSample(raw ?: seq.toLong(), 0.0, 0.75, stepsAt?.first ?: 0.0, stepsAt?.second ?: 0.0)
+        } else {
+            null
+        }
+        return line(
+            seq,
+            type,
+            location = LocationSnapshot(
+                arcore = ArFix("TRACKING", generation, ArPose(x, 0.0, z, 0.0, 0.0, 0.0, 1.0)),
+                goodSource = "arcore",
+                heading = 0.0,
+                stepDriftM = drift,
+                steps = steps,
+                gps = if (east != null && accuracy != null) Fix(1.0, 2.0, accuracyM = accuracy, timeMs = utc) else null,
+                gpsEastM = east,
+                gpsNorthM = north,
+            ),
+            markLabel = label,
+            markBssid = bssid,
+            utc = utc,
+            mono = mono,
+        )
+    }
+
+    private fun radio(bssid: String, x: Double, y: Double, radius: Double, estimate: Boolean): VenueRadio {
+        return VenueRadio(bssid, emptyList(), emptyList(), x, y, radius, estimate, "survey")
+    }
+
+    private fun line(
+        seq: Int,
+        type: String,
+        level: String = "L",
+        run: String = "r",
+        location: LocationSnapshot? = null,
+        anchor: NorthAnchor? = null,
+        markLabel: String? = null,
+        markBssid: String? = null,
+        placement: StretchPlacement? = null,
+        utc: Long = 1_000L + seq,
+        mono: Long = 1_000L + seq,
+    ): RecordedLine {
+        return RecordedLine(
+            seq = seq,
+            type = type,
+            device = "d",
+            run = run,
+            level = level,
+            clocks = Clocks(utc, mono),
+            location = location,
+            anchor = anchor,
+            markLabel = markLabel,
+            markBssid = markBssid,
+            placement = placement,
+        )
+    }
+}

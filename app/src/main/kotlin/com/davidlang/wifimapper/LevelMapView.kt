@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.util.AttributeSet
@@ -306,12 +307,13 @@ class LevelMapView @JvmOverloads constructor(
         }
         for (path in level.paths) {
             if (path.size < 2) continue
+            val paint = if (samples[path[0]].dashed) dashed(pathPaint) else pathPaint
             for (i in 1 until path.size) {
                 val a = worldOf(samples[path[i - 1]], sim)
                 val b = worldOf(samples[path[i]], sim)
                 val (x1, y1) = transform.toScreen(a.first, a.second)
                 val (x2, y2) = transform.toScreen(b.first, b.second)
-                canvas.drawLine(x1, y1, x2, y2, pathPaint)
+                canvas.drawLine(x1, y1, x2, y2, paint)
             }
         }
         if (!lastDot) return
@@ -319,6 +321,12 @@ class LevelMapView @JvmOverloads constructor(
         val last = worldOf(lastSample, sim)
         val (dx, dy) = transform.toScreen(last.first, last.second)
         canvas.drawCircle(dx, dy, dp(5f), dotPaint)
+    }
+
+    private fun dashed(base: Paint): Paint {
+        return Paint(base).apply {
+            pathEffect = DashPathEffect(floatArrayOf(dp(8f), dp(5f)), 0f)
+        }
     }
 
     private fun pathTail(level: LevelDrawing): MapSample? {

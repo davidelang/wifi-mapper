@@ -13,6 +13,11 @@ object WalkConstants {
     const val THROTTLE_RETRY_MS = 30_000L
     const val GPS_ANCHOR_ACCURACY_M = 15.0
     const val STEP_DRIFT_M = 10.0
+    const val MOVE_NOTICE_M = 2.0
+    const val ARCORE_SCALE_MIN = 0.9
+    const val ARCORE_SCALE_MAX = 1.1
+    const val GPS_PAIR_FACTOR = 3.0
+    const val DIRECTION_DISAGREE_DEG = 20.0
     const val POSITION_INTERVAL_MS = 500L
     const val SOURCE_MAX_AGE_NS = 2_000_000_000L
 

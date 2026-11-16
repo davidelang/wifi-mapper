@@ -239,8 +239,8 @@ fun tagAnchors(
     movingFrame: String? = null,
     referenceFrame: String? = null,
 ): List<AnchorPair> {
-    val to = firstMarks(reference, referenceLevel, referenceFrame, onMap = true)
-    val from = firstMarks(moving, movingLevel, movingFrame, onMap = false)
+    val to = firstMarks(reference, referenceLevel, referenceFrame, onMap = true, placementIndexOf(reference))
+    val from = firstMarks(moving, movingLevel, movingFrame, onMap = false, null)
     val pairs = ArrayList<AnchorPair>()
     for ((label, src) in from) {
         val dst = to[label] ?: continue
@@ -264,8 +264,8 @@ fun gpsAnchors(
     referenceFrame: String? = null,
 ): List<AnchorPair> {
     if (limitM <= 0.0) return emptyList()
-    val refPts = gpsPlaced(reference, referenceLevel, limitM, referenceFrame, onMap = true)
-    val movPts = gpsPlaced(moving, movingLevel, limitM, movingFrame, onMap = false)
+    val refPts = gpsPlaced(reference, referenceLevel, limitM, referenceFrame, onMap = true, placementIndexOf(reference))
+    val movPts = gpsPlaced(moving, movingLevel, limitM, movingFrame, onMap = false, null)
     if (refPts.size < 2 || movPts.isEmpty()) return emptyList()
     val origin = refPts[0].fix
     val framePairs = refPts.map { point ->
@@ -495,34 +495,54 @@ fun partInBaseFrame(
 }
 
 /** The first positioned stretch that still needs to be lined up, or null. */
-fun unlinedStretch(parts: List<CombinePart>): StretchKey? {
-    if (parts.isEmpty() || parts.first().role != FrameRole.FIRST) return null
+fun unlinedStretch(parts: List<CombinePart>): StretchKey? = unplacedStretches(parts).firstOrNull()
+
+/** Every stretch that is not in the base frame, not hand-fitted, and not drawable. */
+fun unplacedStretches(parts: List<CombinePart>): List<StretchKey> {
+    if (parts.isEmpty() || parts.first().role != FrameRole.FIRST) return emptyList()
     val baseLines = parseWalkText(parts.first().text)
+    val out = ArrayList<StretchKey>()
     for (part in parts) {
         val lines = parseWalkText(part.text)
-        if (partInBaseFrame(lines, part.role, part.fits, baseLines)) continue
+        val index = placementIndexOf(lines)
         for (stretch in positionedStretches(lines)) {
-            val base = baseFrameKey(baseLines, stretch.levelId)
-            if (part.role == FrameRole.FIRST && stretch.frameKey == base) continue
-            if (stretch !in part.fits) return stretch
+            if (stretchIsLined(part, lines, stretch, baseLines, index)) continue
+            if (out.none { it == stretch }) out += stretch
         }
     }
-    return null
+    return out
+}
+
+private fun stretchIsLined(
+    part: CombinePart,
+    lines: List<RecordedLine>,
+    stretch: StretchKey,
+    baseLines: List<RecordedLine>,
+    index: PlacementIndex?,
+): Boolean {
+    val base = baseFrameKey(baseLines, stretch.levelId)
+    if (part.role == FrameRole.FIRST && stretch.frameKey == base) return true
+    if (stretch in part.fits) return true
+    val sample = lines.firstOrNull { it.level == stretch.levelId && placeSample(it)?.key == stretch.frameKey }
+        ?: return false
+    val grade = index?.get(sample, stretch.frameKey)?.grade
+    return grade == GRADE_WEAK || grade == GRADE_STRONG || grade == GRADE_SOLID
 }
 
 /**
  * One JSONL walk whose positioned points are in the first run's frame for each level.
- * Null when fewer than two parts are given or any positioned stretch is not lined up.
- * Every record is copied. A record with no position keeps its fields.
+ * An unplaced stretch omits that level only. A weak placement is copied and keeps its grade.
+ * Every other record is copied. A record with no position keeps its fields.
  * A UWB line may also gain `map_azimuth_deg`. Recorded poses and step points stay.
  * The source text is not rewritten here.
  */
 fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
     if (parts.size < 2 || parts.first().role != FrameRole.FIRST) return null
-    if (unlinedStretch(parts) != null) return null
+    val blocked = unplacedStretches(parts).map { it.levelId }.toSet()
     val baseLines = parseWalkText(parts.first().text)
     val out = ArrayList<String>()
     for (part in parts) {
+        val index = placementIndexOf(parseWalkText(part.text))
         val latestFrame = HashMap<String, String>()
         for (row in part.text.split('\n')) {
             if (row.isBlank()) {
@@ -535,14 +555,15 @@ fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
                 out += row
                 continue
             }
+            if (line.level in blocked) continue
             val placed = placeSample(line)
             if (placed != null) latestFrame[line.level] = placed.key
             val azimuth = if (line.type == "uwb") {
-                uwbMapAzimuth(line, latestFrame[line.level], part, baseLines)
+                uwbMapAzimuth(line, latestFrame[line.level], part, baseLines, index)
             } else {
                 null
             }
-            out += rewriteCombinedRow(row, newRunId, sharedPoint(line, part, baseLines), azimuth, line.type == "uwb")
+            out += rewriteCombinedRow(row, newRunId, sharedPoint(line, part, baseLines, index), azimuth, line.type == "uwb")
         }
     }
     if (out.none { it.isNotBlank() }) return null
@@ -579,29 +600,51 @@ private fun uwbMapAzimuth(
     frameKey: String?,
     part: CombinePart,
     baseLines: List<RecordedLine>,
+    index: PlacementIndex?,
 ): Double? {
     val sighting = line.uwbResult ?: return null
     val heading = sighting.heading ?: return null
     val azimuth = sighting.azimuthDeg ?: return null
     if (!heading.isFinite() || !azimuth.isFinite()) return null
     val key = frameKey ?: return null
-    val sim = frameSimilarity(part, baseLines, line.level, key) ?: return null
+    val sim = placementOrHand(part, line, key, index) ?: frameSimilarity(part, baseLines, line.level, key) ?: return null
     if (!sim.radians.isFinite()) return null
     val deg = mapAzimuthDeg(heading, azimuth, sim)
     if (!deg.isFinite()) return null
     return deg
 }
 
+/** A strong or solid placement beats a hand fit. A hand fit beats a weak placement. */
+private fun placementOrHand(
+    part: CombinePart,
+    line: RecordedLine,
+    frameKey: String,
+    index: PlacementIndex?,
+): Similarity? {
+    val placement = index?.get(line, frameKey)
+    val hand = part.fits[StretchKey(line.level, frameKey)]
+    if (placement != null && (placement.grade == GRADE_STRONG || placement.grade == GRADE_SOLID) && index != null) {
+        return Similarity(placement.tx, placement.ty, index.yaw(line, frameKey, placement), placement.scale)
+    }
+    if (hand != null) return hand
+    if (placement != null && placement.grade == GRADE_WEAK && index != null) {
+        return Similarity(placement.tx, placement.ty, index.yaw(line, frameKey, placement), placement.scale)
+    }
+    return null
+}
+
 private fun sharedPoint(
     line: RecordedLine,
     part: CombinePart,
     baseLines: List<RecordedLine>,
+    index: PlacementIndex?,
 ): Pair<Double, Double>? {
     val placed = placeSample(line) ?: return null
+    val fromPlacement = placementOrHand(part, line, placed.key, index)
+    if (fromPlacement != null) return fromPlacement.apply(placed.x, placed.y)
     val stretch = StretchKey(line.level, placed.key)
     val base = part.role == FrameRole.FIRST && placed.key == baseFrameKey(baseLines, line.level)
     if (base && stretch !in part.fits) {
-        // The picture on screen is the stored map point when one exists.
         val drawn = drawPlace(line) ?: return null
         return drawn.x to drawn.y
     }
@@ -655,6 +698,7 @@ private fun gpsPlaced(
     limitM: Double,
     frameKey: String?,
     onMap: Boolean,
+    index: PlacementIndex?,
 ): List<GpsPoint> {
     val out = ArrayList<GpsPoint>()
     val seenTime = HashSet<Long>()
@@ -662,7 +706,7 @@ private fun gpsPlaced(
         if (line.level != levelId) continue
         if (line.type != "scan" && line.type != "position") continue
         val gps = freshSatellite(line, limitM) ?: continue
-        val placed = anchorPlace(line, onMap) ?: continue
+        val placed = anchorPlace(line, onMap, index) ?: continue
         val time = gps.timeMs
         if (time != null && !seenTime.add(time)) continue
         if (frameKey != null && placed.key != frameKey) continue
@@ -676,13 +720,14 @@ private fun firstMarks(
     levelId: String,
     frameKey: String?,
     onMap: Boolean,
+    index: PlacementIndex?,
 ): LinkedHashMap<String, Placed> {
     val marks = LinkedHashMap<String, Placed>()
     for (line in lines) {
         if (line.level != levelId || line.type != "mark") continue
         val label = line.markLabel ?: continue
         if (label.isEmpty() || label in marks) continue
-        val placed = anchorPlace(line, onMap) ?: continue
+        val placed = anchorPlace(line, onMap, index) ?: continue
         if (frameKey != null && placed.key != frameKey) continue
         marks[label] = placed
     }
@@ -690,10 +735,10 @@ private fun firstMarks(
 }
 
 /** Reference anchors sit on the stored map. Moving anchors stay on the raw pose. */
-private fun anchorPlace(line: RecordedLine, onMap: Boolean): Placed? {
+private fun anchorPlace(line: RecordedLine, onMap: Boolean, index: PlacementIndex?): Placed? {
     val raw = placeSample(line) ?: return null
     if (!onMap) return raw
-    return drawPlace(line) ?: raw
+    return drawPlace(line, index)
 }
 
 private data class Svd2(

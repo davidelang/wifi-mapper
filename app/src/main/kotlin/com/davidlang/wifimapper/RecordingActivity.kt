@@ -370,6 +370,11 @@ class RecordingActivity : Activity() {
             bleRecord = bleOnNow,
             bleAllow = if (bleOnNow) bleAllow else null,
             stepDriftM = WalkSettings.stepDriftM(this),
+            moveNoticeM = WalkSettings.moveNoticeM(this),
+            arcoreScaleMin = WalkSettings.arcoreScaleMin(this),
+            arcoreScaleMax = WalkSettings.arcoreScaleMax(this),
+            gpsPairFactor = WalkSettings.gpsPairFactor(this),
+            directionDisagreeDeg = WalkSettings.directionDisagreeDeg(this),
             gpsOff = if (gpsOn.isChecked) null else true,
             stepsOff = if (stepsOn.isChecked) null else true,
             arcoreOff = if (arcoreOn.isChecked) null else true,
@@ -778,6 +783,15 @@ class RecordingActivity : Activity() {
     }
 
     private fun refresh() {
+        val shift = app.recorder.takeMapShift()
+        if (shift != null) {
+            notice = S(
+                "Map adjusted: stretch %1\$s moved %2\$.1f m (now %3\$s)",
+                shift.frame,
+                shift.meters,
+                shift.grade,
+            )
+        }
         val recording = app.recorder.openRunId != null
         status.text = notice ?: when {
             recording -> S("Recording")

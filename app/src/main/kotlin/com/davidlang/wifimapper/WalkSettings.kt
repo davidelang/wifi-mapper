@@ -74,6 +74,42 @@ object WalkSettings {
         prefs(context).edit().putString(STEP_DRIFT_M, meters.toString()).apply()
     }
 
+    fun moveNoticeM(context: Context): Double = positive(context, MOVE_NOTICE_M, WalkConstants.MOVE_NOTICE_M)
+
+    fun setMoveNoticeM(context: Context, meters: Double) = putPositive(context, MOVE_NOTICE_M, meters)
+
+    fun arcoreScaleMin(context: Context): Double = positive(context, ARCORE_SCALE_MIN, WalkConstants.ARCORE_SCALE_MIN)
+
+    fun setArcoreScaleMin(context: Context, scale: Double) {
+        if (!scale.isFinite() || scale <= 0.0 || scale >= arcoreScaleMax(context)) return
+        prefs(context).edit().putString(ARCORE_SCALE_MIN, scale.toString()).apply()
+    }
+
+    fun arcoreScaleMax(context: Context): Double = positive(context, ARCORE_SCALE_MAX, WalkConstants.ARCORE_SCALE_MAX)
+
+    fun setArcoreScaleMax(context: Context, scale: Double) {
+        if (!scale.isFinite() || scale <= 0.0 || scale <= arcoreScaleMin(context)) return
+        prefs(context).edit().putString(ARCORE_SCALE_MAX, scale.toString()).apply()
+    }
+
+    fun gpsPairFactor(context: Context): Double = positive(context, GPS_PAIR_FACTOR, WalkConstants.GPS_PAIR_FACTOR)
+
+    fun setGpsPairFactor(context: Context, factor: Double) = putPositive(context, GPS_PAIR_FACTOR, factor)
+
+    fun directionDisagreeDeg(context: Context): Double = positive(context, DIRECTION_DISAGREE_DEG, WalkConstants.DIRECTION_DISAGREE_DEG)
+
+    fun setDirectionDisagreeDeg(context: Context, degrees: Double) = putPositive(context, DIRECTION_DISAGREE_DEG, degrees)
+
+    fun placeSettings(context: Context): PlaceSettings = PlaceSettings(
+        gpsAnchorM = gpsAnchorAccuracyM(context),
+        stepDriftM = stepDriftM(context),
+        moveNoticeM = moveNoticeM(context),
+        arcoreScaleMin = arcoreScaleMin(context),
+        arcoreScaleMax = arcoreScaleMax(context),
+        gpsPairFactor = gpsPairFactor(context),
+        directionDisagreeDeg = directionDisagreeDeg(context),
+    )
+
     fun thresholds(context: Context): RssiThresholds {
         val stored = prefs(context)
         return RssiThresholds(
@@ -153,6 +189,16 @@ object WalkSettings {
         prefs(context).edit().putBoolean(key, value).apply()
     }
 
+    private fun positive(context: Context, key: String, fallback: Double): Double {
+        val stored = prefs(context).getString(key, null)?.toDoubleOrNull()
+        return if (stored != null && stored.isFinite() && stored > 0.0) stored else fallback
+    }
+
+    private fun putPositive(context: Context, key: String, value: Double) {
+        if (!value.isFinite() || value <= 0.0) return
+        prefs(context).edit().putString(key, value.toString()).apply()
+    }
+
     private fun stringSet(context: Context, key: String): Set<String> {
         val raw = prefs(context).getStringSet(key, emptySet()) ?: emptySet()
         return raw.toSet()
@@ -171,6 +217,11 @@ object WalkSettings {
     private const val HIDDEN_BSSIDS = "hidden_bssids"
     private const val GPS_ANCHOR_M = "gps_anchor_m"
     private const val STEP_DRIFT_M = "step_drift_m"
+    private const val MOVE_NOTICE_M = "move_notice_m"
+    private const val ARCORE_SCALE_MIN = "arcore_scale_min"
+    private const val ARCORE_SCALE_MAX = "arcore_scale_max"
+    private const val GPS_PAIR_FACTOR = "gps_pair_factor"
+    private const val DIRECTION_DISAGREE_DEG = "direction_disagree_deg"
     private const val CONTENTION_FLOOR = "contention_floor_dbm"
     private const val CONTENTION_MARGIN = "contention_margin_db"
     private const val CONTENTION_TINT = "contention_tint"

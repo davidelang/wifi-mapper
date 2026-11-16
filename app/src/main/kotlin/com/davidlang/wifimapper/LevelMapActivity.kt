@@ -706,7 +706,17 @@ class LevelMapActivity : Activity() {
         })
         parent.addView(gpsAccuracy, 22)
         parent.addView(caption(S("meters")), 23)
-        parent.addView(button(S("Import floor plan")) { importFloor() }, 24)
+        parent.addView(caption(S("Move notice")), 24)
+        parent.addView(placeField(WalkSettings.moveNoticeM(this)) { WalkSettings.setMoveNoticeM(this, it) }, 25)
+        parent.addView(caption(S("ARCore scale min")), 26)
+        parent.addView(placeField(WalkSettings.arcoreScaleMin(this)) { WalkSettings.setArcoreScaleMin(this, it) }, 27)
+        parent.addView(caption(S("ARCore scale max")), 28)
+        parent.addView(placeField(WalkSettings.arcoreScaleMax(this)) { WalkSettings.setArcoreScaleMax(this, it) }, 29)
+        parent.addView(caption(S("GPS pair factor")), 30)
+        parent.addView(placeField(WalkSettings.gpsPairFactor(this)) { WalkSettings.setGpsPairFactor(this, it) }, 31)
+        parent.addView(caption(S("Direction disagree")), 32)
+        parent.addView(placeField(WalkSettings.directionDisagreeDeg(this)) { WalkSettings.setDirectionDisagreeDeg(this, it) }, 33)
+        parent.addView(button(S("Import floor plan")) { importFloor() }, 34)
         hideFloor = CheckBox(this)
         hideFloor.text = S("Hide floor plan")
         hideFloor.setOnCheckedChangeListener { _, checked ->
@@ -719,18 +729,18 @@ class LevelMapActivity : Activity() {
             saveFloor()
             if (ready) render()
         }
-        parent.addView(hideFloor, 25)
+        parent.addView(hideFloor, 35)
         parent.addView(button(S("Clear pins")) {
             if (floorEditBlocked(floorNudgeWrites(floorSourceRun, floorPicture(), walkRunId()))) return@button
             floorPins.clear()
             saveFloor()
             render()
-        }, 26)
+        }, 36)
         parent.addView(
             caption(S("The first pin is one corner. The second is the next corner. The third is optional.")),
-            27,
+            37,
         )
-        parent.addView(caption(S("Compare")), 28)
+        parent.addView(caption(S("Compare")), 38)
         comparePick = spinnerView(
             listOf(
                 S("Together"),
@@ -741,8 +751,8 @@ class LevelMapActivity : Activity() {
             ),
         )
         comparePick.onItemSelectedListener = changeListener { render() }
-        parent.addView(comparePick, 29)
-        parent.addView(button(S("Same conditions")) { markSameConditions() }, 30)
+        parent.addView(comparePick, 39)
+        parent.addView(button(S("Same conditions")) { markSameConditions() }, 40)
         parent.addView(caption(S("SSID group")))
         groupSsidPick = spinnerView(emptyList())
         groupRolePick = spinnerView(listOf(S("Unchanged"), S("Test"), S("Exclude")))
@@ -940,6 +950,22 @@ class LevelMapActivity : Activity() {
             text = label
             setOnClickListener { click() }
         }
+    }
+
+    private fun placeField(start: Double, apply: (Double) -> Unit): EditText {
+        val edit = decimalField()
+        edit.setText(trimNumber(start))
+        edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val value = s?.toString()?.trim()?.toDoubleOrNull() ?: return
+                if (!value.isFinite() || value <= 0.0) return
+                apply(value)
+                if (ready) render()
+            }
+        })
+        return edit
     }
 
     private fun decimalField(): EditText {
@@ -1227,7 +1253,7 @@ class LevelMapActivity : Activity() {
         val raw = placeSample(line)
         val fit = if (raw == null) null else fitsOnLevel(openFits, line.level)[raw.key]
         if (fit != null && raw != null) return fit.apply(raw.x, raw.y)
-        val drawn = drawPlace(line) ?: return null
+        val drawn = drawPlace(line, placementIndexOf(lines)) ?: return null
         return drawn.x to drawn.y
     }
 
@@ -1533,17 +1559,18 @@ class LevelMapActivity : Activity() {
                 val fits = if (item.key == movingKey) movingCopy else rememberedCopy[item.key].orEmpty()
                 parts += CombinePart(body, role, fits)
             }
-            val missing = unlinedStretch(parts)
-            if (missing != null) {
-                runOnUiThread {
-                    if (!isDestroyed) residualView.text = S("Line up %1\$s.", stretchName(missing))
-                }
-                return@execute
+            val missing = unplacedStretches(parts)
+            val missingText = if (missing.isEmpty()) {
+                null
+            } else {
+                S("Unplaced: %1\$s", missing.joinToString(", ") { stretchName(it) })
             }
             val combined = combineWalkText(parts, UUID.randomUUID().toString())
             if (combined == null) {
                 runOnUiThread {
-                    if (!isDestroyed) residualView.text = S("Align the other walks to this level before combining.")
+                    if (!isDestroyed) {
+                        residualView.text = missingText ?: S("Align the other walks to this level before combining.")
+                    }
                 }
                 return@execute
             }
@@ -1560,7 +1587,8 @@ class LevelMapActivity : Activity() {
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                residualView.text = if (wrote) S("Combined walk saved.") else S("Could not save the combined walk.")
+                val saved = if (wrote) S("Combined walk saved.") else S("Could not save the combined walk.")
+                residualView.text = if (missingText == null) saved else missingText + "\n" + saved
             }
         }
     }

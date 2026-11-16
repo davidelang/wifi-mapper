@@ -260,11 +260,12 @@ fun radioEstimates(
     useStoredMap: Boolean,
 ): List<RadioEstimate> {
     val radios = radioIndex(lines)
+    val index = if (useStoredMap) placementIndexOf(lines) else null
     val pinned = HashSet<String>()
     for (pin in pins) {
         pinned += radios.keyOf(realMac(pin.bssid) ?: continue)
     }
-    val ranges = rangesByScan(lines, radios, useStoredMap)
+    val ranges = rangesByScan(lines, radios, useStoredMap, index)
     data class Heard(
         val key: String,
         val macs: Set<String>,
@@ -279,7 +280,7 @@ fun radioEstimates(
         val utc = line.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        val scanPlace = if (useStoredMap) drawPlace(line) else placeSample(line)
+        val scanPlace = if (useStoredMap) drawPlace(line, index) else placeSample(line)
         if (scanPlace == null) continue
         val passing = line.bssids.orEmpty().filter { passes(it, query) }
         if (passing.isEmpty()) continue
@@ -844,25 +845,26 @@ private fun rangeResidual(stations: List<Station>, x: Double, y: Double): Double
     return sqrt(sum / stations.size.toDouble())
 }
 
-private fun rttStation(line: RecordedLine, useStoredMap: Boolean): Placed? {
+private fun rttStation(line: RecordedLine, useStoredMap: Boolean, index: PlacementIndex?): Placed? {
     if (line.type != "rtt") return null
     val fix = line.rtt ?: return null
     if (fix.status != "success") return null
     val distance = fix.distanceM ?: return null
     if (!distance.isFinite() || distance < 0.0) return null
     if (realMac(line.rttBssid) == null) return null
-    return if (useStoredMap) drawPlace(line) else placeSample(line)
+    return if (useStoredMap) drawPlace(line, index) else placeSample(line)
 }
 
 private fun rangesByScan(
     lines: List<RecordedLine>,
     radios: RadioGroups,
     useStoredMap: Boolean,
+    index: PlacementIndex?,
 ): Map<Int, List<UsedRange>> {
     val out = HashMap<Int, MutableList<UsedRange>>()
     for (line in lines) {
         if (line.type != "rtt") continue
-        if (rttStation(line, useStoredMap) != null) continue
+        if (rttStation(line, useStoredMap, index) != null) continue
         val scanSeq = line.scanSeq ?: continue
         val fix = line.rtt ?: continue
         if (fix.status != "success") continue

@@ -336,15 +336,17 @@ class AlignTest {
             otherKey,
             unlinedStretch(listOf(CombinePart(firstText, FrameRole.FIRST), CombinePart(otherLine.text() + "\n", FrameRole.MAPPED))),
         )
-        assertNull(
-            combineWalkText(
-                listOf(
-                    CombinePart(firstText, FrameRole.FIRST),
-                    CombinePart(movingText, FrameRole.MOVING, mapOf(arKey to simAr)),
-                ),
-                "new",
+        val partial = combineWalkText(
+            listOf(
+                CombinePart(firstText, FrameRole.FIRST),
+                CombinePart(movingText, FrameRole.MOVING, mapOf(arKey to simAr)),
             ),
+            "new",
         )
+        assertTrue(partial != null)
+        val partialRows = parseWalkText(partial!!)
+        assertTrue(partialRows.none { it.level == "L" })
+        assertTrue(partialRows.any { it.level == "Other" })
         assertEquals(stepsKey, unlinedStretch(listOf(
             CombinePart(firstText, FrameRole.FIRST),
             CombinePart(movingText, FrameRole.MOVING, mapOf(arKey to simAr)),

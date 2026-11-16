@@ -16,7 +16,7 @@ A level's marked SSIDs and saved radio positions are `filesDir/venue/<level>.jso
 
 These are preference files, not walk lines:
 
-- `walk_settings` stores `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `gps`, `steps`, `arcore`, `ble_record`, `gps_anchor_m`, `step_drift_m`, `green_dbm`, `yellow_dbm`, `orange_dbm`, `contention_floor_dbm`, `contention_margin_db`, `contention_tint`, `hidden_ssids`, and `hidden_bssids`. `step_drift_m` defaults to 10. It is how far steps may run, in meters, after the last camera or in-threshold GPS fix before steps stop being a good position. A missing `gps`, `steps`, or `arcore` value follows the phone. A missing `ble_record` is on when the selected level's venue `ble` list has a MAC, and off when that list is empty. A stored true or false wins on every level. `ble_window_ms` is the Bluetooth batch window. The choices are 1, 2, 5, and 10 seconds. The default is 1000 ms.
+- `walk_settings` stores `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `gps`, `steps`, `arcore`, `ble_record`, `gps_anchor_m`, `step_drift_m`, `move_notice_m`, `arcore_scale_min`, `arcore_scale_max`, `gps_pair_factor`, `direction_disagree_deg`, `green_dbm`, `yellow_dbm`, `orange_dbm`, `contention_floor_dbm`, `contention_margin_db`, `contention_tint`, `hidden_ssids`, and `hidden_bssids`. `step_drift_m` defaults to 10. `move_notice_m` defaults to 2. `arcore_scale_min` defaults to 0.9 and `arcore_scale_max` defaults to 1.1. `gps_pair_factor` defaults to 3. `direction_disagree_deg` defaults to 20. It is how far steps may run, in meters, after the last camera or in-threshold GPS fix before steps stop being a good position. A missing `gps`, `steps`, or `arcore` value follows the phone. A missing `ble_record` is on when the selected level's venue `ble` list has a MAC, and off when that list is empty. A stored true or false wins on every level. `ble_window_ms` is the Bluetooth batch window. The choices are 1, 2, 5, and 10 seconds. The default is 1000 ms.
 - `walk_library` stores `tree` and `hidden`.
 - `device_id` stores `id`, written once. `device_id` is excluded from backup.
 - `tips` stores `tip_record` as `STATE|time|token`.
@@ -25,7 +25,7 @@ Sharing writes a temporary copy of the same walk bytes, or a zip of those files,
 
 ## Walk lines
 
-`Store` appends `run`, `level`, `position`, `anchor`, `scan`, `scan_attempt`, `association`, `rtt`, `uwb`, `uwb_state`, `mark`, `lldp`, `ble`, and `ble_state`. There is no end line. A torn last line is skipped. Earlier lines still load.
+`Store` appends `run`, `level`, `position`, `anchor`, `placement`, `scan`, `scan_attempt`, `association`, `rtt`, `uwb`, `uwb_state`, `mark`, `lldp`, `ble`, and `ble_state`. There is no end line. A torn last line is skipped. Earlier lines still load. A `placement` line is derived. Raw samples are unchanged: `tx`, `tz`, step `x` and `y`, and `heading` stay as recorded.
 
 `RecordedLine.toJson` writes `v`, `seq`, `type`, `device`, `run`, `level`, `utc_ms`, and `mono_us` on every line. Schema `v` stays 1. `gps_utc_offset_s` is written when the clocks have a GPS-UTC offset.
 
@@ -37,7 +37,7 @@ An older `rtt` line may still carry `scan_seq`, the `seq` of the scan in that sa
 
 ### `run`
 
-`RunInfo.write` adds, when set: `sdk`, `model`, `manufacturer`, `wifi`, `wifi_6ghz`, `rtt`, `uwb`, `ble_scan`, `gnss_measurements`, `barometer`, `step_counter`, `rotation_vector`, `arcore`, `location_services`, `device_label`, `version_name`, `automatic_time`, `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `ble_extended`, `gps_off`, `arcore_off`, `steps_off`, `uwb_ranging`, `ble_record`, `ble_allow`, and `step_drift_m`. `step_drift_m` is the walk setting for that run. The default is 10. `gps_off`, `arcore_off`, and `steps_off` are written only as `true`. `ble_window_ms` is the batch window used for that run. `ble_extended` is true when extended advertising was supported, and false when the adapter answered that it was not. `ble_record` is `true` or `false`, the value at start. When `ble_record` is `true`, `ble_allow` is the filter in use at start. An empty array means every heard device was recorded. When `ble_record` is `false`, `ble_allow` is omitted. A mid-run toggle does not rewrite this line. The line may include an `association` object.
+`RunInfo.write` adds, when set: `sdk`, `model`, `manufacturer`, `wifi`, `wifi_6ghz`, `rtt`, `uwb`, `ble_scan`, `gnss_measurements`, `barometer`, `step_counter`, `rotation_vector`, `arcore`, `location_services`, `device_label`, `version_name`, `automatic_time`, `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `ble_extended`, `gps_off`, `arcore_off`, `steps_off`, `uwb_ranging`, `ble_record`, `ble_allow`, `step_drift_m`, `move_notice_m`, `arcore_scale_min`, `arcore_scale_max`, `gps_pair_factor`, and `direction_disagree_deg`. `step_drift_m` is the walk setting for that run. The default is 10. `move_notice_m`, `arcore_scale_min`, `arcore_scale_max`, `gps_pair_factor`, and `direction_disagree_deg` are the walk settings at start. Defaults are 2, 0.9, 1.1, 3, and 20. `gps_off`, `arcore_off`, and `steps_off` are written only as `true`. `ble_window_ms` is the batch window used for that run. `ble_extended` is true when extended advertising was supported, and false when the adapter answered that it was not. `ble_record` is `true` or `false`, the value at start. When `ble_record` is `true`, `ble_allow` is the filter in use at start. An empty array means every heard device was recorded. When `ble_record` is `false`, `ble_allow` is omitted. A mid-run toggle does not rewrite this line. The line may include an `association` object.
 
 ### `level`
 
@@ -50,6 +50,14 @@ A location snapshot written while the run is open. The snapshot uses a 2 second 
 ### `anchor`
 
 One line when an ARCore generation enters `TRACKING`, including after a loss. A later generation gets its own line. Keys: `generation`, `heading`, `heading_frame`, `source`, and `heading_accuracy_rad` when known. `heading_frame` and `source` are `magnetic`. The anchor does not rotate the step path or the ARCore pose. Poses are not rewritten into north.
+
+### `placement`
+
+A derived transform for one stretch. The stretch is the source run, the level, and `frame` (`ar:<generation>`, `steps`, or `gps`). Older `placement` lines stay. The latest `version` for that stretch is the one drawn. Schema `v` stays 1. Raw samples are unchanged.
+
+Keys: `version`, `frame`, `grade`, `tx`, `ty`, `scale`, and `seqs`. `seqs` lists the constraint sequence numbers. `yaw_rad` is present only when the chosen direction is not the raw compass anchor. `residual_m` is present when the fit used two or more constraints. `rejected_scale` is a solved ARCore scale outside `arcore_scale_min` to `arcore_scale_max`; the drawn `scale` stays 1. `field_ut` is the magnetometer magnitude when the platform reports it. `heading_spread_rad` is the spread of headings on the stretch. A stop average also stores `fix_count`, `span_ms`, `spread_m`, and `accuracy_m`. `accuracy_m` is the larger of the mean reported accuracy and `spread_m`.
+
+`grade` is `unplaced`, `weak`, `strong`, or `solid`. A weak grade stays weak. Two weak chains that agree stay weak. An unplaced stretch is not drawn. The compass is rejected only by the quality rule: two or more agreeing non-compass directions, or one reading whose quality is at least twice the compass. A field outside 25–65 µT does not by itself reject the compass. An undecided conflict keeps the lower grade and omits `yaw_rad`. `compass_rejected` is written only as `true`, with `reject_reason` `two_directions` or `quality`.
 
 ### `scan`
 
