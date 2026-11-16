@@ -906,6 +906,58 @@ class StretchPlaceTest {
         recorder.close()
     }
 
+    @Test
+    fun aGpsFixUpdatesAStretchThatUsesItAsASurveyDistance() {
+        val root = java.nio.file.Files.createTempDirectory("stretch-survey-gps").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        val venue = VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 150.0, 0.0, 1.0, false)), emptyList())
+        recorder.venueForLevel = { venue }
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
+        val pose = ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addPosition(Clocks(3, 3), LocationSnapshot(arcore = ArFix("TRACKING", 1, pose), heading = 0.0))
+        recorder.addMark(Clocks(4, 4), null, LocationSnapshot(arcore = ArFix("TRACKING", 1, pose), heading = 0.0), "aa:aa:aa:aa:aa:01")
+        recorder.addPosition(Clocks(5, 5), LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0), heading = 0.0))
+        recorder.joinPlacement()
+        val run = recorder.openRunId!!
+        val before = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
+        val stepsBefore = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "steps"))
+        assertEquals(GRADE_STRONG, before.grade)
+        assertEquals(GRADE_WEAK, stepsBefore.grade)
+        assertTrue(hypot(before.tx - 150.0, before.ty) < 1.0)
+        recorder.addAnchor(Clocks(6, 6), 2, 0.0, null)
+        recorder.addPosition(
+            Clocks(7, 7),
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 2, pose),
+                gps = Fix(37.0, -122.0, accuracyM = 3.0, timeMs = 7L),
+                heading = 0.0,
+            ),
+        )
+        recorder.joinPlacement()
+        val after = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
+        val stepsAfter = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "steps"))
+        assertEquals(GRADE_WEAK, after.grade)
+        assertTrue(hypot(after.tx - before.tx, after.ty - before.ty) > PLACE_WRITE_M)
+        assertEquals(stepsBefore.grade, stepsAfter.grade)
+        assertEquals(stepsBefore.tx, stepsAfter.tx, 0.0)
+        assertEquals(stepsBefore.ty, stepsAfter.ty, 0.0)
+        assertEquals(stepsBefore.scale, stepsAfter.scale, 0.0)
+        assertEquals(stepsBefore.yawRad, stepsAfter.yawRad)
+        val opened = openWalkPlacements(
+            recorder.liveWalk().lines,
+            mapOf(level to venue),
+            recorder.placeSettings(),
+            recorder.fieldUt,
+        )
+        val sample = recorder.liveWalk().lines.first { it.type == "position" && it.location?.arcore?.generation == 1 }
+        val openPlace = opened!!.get(sample, "ar:1")!!
+        assertEquals(after.grade, openPlace.grade)
+        assertTrue(hypot(after.tx - openPlace.tx, after.ty - openPlace.ty) <= PLACE_WRITE_M)
+        recorder.close()
+    }
+
     private fun rttAt(seq: Int, generation: Int, x: Double, z: Double, bssid: String, distance: Double): RecordedLine {
         return pose(seq, generation, x, z).copy(
             type = "rtt",

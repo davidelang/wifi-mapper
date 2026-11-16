@@ -1038,13 +1038,11 @@ internal fun solveTouched(
     val order = groups.keys.sortedBy { key -> groups.getValue(key).minOf { it.seq } }
     if (order.isEmpty()) return TouchedPlacements(closedKnown, drawnKnown)
     val fresh = lines.filter { it.seq in freshSeqs }
-    var active = HashSet(touchedClosure(lines, groups, fresh, closedKnown, settings))
+    var active = HashSet(touchedClosure(lines, groups, fresh, closedKnown, venues, settings))
     for (key in order) if (key !in closedKnown) active += key
     var closed = HashMap(closedKnown)
     var round = 0
-    while (round < 6) {
-        active = HashSet(touchedClosure(lines, groups, fresh, closed, settings))
-        for (key in order) if (key !in closed) active += key
+    while (round < 6 && active.isNotEmpty()) {
         val next = HashMap(closed)
         for (key in order) {
             if (key !in active) continue
@@ -1066,6 +1064,8 @@ internal fun solveTouched(
         closed = next
         round += 1
         if (!changed) break
+        active.addAll(touchedClosure(lines, groups, fresh, closed, venues, settings))
+        for (key in order) if (key !in closed) active += key
     }
     val joint = jointPlacements(lines, venues, settings, order, groups, closed, active, drawnKnown)
     val drawn = HashMap(drawnKnown)
@@ -1083,6 +1083,7 @@ private fun touchedClosure(
     groups: Map<StretchRef, MutableList<RecordedLine>>,
     fresh: List<RecordedLine>,
     known: Map<StretchRef, StretchPlacement>,
+    venues: Map<String, VenueMap>,
     settings: PlaceSettings,
 ): Set<StretchRef> {
     val dirty = HashSet<StretchRef>()
@@ -1092,7 +1093,7 @@ private fun touchedClosure(
         grew = false
         for (key in groups.keys) {
             if (key in dirty) continue
-            if (!linkedTo(key, dirty, fresh, groups, lines, known, settings)) continue
+            if (!linkedTo(key, dirty, fresh, groups, lines, known, venues, settings)) continue
             dirty += key
             grew = true
         }
@@ -1118,12 +1119,49 @@ private fun linkedTo(
     groups: Map<StretchRef, MutableList<RecordedLine>>,
     lines: List<RecordedLine>,
     known: Map<StretchRef, StretchPlacement>,
+    venues: Map<String, VenueMap>,
     settings: PlaceSettings,
 ): Boolean {
     if (sharesMark(key, dirty, fresh, groups)) return true
     if (sharesRange(key, dirty, fresh, lines, settings)) return true
     if (usesBridgeFrom(key, dirty, groups, lines, known, settings)) return true
     if (unplacedNearScan(key, dirty, lines, known, settings)) return true
+    if (surveyDistanceFromFix(key, fresh, lines, groups, known, venues, settings)) return true
+    return false
+}
+
+/**
+ * A good GPS fix is a distance reference for every surveyed mark on this run.
+ * The mark is kept or dropped at [PlaceSettings.venueMaxM]. A fix that crosses that
+ * gate dirties the stretch. A fix that leaves the gate unchanged does not.
+ */
+private fun surveyDistanceFromFix(
+    key: StretchRef,
+    fresh: List<RecordedLine>,
+    lines: List<RecordedLine>,
+    groups: Map<StretchRef, MutableList<RecordedLine>>,
+    known: Map<StretchRef, StretchPlacement>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+): Boolean {
+    val skip = fresh.mapNotNull { line ->
+        if (sourceRunOf(line) != key.run || goodFix(line, settings) == null) null else line.seq
+    }.toSet()
+    if (skip.isEmpty()) return false
+    val venue = venues[key.level] ?: VenueMap.empty()
+    val earlier = lines.filter { it.seq !in skip }
+    for (line in lines) {
+        if (line.type != "mark" || line.level != key.level || sourceRunOf(line) != key.run) continue
+        val local = placeSample(line) ?: continue
+        if (local.key != key.frame) continue
+        val radio = surveyedRadio(venue, line.markBssid) ?: continue
+        if (abs(radio.x) < 1e-9 && abs(radio.y) < 1e-9) continue
+        val before = nearestReference(radio.x, radio.y, key, earlier, known, emptyMap(), groups, settings)
+        val after = nearestReference(radio.x, radio.y, key, lines, known, emptyMap(), groups, settings)
+        val keptBefore = before == null || before <= settings.venueMaxM
+        val keptAfter = after == null || after <= settings.venueMaxM
+        if (keptBefore != keptAfter) return true
+    }
     return false
 }
 
