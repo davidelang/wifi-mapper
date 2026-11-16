@@ -108,7 +108,9 @@ fun startupRows(input: StartupCheckInput): List<StartupRowKind> {
         input.arcore == ArcoreAvailability.TOO_OLD
     val cameraWanted = input.cameraOn || (input.cameraUnset && installable)
     if (!input.cameraGranted && cameraWanted) rows += StartupRowKind.CAMERA_PERMISSION
-    if (input.sdk >= 31 && !input.bluetoothScanGranted) rows += StartupRowKind.BLUETOOTH_PERMISSION
+    if (input.bluetoothRecordOn && input.sdk >= 31 && !input.bluetoothScanGranted) {
+        rows += StartupRowKind.BLUETOOTH_PERMISSION
+    }
     if (!input.locationServicesOn) rows += StartupRowKind.LOCATION_SERVICES
     if (!input.wifiOn) rows += StartupRowKind.WIFI
     if (!input.bluetoothOn && input.bluetoothRecordOn) rows += StartupRowKind.BLUETOOTH

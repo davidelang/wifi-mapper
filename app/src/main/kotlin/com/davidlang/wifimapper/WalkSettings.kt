@@ -10,6 +10,14 @@ fun locationSourceOn(saved: Boolean?, available: Boolean): Boolean = saved ?: av
 fun bleRecordOn(saved: Boolean?, allowlist: List<String>): Boolean =
     locationSourceOn(saved, allowlist.isNotEmpty())
 
+/** The walk scan runs only while the box is on and the list has a MAC. */
+fun bleScanWanted(recordOn: Boolean, allow: Collection<String>): Boolean =
+    recordOn && allow.isNotEmpty()
+
+/** `no_list` when the box is on and the list has no MAC. Omitted otherwise. */
+fun bleNoListReason(recordOn: Boolean, allow: Collection<String>): String? =
+    if (recordOn && allow.isEmpty()) "no_list" else null
+
 data class NtripConfig(
     val host: String,
     val port: Int,

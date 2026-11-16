@@ -277,3 +277,9 @@
 - Approved plan: sandbox/plans/play-permissions-20261116-0902-plan.md
 - Work: location foreground type unless UWB or at-AP is active; battery settings list; declare INTERNET; exclude NTRIP credentials from backup; privacy note
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-16 - no Bluetooth list means no scan
+
+- Approved plan: sandbox/plans/ble-no-list-off-20261116-0922-plan.md
+- Work: skip the walk scan when the allow list is empty, record ble_reason no_list, and stop saying an empty list records every device
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

@@ -599,7 +599,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 Intent.ACTION_SCREEN_ON -> "screen_on"
                 else -> return
             }
-            if (!running || !bleRecord) return
+            if (!running || !bleScanWanted(bleRecord, bleAllow)) return
             enqueueBle(BleEvent.Screen(reason))
         }
     }
@@ -714,7 +714,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (!running) return
         main.removeCallbacks(bleRestart)
         haltBleScan()
-        if (!on) {
+        if (!bleScanWanted(on, allow)) {
             flushOpenBle()
             return
         }
@@ -1723,7 +1723,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     private fun startBle() {
-        if (!running || !bleRecord) return
+        if (!running || !bleScanWanted(bleRecord, bleAllow)) return
         if (Build.VERSION.SDK_INT >= 31 && !granted(context, Manifest.permission.BLUETOOTH_SCAN)) return
         if (!granted(context, Manifest.permission.ACCESS_FINE_LOCATION) && Build.VERSION.SDK_INT <= 30) return
         val adapter = try {
@@ -1756,8 +1756,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val builder = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
         if (bleExtended == true) builder.setLegacy(false)
         val settings = builder.build()
+        val filters = scanFilters()
+        if (filters.isNullOrEmpty()) {
+            bleCallback = null
+            return
+        }
         try {
-            le.startScan(scanFilters(), settings, callback)
+            le.startScan(filters, settings, callback)
         } catch (_: Throwable) {
             try {
                 le.stopScan(callback)

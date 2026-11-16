@@ -64,7 +64,8 @@ class StartupChecksTest {
         assertFalse(startupRows(passing().copy(sdk = 29, throttleOn = true)).contains(StartupRowKind.THROTTLE))
         assertTrue(startupRows(passing().copy(sdk = 30, throttleOn = true)).contains(StartupRowKind.THROTTLE))
         assertFalse(startupRows(passing().copy(sdk = 30, bluetoothScanGranted = false)).contains(StartupRowKind.BLUETOOTH_PERMISSION))
-        assertTrue(startupRows(passing().copy(sdk = 31, bluetoothScanGranted = false)).contains(StartupRowKind.BLUETOOTH_PERMISSION))
+        assertFalse(startupRows(passing().copy(sdk = 31, bluetoothScanGranted = false, bluetoothRecordOn = false)).contains(StartupRowKind.BLUETOOTH_PERMISSION))
+        assertTrue(startupRows(passing().copy(sdk = 31, bluetoothScanGranted = false, bluetoothRecordOn = true)).contains(StartupRowKind.BLUETOOTH_PERMISSION))
         assertEquals(true, startupChecksOf(passing().copy(sdk = 26, bluetoothScanGranted = false)).bluetoothPermission)
         assertEquals(false, startupChecksOf(passing().copy(sdk = 31, bluetoothScanGranted = false)).bluetoothPermission)
     }

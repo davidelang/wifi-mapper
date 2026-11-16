@@ -226,6 +226,7 @@ class RecordingActivity : Activity() {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (levelBind) return
                 reloadVenueSpinner(selectedLevel(create = false))
+                refresh()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -234,6 +235,7 @@ class RecordingActivity : Activity() {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (venueBind) return
                 applyBleBox(selectedLevel(create = false))
+                refresh()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -439,6 +441,7 @@ class RecordingActivity : Activity() {
             bleExtended = leExtendedAdvertising(this),
             bleRecord = bleOnNow,
             bleAllow = if (bleOnNow) bleAllow else null,
+            bleReason = bleNoListReason(bleOnNow, bleAllow),
             stepDriftM = WalkSettings.stepDriftM(this),
             moveNoticeM = WalkSettings.moveNoticeM(this),
             arcoreScaleMin = WalkSettings.arcoreScaleMin(this),
@@ -820,6 +823,7 @@ class RecordingActivity : Activity() {
             val allow = if (checked) bleAllowFor(id) else emptyList()
             app.recorder.setBleLive(checked, allow)
             app.hub?.applyBle(checked, allow)
+            refresh()
         }
     }
 
@@ -938,9 +942,17 @@ class RecordingActivity : Activity() {
         findViewById<View>(R.id.startup_checks).visibility = View.GONE
     }
 
+    /** The box is on and the venue file shown for this level has no Bluetooth address. */
+    private fun bleListMissing(): Boolean {
+        if (!::bleOn.isInitialized || !bleOn.isChecked) return false
+        val id = if (::levels.isInitialized) selectedLevel(create = false) else app.recorder.levelId
+        return bleAllowFor(id).isEmpty()
+    }
+
     private fun bluetoothRecordWanted(): Boolean {
         val level = if (::levels.isInitialized) selectedLevel(create = false) else null
-        return bleRecordOn(WalkSettings.bleRecordStored(this), bleAllowFor(level))
+        val allow = bleAllowFor(level)
+        return bleScanWanted(bleRecordOn(WalkSettings.bleRecordStored(this), allow), allow)
     }
 
     private fun startupRowText(kind: StartupRowKind): String {
@@ -1163,11 +1175,12 @@ class RecordingActivity : Activity() {
             "\n" + S("Refusals: %1\$d", app.recorder.scanRefusals) +
             "\n" + S("BSSID observations: %1\$d", app.recorder.observations) +
             "\n" + S("Distinct BSSIDs: %1\$d", app.recorder.distinctBssids)
-        permissionNote.text = if (granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
-            ""
-        } else {
-            S("Fine location is denied, so scans cannot be recorded.")
+        val notes = ArrayList<String>()
+        if (!granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
+            notes += S("Fine location is denied, so scans cannot be recorded.")
         }
+        if (bleListMissing()) notes += S("No Bluetooth list in this venue file")
+        permissionNote.text = notes.joinToString("\n")
         prompt.text = if (app.recorder.promptOpen) {
             S("The air pressure changed. Pick the level you are on. You can pick the current level.")
         } else {

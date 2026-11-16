@@ -34,6 +34,7 @@ data class RunInfo(
     val uwbRanging: Boolean? = null,
     val bleRecord: Boolean? = null,
     val bleAllow: List<String>? = null,
+    val bleReason: String? = null,
     val stepDriftM: Double? = null,
     val moveNoticeM: Double? = null,
     val arcoreScaleMin: Double? = null,
@@ -343,6 +344,7 @@ data class RecordedLine(
     val venueNone: Boolean? = null,
     val gpsOriginLat: Double? = null,
     val gpsOriginLon: Double? = null,
+    val levelBleRecord: Boolean? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -396,7 +398,9 @@ data class RecordedLine(
             o.putValue("reason", bleReason)
             o.putValue("error", bleError)
         }
+        if (type == "level" && levelBleRecord != null) o.put("ble_record", levelBleRecord)
         if (type == "level" && bleAllow != null) o.put("ble_allow", jsonStrings(bleAllow))
+        if (type == "level") o.putValue("ble_reason", bleReason)
         if (type == "level") {
             if (venueNone == true) {
                 o.put("venue_none", true)
@@ -485,7 +489,11 @@ data class RecordedLine(
                 requestedUs = o.optLongOrNull("requested_us"),
                 bleSighting = if (type == "ble" && o.has("address") && !o.has("ads")) BleSighting.parse(o) else null,
                 bleAds = if (type == "ble" && o.has("ads")) parseBleAds(o.getJSONArray("ads")) else null,
-                bleReason = if (type == "ble_state") o.optStringOrNull("reason") else null,
+                bleReason = when (type) {
+                    "ble_state" -> o.optStringOrNull("reason")
+                    "level" -> o.optStringOrNull("ble_reason")
+                    else -> null
+                },
                 bleError = if (type == "ble_state") o.optIntOrNull("error") else null,
                 bleAllow = if (type == "level" && o.has("ble_allow")) readStrings(o.getJSONArray("ble_allow")) else null,
                 unplaced = if (o.optBoolOrNull("unplaced") == true) true else null,
@@ -518,6 +526,7 @@ data class RecordedLine(
                 venueNone = if (type == "level" && o.optBoolOrNull("venue_none") == true) true else null,
                 gpsOriginLat = if (type == "level") o.optDoubleOrNull("gps_origin_lat") else null,
                 gpsOriginLon = if (type == "level") o.optDoubleOrNull("gps_origin_lon") else null,
+                levelBleRecord = if (type == "level") o.optBoolOrNull("ble_record") else null,
             )
         }
     }
@@ -552,6 +561,7 @@ private fun RunInfo.write(o: JSONObject) {
     if (uwbRanging != null) o.put("uwb_ranging", uwbRanging)
     if (bleRecord != null) o.put("ble_record", bleRecord)
     if (bleRecord == true) o.put("ble_allow", jsonStrings(bleAllow.orEmpty()))
+    o.putValue("ble_reason", bleNoListReason(bleRecord == true, if (bleRecord == true) bleAllow.orEmpty() else emptyList()))
     o.putValue("step_drift_m", stepDriftM)
     o.putValue("move_notice_m", moveNoticeM)
     o.putValue("arcore_scale_min", arcoreScaleMin)
@@ -632,6 +642,7 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     uwbRanging = o.optBoolOrNull("uwb_ranging"),
     bleRecord = o.optBoolOrNull("ble_record"),
     bleAllow = if (o.has("ble_allow")) readStrings(o.getJSONArray("ble_allow")) else null,
+    bleReason = o.optStringOrNull("ble_reason"),
     stepDriftM = o.optDoubleOrNull("step_drift_m"),
     moveNoticeM = o.optDoubleOrNull("move_notice_m"),
     arcoreScaleMin = o.optDoubleOrNull("arcore_scale_min"),

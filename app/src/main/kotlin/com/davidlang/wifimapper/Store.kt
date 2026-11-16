@@ -764,6 +764,8 @@ class WalkRecorder(
             clocks,
             levelLabel = id?.let { catalog.label(it) },
             bleAllow = allow,
+            bleReason = bleNoListReason(bleRecordLive, bleAllowLive),
+            levelBleRecord = bleRecordLive,
             gpsOriginLat = origin?.lat,
             gpsOriginLon = origin?.lon,
         )
@@ -820,6 +822,7 @@ class WalkRecorder(
         rtcmGga: String? = null,
         gpsOriginLat: Double? = null,
         gpsOriginLon: Double? = null,
+        levelBleRecord: Boolean? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
         val level = levelOverride ?: checkNotNull(levelId)
@@ -896,6 +899,7 @@ class WalkRecorder(
             venueNone = if (venueStamp?.none == true) true else null,
             gpsOriginLat = if (type == "level") gpsOriginLat else null,
             gpsOriginLon = if (type == "level") gpsOriginLon else null,
+            levelBleRecord = if (type == "level") levelBleRecord else null,
         )
         if (type == "position") trail += line
         if (type == "mark") marksBySeq[seq] = OpenMark(level, stamped, markBssid)
