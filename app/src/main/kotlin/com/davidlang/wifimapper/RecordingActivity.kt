@@ -518,7 +518,7 @@ class RecordingActivity : Activity() {
     }
 
     private fun showAtApCard(detail: String, others: List<Pair<Int, String>>) {
-        atApFound.text = S("Found %1$s", detail)
+        atApFound.text = S("Found %1\$s", detail)
         atApOthers.removeAllViews()
         atApConfirm.visibility = View.VISIBLE
         atApReject.visibility = View.VISIBLE

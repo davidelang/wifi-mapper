@@ -764,7 +764,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = noteArrived(markSeq)
         }
         val cm = connectivity ?: return false
-        synchronized(joinLock) {
+        return synchronized(joinLock) {
             val previous = joinCallback
             joinCallback = callback
             if (previous != null) {
