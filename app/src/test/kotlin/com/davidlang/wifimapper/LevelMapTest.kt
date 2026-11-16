@@ -668,6 +668,25 @@ class LevelMapTest {
         assertEquals(4.0, alone.x, 0.0)
         assertEquals(7.0, alone.y, 0.0)
         assertEquals(-40, alone.blobRssi)
+        val fit = line(5).copy(
+            type = "placement",
+            bssids = null,
+            placement = StretchPlacement(1, "steps", GRADE_STRONG, 100.0, 50.0, 1.0),
+        )
+        val placed = drawLevel(listOf(trail, later, ble, fit), "L", MapQuery(ShowMode.NONE))
+        val circle = placed.samples.single { it.seq == 3 }
+        assertTrue(walkCirclePaints(circle))
+        assertEquals(-40, circle.blobRssi)
+        assertEquals(104.0, circle.x, 0.0)
+        assertEquals(57.0, circle.y, 0.0)
+        assertEquals(PlaceFrame.STEPS, circle.frame)
+        assertEquals(100.0, placed.samples.single { it.seq == 1 }.x, 0.0)
+        assertEquals(50.0, placed.samples.single { it.seq == 1 }.y, 0.0)
+        val raw = drawLevel(listOf(trail, later, ble, fit), "L", MapQuery(ShowMode.NONE), useStoredMap = false)
+        assertEquals(4.0, raw.samples.single { it.seq == 3 }.x, 0.0)
+        assertEquals(7.0, raw.samples.single { it.seq == 3 }.y, 0.0)
+        val ordinaryPlaced = drawLevel(listOf(trail, later, ordinary, fit), "L", MapQuery(ShowMode.NONE))
+        assertTrue(ordinaryPlaced.samples.none { it.seq == 4 })
     }
 
     @Test
