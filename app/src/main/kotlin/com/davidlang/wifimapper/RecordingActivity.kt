@@ -275,6 +275,9 @@ class RecordingActivity : Activity() {
         app.ui = onRecorded
         app.stopAr = stopThisAr
         app.hub?.onLine = onRecorded
+        app.recorder.onPlaced = {
+            if (!isDestroyed) runOnUiThread { if (!isDestroyed) refresh() }
+        }
         reloadLevels(app.recorder.levelId)
         if (app.recorder.openRunId != null && arcoreOn.isChecked) ensureAr()
         refresh()
@@ -346,6 +349,7 @@ class RecordingActivity : Activity() {
         if (app.ui === onRecorded) app.ui = null
         if (app.stopAr === stopThisAr) app.stopAr = null
         if (app.hub?.onLine === onRecorded) app.hub?.onLine = null
+        if (app.recorder.onPlaced != null) app.recorder.onPlaced = null
         super.onDestroy()
     }
 
@@ -1428,9 +1432,10 @@ class RecordingActivity : Activity() {
             updateChoices(HeardLists(emptyList(), emptyList()))
             return
         }
-        val parsed = app.recorder.recordedLines()
+        val live = app.recorder.liveWalk()
+        val parsed = live.lines
         io.execute {
-            val drawn = drawLevel(parsed, levelId, query)
+            val drawn = drawLevel(parsed, levelId, query, stored = live.index)
             val drawing = if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
                 highlightContention(
                     drawn,

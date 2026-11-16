@@ -258,9 +258,10 @@ fun radioEstimates(
     query: MapQuery,
     pins: List<ApPin>,
     useStoredMap: Boolean,
+    placement: PlacementIndex? = null,
 ): List<RadioEstimate> {
     val radios = radioIndex(lines)
-    val index = if (useStoredMap) placementIndexOf(lines) else null
+    val index = if (!useStoredMap) null else placement ?: placementIndexOf(lines)
     val pinned = HashSet<String>()
     for (pin in pins) {
         pinned += radios.keyOf(realMac(pin.bssid) ?: continue)

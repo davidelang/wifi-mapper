@@ -175,9 +175,10 @@ fun drawLevel(
     levelId: String,
     query: MapQuery,
     useStoredMap: Boolean = true,
+    stored: PlacementIndex? = null,
 ): LevelDrawing {
     val hasTrail = lines.any { it.level == levelId && it.type == "position" }
-    val index = if (useStoredMap) placementIndexOf(lines) else null
+    val index = if (!useStoredMap) null else stored ?: placementIndexOf(lines)
     val path = ArrayList<MapSample>()
     val blobs = ArrayList<MapSample>()
     val legacy = ArrayList<MapSample>()

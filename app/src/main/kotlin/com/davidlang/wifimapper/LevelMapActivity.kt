@@ -61,6 +61,8 @@ class LevelMapActivity : Activity() {
     private var generationBoxes: List<CheckBox> = emptyList()
     private var lines: List<RecordedLine> = emptyList()
     private var linesText: String = ""
+    private var openedIndex: PlacementIndex? = null
+    private var openedReady = false
     private var movingText: String = ""
     private var levels: List<LevelChoice> = emptyList()
     private var radios: List<HeardRadio> = emptyList()
@@ -241,6 +243,8 @@ class LevelMapActivity : Activity() {
     private fun showLines(parsed: List<RecordedLine>, text: String) {
         lines = parsed
         linesText = text
+        openedIndex = null
+        openedReady = false
         levels = levelsOf(parsed)
         val labels = levels.map { levelCaption(it) }
         ready = false
@@ -279,6 +283,7 @@ class LevelMapActivity : Activity() {
 
     private fun render() {
         if (!ready) return
+        solveOpenedOnce()
         syncStretches()
         val level = selectedLevel()
         val thresholds = WalkSettings.thresholds(this)
@@ -911,10 +916,18 @@ class LevelMapActivity : Activity() {
         floorDbm: Int,
         marginDb: Int,
         useStoredMap: Boolean,
+        stored: PlacementIndex? = null,
     ): LevelDrawing {
-        val drawn = drawLevel(source, levelId, filters, useStoredMap)
+        val drawn = drawLevel(source, levelId, filters, useStoredMap, stored)
         val placed = drawn.copy(
-            estimates = radioEstimates(source, levelId, filters, drawn.pins, useStoredMap),
+            estimates = radioEstimates(
+                source,
+                levelId,
+                filters,
+                drawn.pins,
+                useStoredMap,
+                if (useStoredMap) stored else null,
+            ),
         )
         val focus = if (filters.mode == ShowMode.SSID) filters.ssid?.takeIf { it.isNotEmpty() } else null
         if (!contention || focus == null) return placed
@@ -1351,7 +1364,16 @@ class LevelMapActivity : Activity() {
             val raw = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = false)
             return raw.under(venueSim) to placeVenue(raw, venue, venueSim)
         }
-        val stored = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = true)
+        val stored = presentWalk(
+            lines,
+            level,
+            filters,
+            contention,
+            floorDbm,
+            marginDb,
+            useStoredMap = true,
+            stored = openedIndex,
+        )
         val fits = fitsOnLevel(openFits, level)
         if (fits.isEmpty()) return stored to stored
         val raw = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = false)
@@ -1380,7 +1402,7 @@ class LevelMapActivity : Activity() {
         val raw = placeSample(line)
         val fit = if (raw == null) null else fitsOnLevel(openFits, line.level)[raw.key]
         if (fit != null && raw != null) return fit.apply(raw.x, raw.y)
-        val drawn = drawPlace(line, placementIndexOf(lines)) ?: return null
+        val drawn = drawPlace(line, if (openedReady) openedIndex else placementIndexOf(lines)) ?: return null
         return drawn.x to drawn.y
     }
 
@@ -1398,6 +1420,19 @@ class LevelMapActivity : Activity() {
     }
 
     private fun venueDir(): File = File(filesDir, "venue")
+
+    /** One full solve for this opened file. Later renders reuse it and do not write the file. */
+    private fun solveOpenedOnce() {
+        if (openedReady || lines.isEmpty()) return
+        val venues = HashMap<String, VenueMap>()
+        for (choice in levels) {
+            val files = VenueFiles.list(venueDir(), choice.id)
+            venues[choice.id] = openVenue(lines, choice.id, files).doc?.map ?: VenueMap.empty()
+        }
+        val field = lines.asReversed().firstNotNullOfOrNull { it.placement?.fieldUt }
+        openedIndex = openWalkPlacements(lines, venues, WalkSettings.placeSettings(this), field)
+        openedReady = true
+    }
 
     private fun ensureVenue(level: String) {
         if (venueLevel == level) return

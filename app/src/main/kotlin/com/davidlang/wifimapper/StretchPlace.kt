@@ -23,6 +23,15 @@ private const val FIELD_UT_MAX = 65.0
 /** Compass quality with a normal field and no heading spread. A pair must clear twice this. */
 private const val COMPASS_QUALITY = 2.0
 
+/** A live placement line is written only when the drawn transform moves past these. */
+internal const val PLACE_WRITE_M = 0.25
+internal const val PLACE_WRITE_YAW_DEG = 1.0
+internal const val PLACE_WRITE_SCALE = 0.005
+
+/** Test hook. Live passes do not call [solvePlacements]; this counts the full walk solve. */
+internal val fullWalkSolveCount = java.util.concurrent.atomic.AtomicInteger(0)
+internal var countFullWalkSolves = false
+
 data class PlaceSettings(
     val gpsAnchorM: Double = WalkConstants.GPS_ANCHOR_ACCURACY_M,
     val stepDriftM: Double = WalkConstants.STEP_DRIFT_M,
@@ -108,6 +117,36 @@ class PlacementIndex(
     }
 }
 
+/** Compass yaw from anchors, placements from [solved]. File placement lines are not read. */
+fun placementIndexFrom(lines: List<RecordedLine>, solved: Map<StretchRef, StretchPlacement>): PlacementIndex {
+    val yaw = HashMap<StretchRef, Double>()
+    for (line in lines) {
+        val anchor = line.anchor ?: continue
+        val heading = anchor.heading ?: continue
+        yaw[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = -heading
+    }
+    return PlacementIndex(HashMap(solved), yaw)
+}
+
+/**
+ * One full solve for an opened walk. The result is drawn and not written back.
+ * Returns null when the file has no stretch to place.
+ */
+fun openWalkPlacements(
+    lines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+    fieldUt: Double?,
+): PlacementIndex? {
+    val solved = solvePlacements(lines, venues, settings, fieldUt)
+    if (solved.isEmpty()) return null
+    val map = LinkedHashMap<StretchRef, StretchPlacement>()
+    for (item in solved) {
+        map[StretchRef(item.run, item.level, item.placement.frame)] = item.placement
+    }
+    return placementIndexFrom(lines, map)
+}
+
 /** Null when the file has no placement line. Drawing then keeps the recorded pose. */
 fun placementIndexOf(lines: List<RecordedLine>): PlacementIndex? {
     if (lines.none { it.placement != null }) return null
@@ -151,13 +190,8 @@ fun solvePlacements(
     settings: PlaceSettings,
     fieldUt: Double?,
 ): List<SolvedStretch> {
-    val groups = LinkedHashMap<StretchRef, MutableList<RecordedLine>>()
-    for (line in lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan") continue
-        val placed = placeSample(line) ?: continue
-        val key = StretchRef(sourceRunOf(line), line.level, placed.key)
-        groups.getOrPut(key) { ArrayList() }.add(line)
-    }
+    if (countFullWalkSolves) fullWalkSolveCount.incrementAndGet()
+    val groups = groupStretches(lines)
     val order = groups.keys.sortedBy { key -> groups.getValue(key).minOf { it.seq } }
     var known = HashMap<StretchRef, StretchPlacement>()
     var round = 0
@@ -185,6 +219,27 @@ fun solvePlacements(
     }
     val joint = jointPlacements(lines, venues, settings, order, groups, known)
     return order.map { SolvedStretch(it.run, it.level, joint.getValue(it)) }
+}
+
+/**
+ * A live line is written for a grade, bridge, or near-label change, or when the drawn
+ * transform moves by more than 0.25 m, 1 degree, or 0.5% of scale.
+ */
+fun placementLineDue(
+    prev: StretchPlacement?,
+    next: StretchPlacement,
+    prevDrawnYaw: Double,
+    nextDrawnYaw: Double,
+): Boolean {
+    if (prev == null) return true
+    if (prev.grade != next.grade) return true
+    if ((prev.bridge == true) != (next.bridge == true)) return true
+    if (prev.nearLabel != next.nearLabel) return true
+    if (hypot(prev.tx - next.tx, prev.ty - next.ty) > PLACE_WRITE_M) return true
+    if (angDiff(prevDrawnYaw, nextDrawnYaw) > Math.toRadians(PLACE_WRITE_YAW_DEG)) return true
+    val scale = max(abs(prev.scale), 1e-9)
+    if (abs(prev.scale - next.scale) > PLACE_WRITE_SCALE * scale) return true
+    return false
 }
 
 fun placementChanged(prev: StretchPlacement?, next: StretchPlacement): Boolean {
@@ -950,6 +1005,267 @@ private data class Finger(
     val device: String,
 )
 
+private fun groupStretches(lines: List<RecordedLine>): LinkedHashMap<StretchRef, MutableList<RecordedLine>> {
+    val groups = LinkedHashMap<StretchRef, MutableList<RecordedLine>>()
+    for (line in lines) {
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan") continue
+        val placed = placeSample(line) ?: continue
+        val key = StretchRef(sourceRunOf(line), line.level, placed.key)
+        groups.getOrPut(key) { ArrayList() }.add(line)
+    }
+    return groups
+}
+
+internal data class TouchedPlacements(
+    val closed: Map<StretchRef, StretchPlacement>,
+    val drawn: Map<StretchRef, StretchPlacement>,
+)
+
+/**
+ * Closed form and joint pass for [freshSeqs] and the stretches that use those lines.
+ * Other stretches keep [closedKnown] and [drawnKnown]. Does not call [solvePlacements].
+ */
+internal fun solveTouched(
+    lines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+    fieldUt: Double?,
+    freshSeqs: Set<Int>,
+    closedKnown: Map<StretchRef, StretchPlacement>,
+    drawnKnown: Map<StretchRef, StretchPlacement>,
+): TouchedPlacements {
+    val groups = groupStretches(lines)
+    val order = groups.keys.sortedBy { key -> groups.getValue(key).minOf { it.seq } }
+    if (order.isEmpty()) return TouchedPlacements(closedKnown, drawnKnown)
+    val fresh = lines.filter { it.seq in freshSeqs }
+    var active = HashSet(touchedClosure(lines, groups, fresh, closedKnown, settings))
+    for (key in order) if (key !in closedKnown) active += key
+    var closed = HashMap(closedKnown)
+    var round = 0
+    while (round < 6) {
+        active = HashSet(touchedClosure(lines, groups, fresh, closed, settings))
+        for (key in order) if (key !in closed) active += key
+        val next = HashMap(closed)
+        for (key in order) {
+            if (key !in active) continue
+            val soFar = HashMap(closed)
+            soFar.putAll(next)
+            val shared = sharedConstraints(key, groups, soFar, venues, lines)
+            next[key] = solveOne(
+                key,
+                groups.getValue(key),
+                lines,
+                venues[key.level] ?: VenueMap.empty(),
+                settings,
+                fieldUt,
+                shared,
+                soFar,
+            )
+        }
+        val changed = active.any { key -> key in next && placementChanged(closed[key], next.getValue(key)) }
+        closed = next
+        round += 1
+        if (!changed) break
+    }
+    val joint = jointPlacements(lines, venues, settings, order, groups, closed, active, drawnKnown)
+    val drawn = HashMap(drawnKnown)
+    val closedOut = HashMap(closedKnown)
+    for (key in active) {
+        val placement = joint[key] ?: continue
+        drawn[key] = placement
+        closedOut[key] = closed.getValue(key)
+    }
+    return TouchedPlacements(closedOut, drawn)
+}
+
+private fun touchedClosure(
+    lines: List<RecordedLine>,
+    groups: Map<StretchRef, MutableList<RecordedLine>>,
+    fresh: List<RecordedLine>,
+    known: Map<StretchRef, StretchPlacement>,
+    settings: PlaceSettings,
+): Set<StretchRef> {
+    val dirty = HashSet<StretchRef>()
+    for (line in fresh) directStretch(line, lines)?.let { dirty += it }
+    var grew = true
+    while (grew) {
+        grew = false
+        for (key in groups.keys) {
+            if (key in dirty) continue
+            if (!linkedTo(key, dirty, fresh, groups, lines, known, settings)) continue
+            dirty += key
+            grew = true
+        }
+    }
+    return dirty
+}
+
+private fun directStretch(line: RecordedLine, lines: List<RecordedLine>): StretchRef? {
+    val placed = placeSample(line) ?: if (line.type == "uwb") {
+        trailAt(lines, line.level, line.clocks.monoUs, useStoredMap = false)?.placed
+    } else {
+        null
+    }
+    if (placed != null) return StretchRef(sourceRunOf(line), line.level, placed.key)
+    val generation = line.anchor?.generation ?: return null
+    return StretchRef(sourceRunOf(line), line.level, "ar:$generation")
+}
+
+private fun linkedTo(
+    key: StretchRef,
+    dirty: Set<StretchRef>,
+    fresh: List<RecordedLine>,
+    groups: Map<StretchRef, MutableList<RecordedLine>>,
+    lines: List<RecordedLine>,
+    known: Map<StretchRef, StretchPlacement>,
+    settings: PlaceSettings,
+): Boolean {
+    if (sharesMark(key, dirty, fresh, groups)) return true
+    if (sharesRange(key, dirty, fresh, lines, settings)) return true
+    if (usesBridgeFrom(key, dirty, groups, lines, known, settings)) return true
+    if (unplacedNearScan(key, dirty, lines, known, settings)) return true
+    return false
+}
+
+private fun sharesMark(
+    key: StretchRef,
+    dirty: Set<StretchRef>,
+    fresh: List<RecordedLine>,
+    groups: Map<StretchRef, MutableList<RecordedLine>>,
+): Boolean {
+    val mine = markLinks(groups[key].orEmpty())
+    if (mine.isEmpty()) return false
+    for (line in fresh) {
+        val link = markLink(line) ?: continue
+        if (mine.any { marksMatch(it, link) }) return true
+    }
+    for (other in dirty) {
+        if (other.level != key.level || other.run != key.run) continue
+        val theirs = markLinks(groups[other].orEmpty())
+        if (mine.any { left -> theirs.any { right -> marksMatch(left, right) } }) return true
+    }
+    return false
+}
+
+private fun markLinks(rows: List<RecordedLine>): List<Pair<String?, String?>> {
+    val out = ArrayList<Pair<String?, String?>>()
+    for (line in rows) markLink(line)?.let { out += it }
+    return out
+}
+
+private fun markLink(line: RecordedLine): Pair<String?, String?>? {
+    if (line.type != "mark") return null
+    val label = line.markLabel?.takeIf { it.isNotBlank() }
+    val mac = realMac(line.markBssid)
+    if (label == null && mac == null) return null
+    return label to mac
+}
+
+private fun marksMatch(a: Pair<String?, String?>, b: Pair<String?, String?>): Boolean {
+    if (a.first != null && a.first == b.first) return true
+    if (a.second != null && a.second == b.second) return true
+    return false
+}
+
+private fun sharesRange(
+    key: StretchRef,
+    dirty: Set<StretchRef>,
+    fresh: List<RecordedLine>,
+    lines: List<RecordedLine>,
+    settings: PlaceSettings,
+): Boolean {
+    val mine = rangeIds(key, lines, settings)
+    if (mine.first.isEmpty() && mine.second.isEmpty()) return false
+    for (line in fresh) {
+        val bssid = usableRttBssid(line, settings)
+        if (bssid != null && bssid in mine.first) return true
+        val address = usableUwbAddress(line)
+        if (address != null && address in mine.second) return true
+    }
+    for (other in dirty) {
+        if (other.level != key.level || other.run != key.run) continue
+        val theirs = rangeIds(other, lines, settings)
+        if (mine.first.any { it in theirs.first }) return true
+        if (mine.second.any { it in theirs.second }) return true
+    }
+    return false
+}
+
+private fun rangeIds(key: StretchRef, lines: List<RecordedLine>, settings: PlaceSettings): Pair<Set<String>, Set<String>> {
+    val bssids = HashSet<String>()
+    val addresses = HashSet<String>()
+    for (line in lines) {
+        if (line.level != key.level || sourceRunOf(line) != key.run) continue
+        val placed = placeSample(line) ?: if (line.type == "uwb") {
+            trailAt(lines, line.level, line.clocks.monoUs, useStoredMap = false)?.placed
+        } else {
+            null
+        }
+        if (placed == null || placed.key != key.frame) continue
+        usableRttBssid(line, settings)?.let { bssids += it }
+        usableUwbAddress(line)?.let { addresses += it }
+    }
+    return bssids to addresses
+}
+
+private fun usableRttBssid(line: RecordedLine, settings: PlaceSettings): String? {
+    if (line.type != "rtt") return null
+    val fix = line.rtt ?: return null
+    if (!fix.status.equals("success", ignoreCase = true)) return null
+    val distance = fix.distanceM ?: return null
+    val stddev = fix.distanceStddevM ?: return null
+    val successes = fix.successes ?: return null
+    if (!distance.isFinite() || distance <= 0.0 || distance > settings.rttMaxM) return null
+    if (!stddev.isFinite() || stddev < 0.0 || stddev > settings.rttMaxStddevM) return null
+    if (successes < settings.rttMinSuccesses) return null
+    return line.rttBssid
+}
+
+private fun usableUwbAddress(line: RecordedLine): String? {
+    if (line.type != "uwb") return null
+    val distance = line.uwbResult?.distanceM ?: return null
+    if (!distance.isFinite() || distance <= 0.0) return null
+    return line.uwbResult?.address
+}
+
+private fun usesBridgeFrom(
+    key: StretchRef,
+    dirty: Set<StretchRef>,
+    groups: Map<StretchRef, MutableList<RecordedLine>>,
+    lines: List<RecordedLine>,
+    known: Map<StretchRef, StretchPlacement>,
+    settings: PlaceSettings,
+): Boolean {
+    if (!key.frame.startsWith("ar:")) return false
+    val members = groups[key] ?: return false
+    if (!earlierStretch(key, members, lines)) return false
+    val first = members.filter { it.type == "position" }.minByOrNull { it.seq } ?: members.minByOrNull { it.seq } ?: return false
+    val drift = first.location?.stepDriftM ?: 0.0
+    if (drift > settings.stepDriftM) return false
+    if (absoluteConstraints(key, members, lines, VenueMap.empty(), settings).isNotEmpty()) return false
+    val prev = previousStretch(key, members, lines, known) ?: return false
+    return StretchRef(key.run, key.level, prev.first.frame) in dirty
+}
+
+private fun unplacedNearScan(
+    key: StretchRef,
+    dirty: Set<StretchRef>,
+    lines: List<RecordedLine>,
+    known: Map<StretchRef, StretchPlacement>,
+    settings: PlaceSettings,
+): Boolean {
+    val grade = known[key]?.grade ?: GRADE_UNPLACED
+    if (grade != GRADE_UNPLACED) return false
+    val mine = fingerOf(key, lines)
+    if (mine.aps.isEmpty()) return false
+    for (other in dirty) {
+        if (other == key || other.level != key.level) continue
+        val overlap = rssiOverlap(mine, fingerOf(other, lines), null, settings)
+        if (overlap.size >= settings.rssiMinAps) return true
+    }
+    return false
+}
+
 private fun jointPlacements(
     lines: List<RecordedLine>,
     venues: Map<String, VenueMap>,
@@ -957,10 +1273,19 @@ private fun jointPlacements(
     order: List<StretchRef>,
     groups: Map<StretchRef, MutableList<RecordedLine>>,
     closed: Map<StretchRef, StretchPlacement>,
+    limit: Set<StretchRef>? = null,
+    drawn: Map<StretchRef, StretchPlacement> = emptyMap(),
 ): Map<StretchRef, StretchPlacement> {
+    fun frozen(key: StretchRef): StretchPlacement = drawn[key] ?: closed.getValue(key)
     val refit = LinkedHashMap<StretchRef, Refit>()
     val placed = LinkedHashMap<StretchRef, StretchPlacement>()
     for (key in order) {
+        if (limit != null && key !in limit) {
+            val kept = frozen(key)
+            refit[key] = Refit(kept, false)
+            placed[key] = kept
+            continue
+        }
         val fit = refitStretch(key, groups, lines, venues, settings, closed, placed, closed.getValue(key))
         refit[key] = fit
         placed[key] = fit.placement
@@ -969,13 +1294,22 @@ private fun jointPlacements(
     val upgraded = LinkedHashMap<StretchRef, StretchPlacement>()
     val measured = HashMap<StretchRef, Boolean>()
     for (key in order) {
+        if (limit != null && key !in limit) {
+            upgraded[key] = frozen(key)
+            measured[key] = false
+            continue
+        }
         val fit = refit.getValue(key)
         val raised = placeFromRanges(key, lines, fit.placement, nodes, settings)
         upgraded[key] = stampNodes(raised, nodes, key)
         measured[key] = fit.measured || raised.grade != fit.placement.grade || raised.seqs != fit.placement.seqs
     }
     val offset = rssiPhoneOffset(lines)
-    return applyRssi(lines, order, upgraded, measured, offset, settings)
+    val applied = applyRssi(lines, order, upgraded, measured, offset, settings)
+    if (limit == null) return applied
+    val out = LinkedHashMap<StretchRef, StretchPlacement>()
+    for (key in order) out[key] = if (key in limit) applied.getValue(key) else frozen(key)
+    return out
 }
 
 private fun refitStretch(

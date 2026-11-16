@@ -3,10 +3,14 @@ package com.davidlang.wifimapper
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -283,6 +287,7 @@ class StretchPlaceTest {
                 heading = 0.0,
             ),
         )
+        recorder.joinPlacement()
         assertNull(recorder.takeMapShift())
         val lon = -122.0 + Math.toDegrees(10.0 / (6_378_137.0 * cos(Math.toRadians(37.0))))
         recorder.addPosition(
@@ -293,6 +298,7 @@ class StretchPlaceTest {
                 heading = 0.0,
             ),
         )
+        recorder.joinPlacement()
         val shift = recorder.takeMapShift()
         assertTrue(shift != null)
         assertTrue(shift!!.meters > 2.0)
@@ -409,6 +415,7 @@ class StretchPlaceTest {
         val lat40 = lat + Math.toDegrees(40.0 / radius)
         val lon5 = lon + Math.toDegrees(5.0 / (radius * cos(Math.toRadians(lat))))
         at(5, 5.0, lat40, lon5)
+        recorder.joinPlacement()
         val rows = recorder.recordedLines()
         val positions = rows.filter { it.type == "position" }
         assertEquals(3, positions.size)
@@ -452,19 +459,23 @@ class StretchPlaceTest {
         range(4_000_000L, hypot(5.0, 10.0))
         at(5_000_000L, 0.0, 10.0, 0.0, 10.0)
         range(6_000_000L, 10.0)
+        recorder.joinPlacement()
         val before = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
         assertTrue(before.nodes.none { it.address == "uwb-1" })
         at(7_000_000L, 0.0, 0.0, 0.0, 0.0)
+        recorder.joinPlacement()
         val rows = recorder.recordedLines()
         val early = rows.filter { it.type == "uwb" && it.uwbResult!!.distanceM != null }
         assertEquals(3, early.size)
         assertTrue(early.all { it.location == null })
-        val placed = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val run = recorder.openRunId!!
+        val placed = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         val node = placed.nodes.single { it.address == "uwb-1" }
         assertTrue(abs(node.offsetM) < 1.0)
         assertTrue(hypot(node.x, node.y - 15.0) < 1.0)
         val count = rows.count { it.type == "placement" }
         range(1_000_000L, null)
+        recorder.joinPlacement()
         val after = recorder.recordedLines()
         val latest = after.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
         assertEquals(count, after.count { it.type == "placement" })
@@ -524,6 +535,7 @@ class StretchPlaceTest {
                 heading = 0.4,
             ),
         )
+        recorder.joinPlacement()
         val rows = recorder.recordedLines()
         val anchor = rows.first { it.type == "anchor" }
         assertEquals("start", anchor.anchor!!.source)
@@ -576,6 +588,7 @@ class StretchPlaceTest {
                 heading = 0.0,
             ),
         )
+        recorder.joinPlacement()
         assertEquals(GRADE_WEAK, recorder.recordedLines().last { it.type == "placement" }.placement!!.grade)
         assertNull(recorder.takeMapShift())
         recorder.addPosition(
@@ -586,6 +599,7 @@ class StretchPlaceTest {
                 heading = 0.0,
             ),
         )
+        recorder.joinPlacement()
         val shift = recorder.takeMapShift()
         assertTrue(shift != null)
         assertTrue(shift!!.meters > 2.0)
@@ -642,6 +656,254 @@ class StretchPlaceTest {
         val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
         assertTrue(drawn.samples.any { it.seq == 2 && !it.dashed })
         assertTrue(drawn.samples.none { it.seq == 4 })
+    }
+
+    @Test
+    fun aTenthMetreIsSilentAndAQuarterMetreIsWritten() {
+        val base = StretchPlacement(1, "ar:1", GRADE_STRONG, 0.0, 0.0, 1.0)
+        assertFalse(placementLineDue(base, base.copy(tx = 0.1), 0.0, 0.0))
+        assertFalse(placementLineDue(base, base.copy(tx = PLACE_WRITE_M), 0.0, 0.0))
+        assertTrue(placementLineDue(base, base.copy(tx = PLACE_WRITE_M + 1e-4), 0.0, 0.0))
+        assertFalse(placementLineDue(base, base, 0.0, Math.toRadians(PLACE_WRITE_YAW_DEG)))
+        assertTrue(placementLineDue(base, base, 0.0, Math.toRadians(PLACE_WRITE_YAW_DEG) + 1e-4))
+        assertFalse(placementLineDue(base, base.copy(scale = 1.0 + PLACE_WRITE_SCALE), 0.0, 0.0))
+        assertTrue(placementLineDue(base, base.copy(scale = 1.0 + PLACE_WRITE_SCALE + 1e-4), 0.0, 0.0))
+        assertTrue(placementLineDue(base, base.copy(grade = GRADE_SOLID), 0.0, 0.0))
+        assertTrue(placementLineDue(base, base.copy(bridge = true), 0.0, 0.0))
+        assertTrue(placementLineDue(base, base.copy(nearLabel = "Hall"), 0.0, 0.0))
+        assertFalse(placementLineDue(base, base.copy(residualM = 1.0), 0.0, 0.0))
+
+        val root = java.nio.file.Files.createTempDirectory("stretch-threshold").toFile()
+        val runs = DirectoryRuns(File(root, "runs"))
+        val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
+        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        val radius = 6_378_137.0
+        fun at(clock: Long, east: Double, accuracy: Double) {
+            val lat = 37.0
+            val lon = -122.0 + Math.toDegrees(east / (radius * cos(Math.toRadians(lat))))
+            recorder.addPosition(
+                Clocks(clock, clock),
+                LocationSnapshot(
+                    arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                    gps = Fix(lat, lon, accuracyM = accuracy, timeMs = clock),
+                    heading = 0.0,
+                ),
+            )
+        }
+        at(3, 0.0, 5.0)
+        recorder.joinPlacement()
+        val rows = recorder.recordedLines()
+        val written = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val count = rows.count { it.type == "placement" }
+        at(4, 0.1, 1.0)
+        recorder.joinPlacement()
+        val held = recorder.recordedLines()
+        assertEquals(count, held.count { it.type == "placement" })
+        val live = recorder.liveWalk()
+        val memory = live.drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
+        assertEquals(written.grade, memory.grade)
+        assertEquals(written.bridge, memory.bridge)
+        val silent = hypot(memory.tx - written.tx, memory.ty - written.ty)
+        assertTrue(silent > 0.05)
+        assertTrue(silent <= PLACE_WRITE_M)
+        val drawn = drawLevel(live.lines, level, MapQuery(ShowMode.NONE), stored = live.index)
+        assertTrue(drawn.samples.isNotEmpty())
+        assertTrue(drawn.samples.all { abs(it.x - memory.tx) < 1e-6 && abs(it.y - memory.ty) < 1e-6 })
+        val before = runs.readBytes(recorder.openRunId!!)
+        countFullWalkSolves = true
+        val solvesAt = fullWalkSolveCount.get()
+        try {
+            val opened = openWalkPlacements(
+                live.lines,
+                mapOf(level to VenueMap.empty()),
+                recorder.placeSettings(),
+                recorder.fieldUt,
+            )
+            assertEquals(1, fullWalkSolveCount.get() - solvesAt)
+            assertTrue(before.contentEquals(runs.readBytes(recorder.openRunId!!)))
+            val sample = live.lines.first { it.type == "position" }
+            val openPlace = opened!!.get(sample, "ar:1")!!
+            assertEquals(memory.grade, openPlace.grade)
+            assertTrue(hypot(memory.tx - openPlace.tx, memory.ty - openPlace.ty) <= PLACE_WRITE_M)
+            assertTrue(angDiff(memory.yawRad ?: 0.0, openPlace.yawRad ?: 0.0) <= Math.toRadians(PLACE_WRITE_YAW_DEG))
+            val scale = maxOf(abs(memory.scale), 1e-9)
+            assertTrue(abs(memory.scale - openPlace.scale) <= PLACE_WRITE_SCALE * scale + 1e-9)
+        } finally {
+            countFullWalkSolves = false
+        }
+        at(5, 1.0, 0.5)
+        recorder.joinPlacement()
+        val moved = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        assertTrue(hypot(moved.tx - written.tx, moved.ty - written.ty) > PLACE_WRITE_M)
+        recorder.close()
+    }
+
+    @Test
+    fun manyPositionLinesDoNotSolveTheWholeWalkOnceEach() {
+        val root = java.nio.file.Files.createTempDirectory("stretch-many").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1))
+        countFullWalkSolves = true
+        fullWalkSolveCount.set(0)
+        try {
+            repeat(20) { i ->
+                recorder.addPosition(
+                    Clocks(10L + i, 10L + i),
+                    LocationSnapshot(steps = StepSample(i.toLong(), 0.0, 0.75, i * 0.4, 0.0)),
+                )
+            }
+            recorder.joinPlacement()
+            assertTrue(fullWalkSolveCount.get() < 20)
+            assertTrue(recorder.liveWalk().drawn.values.any { it.frame == "steps" })
+        } finally {
+            countFullWalkSolves = false
+            recorder.close()
+        }
+    }
+
+    @Test
+    fun appendReturnsWithoutWaitingAndALaterLineIsTheNextPass() {
+        val root = java.nio.file.Files.createTempDirectory("stretch-worker").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val solver = AtomicReference<String>()
+        val depth = intArrayOf(0)
+        val maxDepth = intArrayOf(0)
+        val firstCopy = AtomicReference<List<RecordedLine>>()
+        var added = false
+        recorder.placementPassHook = { lines ->
+            synchronized(depth) {
+                depth[0] += 1
+                if (depth[0] > maxDepth[0]) maxDepth[0] = depth[0]
+            }
+            solver.set(Thread.currentThread().name)
+            if (firstCopy.get() == null) firstCopy.set(lines)
+            entered.countDown()
+            if (!added) {
+                added = true
+                recorder.addPosition(
+                    Clocks(9, 9),
+                    LocationSnapshot(
+                        arcore = ArFix("TRACKING", 1, ArPose(4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                        gps = Fix(37.0, -122.0, accuracyM = 3.0, timeMs = 9L),
+                        heading = 0.0,
+                    ),
+                )
+            }
+            assertTrue(release.await(5, TimeUnit.SECONDS))
+            synchronized(depth) { depth[0] -= 1 }
+        }
+        val callerDone = CountDownLatch(1)
+        val caller = Thread {
+            recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+            recorder.addPosition(
+                Clocks(3, 3),
+                LocationSnapshot(
+                    arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                    heading = 0.0,
+                ),
+            )
+            callerDone.countDown()
+        }
+        caller.name = "placement-caller"
+        caller.start()
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        assertTrue(callerDone.await(5, TimeUnit.SECONDS))
+        assertNotEquals(caller.name, solver.get())
+        assertEquals("walk-place", solver.get())
+        val copied = firstCopy.get()!!
+        release.countDown()
+        recorder.joinPlacement()
+        recorder.placementPassHook = null
+        assertEquals(1, maxDepth[0])
+        val live = recorder.liveWalk()
+        val extra = live.lines.first { it.type == "position" && it.location!!.gps != null }
+        assertTrue(copied.none { it.seq == extra.seq })
+        val placed = live.drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
+        assertEquals(GRADE_STRONG, placed.grade)
+        recorder.close()
+    }
+
+    @Test
+    fun aLineUpdatesItsStretchAndNotAnUnrelatedOne() {
+        val root = java.nio.file.Files.createTempDirectory("stretch-touch").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
+        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addPosition(
+            Clocks(3, 3),
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                heading = 0.0,
+            ),
+        )
+        recorder.joinPlacement()
+        val run = recorder.openRunId!!
+        val before = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
+        recorder.addAnchor(Clocks(4, 4), 2, 0.2, null)
+        recorder.addPosition(
+            Clocks(5, 5),
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 2, ArPose(3.0, 0.0, 4.0, 0.0, 0.0, 0.0, 1.0)),
+                gps = Fix(37.0, -122.0, accuracyM = 3.0, timeMs = 5L),
+                heading = 0.2,
+            ),
+        )
+        recorder.joinPlacement()
+        val after = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
+        assertEquals(before.grade, after.grade)
+        assertEquals(before.tx, after.tx, 0.0)
+        assertEquals(before.ty, after.ty, 0.0)
+        assertEquals(before.scale, after.scale, 0.0)
+        assertEquals(before.yawRad, after.yawRad)
+        val second = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:2"))
+        assertEquals(GRADE_STRONG, second.grade)
+        assertFalse(second.tx == before.tx && second.ty == before.ty && second.grade == before.grade)
+        val failed = recorder.addRtt(Clocks(6, 6), "aa:aa:aa:aa:aa:01", RttFix(status = "fail"), null)
+        recorder.joinPlacement()
+        val still = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:2"))
+        assertEquals(second.grade, still.grade)
+        assertEquals(second.tx, still.tx, 1e-6)
+        assertEquals(second.ty, still.ty, 1e-6)
+        assertTrue(failed > 0)
+        recorder.addPosition(
+            Clocks(7, 7),
+            LocationSnapshot(
+                steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0),
+                heading = 0.0,
+            ),
+        )
+        recorder.addMark(Clocks(8, 8), "door", LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0)), null)
+        recorder.addPosition(
+            Clocks(9, 9),
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 2, ArPose(3.0, 0.0, 4.0, 0.0, 0.0, 0.0, 1.0)),
+                steps = StepSample(1L, 0.0, 0.75, 1.0, 0.0),
+                heading = 0.2,
+            ),
+        )
+        recorder.addMark(
+            Clocks(10, 10),
+            "door",
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 2, ArPose(3.0, 0.0, 4.0, 0.0, 0.0, 0.0, 1.0)),
+                heading = 0.2,
+            ),
+            null,
+        )
+        recorder.joinPlacement()
+        val linked = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "steps"))
+        val moved = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:2"))
+        assertEquals(GRADE_STRONG, linked.grade)
+        assertTrue(moved.tx != second.tx || moved.ty != second.ty || moved.seqs != second.seqs || moved.grade != second.grade)
+        recorder.close()
     }
 
     private fun rttAt(seq: Int, generation: Int, x: Double, z: Double, bssid: String, distance: Double): RecordedLine {

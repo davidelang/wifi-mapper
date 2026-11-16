@@ -8,6 +8,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.zip.ZipInputStream
@@ -168,6 +169,13 @@ class DirectoryRuns(val dir: File) {
     }
 }
 
+/** Open-run lines plus the in-memory placement the live map draws. */
+data class LiveWalk(
+    val lines: List<RecordedLine>,
+    val index: PlacementIndex?,
+    val drawn: Map<StretchRef, StretchPlacement>,
+)
+
 class WalkRecorder(
     private val runs: DirectoryRuns,
     private val catalog: LevelCatalog,
@@ -189,8 +197,19 @@ class WalkRecorder(
         synchronized(this) { venueMaps[level] ?: VenueMap.empty() }
     }
     @Volatile var fieldUt: Double? = null
-    private var placing = false
     private var pendingShift: PlacementShift? = null
+    private val pendingPlace = ArrayList<Int>()
+    private val closedPlacements = HashMap<StretchRef, StretchPlacement>()
+    private val drawnPlacements = HashMap<StretchRef, StretchPlacement>()
+    private var placeWorker: ExecutorService? = null
+    private var placeThreadName: String? = null
+    private var placeGeneration = 0
+    private var placeStopped = false
+    private var solvingNow = false
+    /** Runs on the worker, outside the recorder lock, after the pass has copied its lines. */
+    @Volatile var placementPassHook: ((List<RecordedLine>) -> Unit)? = null
+    /** Fired after a pass publishes. The caller is not the recorder lock. */
+    @Volatile var onPlaced: (() -> Unit)? = null
     private var anchoredGeneration: Int? = null
     var openRunId: String? = null
         private set
@@ -335,6 +354,11 @@ class WalkRecorder(
         lastPressure = null
         venueMaps.clear()
         venueLive = VenueStamp.from(info)
+        placeStopped = false
+        pendingPlace.clear()
+        closedPlacements.clear()
+        drawnPlacements.clear()
+        solvingNow = false
         val stamp = venueLive
         if (stamp != null) venueMaps[level] = if (stamp.none) VenueMap.empty() else venue
         sink = runs.open(run)
@@ -491,7 +515,7 @@ class WalkRecorder(
         val latest = trail.lastOrNull()
         val frame = if (latest != null) looseFrame(latest) else null
         if (frame != null) {
-            val placed = latestPlacement(run, level, frame)
+            val placed = drawnPlacements[StretchRef(run, level, frame)] ?: latestPlacement(run, level, frame)
             if (placed != null && placed.grade == GRADE_UNPLACED && !placed.nearLabel.isNullOrBlank()) {
                 return placed.nearLabel
             }
@@ -647,6 +671,26 @@ class WalkRecorder(
     /** Lines already appended for the open run. The live map reads this and not the file. */
     fun recordedLines(): List<RecordedLine> = synchronized(this) { held.toList() }
 
+    /** Latest drawn placement, including a change that was not written. Does not wait. */
+    fun liveWalk(): LiveWalk = synchronized(this) {
+        val lines = held.toList()
+        val index = if (drawnPlacements.isEmpty()) null else placementIndexFrom(lines, drawnPlacements)
+        LiveWalk(lines, index, HashMap(drawnPlacements))
+    }
+
+    /** Wait until the placement worker has published every line already appended. Not for the UI thread. */
+    fun joinPlacement() {
+        synchronized(this) {
+            if (Thread.currentThread().name == placeThreadName) return
+            while (pendingPlace.isNotEmpty() || solvingNow) {
+                if (placeStopped && !solvingNow) return
+                val worker = placeWorker
+                if (worker == null || worker.isShutdown) return
+                (this as Object).wait()
+            }
+        }
+    }
+
     fun noteFieldUt(ut: Double) {
         if (ut.isFinite() && ut >= 0.0) fieldUt = ut
     }
@@ -675,8 +719,15 @@ class WalkRecorder(
     }
 
     fun close() {
+        synchronized(this) {
+            placeStopped = true
+            placeGeneration += 1
+            pendingPlace.clear()
+            (this as Object).notifyAll()
+        }
+        joinPlacement()
         val closing = synchronized(this) {
-            val open = sink ?: return
+            val open = sink ?: return@synchronized null
             val run = openRunId
             sink = null
             openRunId = null
@@ -684,11 +735,16 @@ class WalkRecorder(
             trail.clear()
             held.clear()
             marksBySeq.clear()
+            pendingPlace.clear()
             open to run
         }
-        closing.first.close()
-        val run = closing.second
-        if (run != null) runs.release(run)
+        if (closing != null) {
+            closing.first.close()
+            val run = closing.second
+            if (run != null) runs.release(run)
+        }
+        placeWorker?.shutdownNow()
+        placeWorker = null
     }
 
     private fun writeLevel(clocks: Clocks) {
@@ -821,41 +877,121 @@ class WalkRecorder(
         held += line
         appendedSinceLog += 1
         sink.appendLine(line.text())
-        if (!placing && type in setOf("position", "mark", "anchor", "scan", "rtt", "uwb", "gps")) {
-            placing = true
-            try {
-                refreshPlacements(clocks)
-            } finally {
-                placing = false
-            }
+        if (type in setOf("position", "mark", "anchor", "scan", "rtt", "uwb", "gps")) {
+            schedulePlacement(line.seq)
         }
         return line.seq
     }
 
-    private fun refreshPlacements(clocks: Clocks) {
-        val settings = placeSettings()
-        val venues = HashMap<String, VenueMap>()
-        for (level in held.map { it.level }.distinct()) venues[level] = venueForLevel(level)
-        val solved = solvePlacements(held.toList(), venues, settings, fieldUt)
-        var best = pendingShift
-        for (item in solved) {
-            val prev = latestPlacement(item.run, item.level, item.placement.frame)
-            if (!placementChanged(prev, item.placement)) continue
-            val next = item.placement.copy(version = (prev?.version ?: 0) + 1)
-            if (prev != null) {
-                val moved = shiftMeters(item.run, item.level, prev, next)
-                if (moved != null && moved > settings.moveNoticeM) {
-                    val shift = PlacementShift(next.frame, moved, next.grade)
-                    val current = best
-                    if (current == null || shift.meters > current.meters) best = shift
+    private fun schedulePlacement(seq: Int) {
+        if (placeStopped || sink == null) return
+        pendingPlace.add(seq)
+        startPlaceWorker()
+        (this as Object).notifyAll()
+    }
+
+    private fun startPlaceWorker() {
+        val existing = placeWorker
+        if (existing != null && !existing.isShutdown) return
+        val name = "walk-place"
+        placeThreadName = name
+        val generation = placeGeneration
+        val worker = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, name).apply { isDaemon = true }
+        }
+        placeWorker = worker
+        worker.execute { placeLoop(generation) }
+    }
+
+    private data class PlaceJob(
+        val lines: List<RecordedLine>,
+        val seqs: Set<Int>,
+        val closed: Map<StretchRef, StretchPlacement>,
+        val drawn: Map<StretchRef, StretchPlacement>,
+        val settings: PlaceSettings,
+        val fieldUt: Double?,
+    )
+
+    private fun placeLoop(generation: Int) {
+        while (true) {
+            val job = synchronized(this) {
+                if (generation != placeGeneration) return
+                while (pendingPlace.isEmpty() && !placeStopped && generation == placeGeneration) {
+                    try {
+                        (this as Object).wait()
+                    } catch (_: InterruptedException) {
+                        if (generation != placeGeneration || (placeStopped && pendingPlace.isEmpty())) return
+                    }
+                }
+                if (generation != placeGeneration) return
+                if (placeStopped && pendingPlace.isEmpty()) return
+                val seqs = pendingPlace.toSet()
+                pendingPlace.clear()
+                solvingNow = true
+                PlaceJob(
+                    held.toList(),
+                    seqs,
+                    HashMap(closedPlacements),
+                    HashMap(drawnPlacements),
+                    placeSettings(),
+                    fieldUt,
+                )
+            }
+            var notify: (() -> Unit)? = null
+            try {
+                placementPassHook?.invoke(job.lines)
+                val venues = HashMap<String, VenueMap>()
+                for (level in job.lines.map { it.level }.distinct()) venues[level] = venueForLevel(level)
+                val touched = solveTouched(
+                    job.lines,
+                    venues,
+                    job.settings,
+                    job.fieldUt,
+                    job.seqs,
+                    job.closed,
+                    job.drawn,
+                )
+                synchronized(this) {
+                    if (sink != null) publishDrawn(job, touched.drawn)
+                    for ((key, placement) in touched.closed) closedPlacements[key] = placement
+                    solvingNow = false
+                    (this as Object).notifyAll()
+                    notify = onPlaced
+                }
+            } catch (_: Throwable) {
+                synchronized(this) {
+                    solvingNow = false
+                    (this as Object).notifyAll()
                 }
             }
-            append(
-                "placement",
-                clocks,
-                levelOverride = item.level,
-                placement = next,
-            )
+            notify?.invoke()
+        }
+    }
+
+    private fun publishDrawn(job: PlaceJob, drawn: Map<StretchRef, StretchPlacement>) {
+        val clocks = job.lines.lastOrNull()?.clocks ?: return
+        var best = pendingShift
+        val keys = drawn.keys.sortedWith(compareBy<StretchRef> { it.level }.thenBy { it.frame })
+        for (key in keys) {
+            val placement = drawn.getValue(key)
+            val prevMem = drawnPlacements[key]
+            if (prevMem != null && !placementChanged(prevMem, placement)) continue
+            val prevWritten = latestPlacement(key.run, key.level, placement.frame)
+            val compass = compassYawOf(key.run, key.level, placement.frame)
+            val prevYaw = if (prevWritten == null) compass else prevWritten.yawRad ?: compass
+            val nextYaw = placement.yawRad ?: compass
+            drawnPlacements[key] = placement.copy(version = prevWritten?.version ?: 0)
+            if (prevMem != null) {
+                val moved = shiftMeters(key.run, key.level, prevMem, placement)
+                if (moved != null && moved > job.settings.moveNoticeM) {
+                    val shift = PlacementShift(placement.frame, moved, placement.grade)
+                    if (best == null || shift.meters > best.meters) best = shift
+                }
+            }
+            if (!placementLineDue(prevWritten, placement, prevYaw, nextYaw)) continue
+            val next = placement.copy(version = (prevWritten?.version ?: 0) + 1)
+            drawnPlacements[key] = next
+            append("placement", clocks, levelOverride = key.level, placement = next)
         }
         pendingShift = best
     }

@@ -248,3 +248,9 @@
 - Approved plan: sandbox/plans/start-anchor-20261116-0452-plan.md
 - Work: place the first stretch from its start and the compass, draw it solid, and dash only a step bridge
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-16 - incremental placement execution start
+
+- Approved plan: sandbox/plans/incremental-placement-20261116-0544-plan.md
+- Work: solve dirty stretches on one worker off the caller, write a placement line only past the draw thresholds, and open a finished walk with one full solve
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
