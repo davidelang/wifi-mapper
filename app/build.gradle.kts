@@ -1,3 +1,4 @@
+import java.io.File
 import javax.inject.Inject
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.ConfigurableFileCollection
@@ -207,7 +208,7 @@ afterEvaluate {
         environment("TMPDIR", tmpDir)
         environment("WIFI_MAPPER_TMP", tmpDir)
         doFirst {
-            val dir = java.io.File(tmpDir)
+            val dir = File(tmpDir)
             if (!dir.isDirectory && !dir.mkdirs()) {
                 error("cannot create $tmpDir")
             }
