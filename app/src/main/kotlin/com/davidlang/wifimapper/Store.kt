@@ -649,7 +649,7 @@ class WalkRecorder(
                 placing = false
             }
         }
-        return seq
+        return line.seq
     }
 
     private fun refreshPlacements(clocks: Clocks) {
