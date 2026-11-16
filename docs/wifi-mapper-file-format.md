@@ -61,7 +61,7 @@ A code-differential fix computed from the latest `gnss` epoch and a stored corre
 
 ### `anchor`
 
-One line when an ARCore generation enters `TRACKING`, including after a loss. A later generation gets its own line. Keys: `generation`, `heading`, `heading_frame`, `source`, and `heading_accuracy_rad` when known. `heading_frame` and `source` are `magnetic`. The anchor does not rotate the step path or the ARCore pose. Poses are not rewritten into north.
+One line when an ARCore generation enters `TRACKING`, including after a loss. A later generation gets its own line. Keys: `generation`, `heading`, `heading_frame`, `source`, and `heading_accuracy_rad` when known. `heading_frame` is `magnetic`. The walk's first anchor has `source` `start`. A later generation has `source` `magnetic`. The anchor does not rotate the step path or the ARCore pose. Poses are not rewritten into north.
 
 ### `placement`
 
@@ -69,7 +69,7 @@ A derived transform for one stretch. The stretch is the source run, the level, a
 
 Keys: `version`, `frame`, `grade`, `tx`, `ty`, `scale`, and `seqs`. `seqs` lists the constraint sequence numbers. `yaw_rad` is present only when the chosen direction is not the raw compass anchor. `residual_m` is present when the fit used two or more constraints. `rejected_scale` is a solved ARCore scale outside `arcore_scale_min` to `arcore_scale_max`; the drawn `scale` stays 1. `field_ut` is the magnetometer magnitude when the platform reports it. `heading_spread_rad` is the spread of headings on the stretch. A stop average also stores `fix_count`, `span_ms`, `spread_m`, and `accuracy_m`. `accuracy_m` is the larger of the mean reported accuracy and `spread_m`. `rejected_seq` lists a GPS fix or surveyed point left out of the fit. Each entry has `seq` and `residual_m`. `nodes` lists an RTT responder or UWB node solved from strong and solid stretches. Each entry has `x`, `y`, and `offset_m`, plus `bssid` or `address`. `rssi_offset_db` is the per-phone RSSI offset when the lines contain two device ids. `near_label` is the hint name when an unplaced stretch has an RSSI overlap. Schema `v` stays 1.
 
-`grade` is `unplaced`, `weak`, `strong`, or `solid`. A weak grade stays weak. Two weak chains that agree stay weak. An unplaced stretch is not drawn. The compass is rejected only by the quality rule: two or more agreeing non-compass directions, or one reading whose quality is at least twice the compass. A field outside 25–65 µT does not by itself reject the compass. An undecided conflict keeps the lower grade and omits `yaw_rad`. `compass_rejected` is written only as `true`, with `reject_reason` `two_directions` or `quality`.
+`grade` is `unplaced`, `weak`, `strong`, or `solid`. A weak grade stays weak. Two weak chains that agree stay weak. An unplaced stretch is not drawn. `bridge` is written only as `true` on a weak step link between two stretches. A dashed path is that bridge. A weak grade that is not a bridge is drawn solid. The compass is rejected only by the quality rule: two or more agreeing non-compass directions, or one reading whose quality is at least twice the compass. A field outside 25–65 µT does not by itself reject the compass. An undecided conflict keeps the lower grade and omits `yaw_rad`. `compass_rejected` is written only as `true`, with `reject_reason` `two_directions` or `quality`.
 
 ### `scan`
 

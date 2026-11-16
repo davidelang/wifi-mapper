@@ -473,11 +473,12 @@ class WalkRecorder(
     fun addAnchor(clocks: Clocks, generation: Int, heading: Double?, headingAccuracyRad: Double?): Int? {
         check(sink != null) { "no open run" }
         if (anchoredGeneration == generation) return null
+        val source = if (anchoredGeneration == null) "start" else "magnetic"
         anchoredGeneration = generation
         return append(
             "anchor",
             clocks,
-            anchor = NorthAnchor(generation, heading, "magnetic", "magnetic", headingAccuracyRad),
+            anchor = NorthAnchor(generation, heading, "magnetic", source, headingAccuracyRad),
         )
     }
 

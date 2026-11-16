@@ -288,12 +288,18 @@ internal fun drawPlace(line: RecordedLine, index: PlacementIndex? = null): Place
     if (placement.grade == GRADE_UNPLACED) return null
     val yaw = index.yaw(line, raw.key, placement)
     val (px, py) = applyPlacement(placement, raw.x, raw.y, yaw)
-    return Placed(px, py, raw.frame, raw.key, placement.grade == GRADE_WEAK)
+    return Placed(px, py, raw.frame, raw.key, bridgePlacement(placement))
+}
+
+/** A dashed path is only the weak step link written by the bridge. Any other weak grade is solid. */
+private fun bridgePlacement(placement: StretchPlacement): Boolean {
+    return placement.bridge == true && placement.grade == GRADE_WEAK
 }
 
 private fun weakPlacement(line: RecordedLine, frame: String?, index: PlacementIndex?): Boolean {
     if (frame == null || index == null) return false
-    return index.get(line, frame)?.grade == GRADE_WEAK
+    val placement = index.get(line, frame) ?: return false
+    return bridgePlacement(placement)
 }
 
 /**

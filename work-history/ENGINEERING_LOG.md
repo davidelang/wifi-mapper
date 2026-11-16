@@ -242,3 +242,9 @@
 - Approved plan: sandbox/plans/sandbox-tmp-cleanup-20261116-0420-plan.md
 - Work: point each build and its unit-test workers at sandbox/tmp/build_app.<pid> and remove that directory, Gradle temp directories, and leaked /tmp test directories on exit
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-16 - opening stretch from the compass anchor
+
+- Approved plan: sandbox/plans/start-anchor-20261116-0452-plan.md
+- Work: place the first stretch from its start and the compass, draw it solid, and dash only a step bridge
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

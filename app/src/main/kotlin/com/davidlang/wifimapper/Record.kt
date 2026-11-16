@@ -999,6 +999,7 @@ private fun StretchPlacement.write(o: JSONObject) {
     }
     o.putValue("rssi_offset_db", rssiOffsetDb)
     o.putValue("near_label", nearLabel)
+    if (bridge == true) o.put("bridge", true)
 }
 
 private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
@@ -1053,6 +1054,7 @@ private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
         },
         rssiOffsetDb = o.optDoubleOrNull("rssi_offset_db"),
         nearLabel = o.optStringOrNull("near_label"),
+        bridge = if (o.optBoolOrNull("bridge") == true) true else null,
     )
 }
 

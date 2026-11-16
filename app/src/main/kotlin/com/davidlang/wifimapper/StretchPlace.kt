@@ -71,6 +71,7 @@ data class StretchPlacement(
     val nodes: List<SolvedNode> = emptyList(),
     val rssiOffsetDb: Double? = null,
     val nearLabel: String? = null,
+    val bridge: Boolean? = null,
 ) {
     companion object
 }
@@ -205,6 +206,7 @@ fun placementChanged(prev: StretchPlacement?, next: StretchPlacement): Boolean {
     if (prev.rejected != next.rejected || prev.nodes != next.nodes) return true
     if (optChanged(prev.rssiOffsetDb, next.rssiOffsetDb, 1e-3)) return true
     if (prev.nearLabel != next.nearLabel) return true
+    if (prev.bridge != next.bridge) return true
     return false
 }
 
@@ -458,6 +460,9 @@ private fun bridgeOrUnplaced(
     known: Map<StretchRef, StretchPlacement>,
 ): StretchPlacement {
     val first = members.filter { it.type == "position" }.minByOrNull { it.seq } ?: members.minBy { it.seq }
+    if (!earlierStretch(key, members, lines)) {
+        return openingPlacement(key, first, lines, fieldUt, spread)
+    }
     val drift = first.location?.stepDriftM ?: 0.0
     if (drift > settings.stepDriftM) {
         return base(key, GRADE_UNPLACED, 0.0, 0.0, 1.0, emptyList(), null, fieldUt, spread, null)
@@ -484,6 +489,46 @@ private fun bridgeOrUnplaced(
     val tx = destX - turned.first
     val ty = destY - turned.second
     return base(key, GRADE_WEAK, tx, ty, 1.0, listOf(end.seq, first.seq).distinct().sorted(), null, fieldUt, spread, null)
+        .copy(bridge = true)
+}
+
+/** The earliest stretch on this run and level. Its origin is the first pose. Its yaw is the compass anchor. */
+private fun openingPlacement(
+    key: StretchRef,
+    first: RecordedLine,
+    lines: List<RecordedLine>,
+    fieldUt: Double?,
+    spread: Double?,
+): StretchPlacement {
+    val compass = compassYaw(lines, key) ?: 0.0
+    val local = placeSample(first)
+    val turned = if (local == null) 0.0 to 0.0 else Similarity(radians = compass).apply(local.x, local.y)
+    val anchor = anchorLine(lines, key)?.seq
+    val seqs = listOfNotNull(anchor, first.seq).distinct().sorted()
+    return base(key, GRADE_WEAK, -turned.first, -turned.second, 1.0, seqs, null, fieldUt, spread, null)
+}
+
+private fun earlierStretch(key: StretchRef, members: List<RecordedLine>, lines: List<RecordedLine>): Boolean {
+    val start = members.minOf { it.seq }
+    for (line in lines) {
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan") continue
+        if (sourceRunOf(line) != key.run || line.level != key.level) continue
+        if (line.seq >= start) continue
+        val placed = placeSample(line) ?: continue
+        if (placed.key != key.frame) return true
+    }
+    return false
+}
+
+private fun anchorLine(lines: List<RecordedLine>, key: StretchRef): RecordedLine? {
+    if (!key.frame.startsWith("ar:")) return null
+    val generation = key.frame.removePrefix("ar:").toIntOrNull() ?: return null
+    return lines.firstOrNull { line ->
+        line.type == "anchor" &&
+            line.level == key.level &&
+            sourceRunOf(line) == key.run &&
+            line.anchor?.generation == generation
+    }
 }
 
 private fun previousStretch(
@@ -977,7 +1022,7 @@ private fun refitStretch(
     val residual = if (active.size >= 2) pointRms(txTy.first, txTy.second, yaw, base.scale, active) else base.residualM
     val measured = active.any { it.kind == PointKind.GPS || it.kind == PointKind.SURVEY }
     return Refit(
-        base.copy(tx = txTy.first, ty = txTy.second, residualM = residual, rejected = rejected),
+        base.copy(tx = txTy.first, ty = txTy.second, residualM = residual, rejected = rejected, bridge = null),
         measured,
     )
 }
@@ -1365,7 +1410,7 @@ private fun placeFromRanges(
         else -> null
     } ?: return base
     val seqs = (ranges.map { it.seq } + usableAngles.map { it.seq }).distinct().sorted()
-    return base.copy(grade = grade, tx = fit.first, ty = fit.second, residualM = rms, seqs = seqs)
+    return base.copy(grade = grade, tx = fit.first, ty = fit.second, residualM = rms, seqs = seqs, bridge = null)
 }
 
 private fun uwbNodeReady(lines: List<RecordedLine>, address: String, settings: PlaceSettings): Boolean {
