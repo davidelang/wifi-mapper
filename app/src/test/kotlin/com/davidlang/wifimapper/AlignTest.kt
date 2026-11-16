@@ -128,7 +128,13 @@ class AlignTest {
             scanAt(3, 10.0, 0.0, origin),
             scanAt(4, 110.0, 0.0, east),
             scanAt(5, 10.0, 40.0, origin.copy(accuracyM = 40.0)),
-            scanAt(6, 0.0, 0.0, null).copy(location = LocationSnapshot(fused = Fix(37.0, -122.0, accuracyM = 1.0), steps = StepSample(1L, 0.0, 0.7, 0.0, 0.0))),
+            scanAt(6, 0.0, 0.0, null).copy(
+                location = LocationSnapshot(
+                    fused = Fix(37.0, -122.0, accuracyM = 1.0),
+                    steps = StepSample(1L, 0.0, 0.7, 0.0, 0.0),
+                    goodSource = "steps",
+                ),
+            ),
         )
         val anchors = gpsAnchors(reference, moving, "L", "L", WalkConstants.GPS_ANCHOR_ACCURACY_M)
         assertEquals(2, anchors.size)
@@ -262,6 +268,7 @@ class AlignTest {
             location = LocationSnapshot(
                 arcore = ArFix("TRACKING", 3, ArPose(1.25, 8.0, -2.5, 0.0, 0.0, 0.0, 1.0)),
                 steps = StepSample(9L, 0.2, 0.7, 4.5, 6.5),
+                goodSource = "arcore",
             ),
         )
         val other = steps(5, 1.0, 1.0).copy(level = "Other")
@@ -301,6 +308,7 @@ class AlignTest {
             location = LocationSnapshot(
                 arcore = ArFix("TRACKING", 1, ArPose(1.0, 8.0, 2.0, 0.0, 0.0, 0.0, 1.0)),
                 steps = StepSample(1L, 0.2, 0.7, 4.5, 6.5),
+                goodSource = "arcore",
             ),
         )
         val firstOther = camera(2, 3.0, 4.0).copy(run = "base", level = "Other")
@@ -316,7 +324,10 @@ class AlignTest {
         val stepped = steps(5, 1.0, 1.0).copy(run = "move")
         val arMoving = camera(6, 2.0, 2.0).copy(
             run = "move",
-            location = LocationSnapshot(arcore = ArFix("TRACKING", 4, ArPose(2.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0))),
+            location = LocationSnapshot(
+                arcore = ArFix("TRACKING", 4, ArPose(2.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0)),
+                goodSource = "arcore",
+            ),
         )
         val bare = camera(7, 9.0, 9.0).copy(run = "move", location = null)
         val movingText = stepped.text() + "\n" + arMoving.text() + "\n" + bare.text() + "\n{not-json\n"
@@ -349,7 +360,10 @@ class AlignTest {
         )
         val second = camera(3, 4.0, 5.0).copy(
             run = "base",
-            location = LocationSnapshot(arcore = ArFix("TRACKING", 2, ArPose(4.0, 0.0, 5.0, 0.0, 0.0, 0.0, 1.0))),
+            location = LocationSnapshot(
+                arcore = ArFix("TRACKING", 2, ArPose(4.0, 0.0, 5.0, 0.0, 0.0, 0.0, 1.0)),
+                goodSource = "arcore",
+            ),
         )
         assertEquals(
             StretchKey("L", "ar:2"),
@@ -704,6 +718,7 @@ class AlignTest {
                 gps = Fix(1.0, 2.0, bearingDeg = 123.4),
                 arcore = ArFix("TRACKING", 1, ArPose(0.0, 8.0, 0.0, 0.1, 0.2, 0.3, 0.9)),
                 steps = StepSample(9L, 0.55, 0.7, 3.0, 4.0),
+                goodSource = "arcore",
             ),
         )
         val stepsAnchor = steps(2, 1.0, 2.0).copy(run = "move")
@@ -715,7 +730,10 @@ class AlignTest {
         val noAzimuth = uwb(7, heading = 0.2, azimuth = null, elevation = 1.0)
         val cameraAnchor = camera(8, 2.0, 2.0).copy(
             run = "move",
-            location = LocationSnapshot(arcore = ArFix("TRACKING", 4, ArPose(2.0, 0.0, 2.0, 0.1, 0.2, 0.3, 0.9))),
+            location = LocationSnapshot(
+                arcore = ArFix("TRACKING", 4, ArPose(2.0, 0.0, 2.0, 0.1, 0.2, 0.3, 0.9)),
+                goodSource = "arcore",
+            ),
         )
         val turned = uwb(9, heading = 0.0, azimuth = 0.0, elevation = -1.0)
         val turnedRight = uwb(10, heading = 0.0, azimuth = 90.0, elevation = 2.0)
@@ -827,15 +845,33 @@ class AlignTest {
     }
 
     private fun camera(seq: Int, x: Double, y: Double, label: String? = null): RecordedLine {
-        return placed(seq, label, LocationSnapshot(arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, y, 0.0, 0.0, 0.0, 1.0))))
+        return placed(
+            seq,
+            label,
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, y, 0.0, 0.0, 0.0, 1.0)),
+                goodSource = "arcore",
+            ),
+        )
     }
 
     private fun steps(seq: Int, x: Double, y: Double, label: String? = null): RecordedLine {
-        return placed(seq, label, LocationSnapshot(steps = StepSample(seq.toLong(), 0.0, 0.7, x, y)))
+        return placed(
+            seq,
+            label,
+            LocationSnapshot(steps = StepSample(seq.toLong(), 0.0, 0.7, x, y), goodSource = "steps"),
+        )
     }
 
     private fun markAt(seq: Int, x: Double, y: Double, label: String): RecordedLine {
-        return placed(seq, label, LocationSnapshot(arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, y, 0.0, 0.0, 0.0, 1.0))))
+        return placed(
+            seq,
+            label,
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, y, 0.0, 0.0, 0.0, 1.0)),
+                goodSource = "arcore",
+            ),
+        )
     }
 
     private fun scanAt(seq: Int, x: Double, y: Double, gps: Fix?): RecordedLine {
@@ -845,6 +881,7 @@ class AlignTest {
             LocationSnapshot(
                 gps = gps,
                 arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, y, 0.0, 0.0, 0.0, 1.0)),
+                goodSource = "arcore",
             ),
         )
     }

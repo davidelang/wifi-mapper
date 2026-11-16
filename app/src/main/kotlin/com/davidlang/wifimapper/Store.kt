@@ -173,6 +173,12 @@ class WalkRecorder(
     private val newRunId: () -> String = { UUID.randomUUID().toString() },
     private val steps: StepTracker = StepTracker(),
 ) {
+    private val drift = DriftMeter()
+    private val gpsOrigins = HashMap<String, Fix>()
+    var stepDriftLimitM: Double = WalkConstants.STEP_DRIFT_M
+        private set
+    var gpsAnchorLimit: () -> Double = { WalkConstants.GPS_ANCHOR_ACCURACY_M }
+    private var anchoredGeneration: Int? = null
     var openRunId: String? = null
         private set
     var levelId: String? = null
@@ -247,6 +253,10 @@ class WalkRecorder(
     fun start(level: String, info: RunInfo, clocks: Clocks, association: Association? = null) {
         check(sink == null) { "a run is already open" }
         steps.reset()
+        drift.clear()
+        gpsOrigins.clear()
+        anchoredGeneration = null
+        stepDriftLimitM = info.stepDriftM ?: WalkConstants.STEP_DRIFT_M
         levelId = level
         val run = newRunId()
         openRunId = run
@@ -284,7 +294,9 @@ class WalkRecorder(
     fun noteSteps(raw: Long, headingRad: Double?): StepSample? {
         val level = levelId ?: return null
         if (sink == null) return null
-        return steps.sample(level, raw, headingRad)
+        val sample = steps.sample(level, raw, headingRad)
+        drift.onStep(level, sample)
+        return sample
     }
 
     fun currentSteps(raw: Long, headingRad: Double?): StepSample? = noteSteps(raw, headingRad)
@@ -350,6 +362,27 @@ class WalkRecorder(
     fun addPosition(clocks: Clocks, location: LocationSnapshot?): Int {
         check(sink != null) { "no open run" }
         return append("position", clocks, location = location)
+    }
+
+    /** One magnetic north anchor for this ARCore generation. A repeat generation writes nothing. */
+    @Synchronized
+    fun addAnchor(clocks: Clocks, generation: Int, heading: Double?, headingAccuracyRad: Double?): Int? {
+        check(sink != null) { "no open run" }
+        if (anchoredGeneration == generation) return null
+        anchoredGeneration = generation
+        return append(
+            "anchor",
+            clocks,
+            anchor = NorthAnchor(generation, heading, "magnetic", "magnetic", headingAccuracyRad),
+        )
+    }
+
+    fun latestPosition(): RecordedLine? = synchronized(this) { trail.lastOrNull() }
+
+    /** True when a position line exists and it has no good source. No position line is not lost. */
+    fun positionLost(): Boolean {
+        val latest = latestPosition() ?: return false
+        return latest.location?.goodSource == null
     }
 
     /** The trail snapshot whose position lines bracket [timeUs] on the open level, or null. */
@@ -531,10 +564,17 @@ class WalkRecorder(
         bleError: Int? = null,
         levelOverride: String? = null,
         bleAllow: List<String>? = null,
+        anchor: NorthAnchor? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
         val level = levelOverride ?: checkNotNull(levelId)
         val run = checkNotNull(openRunId)
+        val stamped = if (type == "anchor") location else stamp(location)
+        val unplaced = if (type == "scan" || type == "mark" || type == "rtt") {
+            if (stamped?.goodSource == null) true else null
+        } else {
+            null
+        }
         seq += 1
         val line = RecordedLine(
             seq = seq,
@@ -549,7 +589,7 @@ class WalkRecorder(
             markLabel = markLabel,
             markBssid = markBssid,
             bssids = bssids,
-            location = location,
+            location = stamped,
             association = association,
             cached = cached,
             resultsUpdated = resultsUpdated,
@@ -571,13 +611,39 @@ class WalkRecorder(
             bleReason = bleReason,
             bleError = bleError,
             bleAllow = bleAllow,
+            unplaced = unplaced,
+            anchor = anchor,
         )
         if (type == "position") trail += line
-        if (type == "mark") marksBySeq[seq] = OpenMark(level, location, markBssid)
+        if (type == "mark") marksBySeq[seq] = OpenMark(level, stamped, markBssid)
         held += line
         appendedSinceLog += 1
         sink.appendLine(line.text())
         return seq
+    }
+
+    private fun stamp(location: LocationSnapshot?): LocationSnapshot? {
+        if (location == null) return null
+        val level = levelId ?: return location
+        val gps = location.gps
+        val accuracy = gps?.accuracyM
+        val gpsOk = gps != null && accuracy != null && accuracy.isFinite() && accuracy <= gpsAnchorLimit()
+        val tracking = location.arcore?.tracking == "TRACKING"
+        val driftM = drift.meters
+        val good = goodSource(tracking, location.steps != null, driftM, stepDriftLimitM, gpsOk)
+        if (tracking || gpsOk) drift.reset()
+        val eastNorth = if (gps != null) gpsMeters(level, gps) else null
+        return location.copy(
+            goodSource = good,
+            stepDriftM = driftM,
+            gpsEastM = eastNorth?.first,
+            gpsNorthM = eastNorth?.second,
+        )
+    }
+
+    private fun gpsMeters(level: String, fix: Fix): Pair<Double, Double> {
+        val origin = gpsOrigins.getOrPut(level) { fix }
+        return localMeters(fix.lat, fix.lon, origin.lat, origin.lon)
     }
 
     private class OpenMark(val level: String, val location: LocationSnapshot?, val bssid: String?)

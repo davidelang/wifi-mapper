@@ -2,6 +2,7 @@ package com.davidlang.wifimapper
 
 import android.Manifest
 import android.app.Activity
+import android.graphics.Color
 import android.content.Intent
 import android.net.Uri
 import android.opengl.GLSurfaceView
@@ -31,6 +32,8 @@ import java.util.zip.ZipOutputStream
 class RecordingActivity : Activity() {
     private lateinit var app: WifiMapperApp
     private lateinit var status: TextView
+    private lateinit var positionWarning: TextView
+    private lateinit var recordingRoot: View
     private lateinit var counts: TextView
     private lateinit var permissionNote: TextView
     private lateinit var prompt: TextView
@@ -96,6 +99,8 @@ class RecordingActivity : Activity() {
         setContentView(R.layout.recording)
         title = S("Wi-Fi Mapper")
         status = findViewById(R.id.status)
+        positionWarning = findViewById(R.id.position_warning)
+        recordingRoot = findViewById(R.id.recording_root)
         counts = findViewById(R.id.counts)
         permissionNote = findViewById(R.id.permission_note)
         prompt = findViewById(R.id.prompt)
@@ -364,6 +369,7 @@ class RecordingActivity : Activity() {
             bleExtended = leExtendedAdvertising(this),
             bleRecord = bleOnNow,
             bleAllow = if (bleOnNow) bleAllow else null,
+            stepDriftM = WalkSettings.stepDriftM(this),
             gpsOff = if (gpsOn.isChecked) null else true,
             stepsOff = if (stepsOn.isChecked) null else true,
             arcoreOff = if (arcoreOn.isChecked) null else true,
@@ -810,7 +816,22 @@ class RecordingActivity : Activity() {
             }.joinToString("\n")
         }
         applyScreen()
+        paintPosition()
         refreshMap()
+    }
+
+    /** Red only when the latest position has no good source. Not a dialog or a toast. */
+    private fun paintPosition() {
+        val lost = app.recorder.openRunId != null && app.recorder.positionLost()
+        if (lost) {
+            recordingRoot.setBackgroundColor(Color.RED)
+            positionWarning.visibility = View.VISIBLE
+            positionWarning.text = S("You have no position. Go back to a good position and continue.")
+        } else {
+            recordingRoot.setBackgroundColor(Color.TRANSPARENT)
+            positionWarning.visibility = View.GONE
+            positionWarning.text = ""
+        }
     }
 
     private fun bindMap(saved: Bundle?) {

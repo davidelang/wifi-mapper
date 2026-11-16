@@ -1,6 +1,7 @@
 package com.davidlang.wifimapper
 
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -50,6 +51,97 @@ class StepTracker(private val stepLengthM: Double = WalkConstants.STEP_LENGTH_M)
         lastLevel = null
         frames.clear()
     }
+}
+
+/**
+ * Step distance since the last ARCore TRACKING sample or in-threshold GPS fix.
+ * The path itself is not moved.
+ */
+class DriftMeter {
+    var meters: Double = 0.0
+        private set
+    private var lastRaw: Long? = null
+    private var lastLevel: String? = null
+
+    fun onStep(level: String, sample: StepSample) {
+        val prev = lastRaw
+        val prevLevel = lastLevel
+        lastRaw = sample.raw
+        lastLevel = level
+        if (prev == null || prevLevel != level || sample.heading == null) return
+        val delta = sample.raw - prev
+        if (delta > 0) meters += delta * sample.stepLengthM
+    }
+
+    fun reset() {
+        meters = 0.0
+    }
+
+    fun clear() {
+        meters = 0.0
+        lastRaw = null
+        lastLevel = null
+    }
+}
+
+/**
+ * Azimuth of an upright phone. The rotation-vector matrix is for a flat device, so pitch near
+ * 90° collapses that azimuth. Remap so the heading is the back camera's horizontal direction.
+ * Radians, magnetic, clockwise from north. 0 is north and +π/2 is east. Not heading plus declination.
+ */
+internal fun uprightHeadingRadians(rotation: FloatArray): Double {
+    val out = FloatArray(9)
+    if (!remapAxes(rotation, AXIS_X, AXIS_Z, out)) {
+        return atan2(rotation.getOrElse(1) { 0f }.toDouble(), rotation.getOrElse(4) { 0f }.toDouble())
+    }
+    return atan2(out[1].toDouble(), out[4].toDouble())
+}
+
+internal fun rotationHeadingAccuracy(values: FloatArray): Double? {
+    if (values.size < 5) return null
+    val accuracy = values[4].toDouble()
+    if (!accuracy.isFinite() || accuracy < 0.0) return null
+    return accuracy
+}
+
+private const val AXIS_X = 1
+private const val AXIS_Z = 3
+
+/** Same axis remap as SensorManager.remapCoordinateSystem. [xAxis] and [yAxis] name the new axes. */
+private fun remapAxes(inR: FloatArray, xAxis: Int, yAxis: Int, outR: FloatArray): Boolean {
+    if (inR.size != outR.size || (outR.size != 9 && outR.size != 16)) return false
+    if ((xAxis and 0x7C) != 0 || (yAxis and 0x7C) != 0) return false
+    if ((xAxis and 0x3) == 0 || (yAxis and 0x3) == 0) return false
+    if ((xAxis and 0x3) == (yAxis and 0x3)) return false
+    var zAxis = xAxis xor yAxis
+    val x = (xAxis and 0x3) - 1
+    val y = (yAxis and 0x3) - 1
+    val z = (zAxis and 0x3) - 1
+    val axisY = (z + 1) % 3
+    val axisZ = (z + 2) % 3
+    if (((x xor axisY) or (y xor axisZ)) != 0) zAxis = zAxis xor 0x80
+    val sx = xAxis >= 0x80
+    val sy = yAxis >= 0x80
+    val sz = zAxis >= 0x80
+    val rowLength = if (outR.size == 16) 4 else 3
+    for (row in 0 until 3) {
+        val offset = row * rowLength
+        for (col in 0 until 3) {
+            if (x == col) outR[offset + col] = if (sx) -inR[offset] else inR[offset]
+            if (y == col) outR[offset + col] = if (sy) -inR[offset + 1] else inR[offset + 1]
+            if (z == col) outR[offset + col] = if (sz) -inR[offset + 2] else inR[offset + 2]
+        }
+    }
+    if (outR.size == 16) {
+        outR[3] = 0f
+        outR[7] = 0f
+        outR[11] = 0f
+        outR[12] = 0f
+        outR[13] = 0f
+        outR[14] = 0f
+        outR[15] = 1f
+    }
+    return true
 }
 
 /**

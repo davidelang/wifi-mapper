@@ -702,6 +702,188 @@ class WalkCodecTest {
     }
 
     @Test
+    fun uprightHeadingFacesTheBackCamera() {
+        val north = floatArrayOf(
+            1f, 0f, 0f,
+            0f, 0f, -1f,
+            0f, 1f, 0f,
+        )
+        assertEquals(0.0, uprightHeadingRadians(north), 1e-6)
+        val east = floatArrayOf(
+            0f, 0f, -1f,
+            -1f, 0f, 0f,
+            0f, 1f, 0f,
+        )
+        assertEquals(Math.PI / 2.0, uprightHeadingRadians(east), 1e-6)
+        val tip = 0.02
+        val up = kotlin.math.sqrt(1.0 - tip * tip)
+        val tipped = floatArrayOf(
+            up.toFloat(), tip.toFloat(), 0f,
+            0f, 0f, -1f,
+            (-tip).toFloat(), up.toFloat(), 0f,
+        )
+        val collapsed = kotlin.math.atan2(tipped[1].toDouble(), tipped[4].toDouble())
+        assertEquals(Math.PI / 2.0, collapsed, 1e-6)
+        assertEquals(0.0, uprightHeadingRadians(tipped), 1e-4)
+        assertNull(rotationHeadingAccuracy(floatArrayOf(1f, 2f, 3f, 4f)))
+        assertNull(rotationHeadingAccuracy(floatArrayOf(0f, 0f, 0f, 0f, -1f)))
+        assertEquals(0.2, rotationHeadingAccuracy(floatArrayOf(0f, 0f, 0f, 0f, 0.2f))!!, 1e-6)
+    }
+
+    @Test
+    fun headingStaysMagneticWithStepsOffAndDeclinationStaysBesideIt() {
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        assertFalse(h.recorder.positionLost())
+        val heading = 0.4
+        h.recorder.addPosition(
+            clocks(),
+            LocationSnapshot(
+                heading = heading,
+                headingFrame = "magnetic",
+                headingAccuracyRad = 0.2,
+            ),
+        )
+        val bare = JSONObject(h.runs.readLines(h.recorder.openRunId!!).first { JSONObject(it).getString("type") == "position" })
+        assertEquals(heading, bare.getDouble("heading"), 0.0)
+        assertEquals("magnetic", bare.getString("heading_frame"))
+        assertEquals(0.2, bare.getDouble("heading_accuracy_rad"), 0.0)
+        assertFalse(bare.has("steps"))
+        assertFalse(bare.has("declination_deg"))
+        assertFalse(bare.has("declination_lat"))
+        assertFalse(bare.has("declination_lon"))
+        assertFalse(bare.has("declination_alt_m"))
+        assertFalse(bare.has("declination_time_ms"))
+        assertTrue(h.recorder.positionLost())
+        val fix = Fix(lat = 37.0, lon = -122.0, accuracyM = 5.0, altitudeM = 10.0, timeMs = 99L)
+        val steps = StepSample(1L, heading, WalkConstants.STEP_LENGTH_M, 3.0, 4.0)
+        h.recorder.addPosition(
+            clocks(),
+            LocationSnapshot(
+                gps = fix,
+                steps = steps,
+                heading = heading,
+                headingFrame = "magnetic",
+                headingAccuracyRad = 0.2,
+                declinationDeg = 13.5,
+                declinationLat = fix.lat,
+                declinationLon = fix.lon,
+                declinationAltM = 10.0,
+                declinationTimeMs = 99L,
+            ),
+        )
+        val placed = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.last { it.type == "position" }
+        val loc = placed.location!!
+        assertEquals(heading, loc.heading!!, 0.0)
+        assertEquals(heading, loc.steps!!.heading!!, 0.0)
+        assertEquals(3.0, loc.steps!!.x, 0.0)
+        assertEquals(4.0, loc.steps!!.y, 0.0)
+        assertEquals(13.5, loc.declinationDeg!!, 0.0)
+        assertEquals(37.0, loc.declinationLat!!, 0.0)
+        assertEquals(-122.0, loc.declinationLon!!, 0.0)
+        assertEquals(10.0, loc.declinationAltM!!, 0.0)
+        assertEquals(99L, loc.declinationTimeMs)
+        assertEquals(0.0, loc.gpsEastM!!, 0.0)
+        assertEquals(0.0, loc.gpsNorthM!!, 0.0)
+        assertEquals("steps", loc.goodSource)
+        assertFalse(h.recorder.positionLost())
+    }
+
+    @Test
+    fun eachGenerationGetsOneAnchorAndDriftPicksTheGoodSource() {
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info().copy(stepDriftM = 10.0), clocks())
+        val run = JSONObject(h.runs.readLines(h.recorder.openRunId!!)[0])
+        assertEquals(10.0, run.getDouble("step_drift_m"), 0.0)
+        assertEquals(1, run.getInt("v"))
+        val heading = 0.0
+        val origin = h.recorder.noteSteps(100L, heading)!!
+        assertEquals(0.0, origin.x, 0.0)
+        assertEquals(0.0, origin.y, 0.0)
+        assertNotNull(h.recorder.addAnchor(clocks(), 3, 1.2, 0.05))
+        assertNull(h.recorder.addAnchor(clocks(), 3, 9.0, 0.9))
+        val stepped = h.recorder.noteSteps(101L, heading)!!
+        assertEquals(0.0, stepped.x, 0.0)
+        assertEquals(WalkConstants.STEP_LENGTH_M, stepped.y, 1e-9)
+        assertNotNull(h.recorder.addAnchor(clocks(), 4, heading, null))
+        val anchors = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.filter { it.type == "anchor" }
+        assertEquals(listOf(3, 4), anchors.map { it.anchor!!.generation })
+        assertEquals(1.2, anchors[0].anchor!!.heading!!, 0.0)
+        assertEquals("magnetic", anchors[0].anchor!!.headingFrame)
+        assertEquals("magnetic", anchors[0].anchor!!.source)
+        assertEquals(0.05, anchors[0].anchor!!.headingAccuracyRad!!, 0.0)
+        assertNull(anchors[0].location)
+        assertEquals(heading, anchors[1].anchor!!.heading!!, 0.0)
+        assertNull(anchors[1].anchor!!.headingAccuracyRad)
+        h.recorder.noteSteps(105L, heading)
+        h.recorder.addPosition(clocks(), LocationSnapshot(steps = StepSample(105L, heading, 0.75, stepped.x, stepped.y)))
+        val within = h.recorder.latestPosition()!!.location!!
+        assertEquals("steps", within.goodSource)
+        assertEquals(3.75, within.stepDriftM!!, 1e-9)
+        assertEquals(stepped.x, within.steps!!.x, 0.0)
+        h.recorder.noteSteps(121L, heading)
+        h.recorder.addPosition(clocks(), LocationSnapshot(steps = StepSample(121L, heading, 0.75, 0.0, 0.0)))
+        val lost = h.recorder.latestPosition()!!.location!!
+        assertNull(lost.goodSource)
+        assertEquals(15.75, lost.stepDriftM!!, 1e-9)
+        assertTrue(h.recorder.positionLost())
+        val loose = Fix(lat = 37.0, lon = -122.0, accuracyM = 40.0, timeMs = 1L)
+        h.recorder.addPosition(clocks(), LocationSnapshot(gps = loose, steps = StepSample(121L, heading, 0.75, 0.0, 1.0)))
+        assertNull(h.recorder.latestPosition()!!.location!!.goodSource)
+        assertEquals(15.75, h.recorder.latestPosition()!!.location!!.stepDriftM!!, 1e-9)
+        val tight = Fix(lat = 37.0, lon = -122.0, accuracyM = 15.0, timeMs = 2L)
+        val pose = ArPose(4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 1.0)
+        h.recorder.addPosition(
+            clocks(),
+            LocationSnapshot(
+                gps = tight,
+                steps = StepSample(121L, heading, 0.75, 1.5, 2.5),
+                arcore = ArFix("TRACKING", 4, pose),
+            ),
+        )
+        val tracked = h.recorder.latestPosition()!!.location!!
+        assertEquals("arcore", tracked.goodSource)
+        assertEquals(15.75, tracked.stepDriftM!!, 1e-9)
+        assertEquals(0.0, tracked.gpsEastM!!, 1e-6)
+        assertEquals(0.0, tracked.gpsNorthM!!, 1e-6)
+        assertEquals(1.5, tracked.steps!!.x, 0.0)
+        assertEquals(2.5, tracked.steps!!.y, 0.0)
+        assertEquals(4.0, tracked.arcore!!.pose.tx, 0.0)
+        assertEquals(6.0, tracked.arcore!!.pose.tz, 0.0)
+        assertFalse(h.recorder.positionLost())
+        h.recorder.addPosition(clocks(), LocationSnapshot(steps = StepSample(121L, heading, 0.75, 1.5, 2.5)))
+        assertEquals("steps", h.recorder.latestPosition()!!.location!!.goodSource)
+        assertEquals(0.0, h.recorder.latestPosition()!!.location!!.stepDriftM!!, 0.0)
+        val east = Fix(lat = 37.0, lon = -122.0 + metersEast(100.0, 37.0), accuracyM = 5.0, timeMs = 3L)
+        h.recorder.noteSteps(141L, heading)
+        h.recorder.addPosition(
+            clocks(),
+            LocationSnapshot(gps = east, steps = StepSample(141L, heading, 0.75, 1.5, 2.5)),
+        )
+        val byGps = h.recorder.latestPosition()!!.location!!
+        assertEquals("gps", byGps.goodSource)
+        assertEquals(15.0, byGps.stepDriftM!!, 1e-6)
+        assertEquals(100.0, byGps.gpsEastM!!, 0.05)
+        assertEquals(0.0, byGps.gpsNorthM!!, 0.05)
+        assertEquals(1.5, byGps.steps!!.x, 0.0)
+        assertEquals(2.5, byGps.steps!!.y, 0.0)
+        val at = placeSample(h.recorder.latestPosition()!!)
+        assertEquals(PlaceFrame.GPS, at!!.frame)
+        assertEquals(100.0, at.x, 0.05)
+        val scan = h.recorder.addScan(clocks(), listOf(BssidObs("aa:aa:aa:aa:aa:01", -40, 2412, 1L)), null)
+        val mark = h.recorder.addMark(clocks(), "door", null, null, null)
+        val range = h.recorder.addRtt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "fail"), null)
+        val rows = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }
+        assertEquals(true, rows.first { it.seq == scan }.unplaced)
+        assertEquals(true, rows.first { it.seq == mark }.unplaced)
+        assertEquals(true, rows.first { it.seq == range }.unplaced)
+        assertNull(placeSample(rows.first { it.seq == scan }))
+        assertNull(rows.first { it.seq == range }.location)
+    }
+
+    @Test
     fun uwbResultStoresDistanceAndAngle() {
         val sighting = UwbSighting(address = "ab:cd", distanceM = 1.25, azimuthDeg = 12.0, elevationDeg = -3.0)
         val line = RecordedLine(
@@ -1191,6 +1373,12 @@ class WalkCodecTest {
         assertTrue(design.contains("unfiltered BLE scan while the screen is off"))
         assertTrue(design.contains("does not add a filter or a second scan"))
         assertTrue(design.contains("blank mode does not promise BLE sightings"))
+        assertTrue(doc.contains("`heading` is magnetic radians"))
+        assertTrue(doc.contains("unscaled 0.75 m estimates"))
+        assertTrue(doc.contains("A bracket wider than 2 seconds is not a place."))
+        assertTrue(doc.contains("`step_drift_m`"))
+        assertTrue(design.contains("The screen is red only when no source is good."))
+        assertTrue(design.contains("without rotating the step path"))
         val helper = repoFile("app/src/main/lldp-listen/lldp-listen.c").readText()
         assertTrue(helper.contains("0x88cc"))
         assertFalse(helper.contains("ETH_P_ALL"))
@@ -1217,6 +1405,7 @@ class WalkCodecTest {
                 "lldp",
                 "ble",
                 "ble_state",
+                "anchor",
             ),
             lines.map { it.getString("type") }.toSet(),
         )
@@ -1258,6 +1447,19 @@ class WalkCodecTest {
             altitudeM = 3.0,
         )
         h.recorder.addPosition(clocks(), trailLocation())
+        h.recorder.addAnchor(clocks(), 7, 0.25, 0.01)
+        h.recorder.addScan(
+            clocks(),
+            listOf(BssidObs("aa:bb:cc:dd:ee:06", -70, 2412, 1L)),
+            LocationSnapshot(
+                arcore = ArFix(
+                    "PAUSED",
+                    9,
+                    ArPose(1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0),
+                    trackingFailure = "INSUFFICIENT_LIGHT",
+                ),
+            ),
+        )
         h.recorder.addScan(
             clocks(),
             listOf(fullBssid(fix)),
@@ -1309,7 +1511,7 @@ class WalkCodecTest {
             run = "base",
             level = "L",
             clocks = clocks(),
-            location = LocationSnapshot(steps = StepSample(1L, 0.0, 0.7, 0.0, 0.0)),
+            location = LocationSnapshot(steps = StepSample(1L, 0.0, 0.7, 0.0, 0.0), goodSource = "steps"),
         )
         val moving = RecordedLine(
             seq = 2,
@@ -1318,7 +1520,7 @@ class WalkCodecTest {
             run = "move",
             level = "L",
             clocks = clocks(),
-            location = LocationSnapshot(steps = StepSample(2L, 0.0, 0.7, 1.0, 1.0)),
+            location = LocationSnapshot(steps = StepSample(2L, 0.0, 0.7, 1.0, 1.0), goodSource = "steps"),
             uwbResult = UwbSighting(
                 address = "ab:cd",
                 distanceM = 1.5,
@@ -1374,6 +1576,7 @@ class WalkCodecTest {
         arcoreOff = true,
         stepsOff = true,
         uwbRanging = false,
+        stepDriftM = 10.0,
     )
 
     private fun fullBssid(fix: RttFix): BssidObs = BssidObs(
@@ -1404,6 +1607,14 @@ class WalkCodecTest {
             gpsUpdating = false,
             arcoreUpdating = false,
             stepsUpdating = false,
+            heading = 0.3,
+            headingFrame = "magnetic",
+            headingAccuracyRad = 0.05,
+            declinationDeg = 13.5,
+            declinationLat = 1.0,
+            declinationLon = 2.0,
+            declinationAltM = 0.0,
+            declinationTimeMs = 5L,
         )
     }
 
@@ -1470,6 +1681,14 @@ class WalkCodecTest {
             gpsUpdating = false,
             arcoreUpdating = false,
             stepsUpdating = false,
+            heading = 0.3,
+            headingFrame = "magnetic",
+            headingAccuracyRad = 0.05,
+            declinationDeg = 13.5,
+            declinationLat = 1.0,
+            declinationLon = 2.0,
+            declinationAltM = 4.0,
+            declinationTimeMs = 5L,
         )
     }
 
@@ -1563,6 +1782,10 @@ class WalkCodecTest {
     }
 
     private fun info(): RunInfo = RunInfo(sdk = 26, model = "Pixel", manufacturer = "Google", wifi = true)
+
+    private fun metersEast(meters: Double, lat: Double): Double {
+        return Math.toDegrees(meters / (6378137.0 * kotlin.math.cos(Math.toRadians(lat))))
+    }
 
     private fun clocks(utc: Long = 1_700_000_000_000L, mono: Long = 5_000_000L): Clocks {
         return Clocks(utcMs = utc, monoUs = mono, gpsUtcOffsetS = 18)

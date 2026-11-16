@@ -28,6 +28,7 @@ fun formatSample(sample: MapSample): String {
     parts += when (sample.frame) {
         PlaceFrame.CAMERA -> S("Placed by camera tracking")
         PlaceFrame.STEPS -> S("Placed by steps")
+        PlaceFrame.GPS -> S("Placed by GPS")
         PlaceFrame.MAP -> S("Placed on the shared map")
     }
     val association = sample.association

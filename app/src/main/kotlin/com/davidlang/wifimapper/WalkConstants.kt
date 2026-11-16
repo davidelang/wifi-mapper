@@ -12,6 +12,7 @@ object WalkConstants {
     const val BLE_WINDOW_MS = 1_000L
     const val THROTTLE_RETRY_MS = 30_000L
     const val GPS_ANCHOR_ACCURACY_M = 15.0
+    const val STEP_DRIFT_M = 10.0
     const val POSITION_INTERVAL_MS = 500L
     const val SOURCE_MAX_AGE_NS = 2_000_000_000L
 

@@ -5,13 +5,13 @@ import kotlin.math.hypot
 /**
  * One level, drawn from recorded lines. Drawing does not change the walk file.
  * Ground plane is tx/tz. Y is up and is not a map axis.
- * A missing arcore or steps object did not update, so it is not drawn again.
+ * A line is drawn from good_source. No good source is not drawn and no point is guessed.
  * RTT does not place the phone. A stored map point is not the recorded pose.
  * When both map coordinates are present, drawing uses that point.
  */
 enum class ShowMode { NONE, SSID, BSSID, STRONGEST }
 
-enum class PlaceFrame { CAMERA, STEPS, MAP }
+enum class PlaceFrame { CAMERA, STEPS, GPS, MAP }
 
 /** A spot farther than this from either walk is not compared. */
 const val FAR_SAMPLE_M = 5.0
@@ -252,21 +252,49 @@ internal fun drawPlace(line: RecordedLine): Placed? {
     return placeSample(line)
 }
 
-internal fun positionFrameKey(line: RecordedLine): String? {
-    val loc = line.location ?: return null
-    val ar = loc.arcore
-    if (ar != null && ar.tracking == "TRACKING") return "ar:" + ar.generation
-    if (loc.steps != null) return "steps"
+/**
+ * arcore while TRACKING, else steps while [stepDriftM] is within [stepDriftLimitM],
+ * else gps while the fix is inside the accuracy limit, else none.
+ */
+internal fun goodSource(
+    tracking: Boolean,
+    hasSteps: Boolean,
+    stepDriftM: Double,
+    stepDriftLimitM: Double,
+    gpsInLimit: Boolean,
+): String? {
+    if (tracking) return "arcore"
+    if (hasSteps && stepDriftM <= stepDriftLimitM) return "steps"
+    if (gpsInLimit) return "gps"
     return null
 }
 
-/** TRACKING uses tx/tz. Otherwise steps x/y. A stored map point is not used. */
+internal fun positionFrameKey(line: RecordedLine): String? {
+    val loc = line.location ?: return null
+    return when (loc.goodSource) {
+        "arcore" -> {
+            val ar = loc.arcore ?: return null
+            if (ar.tracking != "TRACKING") return null
+            "ar:" + ar.generation
+        }
+        "steps" -> if (loc.steps != null) "steps" else null
+        "gps" -> if (loc.gpsEastM != null && loc.gpsNorthM != null) "gps" else null
+        else -> null
+    }
+}
+
+/** good_source picks the coordinates. A stored map point is not used. No good source returns null. */
 internal fun placeSample(line: RecordedLine): Placed? {
     val key = positionFrameKey(line) ?: return null
     val loc = line.location ?: return null
     if (key.startsWith("ar:")) {
         val ar = loc.arcore ?: return null
         return Placed(ar.pose.tx, ar.pose.tz, PlaceFrame.CAMERA, key)
+    }
+    if (key == "gps") {
+        val east = loc.gpsEastM ?: return null
+        val north = loc.gpsNorthM ?: return null
+        return Placed(east, north, PlaceFrame.GPS, key)
     }
     val steps = loc.steps ?: return null
     return Placed(steps.x, steps.y, PlaceFrame.STEPS, key)
@@ -275,7 +303,8 @@ internal fun placeSample(line: RecordedLine): Placed? {
 internal data class TrailPlace(val placed: Placed, val snapshot: LocationSnapshot)
 
 /**
- * Camera bracket wins over a steps bracket. The two frames are not mixed.
+ * Camera bracket wins over a steps bracket. The frames are not mixed.
+ * A pair more than [WalkConstants.SOURCE_MAX_AGE_NS] apart is not a bracket.
  * [timeUs] outside every same-frame pair returns null.
  */
 internal fun trailAt(
@@ -303,6 +332,7 @@ internal fun trailAt(
         val stop = after[key] ?: continue
         val camera = key.startsWith("ar:")
         val span = stop.clocks.monoUs - start.clocks.monoUs
+        if (span > WalkConstants.SOURCE_MAX_AGE_NS / 1_000L) continue
         val better = when {
             bestKey == null -> true
             camera && !bestCamera -> true
@@ -329,17 +359,14 @@ internal fun trailAt(
     return TrailPlace(Placed(x, y, rawLo.frame, rawLo.key), between(loLine, hiLine, t, rawLo.key))
 }
 
-/** Carried-over rows and times with no same-frame bracket stay on the scan. */
+/** The row sits on the trail at heard_us. A missing bracket does not use the scan's arrival place. */
 internal fun observationPlace(
     lines: List<RecordedLine>,
     scan: RecordedLine,
     obs: BssidObs,
     useStoredMap: Boolean,
 ): Placed? {
-    val own = if (useStoredMap) drawPlace(scan) else placeSample(scan)
-    val requested = scan.requestedUs
-    if (requested != null && obs.heardUs < requested) return own
-    return trailAt(lines, scan.level, obs.heardUs, useStoredMap)?.placed ?: own
+    return trailAt(lines, scan.level, obs.heardUs, useStoredMap)?.placed
 }
 
 private fun between(lo: RecordedLine, hi: RecordedLine, t: Double, key: String): LocationSnapshot {
@@ -355,11 +382,25 @@ private fun between(lo: RecordedLine, hi: RecordedLine, t: Double, key: String):
             a.pose.qz,
             a.pose.qw,
         )
-        return LocationSnapshot(arcore = ArFix("TRACKING", a.generation, pose))
+        return LocationSnapshot(arcore = ArFix("TRACKING", a.generation, pose), goodSource = "arcore")
+    }
+    if (key == "gps") {
+        val aE = lo.location!!.gpsEastM ?: 0.0
+        val aN = lo.location!!.gpsNorthM ?: 0.0
+        val bE = hi.location!!.gpsEastM ?: aE
+        val bN = hi.location!!.gpsNorthM ?: aN
+        return LocationSnapshot(
+            goodSource = "gps",
+            gpsEastM = aE + (bE - aE) * t,
+            gpsNorthM = aN + (bN - aN) * t,
+        )
     }
     val a = lo.location!!.steps!!
     val b = hi.location!!.steps!!
-    return LocationSnapshot(steps = a.copy(x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t))
+    return LocationSnapshot(
+        steps = a.copy(x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t),
+        goodSource = "steps",
+    )
 }
 
 private fun pathsOf(samples: List<MapSample>): List<List<Int>> {

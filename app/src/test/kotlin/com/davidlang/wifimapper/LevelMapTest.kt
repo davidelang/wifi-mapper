@@ -324,6 +324,103 @@ class LevelMapTest {
     }
 
     @Test
+    fun trailWiderThanTwoSecondsIsNotAPlaceAndCameraStillWinsInsideIt() {
+        val limit = WalkConstants.SOURCE_MAX_AGE_NS / 1_000L
+        val stepsLo = position(1, 0L, 0.0)
+        val stepsWide = position(2, limit + 1L, 10.0)
+        assertNull(trailAt(listOf(stepsLo, stepsWide), "L", limit / 2L, useStoredMap = false))
+        val stepsInside = position(2, limit, 10.0)
+        val stepped = trailAt(listOf(stepsLo, stepsInside), "L", limit / 2L, useStoredMap = false)
+        assertEquals(PlaceFrame.STEPS, stepped!!.placed.frame)
+        assertEquals(5.0, stepped.placed.x, 0.001)
+        val cameraLo = position(3, 0L, 0.0).copy(
+            location = LocationSnapshot(
+                arcore = tracking(1, 0.0, 0.0, 1.0),
+                steps = step(3, 0.0, 0.0),
+                goodSource = "arcore",
+            ),
+        )
+        val cameraHi = position(4, limit, 10.0).copy(
+            location = LocationSnapshot(
+                arcore = tracking(1, 8.0, 0.0, 1.0),
+                steps = step(4, 10.0, 0.0),
+                goodSource = "arcore",
+            ),
+        )
+        val camera = trailAt(
+            listOf(stepsLo, stepsInside, cameraLo, cameraHi),
+            "L",
+            limit / 2L,
+            useStoredMap = false,
+        )
+        assertEquals(PlaceFrame.CAMERA, camera!!.placed.frame)
+        assertEquals(4.0, camera.placed.x, 0.001)
+        assertEquals(1.0, camera.placed.y, 0.001)
+    }
+
+    @Test
+    fun heardBeforeTheRequestStaysOnTheTrail() {
+        val left = position(1, 1_000L, 0.0)
+        val right = position(2, 3_000L, 10.0)
+        val early = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby").copy(heardUs = 1_000L)
+        val scan = line(3, steps = step(3, 99.0, 7.0), bssids = listOf(early)).copy(
+            clocks = Clocks(3_000L, 2_500L),
+            requestedUs = 1_500L,
+        )
+        val placed = observationPlace(listOf(left, right, scan), scan, early, useStoredMap = false)
+        assertEquals(0.0, placed!!.x, 0.0)
+        assertEquals(0.0, placed.y, 0.0)
+        val wideLeft = position(1, 0L, 0.0)
+        val wideRight = position(2, WalkConstants.SOURCE_MAX_AGE_NS / 1_000L + 1L, 10.0)
+        val heard = obs("aa:aa:aa:aa:aa:01", -40, 2412).copy(heardUs = 1_000L)
+        val gap = line(3, steps = step(3, 99.0, 7.0), bssids = listOf(heard)).copy(requestedUs = 2_000L)
+        assertNull(observationPlace(listOf(wideLeft, wideRight, gap), gap, heard, useStoredMap = false))
+    }
+
+    @Test
+    fun goodSourceOrderPlacesCameraThenStepsThenGps() {
+        val pose = tracking(4, 2.0, 9.0, 3.0)
+        val walked = step(1, 8.0, 7.0)
+        val camera = line(1, ar = pose, steps = walked).copy(
+            location = LocationSnapshot(
+                arcore = pose,
+                steps = walked,
+                gpsEastM = 20.0,
+                gpsNorthM = 30.0,
+                goodSource = "arcore",
+            ),
+        )
+        val atCamera = placeSample(camera)
+        assertEquals(2.0, atCamera!!.x, 0.0)
+        assertEquals(3.0, atCamera.y, 0.0)
+        assertEquals(PlaceFrame.CAMERA, atCamera.frame)
+        assertEquals("ar:4", atCamera.key)
+        assertEquals(8.0, camera.location!!.steps!!.x, 0.0)
+        assertEquals(2.0, camera.location!!.arcore!!.pose.tx, 0.0)
+        val stepped = camera.copy(
+            location = camera.location!!.copy(goodSource = "steps"),
+        )
+        val atSteps = placeSample(stepped)
+        assertEquals(8.0, atSteps!!.x, 0.0)
+        assertEquals(7.0, atSteps.y, 0.0)
+        assertEquals(PlaceFrame.STEPS, atSteps.frame)
+        val gps = camera.copy(location = camera.location!!.copy(goodSource = "gps"))
+        val atGps = placeSample(gps)
+        assertEquals(20.0, atGps!!.x, 0.0)
+        assertEquals(30.0, atGps.y, 0.0)
+        assertEquals(PlaceFrame.GPS, atGps.frame)
+        assertEquals("gps", atGps.key)
+        assertEquals(8.0, gps.location!!.steps!!.x, 0.0)
+        assertEquals(3.0, gps.location!!.arcore!!.pose.tz, 0.0)
+        assertNull(placeSample(camera.copy(location = camera.location!!.copy(goodSource = null))))
+        assertEquals("arcore", goodSource(true, true, 100.0, 10.0, true))
+        assertEquals("steps", goodSource(false, true, 10.0, 10.0, true))
+        assertEquals("gps", goodSource(false, true, 10.01, 10.0, true))
+        assertNull(goodSource(false, true, 10.01, 10.0, false))
+        assertNull(goodSource(false, false, 0.0, 10.0, false))
+    }
+
+    @Test
     fun sameRadioIsNotContention() {
         val primary = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby", mbssid = listOf(MbssidProfile("aa:aa:aa:aa:aa:02", "guest")))
         val profile = obs("aa:aa:aa:aa:aa:02", -45, 2412, ssid = "guest")
@@ -511,12 +608,20 @@ class LevelMapTest {
             requestedUs = 1_500L,
         )
         val onScan = drawLevel(listOf(left, right, carried), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
-        assertEquals(99.0, onScan.samples[2].x, 0.0)
+        assertEquals(0.0, onScan.samples[2].x, 0.0)
         val cameraLo = position(4, 1_000L, 0.0).copy(
-            location = LocationSnapshot(arcore = tracking(1, 0.0, 0.0, 0.0), steps = step(4, 0.0, 0.0)),
+            location = LocationSnapshot(
+                arcore = tracking(1, 0.0, 0.0, 0.0),
+                steps = step(4, 0.0, 0.0),
+                goodSource = "arcore",
+            ),
         )
         val cameraHi = position(5, 3_000L, 10.0).copy(
-            location = LocationSnapshot(arcore = tracking(1, 0.0, 0.0, 4.0), steps = step(5, 10.0, 0.0)),
+            location = LocationSnapshot(
+                arcore = tracking(1, 0.0, 0.0, 4.0),
+                steps = step(5, 10.0, 0.0),
+                goodSource = "arcore",
+            ),
         )
         val mixed = drawLevel(listOf(left, right, cameraLo, cameraHi, scan), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
         val blob = mixed.samples.first { it.seq == 3 }
@@ -539,13 +644,13 @@ class LevelMapTest {
         )
         val first = line(2).copy(
             type = "lldp",
-            location = LocationSnapshot(steps = step(2, 1.0, 2.0)),
+            location = LocationSnapshot(steps = step(2, 1.0, 2.0), goodSource = "steps"),
             markBssid = "AA:AA:AA:AA:AA:01",
             lldpPort = "Gi1/0/1",
         )
         val later = line(3).copy(
             type = "lldp",
-            location = LocationSnapshot(steps = step(3, 9.0, 9.0)),
+            location = LocationSnapshot(steps = step(3, 9.0, 9.0), goodSource = "steps"),
             markBssid = "aa:aa:aa:aa:aa:01",
             lldpSystem = "core",
             lldpPort = "Gi1/0/2",
@@ -1024,7 +1129,11 @@ class LevelMapTest {
     ): RecordedLine {
         val steps = step(seq, x, y)
         return line(seq, steps = steps).copy(
-            location = LocationSnapshot(steps = steps, gps = Fix(lat, lon, accuracyM = acc, timeMs = time)),
+            location = LocationSnapshot(
+                steps = steps,
+                gps = Fix(lat, lon, accuracyM = acc, timeMs = time),
+                goodSource = "steps",
+            ),
         )
     }
 
@@ -1103,7 +1212,16 @@ class LevelMapTest {
         steps: StepSample? = null,
         bssids: List<BssidObs>? = null,
     ): RecordedLine {
-        val location = if (ar == null && steps == null) null else LocationSnapshot(arcore = ar, steps = steps)
+        val good = when {
+            ar?.tracking == "TRACKING" -> "arcore"
+            steps != null -> "steps"
+            else -> null
+        }
+        val location = if (ar == null && steps == null) {
+            null
+        } else {
+            LocationSnapshot(arcore = ar, steps = steps, goodSource = good, stepDriftM = 0.0)
+        }
         return RecordedLine(
             seq = seq,
             type = "scan",

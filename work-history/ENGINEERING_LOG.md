@@ -191,3 +191,9 @@
 - Approved plan: sandbox/plans/ble-record-allowlist-20261115-1734-plan.md
 - Work: checkbox gates the walk Bluetooth collection scan; venue ble allowlist filters that scan; keep ble entries through save
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-15 - heading and good position execution start
+
+- Approved plan: sandbox/plans/heading-and-good-position-20261115-1811-plan.md
+- Work: upright magnetic heading and declination on position lines, one north anchor per ARCore generation, good-position placement, red screen, trail bracket cap, rows at heard_us
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

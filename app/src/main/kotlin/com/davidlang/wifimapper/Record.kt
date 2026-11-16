@@ -34,6 +34,7 @@ data class RunInfo(
     val uwbRanging: Boolean? = null,
     val bleRecord: Boolean? = null,
     val bleAllow: List<String>? = null,
+    val stepDriftM: Double? = null,
 ) {
     companion object
 }
@@ -148,7 +149,23 @@ data class GnssFix(
 
 data class ArPose(val tx: Double, val ty: Double, val tz: Double, val qx: Double, val qy: Double, val qz: Double, val qw: Double)
 
-data class ArFix(val tracking: String, val generation: Int, val pose: ArPose) {
+data class ArFix(
+    val tracking: String,
+    val generation: Int,
+    val pose: ArPose,
+    val trackingFailure: String? = null,
+) {
+    companion object
+}
+
+/** Magnetic north at the moment one ARCore generation enters TRACKING. It does not rotate poses. */
+data class NorthAnchor(
+    val generation: Int,
+    val heading: Double?,
+    val headingFrame: String,
+    val source: String,
+    val headingAccuracyRad: Double?,
+) {
     companion object
 }
 
@@ -193,6 +210,18 @@ data class LocationSnapshot(
     val gpsUpdating: Boolean? = null,
     val arcoreUpdating: Boolean? = null,
     val stepsUpdating: Boolean? = null,
+    val heading: Double? = null,
+    val headingFrame: String? = null,
+    val headingAccuracyRad: Double? = null,
+    val declinationDeg: Double? = null,
+    val declinationLat: Double? = null,
+    val declinationLon: Double? = null,
+    val declinationAltM: Double? = null,
+    val declinationTimeMs: Long? = null,
+    val goodSource: String? = null,
+    val stepDriftM: Double? = null,
+    val gpsEastM: Double? = null,
+    val gpsNorthM: Double? = null,
 ) {
     companion object
 }
@@ -235,6 +264,8 @@ data class RecordedLine(
     val bleReason: String? = null,
     val bleError: Int? = null,
     val bleAllow: List<String>? = null,
+    val unplaced: Boolean? = null,
+    val anchor: NorthAnchor? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -289,6 +320,8 @@ data class RecordedLine(
             o.putValue("error", bleError)
         }
         if (type == "level" && bleAllow != null) o.put("ble_allow", jsonStrings(bleAllow))
+        if (unplaced == true) o.put("unplaced", true)
+        if (type == "anchor" && anchor != null) anchor.write(o)
         return o
     }
 
@@ -317,7 +350,7 @@ data class RecordedLine(
                 markLabel = o.optStringOrNull("mark_label"),
                 markBssid = o.optStringOrNull("mark_bssid"),
                 bssids = bssids,
-                location = LocationSnapshot.parse(o),
+                location = LocationSnapshot.parse(o, type != "anchor" && type != "run"),
                 association = if (o.has("association")) Association.parse(o.getJSONObject("association")) else null,
                 cached = if (o.optBoolOrNull("cached") == true) true else null,
                 resultsUpdated = o.optBoolOrNull("results_updated"),
@@ -342,6 +375,8 @@ data class RecordedLine(
                 bleReason = if (type == "ble_state") o.optStringOrNull("reason") else null,
                 bleError = if (type == "ble_state") o.optIntOrNull("error") else null,
                 bleAllow = if (type == "level" && o.has("ble_allow")) readStrings(o.getJSONArray("ble_allow")) else null,
+                unplaced = if (o.optBoolOrNull("unplaced") == true) true else null,
+                anchor = if (type == "anchor") NorthAnchor.parse(o) else null,
             )
         }
     }
@@ -376,6 +411,7 @@ private fun RunInfo.write(o: JSONObject) {
     if (uwbRanging != null) o.put("uwb_ranging", uwbRanging)
     if (bleRecord != null) o.put("ble_record", bleRecord)
     if (bleRecord == true) o.put("ble_allow", jsonStrings(bleAllow.orEmpty()))
+    o.putValue("step_drift_m", stepDriftM)
 }
 
 private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
@@ -407,6 +443,7 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     uwbRanging = o.optBoolOrNull("uwb_ranging"),
     bleRecord = o.optBoolOrNull("ble_record"),
     bleAllow = if (o.has("ble_allow")) readStrings(o.getJSONArray("ble_allow")) else null,
+    stepDriftM = o.optDoubleOrNull("step_drift_m"),
 )
 
 private fun jsonStrings(values: List<String>): JSONArray {
@@ -652,7 +689,9 @@ private fun ArFix.toJson(): JSONObject {
     val poseJson = JSONObject()
         .put("tx", pose.tx).put("ty", pose.ty).put("tz", pose.tz)
         .put("qx", pose.qx).put("qy", pose.qy).put("qz", pose.qz).put("qw", pose.qw)
-    return JSONObject().put("tracking", tracking).put("generation", generation).put("pose", poseJson)
+    val o = JSONObject().put("tracking", tracking).put("generation", generation).put("pose", poseJson)
+    o.putValue("tracking_failure", trackingFailure)
+    return o
 }
 
 private fun ArFix.Companion.parse(o: JSONObject): ArFix {
@@ -664,8 +703,25 @@ private fun ArFix.Companion.parse(o: JSONObject): ArFix {
             p.getDouble("tx"), p.getDouble("ty"), p.getDouble("tz"),
             p.getDouble("qx"), p.getDouble("qy"), p.getDouble("qz"), p.getDouble("qw"),
         ),
+        trackingFailure = o.optStringOrNull("tracking_failure"),
     )
 }
+
+private fun NorthAnchor.write(o: JSONObject) {
+    o.put("generation", generation)
+    o.putValue("heading", heading)
+    o.put("heading_frame", headingFrame)
+    o.put("source", source)
+    o.putValue("heading_accuracy_rad", headingAccuracyRad)
+}
+
+private fun NorthAnchor.Companion.parse(o: JSONObject) = NorthAnchor(
+    generation = o.getInt("generation"),
+    heading = o.optDoubleOrNull("heading"),
+    headingFrame = o.optString("heading_frame", "magnetic"),
+    source = o.optString("source", "magnetic"),
+    headingAccuracyRad = o.optDoubleOrNull("heading_accuracy_rad"),
+)
 
 private fun StepSample.toJson(): JSONObject {
     val o = JSONObject()
@@ -828,9 +884,21 @@ private fun LocationSnapshot.write(o: JSONObject) {
     if (uwb != null) o.put("uwb", JSONArray().apply { uwb.forEach { put(it.toJson()) } })
     if (ble != null) o.put("ble", JSONArray().apply { ble.forEach { put(it.toJson()) } })
     if (nan != null) o.put("nan", JSONArray().apply { nan.forEach { put(it.toJson()) } })
+    o.putValue("heading", heading)
+    o.putValue("heading_frame", headingFrame)
+    o.putValue("heading_accuracy_rad", headingAccuracyRad)
+    o.putValue("declination_deg", declinationDeg)
+    o.putValue("declination_lat", declinationLat)
+    o.putValue("declination_lon", declinationLon)
+    o.putValue("declination_alt_m", declinationAltM)
+    o.putValue("declination_time_ms", declinationTimeMs)
+    o.putValue("good_source", goodSource)
+    o.putValue("step_drift_m", stepDriftM)
+    o.putValue("gps_east_m", gpsEastM)
+    o.putValue("gps_north_m", gpsNorthM)
 }
 
-private fun LocationSnapshot.Companion.parse(o: JSONObject): LocationSnapshot? {
+private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true): LocationSnapshot? {
     val gnss = if (o.has("gnss")) GnssFix.parse(o.getJSONObject("gnss")) else null
     val uwb = if (o.has("uwb")) {
         val arr = o.getJSONArray("uwb")
@@ -864,6 +932,7 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject): LocationSnapshot? {
     } else {
         null
     }
+    val headingFrame = if (pose) o.optStringOrNull("heading_frame") else null
     val snap = LocationSnapshot(
         gps = if (o.has("gps")) Fix.parse(o.getJSONObject("gps")) else null,
         network = if (o.has("network")) Fix.parse(o.getJSONObject("network")) else null,
@@ -878,11 +947,26 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject): LocationSnapshot? {
         gpsUpdating = o.optBoolOrNull("gps_updating"),
         arcoreUpdating = o.optBoolOrNull("arcore_updating"),
         stepsUpdating = o.optBoolOrNull("steps_updating"),
+        heading = if (headingFrame != null) o.optDoubleOrNull("heading") else null,
+        headingFrame = headingFrame,
+        headingAccuracyRad = if (pose) o.optDoubleOrNull("heading_accuracy_rad") else null,
+        declinationDeg = if (pose) o.optDoubleOrNull("declination_deg") else null,
+        declinationLat = if (pose) o.optDoubleOrNull("declination_lat") else null,
+        declinationLon = if (pose) o.optDoubleOrNull("declination_lon") else null,
+        declinationAltM = if (pose) o.optDoubleOrNull("declination_alt_m") else null,
+        declinationTimeMs = if (pose) o.optLongOrNull("declination_time_ms") else null,
+        goodSource = if (pose) o.optStringOrNull("good_source") else null,
+        stepDriftM = if (pose) o.optDoubleOrNull("step_drift_m") else null,
+        gpsEastM = if (pose) o.optDoubleOrNull("gps_east_m") else null,
+        gpsNorthM = if (pose) o.optDoubleOrNull("gps_north_m") else null,
     )
     val empty = snap.gps == null && snap.network == null && snap.fused == null && snap.gnss == null &&
         snap.arcore == null && snap.steps == null && snap.baroHpa == null && snap.uwb == null &&
         snap.ble == null && snap.nan == null && snap.gpsUpdating == null &&
-        snap.arcoreUpdating == null && snap.stepsUpdating == null
+        snap.arcoreUpdating == null && snap.stepsUpdating == null &&
+        snap.heading == null && snap.headingFrame == null && snap.goodSource == null &&
+        snap.stepDriftM == null && snap.gpsEastM == null && snap.gpsNorthM == null &&
+        snap.declinationDeg == null
     return if (empty) null else snap
 }
 

@@ -16,7 +16,7 @@ A level's marked SSIDs and saved radio positions are `filesDir/venue/<level>.jso
 
 These are preference files, not walk lines:
 
-- `walk_settings` stores `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `gps`, `steps`, `arcore`, `ble_record`, `gps_anchor_m`, `green_dbm`, `yellow_dbm`, `orange_dbm`, `contention_floor_dbm`, `contention_margin_db`, `contention_tint`, `hidden_ssids`, and `hidden_bssids`. A missing `gps`, `steps`, or `arcore` value follows the phone. A missing `ble_record` is on when the selected level's venue `ble` list has a MAC, and off when that list is empty. A stored true or false wins on every level. `ble_window_ms` is the Bluetooth batch window. The choices are 1, 2, 5, and 10 seconds. The default is 1000 ms.
+- `walk_settings` stores `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `gps`, `steps`, `arcore`, `ble_record`, `gps_anchor_m`, `step_drift_m`, `green_dbm`, `yellow_dbm`, `orange_dbm`, `contention_floor_dbm`, `contention_margin_db`, `contention_tint`, `hidden_ssids`, and `hidden_bssids`. `step_drift_m` defaults to 10. It is how far steps may run, in meters, after the last camera or in-threshold GPS fix before steps stop being a good position. A missing `gps`, `steps`, or `arcore` value follows the phone. A missing `ble_record` is on when the selected level's venue `ble` list has a MAC, and off when that list is empty. A stored true or false wins on every level. `ble_window_ms` is the Bluetooth batch window. The choices are 1, 2, 5, and 10 seconds. The default is 1000 ms.
 - `walk_library` stores `tree` and `hidden`.
 - `device_id` stores `id`, written once. `device_id` is excluded from backup.
 - `tips` stores `tip_record` as `STATE|time|token`.
@@ -25,7 +25,7 @@ Sharing writes a temporary copy of the same walk bytes, or a zip of those files,
 
 ## Walk lines
 
-`Store` appends `run`, `level`, `position`, `scan`, `scan_attempt`, `association`, `rtt`, `uwb`, `uwb_state`, `mark`, `lldp`, `ble`, and `ble_state`. There is no end line. A torn last line is skipped. Earlier lines still load.
+`Store` appends `run`, `level`, `position`, `anchor`, `scan`, `scan_attempt`, `association`, `rtt`, `uwb`, `uwb_state`, `mark`, `lldp`, `ble`, and `ble_state`. There is no end line. A torn last line is skipped. Earlier lines still load.
 
 `RecordedLine.toJson` writes `v`, `seq`, `type`, `device`, `run`, `level`, `utc_ms`, and `mono_us` on every line. Schema `v` stays 1. `gps_utc_offset_s` is written when the clocks have a GPS-UTC offset.
 
@@ -37,7 +37,7 @@ An older `rtt` line may still carry `scan_seq`, the `seq` of the scan in that sa
 
 ### `run`
 
-`RunInfo.write` adds, when set: `sdk`, `model`, `manufacturer`, `wifi`, `wifi_6ghz`, `rtt`, `uwb`, `ble_scan`, `gnss_measurements`, `barometer`, `step_counter`, `rotation_vector`, `arcore`, `location_services`, `device_label`, `version_name`, `automatic_time`, `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `ble_extended`, `gps_off`, `arcore_off`, `steps_off`, `uwb_ranging`, `ble_record`, and `ble_allow`. `gps_off`, `arcore_off`, and `steps_off` are written only as `true`. `ble_window_ms` is the batch window used for that run. `ble_extended` is true when extended advertising was supported, and false when the adapter answered that it was not. `ble_record` is `true` or `false`, the value at start. When `ble_record` is `true`, `ble_allow` is the filter in use at start. An empty array means every heard device was recorded. When `ble_record` is `false`, `ble_allow` is omitted. A mid-run toggle does not rewrite this line. The line may include an `association` object.
+`RunInfo.write` adds, when set: `sdk`, `model`, `manufacturer`, `wifi`, `wifi_6ghz`, `rtt`, `uwb`, `ble_scan`, `gnss_measurements`, `barometer`, `step_counter`, `rotation_vector`, `arcore`, `location_services`, `device_label`, `version_name`, `automatic_time`, `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `ble_extended`, `gps_off`, `arcore_off`, `steps_off`, `uwb_ranging`, `ble_record`, `ble_allow`, and `step_drift_m`. `step_drift_m` is the walk setting for that run. The default is 10. `gps_off`, `arcore_off`, and `steps_off` are written only as `true`. `ble_window_ms` is the batch window used for that run. `ble_extended` is true when extended advertising was supported, and false when the adapter answered that it was not. `ble_record` is `true` or `false`, the value at start. When `ble_record` is `true`, `ble_allow` is the filter in use at start. An empty array means every heard device was recorded. When `ble_record` is `false`, `ble_allow` is omitted. A mid-run toggle does not rewrite this line. The line may include an `association` object.
 
 ### `level`
 
@@ -45,7 +45,11 @@ An older `rtt` line may still carry `scan_seq`, the `seq` of the scan in that sa
 
 ### `position`
 
-A location snapshot written while the run is open. The snapshot uses a 2 second source age. It carries `baro` when there is a reading. It does not carry `gnss`, `ble`, `uwb`, or `nan`.
+A location snapshot written while the run is open. The snapshot uses a 2 second source age. It carries `baro` when there is a reading. It does not carry `gnss`, `ble`, `uwb`, or `nan`. `heading` is magnetic radians, clockwise from north, the same value steps integrate. It is never heading plus declination. `heading_frame` is `magnetic`. `heading_accuracy_rad` is present when the rotation vector reports one. `declination_deg`, `declination_lat`, `declination_lon`, `declination_alt_m`, and `declination_time_ms` are present when the line has a fresh GPS fix and come from `GeomagneticField`. With no fresh fix those keys are omitted. Declination is not written into `heading` or into step `x` or `y`. `good_source` is `arcore` while that pose is `TRACKING`, otherwise `steps` while `step_drift_m` is within the run's `step_drift_m` setting, otherwise `gps` while accuracy is within `gps_anchor_m` and the fix is fresh, otherwise omitted. The first match wins. `step_drift_m` on this line is the step distance since the previous `arcore` or in-threshold `gps` good position. Step distances are unscaled 0.75 m estimates. `gps_east_m` and `gps_north_m` are present whenever the line has a fresh fix, including when `good_source` is the camera or steps. +x is east and +y is north from the first fresh fix of that level in the run. They do not change step `x`/`y` or ARCore `tx`/`tz`. A bracket wider than 2 seconds is not a place.
+
+### `anchor`
+
+One line when an ARCore generation enters `TRACKING`, including after a loss. A later generation gets its own line. Keys: `generation`, `heading`, `heading_frame`, `source`, and `heading_accuracy_rad` when known. `heading_frame` and `source` are `magnetic`. The anchor does not rotate the step path or the ARCore pose. Poses are not rewritten into north.
 
 ### `scan`
 
@@ -105,7 +109,7 @@ Used on an `rtt` line and inside a BSSID. Keys: `status`, `distance_m`, `distanc
 
 ## Location snapshot
 
-`LocationSnapshot.write` puts the snapshot on the line that carries it (a `scan`, a `mark`, a `position`, an `rtt`, an `lldp`, or a `ble` line). Keys: `gps_updating`, `arcore_updating`, and `steps_updating` (each only when `false`); `gps`, `network`, `fused`, `gnss`, `arcore`, `steps`, `baro`, `uwb`, `ble`, and `nan`. A `position` line omits `gnss`, `ble`, `uwb`, and `nan`.
+`LocationSnapshot.write` puts the snapshot on the line that carries it (a `scan`, a `mark`, a `position`, an `rtt`, an `lldp`, or a `ble` line). Keys: `gps_updating`, `arcore_updating`, and `steps_updating` (each only when `false`); `gps`, `network`, `fused`, `gnss`, `arcore`, `steps`, `baro`, `uwb`, `ble`, and `nan`; `heading`, `heading_frame`, `heading_accuracy_rad`, `declination_deg`, `declination_lat`, `declination_lon`, `declination_alt_m`, `declination_time_ms`, `good_source`, `step_drift_m`, `gps_east_m`, and `gps_north_m`. A `position` line omits `gnss`, `ble`, `uwb`, and `nan`. A `scan`, `mark`, or `rtt` line whose snapshot has no `good_source` stores `unplaced` true and is not drawn. No guessed point is written.
 
 Collection writes the GPS provider fix as `gps`. It does not request `NETWORK_PROVIDER` or fused location, so a recorded line does not gain `network` or `fused`. The writer still emits those two objects when a snapshot already contains them.
 
@@ -113,9 +117,9 @@ A fix (`gps`, and the same shape for `network` and `fused`) has `lat`, `lon`, `a
 
 `gnss` has `time_nanos`, `full_bias_nanos`, `bias_nanos`, and one array per constellation present: `gps`, `glonass`, `galileo`, `beidou`, `qzss`, `sbas`, and `irnss`. Each satellite has `svid`, `signal_dbhz`, `pseudorange_m`, `pseudorange_rate_mps`, `received_sv_time_ns`, `received_sv_time_uncertainty_ns`, `state`, `time_offset_ns`, and `used`.
 
-`arcore` has `tracking`, `generation`, and `pose`. `pose` has `tx`, `ty`, `tz`, `qx`, `qy`, `qz`, and `qw`.
+`arcore` has `tracking`, `generation`, and `pose`. `pose` has `tx`, `ty`, `tz`, `qx`, `qy`, `qz`, and `qw`. `tracking_failure` is stored when the pose is not `TRACKING` and the platform reports a reason.
 
-`steps` has `raw`, `heading`, `step_length_m`, `x`, and `y`.
+`steps` has `raw`, `heading`, `step_length_m`, `x`, and `y`. `heading` here is the same magnetic radians as the position line. `step_length_m` stays 0.75. The anchor heading does not rotate `x` or `y`.
 
 Each entry in the snapshot's `uwb` array has `address`, `distance_m`, `rssi`, `azimuth_deg`, `elevation_deg`, `heading`, and `map_azimuth_deg`. That array is not the `uwb` line.
 

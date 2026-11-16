@@ -6,6 +6,7 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import com.google.ar.core.Config
 import com.google.ar.core.Session
+import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -147,8 +148,15 @@ class ArWalker(
             return
         }
         val camera = frame.camera
-        generation.onTracking(camera.trackingState == TrackingState.TRACKING)
+        val tracking = camera.trackingState == TrackingState.TRACKING
+        generation.onTracking(tracking)
         val pose = camera.pose
+        val failure = if (!tracking) {
+            val reason = camera.trackingFailureReason
+            if (reason != TrackingFailureReason.NONE) reason.name else null
+        } else {
+            null
+        }
         publish(
             ArFix(
                 tracking = camera.trackingState.name,
@@ -162,6 +170,7 @@ class ArWalker(
                     qz = pose.qz().toDouble(),
                     qw = pose.qw().toDouble(),
                 ),
+                trackingFailure = failure,
             ),
         )
     }

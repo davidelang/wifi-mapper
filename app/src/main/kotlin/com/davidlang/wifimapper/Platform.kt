@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -471,6 +472,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var lastRaw: Long? = null
     private var lastStepRaw: Long? = null
     @Volatile private var lastHeading: Double? = null
+    @Volatile private var lastHeadingAccuracy: Double? = null
     private val nan = mutableListOf<NanSighting>()
     @Volatile private var arFix: ArFix? = null
     @Volatile private var arElapsed: Long = 0L
@@ -487,6 +489,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val previous = arFix
             arFix = value
             arElapsed = if (value != null) SystemClock.elapsedRealtimeNanos() else 0L
+            val entered = value?.tracking == "TRACKING" &&
+                (previous?.tracking != "TRACKING" || previous.generation != value.generation)
+            if (entered) writeAnchor(value.generation)
             if (previous?.tracking != value?.tracking || previous?.generation != value?.generation) {
                 writePositionNow()
             }
@@ -542,10 +547,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 }
                 Sensor.TYPE_ROTATION_VECTOR -> {
                     val r = FloatArray(9)
-                    val o = FloatArray(3)
                     SensorManager.getRotationMatrixFromVector(r, event.values)
-                    SensorManager.getOrientation(r, o)
-                    lastHeading = o[0].toDouble()
+                    lastHeading = uprightHeadingRadians(r)
+                    lastHeadingAccuracy = rotationHeadingAccuracy(event.values)
                     if (stepsOn) publishSteps()
                 }
             }
@@ -580,6 +584,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         gpsOn = options.gps
         stepsOn = options.steps
         arcoreOn = options.arcore
+        recorder.gpsAnchorLimit = { WalkSettings.gpsAnchorAccuracyM(context) }
         scanTimeoutMs = options.scanTimeoutMs
         pauseMs = options.pauseMs
         bleWindowMs = options.bleWindowMs.coerceAtLeast(1L)
@@ -785,16 +790,18 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val (gpsOut, gpsUpdating) = fresh(gpsOn, gps, gpsElapsed, done)
         val (arOut, arUpdating) = fresh(arcoreOn, arFix, arElapsed, done)
         val (stepsOut, stepsUpdating) = fresh(stepsOn, steps, stepsElapsed, done)
-        return LocationSnapshot(
-            gps = gpsOut,
-            gnss = gnss,
-            arcore = arOut,
-            steps = stepsOut,
-            baroHpa = baro,
-            nan = nanCopy,
-            gpsUpdating = gpsUpdating,
-            arcoreUpdating = arUpdating,
-            stepsUpdating = stepsUpdating,
+        return withPose(
+            LocationSnapshot(
+                gps = gpsOut,
+                gnss = gnss,
+                arcore = arOut,
+                steps = stepsOut,
+                baroHpa = baro,
+                nan = nanCopy,
+                gpsUpdating = gpsUpdating,
+                arcoreUpdating = arUpdating,
+                stepsUpdating = stepsUpdating,
+            ),
         )
     }
 
@@ -804,15 +811,53 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val (gpsOut, gpsUpdating) = aged(gpsOn, gps, gpsElapsed, now)
         val (arOut, arUpdating) = aged(arcoreOn, arFix, arElapsed, now)
         val (stepsOut, stepsUpdating) = aged(stepsOn, steps, stepsElapsed, now)
-        return LocationSnapshot(
-            gps = gpsOut,
-            arcore = arOut,
-            steps = stepsOut,
-            baroHpa = baro,
-            gpsUpdating = gpsUpdating,
-            arcoreUpdating = arUpdating,
-            stepsUpdating = stepsUpdating,
+        return withPose(
+            LocationSnapshot(
+                gps = gpsOut,
+                arcore = arOut,
+                steps = stepsOut,
+                baroHpa = baro,
+                gpsUpdating = gpsUpdating,
+                arcoreUpdating = arUpdating,
+                stepsUpdating = stepsUpdating,
+            ),
         )
+    }
+
+    /** Magnetic heading, and declination from the fresh fix. Heading is not heading plus declination. */
+    private fun withPose(base: LocationSnapshot): LocationSnapshot {
+        val heading = lastHeading
+        val fix = base.gps
+        val declination = if (fix != null) geomagneticDeclination(fix) else null
+        return base.copy(
+            heading = heading,
+            headingFrame = if (heading != null) "magnetic" else null,
+            headingAccuracyRad = if (heading != null) lastHeadingAccuracy else null,
+            declinationDeg = declination?.first,
+            declinationLat = declination?.second?.lat,
+            declinationLon = declination?.second?.lon,
+            declinationAltM = declination?.second?.alt,
+            declinationTimeMs = declination?.second?.timeMs,
+        )
+    }
+
+    private fun writeAnchor(generation: Int) {
+        if (!running) return
+        val wrote = try {
+            recorder.addAnchor(clocks(), generation, lastHeading, lastHeadingAccuracy)
+        } catch (_: IllegalStateException) {
+            null
+        }
+        if (wrote != null) onLine?.let { main.post(it) }
+    }
+
+    private data class DeclinationInputs(val lat: Double, val lon: Double, val alt: Double, val timeMs: Long)
+
+    private fun geomagneticDeclination(fix: Fix): Pair<Double, DeclinationInputs> {
+        val alt = fix.altitudeM ?: 0.0
+        val time = fix.timeMs ?: System.currentTimeMillis()
+        val field = GeomagneticField(fix.lat.toFloat(), fix.lon.toFloat(), alt.toFloat(), time)
+        return field.declination.toDouble() to DeclinationInputs(fix.lat, fix.lon, alt, time)
     }
 
     private fun writePositionNow() {

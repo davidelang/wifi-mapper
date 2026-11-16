@@ -1668,11 +1668,16 @@ class LevelMapActivity : Activity() {
     }
 
     private fun frameName(frameKey: String): String {
-        return if (frameKey == "steps") S("Steps") else S("ARCore %1\$s", frameKey.removePrefix("ar:"))
+        return when (frameKey) {
+            "steps" -> S("Steps")
+            "gps" -> S("GPS")
+            else -> S("ARCore %1\$s", frameKey.removePrefix("ar:"))
+        }
     }
 
     private fun frameKind(frameKey: String): PlaceFrame? = when {
         frameKey == "steps" -> PlaceFrame.STEPS
+        frameKey == "gps" -> PlaceFrame.GPS
         frameKey.startsWith("ar:") -> PlaceFrame.CAMERA
         else -> null
     }

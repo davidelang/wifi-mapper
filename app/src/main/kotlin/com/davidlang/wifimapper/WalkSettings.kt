@@ -64,6 +64,16 @@ object WalkSettings {
         prefs(context).edit().putString(GPS_ANCHOR_M, meters.toString()).apply()
     }
 
+    fun stepDriftM(context: Context): Double {
+        val stored = prefs(context).getString(STEP_DRIFT_M, null)?.toDoubleOrNull()
+        return if (stored != null && stored > 0.0) stored else WalkConstants.STEP_DRIFT_M
+    }
+
+    fun setStepDriftM(context: Context, meters: Double) {
+        if (!meters.isFinite() || meters <= 0.0) return
+        prefs(context).edit().putString(STEP_DRIFT_M, meters.toString()).apply()
+    }
+
     fun thresholds(context: Context): RssiThresholds {
         val stored = prefs(context)
         return RssiThresholds(
@@ -160,6 +170,7 @@ object WalkSettings {
     private const val HIDDEN_SSIDS = "hidden_ssids"
     private const val HIDDEN_BSSIDS = "hidden_bssids"
     private const val GPS_ANCHOR_M = "gps_anchor_m"
+    private const val STEP_DRIFT_M = "step_drift_m"
     private const val CONTENTION_FLOOR = "contention_floor_dbm"
     private const val CONTENTION_MARGIN = "contention_margin_db"
     private const val CONTENTION_TINT = "contention_tint"
