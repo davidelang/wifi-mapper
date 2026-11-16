@@ -252,15 +252,24 @@ internal fun drawPlace(line: RecordedLine): Placed? {
     return placeSample(line)
 }
 
-/** TRACKING uses tx/tz. Otherwise steps x/y. A stored map point is not used. */
-internal fun placeSample(line: RecordedLine): Placed? {
+internal fun positionFrameKey(line: RecordedLine): String? {
     val loc = line.location ?: return null
     val ar = loc.arcore
-    if (ar != null && ar.tracking == "TRACKING") {
-        return Placed(ar.pose.tx, ar.pose.tz, PlaceFrame.CAMERA, "ar:" + ar.generation)
+    if (ar != null && ar.tracking == "TRACKING") return "ar:" + ar.generation
+    if (loc.steps != null) return "steps"
+    return null
+}
+
+/** TRACKING uses tx/tz. Otherwise steps x/y. A stored map point is not used. */
+internal fun placeSample(line: RecordedLine): Placed? {
+    val key = positionFrameKey(line) ?: return null
+    val loc = line.location ?: return null
+    if (key.startsWith("ar:")) {
+        val ar = loc.arcore ?: return null
+        return Placed(ar.pose.tx, ar.pose.tz, PlaceFrame.CAMERA, key)
     }
     val steps = loc.steps ?: return null
-    return Placed(steps.x, steps.y, PlaceFrame.STEPS, "steps")
+    return Placed(steps.x, steps.y, PlaceFrame.STEPS, key)
 }
 
 internal data class TrailPlace(val placed: Placed, val snapshot: LocationSnapshot)
@@ -275,52 +284,49 @@ internal fun trailAt(
     timeUs: Long,
     useStoredMap: Boolean,
 ): TrailPlace? {
-    data class End(val line: RecordedLine, val x: Double, val y: Double, val frame: PlaceFrame, val key: String)
-    val ends = ArrayList<End>()
+    val before = LinkedHashMap<String, RecordedLine>()
+    val after = LinkedHashMap<String, RecordedLine>()
     for (line in lines) {
         if (line.type != "position" || line.level != levelId) continue
-        val raw = placeSample(line) ?: continue
-        val drawn = if (useStoredMap) drawPlace(line) ?: raw else raw
-        ends += End(line, drawn.x, drawn.y, raw.frame, raw.key)
+        val key = positionFrameKey(line) ?: continue
+        val mono = line.clocks.monoUs
+        val lo = before[key]
+        if (mono <= timeUs && (lo == null || mono >= lo.clocks.monoUs)) before[key] = line
+        val hi = after[key]
+        if (mono >= timeUs && (hi == null || mono <= hi.clocks.monoUs)) after[key] = line
     }
-    var best: Pair<End, End>? = null
+    var bestKey: String? = null
     var bestSpan = Long.MAX_VALUE
     var bestCamera = false
-    val keys = ends.map { it.key }.distinct()
-    for (key in keys) {
+    for (key in before.keys) {
+        val start = before[key] ?: continue
+        val stop = after[key] ?: continue
         val camera = key.startsWith("ar:")
-        var lo: End? = null
-        var hi: End? = null
-        for (end in ends) {
-            if (end.key != key) continue
-            val mono = end.line.clocks.monoUs
-            val loMono = lo?.line?.clocks?.monoUs
-            val hiMono = hi?.line?.clocks?.monoUs
-            if (mono <= timeUs && (loMono == null || mono >= loMono)) lo = end
-            if (mono >= timeUs && (hiMono == null || mono <= hiMono)) hi = end
-        }
-        val start = lo ?: continue
-        val stop = hi ?: continue
-        val span = stop.line.clocks.monoUs - start.line.clocks.monoUs
+        val span = stop.clocks.monoUs - start.clocks.monoUs
         val better = when {
-            best == null -> true
+            bestKey == null -> true
             camera && !bestCamera -> true
             camera == bestCamera && span < bestSpan -> true
             else -> false
         }
         if (better) {
-            best = start to stop
+            bestKey = key
             bestSpan = span
             bestCamera = camera
         }
     }
-    val pair = best ?: return null
-    val (lo, hi) = pair
-    val span = (hi.line.clocks.monoUs - lo.line.clocks.monoUs).toDouble()
-    val t = if (span <= 0.0) 0.0 else ((timeUs - lo.line.clocks.monoUs) / span).coerceIn(0.0, 1.0)
-    val x = lo.x + (hi.x - lo.x) * t
-    val y = lo.y + (hi.y - lo.y) * t
-    return TrailPlace(Placed(x, y, lo.frame, lo.key), between(lo.line, hi.line, t, lo.key))
+    val key = bestKey ?: return null
+    val loLine = before[key] ?: return null
+    val hiLine = after[key] ?: return null
+    val rawLo = placeSample(loLine) ?: return null
+    val rawHi = placeSample(hiLine) ?: return null
+    val drawnLo = if (useStoredMap) drawPlace(loLine) ?: rawLo else rawLo
+    val drawnHi = if (useStoredMap) drawPlace(hiLine) ?: rawHi else rawHi
+    val span = (hiLine.clocks.monoUs - loLine.clocks.monoUs).toDouble()
+    val t = if (span <= 0.0) 0.0 else ((timeUs - loLine.clocks.monoUs) / span).coerceIn(0.0, 1.0)
+    val x = drawnLo.x + (drawnHi.x - drawnLo.x) * t
+    val y = drawnLo.y + (drawnHi.y - drawnLo.y) * t
+    return TrailPlace(Placed(x, y, rawLo.frame, rawLo.key), between(loLine, hiLine, t, rawLo.key))
 }
 
 /** Carried-over rows and times with no same-frame bracket stay on the scan. */

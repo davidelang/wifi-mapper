@@ -7,6 +7,7 @@ import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextWatcher
@@ -77,6 +78,8 @@ class RecordingActivity : Activity() {
     private var selectedBssid: String? = null
     private var following = true
     private var shownLevel: String? = null
+    private var nextMapDrawAt = 0L
+    private var mapWait: Runnable? = null
     private var markChoices: List<BssidObs> = emptyList()
     private var chosenMarkBssid: String? = null
     private var markBind = false
@@ -189,6 +192,9 @@ class RecordingActivity : Activity() {
         bindTimeout(R.id.scan_timeout_caption, R.id.scan_timeout, S("Scan timeout"), WalkSettings.scanChoices(), WalkSettings.scanTimeoutMs(this)) {
             WalkSettings.setScanTimeoutMs(this, it)
         }
+        bindTimeout(R.id.ble_window_caption, R.id.ble_window, S("Bluetooth batch"), WalkSettings.bleWindowChoices(), WalkSettings.bleWindowMs(this)) {
+            WalkSettings.setBleWindowMs(this, it)
+        }
         bindTimeout(R.id.rtt_timeout_caption, R.id.rtt_timeout, S("RTT timeout"), WalkSettings.rttChoices(), WalkSettings.rttTimeoutMs(this)) {
             WalkSettings.setRttTimeoutMs(this, it)
         }
@@ -259,6 +265,9 @@ class RecordingActivity : Activity() {
         if (::arcoreOn.isInitialized) arcoreOn.removeCallbacks(cameraDefaultRetry)
         arWalker?.stop()
         io.shutdown()
+        mapWait?.let { wait ->
+            if (::mapView.isInitialized) mapView.removeCallbacks(wait)
+        }
         if (app.ui === onRecorded) app.ui = null
         if (app.stopAr === stopThisAr) app.stopAr = null
         if (app.hub?.onLine === onRecorded) app.hub?.onLine = null
@@ -329,6 +338,8 @@ class RecordingActivity : Activity() {
             scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
             rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
             pauseMs = WalkSettings.pauseMs(this),
+            bleWindowMs = WalkSettings.bleWindowMs(this),
+            bleExtended = leExtendedAdvertising(this),
             gpsOff = if (gpsOn.isChecked) null else true,
             stepsOff = if (stepsOn.isChecked) null else true,
             arcoreOff = if (arcoreOn.isChecked) null else true,
@@ -352,6 +363,8 @@ class RecordingActivity : Activity() {
                 scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
                 rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
                 pauseMs = WalkSettings.pauseMs(this),
+                bleWindowMs = caps.bleWindowMs ?: WalkConstants.BLE_WINDOW_MS,
+                bleExtended = caps.bleExtended,
                 association = association,
             ),
         )
@@ -901,9 +914,28 @@ class RecordingActivity : Activity() {
     }
 
     private fun refreshMap() {
-        val gen = ++mapGen
         val runId = app.recorder.openRunId
         val levelId = app.recorder.levelId
+        if (runId != null) {
+            val window = app.recorder.batchWindowMs.coerceAtLeast(1L)
+            val now = SystemClock.elapsedRealtime()
+            val levelChanged = shownLevel != levelId
+            if (!levelChanged && now < nextMapDrawAt) {
+                if (mapWait == null) {
+                    val wait = Runnable {
+                        mapWait = null
+                        refreshMap()
+                    }
+                    mapWait = wait
+                    mapView.postDelayed(wait, nextMapDrawAt - now)
+                }
+                return
+            }
+            nextMapDrawAt = now + window
+        } else {
+            nextMapDrawAt = 0L
+        }
+        val gen = ++mapGen
         val query = liveQuery()
         val thresholds = WalkSettings.thresholds(this)
         val tintOn = WalkSettings.liveContentionTint(this)
@@ -925,12 +957,8 @@ class RecordingActivity : Activity() {
             updateChoices(HeardLists(emptyList(), emptyList()))
             return
         }
+        val parsed = app.recorder.recordedLines()
         io.execute {
-            val parsed = try {
-                parseWalkText(app.runs.readLines(runId).joinToString("\n"))
-            } catch (_: Exception) {
-                emptyList()
-            }
             val drawn = drawLevel(parsed, levelId, query)
             val drawing = if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
                 highlightContention(

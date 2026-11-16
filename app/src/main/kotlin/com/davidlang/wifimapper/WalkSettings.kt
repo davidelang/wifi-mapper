@@ -14,11 +14,15 @@ object WalkSettings {
 
     fun pauseChoices(): List<Long> = (1..30).map { it * 1000L } + listOf(60_000L)
 
+    fun bleWindowChoices(): List<Long> = listOf(1_000L, 2_000L, 5_000L, 10_000L)
+
     fun scanTimeoutMs(context: Context): Long = choice(context, "scan_timeout_ms", WalkConstants.SCAN_TIMEOUT_MS, scanChoices())
 
     fun rttTimeoutMs(context: Context): Long = choice(context, "rtt_timeout_ms", WalkConstants.RTT_TIMEOUT_MS, rttChoices())
 
     fun pauseMs(context: Context): Long = choice(context, "pause_ms", WalkConstants.PAUSE_MS, pauseChoices())
+
+    fun bleWindowMs(context: Context): Long = choice(context, "ble_window_ms", WalkConstants.BLE_WINDOW_MS, bleWindowChoices())
 
     fun gpsOn(context: Context): Boolean = locationSourceOn(storedBool(context, "gps"), gpsReceiverPresent(context))
 
@@ -33,6 +37,8 @@ object WalkSettings {
     fun setRttTimeoutMs(context: Context, value: Long) = putLong(context, "rtt_timeout_ms", value)
 
     fun setPauseMs(context: Context, value: Long) = putLong(context, "pause_ms", value)
+
+    fun setBleWindowMs(context: Context, value: Long) = putLong(context, "ble_window_ms", value)
 
     fun setGpsOn(context: Context, value: Boolean) = putBool(context, "gps", value)
 

@@ -410,8 +410,11 @@ class WalkCodecTest {
         val file = File(dir, "run.jsonl")
         val sink = FileLineSink(file)
         sink.appendLine("{\"seq\":1}")
+        assertEquals("", file.readText(Charsets.UTF_8))
+        sink.sync()
         assertEquals("{\"seq\":1}\n", file.readText(Charsets.UTF_8))
         sink.appendLine("{\"seq\":2}")
+        assertEquals("{\"seq\":1}\n", file.readText(Charsets.UTF_8))
         sink.close()
         sink.close()
         assertEquals("{\"seq\":1}\n{\"seq\":2}\n", file.readText(Charsets.UTF_8))
@@ -421,6 +424,11 @@ class WalkCodecTest {
         h.recorder.start(level, info(), clocks())
         h.recorder.addScan(clocks(), listOf(ap("dd:dd:dd:dd:dd:01", -10, 8L)), null)
         val run = h.recorder.openRunId!!
+        assertEquals(0L, h.runs.file(run).length())
+        assertTrue(h.recorder.unflushedLines() > 0)
+        assertEquals(h.recorder.recordedLines().size, h.recorder.unflushedLines())
+        assertTrue(h.runs.readLines(run).any { it.contains("\"type\":\"scan\"") })
+        assertEquals(0, h.recorder.unflushedLines())
         h.recorder.close()
         assertNull(h.recorder.openRunId)
         val bytes = h.runs.readBytes(run)
@@ -974,7 +982,9 @@ class WalkCodecTest {
         )
         assertNull(h.recorder.addHeardLldp(clocks(), REDACTED_BSSID, id, null))
         assertNull(h.recorder.addHeardLldp(clocks(), "aa:aa:aa:aa:aa:09", LldpId(" ", " ", " "), null))
-        val bleSeq = h.recorder.addBle(clocks(), once[0], null)
+        val write = clocks()
+        val bleSeq = h.recorder.addBleBatch(write, listOf(once[0], once[0], powered[0]))
+        assertNull(h.recorder.addBleBatch(write, emptyList()))
         val lines = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }
         val lldp = lines.first { it.seq == heard }
         assertEquals("lldp", lldp.type)
@@ -987,8 +997,15 @@ class WalkCodecTest {
         assertEquals(4.0, lldp.location!!.steps!!.y, 0.0)
         val ble = lines.first { it.seq == bleSeq }
         assertEquals("ble", ble.type)
-        assertEquals("020106", ble.bleSighting!!.adv)
-        assertNull(ble.bleSighting!!.placement)
+        assertNull(ble.location)
+        assertNull(ble.bleSighting)
+        assertEquals(3, ble.bleAds!!.size)
+        assertEquals(once[0], ble.bleAds!![0])
+        assertEquals(once[0], ble.bleAds!![1])
+        assertEquals(powered[0], ble.bleAds!![2])
+        assertEquals(write.utcMs, ble.clocks.utcMs)
+        assertEquals(write.monoUs, ble.clocks.monoUs)
+        assertFalse(ble.toJson().has("address"))
         assertFalse(ble.toJson().has("placement"))
         val old = RecordedLine.parse(
             """{"v":1,"seq":1,"type":"ble","device":"d","run":"r","level":"L","utc_ms":1,"mono_us":2,"address":"aa","rssi":-5,"placement":{"kind":"indoor"}}""",
@@ -1001,6 +1018,28 @@ class WalkCodecTest {
         assertNull(bare.bleSighting!!.placement)
         assertEquals("ab", bare.bleSighting!!.adv)
         assertEquals(-9, bare.bleSighting!!.rssi)
+        assertNull(bare.bleAds)
+        val dropped = java.util.concurrent.atomic.AtomicLong()
+        noteBleOffer(closed = false, queued = true, dropped = dropped)
+        assertEquals(0L, dropped.get())
+        noteBleOffer(closed = true, queued = false, dropped = dropped)
+        noteBleOffer(closed = false, queued = false, dropped = dropped)
+        assertEquals(2L, dropped.get())
+        assertEquals("lines/s=3.00 unflushed=4 dropped=1", walkWindowLog(3.0, 4, 1))
+        val stamped = once[0].copy(eventMonoUs = 77L, connectable = true, primaryPhy = 1, dataStatus = 0)
+        val stampedSeq = h.recorder.addBleBatch(clocks(utc = 9L, mono = 8L), listOf(stamped))
+        val stampedLine = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.first { it.seq == stampedSeq }
+        val ad = stampedLine.toJson().getJSONArray("ads").getJSONObject(0)
+        assertEquals(77L, ad.getLong("mono_us"))
+        assertTrue(ad.getBoolean("is_connectable"))
+        assertEquals(0, ad.getInt("data_status"))
+        assertEquals(1, ad.getInt("primary_phy"))
+        assertFalse(ad.has("secondary_phy"))
+        assertFalse(ad.has("periodic_advertising_interval"))
+        assertEquals(9L, stampedLine.toJson().getLong("utc_ms"))
+        assertEquals(8L, stampedLine.toJson().getLong("mono_us"))
+        val roundTrip = RecordedLine.parse(stampedLine.text())
+        assertEquals(stamped, roundTrip.bleAds!!.single())
     }
 
     @Test
@@ -1064,6 +1103,7 @@ class WalkCodecTest {
                 "mark",
                 "lldp",
                 "ble",
+                "ble_state",
             ),
             lines.map { it.getString("type") }.toSet(),
         )
@@ -1117,7 +1157,19 @@ class WalkCodecTest {
         h.recorder.addScanAttempt(clocks(), "timeout", true, assoc, scanTimeoutMs = 15_000L, requestedUs = 4_000L)
         h.recorder.addAssociation(clocks(), assoc)
         h.recorder.addRtt(clocks(), "aa:bb:cc:dd:ee:02", fix, trailLocation())
-        h.recorder.addBle(clocks(), richLocation().ble!!.single(), trailLocation())
+        val advert = richLocation().ble!!.single().copy(
+            eventMonoUs = 50L,
+            connectable = false,
+            primaryPhy = 1,
+            secondaryPhy = 2,
+            advertisingSid = 3,
+            scanTxPower = -12,
+            periodicInterval = 100,
+            dataStatus = 0,
+        )
+        h.recorder.addBleBatch(clocks(), listOf(advert, advert))
+        h.recorder.addBleState(clocks(), reason = "screen_off")
+        h.recorder.addBleState(clocks(), error = 1)
         h.recorder.addUwb(
             clocks(),
             UwbSighting(address = "uwb-peer", distanceM = 1.2, azimuthDeg = 12.0, elevationDeg = -3.0, heading = 0.4),
@@ -1201,6 +1253,8 @@ class WalkCodecTest {
         scanTimeoutMs = 15_000L,
         rttTimeoutMs = 5_000L,
         pauseMs = 5_000L,
+        bleWindowMs = 1_000L,
+        bleExtended = false,
         gpsOff = true,
         arcoreOff = true,
         stepsOff = true,

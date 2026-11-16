@@ -26,6 +26,8 @@ data class RunInfo(
     val scanTimeoutMs: Long? = null,
     val rttTimeoutMs: Long? = null,
     val pauseMs: Long? = null,
+    val bleWindowMs: Long? = null,
+    val bleExtended: Boolean? = null,
     val gpsOff: Boolean? = null,
     val arcoreOff: Boolean? = null,
     val stepsOff: Boolean? = null,
@@ -227,6 +229,9 @@ data class RecordedLine(
     val markSeq: Int? = null,
     val requestedUs: Long? = null,
     val bleSighting: BleSighting? = null,
+    val bleAds: List<BleSighting>? = null,
+    val bleReason: String? = null,
+    val bleError: Int? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -272,6 +277,13 @@ data class RecordedLine(
                 val key = keys.next()
                 o.put(key, body.get(key))
             }
+        }
+        if (type == "ble" && bleAds != null) {
+            o.put("ads", JSONArray().apply { bleAds.forEach { put(it.toJson()) } })
+        }
+        if (type == "ble_state") {
+            o.putValue("reason", bleReason)
+            o.putValue("error", bleError)
         }
         return o
     }
@@ -321,7 +333,10 @@ data class RecordedLine(
                 lldpSystem = o.optStringOrNull("lldp_system"),
                 markSeq = o.optIntOrNull("mark_seq"),
                 requestedUs = o.optLongOrNull("requested_us"),
-                bleSighting = if (type == "ble") BleSighting.parse(o) else null,
+                bleSighting = if (type == "ble" && o.has("address") && !o.has("ads")) BleSighting.parse(o) else null,
+                bleAds = if (type == "ble" && o.has("ads")) parseBleAds(o.getJSONArray("ads")) else null,
+                bleReason = if (type == "ble_state") o.optStringOrNull("reason") else null,
+                bleError = if (type == "ble_state") o.optIntOrNull("error") else null,
             )
         }
     }
@@ -348,6 +363,8 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("scan_timeout_ms", scanTimeoutMs)
     o.putValue("rtt_timeout_ms", rttTimeoutMs)
     o.putValue("pause_ms", pauseMs)
+    o.putValue("ble_window_ms", bleWindowMs)
+    o.putValue("ble_extended", bleExtended)
     if (gpsOff == true) o.put("gps_off", true)
     if (arcoreOff == true) o.put("arcore_off", true)
     if (stepsOff == true) o.put("steps_off", true)
@@ -375,6 +392,8 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     scanTimeoutMs = o.optLongOrNull("scan_timeout_ms"),
     rttTimeoutMs = o.optLongOrNull("rtt_timeout_ms"),
     pauseMs = o.optLongOrNull("pause_ms"),
+    bleWindowMs = o.optLongOrNull("ble_window_ms"),
+    bleExtended = o.optBoolOrNull("ble_extended"),
     gpsOff = if (o.optBoolOrNull("gps_off") == true) true else null,
     arcoreOff = if (o.optBoolOrNull("arcore_off") == true) true else null,
     stepsOff = if (o.optBoolOrNull("steps_off") == true) true else null,
@@ -692,10 +711,29 @@ private fun BleSighting.toJson(): JSONObject {
     o.putValue("tx_power", txPower)
     if (placement != null) o.put("placement", placement.toJson())
     o.putValue("adv", adv)
+    o.putValue("mono_us", eventMonoUs)
+    o.putValue("is_connectable", connectable)
+    o.putValue("primary_phy", primaryPhy)
+    o.putValue("secondary_phy", secondaryPhy)
+    o.putValue("advertising_sid", advertisingSid)
+    o.putValue("scan_tx_power", scanTxPower)
+    o.putValue("periodic_advertising_interval", periodicInterval)
+    o.putValue("data_status", dataStatus)
     return o
 }
 
-private fun BleSighting.Companion.parse(o: JSONObject): BleSighting? {
+private fun parseBleAds(arr: JSONArray): List<BleSighting>? {
+    val ads = ArrayList<BleSighting>(arr.length())
+    for (i in 0 until arr.length()) {
+        val sighting = BleSighting.parseAdvert(arr.getJSONObject(i), eventTime = true) ?: continue
+        ads.add(sighting)
+    }
+    return ads.takeIf { it.isNotEmpty() }
+}
+
+private fun BleSighting.Companion.parse(o: JSONObject): BleSighting? = parseAdvert(o, eventTime = false)
+
+private fun BleSighting.Companion.parseAdvert(o: JSONObject, eventTime: Boolean): BleSighting? {
     if (!o.has("address") || !o.has("rssi")) return null
     val placement = if (o.has("placement")) BlePlacement.parse(o.getJSONObject("placement")) else null
     val adv = o.optStringOrNull("adv")
@@ -706,6 +744,14 @@ private fun BleSighting.Companion.parse(o: JSONObject): BleSighting? {
         txPower = o.optIntOrNull("tx_power"),
         placement = placement,
         adv = adv,
+        eventMonoUs = if (eventTime) o.optLongOrNull("mono_us") else null,
+        connectable = o.optBoolOrNull("is_connectable"),
+        primaryPhy = o.optIntOrNull("primary_phy"),
+        secondaryPhy = o.optIntOrNull("secondary_phy"),
+        advertisingSid = o.optIntOrNull("advertising_sid"),
+        scanTxPower = o.optIntOrNull("scan_tx_power"),
+        periodicInterval = o.optIntOrNull("periodic_advertising_interval"),
+        dataStatus = o.optIntOrNull("data_status"),
     )
 }
 

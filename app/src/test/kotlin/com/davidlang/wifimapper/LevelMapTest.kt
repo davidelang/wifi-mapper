@@ -303,6 +303,27 @@ class LevelMapTest {
     }
 
     @Test
+    fun trailAtKeepsTheCameraBracket() {
+        val steps = (0 until 40).map { i ->
+            line(i, steps = step(i, i.toDouble(), 0.0)).copy(
+                type = "position",
+                clocks = Clocks(i * 100L, i * 100L),
+            )
+        }
+        val camera = listOf(
+            line(100, ar = tracking(1, 0.0, 0.0, 0.0)).copy(type = "position", clocks = Clocks(0L, 0L)),
+            line(101, ar = tracking(1, 40.0, 0.0, 0.0)).copy(type = "position", clocks = Clocks(4_000L, 4_000L)),
+        )
+        val at = trailAt(steps + camera, "L", 2_000L, useStoredMap = false)
+        assertEquals(PlaceFrame.CAMERA, at!!.placed.frame)
+        assertEquals(20.0, at.placed.x, 0.001)
+        val stepsOnly = trailAt(steps, "L", 2_050L, useStoredMap = false)
+        assertEquals(PlaceFrame.STEPS, stepsOnly!!.placed.frame)
+        assertEquals(20.5, stepsOnly.placed.x, 0.001)
+        assertNull(trailAt(steps, "L", 4_000L, useStoredMap = false))
+    }
+
+    @Test
     fun sameRadioIsNotContention() {
         val primary = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby", mbssid = listOf(MbssidProfile("aa:aa:aa:aa:aa:02", "guest")))
         val profile = obs("aa:aa:aa:aa:aa:02", -45, 2412, ssid = "guest")

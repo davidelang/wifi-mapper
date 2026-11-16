@@ -27,6 +27,14 @@ data class BleSighting(
     val txPower: Int?,
     val placement: BlePlacement? = null,
     val adv: String? = null,
+    val eventMonoUs: Long? = null,
+    val connectable: Boolean? = null,
+    val primaryPhy: Int? = null,
+    val secondaryPhy: Int? = null,
+    val advertisingSid: Int? = null,
+    val scanTxPower: Int? = null,
+    val periodicInterval: Int? = null,
+    val dataStatus: Int? = null,
 ) {
     companion object
 }

@@ -41,9 +41,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 fun readCapabilities(context: Context): RunInfo {
     val pm = context.packageManager
@@ -403,8 +406,25 @@ data class SessionOptions(
     val scanTimeoutMs: Long,
     val rttTimeoutMs: Long,
     val pauseMs: Long,
+    val bleWindowMs: Long,
+    val bleExtended: Boolean?,
     val association: Association,
 )
+
+/** Dropped only when the callback cannot be queued. A queued advertisement is kept. */
+internal fun noteBleOffer(closed: Boolean, queued: Boolean, dropped: AtomicLong) {
+    if (closed || !queued) dropped.incrementAndGet()
+}
+
+fun leExtendedAdvertising(context: Context): Boolean? {
+    return try {
+        val manager = context.getSystemService(android.bluetooth.BluetoothManager::class.java) ?: return null
+        val adapter = manager.adapter ?: return null
+        adapter.isLeExtendedAdvertisingSupported
+    } catch (_: Throwable) {
+        null
+    }
+}
 
 class SourceHub(private val context: Context, private val recorder: WalkRecorder) {
     private val main = Handler(Looper.getMainLooper())
@@ -416,6 +436,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val sensors = context.getSystemService(SensorManager::class.java)
     private var scanner: BluetoothLeScanner? = null
     private var bleCallback: ScanCallback? = null
+    private val bleQueue = LinkedBlockingQueue<BleEvent>()
+    private val bleLock = Any()
+    private val bleDropped = AtomicLong()
+    @Volatile private var bleClosed = false
+    @Volatile private var bleStop = false
+    private var bleWorker: Thread? = null
+    private var bleWindowMs = WalkConstants.BLE_WINDOW_MS
+    private var bleExtended: Boolean? = null
+    private var screenRegistered = false
     private val bleRestart = Runnable {
         if (!running) return@Runnable
         haltBleScan()
@@ -482,6 +511,18 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
     }
 
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) {
+            val reason = when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> "screen_off"
+                Intent.ACTION_SCREEN_ON -> "screen_on"
+                else -> return
+            }
+            if (!running) return
+            enqueueBle(BleEvent.Screen(reason))
+        }
+    }
+
     private val sensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             when (event.sensor.type) {
@@ -537,6 +578,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         arcoreOn = options.arcore
         scanTimeoutMs = options.scanTimeoutMs
         pauseMs = options.pauseMs
+        bleWindowMs = options.bleWindowMs.coerceAtLeast(1L)
+        bleExtended = options.bleExtended
+        bleClosed = false
+        bleStop = false
+        bleDropped.set(0L)
+        bleQueue.clear()
         lastAssociation = options.association
         lastAttemptDoneElapsed = SystemClock.elapsedRealtimeNanos()
         lastStepRaw = null
@@ -551,6 +598,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         startSensors()
         if (gpsOn) startLocation()
         startGnss()
+        registerScreen()
+        ensureBleWorker()
         startBle()
         startLldp()
         try {
@@ -676,6 +725,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         location?.removeUpdates(locationListener)
         stopGnss()
         stopBle()
+        unregisterScreen()
         stopLldp()
     }
 
@@ -1127,21 +1177,23 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         scanner = le
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: BleScanResult) {
-                val address = result.device?.address ?: return
-                val payload = result.scanRecord?.bytes ?: ByteArray(0)
-                val sightings = bleSightings(address, result.rssi, payload)
-                val stamp = bleMonoUs(result.timestampNanos)
-                val now = clocks()
-                val whenClocks = if (stamp != null) Clocks(now.utcMs, stamp, now.gpsUtcOffsetS) else now
-                val snap = if (stamp != null) recorder.bracketSnapshot(stamp) ?: trailSnapshot() else trailSnapshot()
-                for (sighting in sightings) {
-                    writeLine { recorder.addBle(whenClocks, sighting, snap) }
-                }
+                val sighting = try {
+                    sightingOf(result)
+                } catch (_: Throwable) {
+                    null
+                } ?: return
+                enqueueBle(BleEvent.Ad(sighting))
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                enqueueBle(BleEvent.Failed(errorCode))
             }
         }
         bleCallback = callback
         val noFilter: List<ScanFilter>? = null
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        val builder = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+        if (bleExtended == true) builder.setLegacy(false)
+        val settings = builder.build()
         try {
             le.startScan(noFilter, settings, callback)
         } catch (_: Throwable) {
@@ -1150,6 +1202,170 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         main.removeCallbacks(bleRestart)
         main.postDelayed(bleRestart, WalkConstants.BLE_SCAN_RESTART_MS)
+    }
+
+    private fun sightingOf(result: BleScanResult): BleSighting? {
+        val address = try {
+            result.device?.address
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        val payload = try {
+            result.scanRecord?.bytes
+        } catch (_: Throwable) {
+            null
+        } ?: ByteArray(0)
+        val parsed = parseBleAdvertisement(address, result.rssi, payload)
+        val enqueuedUs = SystemClock.elapsedRealtimeNanos() / 1000L
+        val eventUs = try {
+            bleMonoUs(result.timestampNanos)
+        } catch (_: Throwable) {
+            null
+        } ?: enqueuedUs
+        return BleSighting(
+            address = address,
+            rssi = result.rssi,
+            txPower = parsed.txPower,
+            placement = parsed.placements.firstOrNull(),
+            adv = hexBytes(payload),
+            eventMonoUs = eventUs,
+            connectable = scanBool { result.isConnectable },
+            primaryPhy = scanInt { result.primaryPhy }?.takeUnless { it == BleScanResult.PHY_UNUSED },
+            secondaryPhy = scanInt { result.secondaryPhy }?.takeUnless { it == BleScanResult.PHY_UNUSED },
+            advertisingSid = scanInt { result.advertisingSid }?.takeUnless { it == 0xFF },
+            scanTxPower = scanInt { result.txPower }?.takeUnless { it == BleScanResult.TX_POWER_NOT_PRESENT },
+            periodicInterval = scanInt { result.periodicAdvertisingInterval }?.takeUnless { it == 0 },
+            dataStatus = scanInt { result.dataStatus },
+        )
+    }
+
+    private fun scanInt(read: () -> Int): Int? = try {
+        read()
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun scanBool(read: () -> Boolean): Boolean? = try {
+        read()
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun enqueueBle(event: BleEvent) {
+        synchronized(bleLock) {
+            if (bleClosed) {
+                noteBleOffer(closed = true, queued = false, dropped = bleDropped)
+                return
+            }
+            val queued = bleQueue.offer(event)
+            noteBleOffer(closed = false, queued = queued, dropped = bleDropped)
+        }
+    }
+
+    private fun ensureBleWorker() {
+        if (bleWorker != null) return
+        val thread = Thread(this::bleLoop, "ble-batch")
+        thread.isDaemon = true
+        bleWorker = thread
+        thread.start()
+    }
+
+    private fun bleLoop() {
+        val window = bleWindowMs.coerceAtLeast(1L)
+        val carrying = ArrayList<BleSighting>()
+        try {
+            while (!bleStop) {
+                carrying.clear()
+                val started = SystemClock.elapsedRealtime()
+                val deadline = started + window
+                while (!bleStop) {
+                    val remain = deadline - SystemClock.elapsedRealtime()
+                    if (remain <= 0L) break
+                    val event = try {
+                        bleQueue.poll(remain, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        break
+                    } ?: continue
+                    acceptBle(event, carrying)
+                }
+                if (carrying.isNotEmpty()) {
+                    val batch = carrying.toList()
+                    carrying.clear()
+                    writeSeq { recorder.addBleBatch(clocks(), batch) ?: error("empty ble") }
+                }
+                logAndSync(SystemClock.elapsedRealtime() - started)
+            }
+        } finally {
+            if (carrying.isNotEmpty()) {
+                writeSeq { recorder.addBleBatch(clocks(), carrying.toList()) ?: error("empty ble") }
+            }
+            drainBleQueue()
+            recorder.syncToDisk()
+        }
+    }
+
+    private fun acceptBle(event: BleEvent, ads: MutableList<BleSighting>) {
+        when (event) {
+            is BleEvent.Ad -> ads.add(event.sighting)
+            is BleEvent.Failed -> writeSeq { recorder.addBleState(clocks(), error = event.code) }
+            is BleEvent.Screen -> writeSeq { recorder.addBleState(clocks(), reason = event.reason) }
+        }
+    }
+
+    private fun drainBleQueue() {
+        val ads = ArrayList<BleSighting>()
+        while (true) {
+            val event = bleQueue.poll() ?: break
+            acceptBle(event, ads)
+        }
+        if (ads.isNotEmpty()) writeSeq { recorder.addBleBatch(clocks(), ads) ?: error("empty ble") }
+    }
+
+    private fun sealBleQueue() {
+        val left = ArrayList<BleEvent>()
+        synchronized(bleLock) {
+            bleClosed = true
+            while (true) {
+                val event = bleQueue.poll() ?: break
+                left.add(event)
+            }
+        }
+        val ads = ArrayList<BleSighting>()
+        for (event in left) acceptBle(event, ads)
+        if (ads.isNotEmpty()) writeSeq { recorder.addBleBatch(clocks(), ads) ?: error("empty ble") }
+    }
+
+    private fun logAndSync(elapsedMs: Long) {
+        val appended = recorder.takeAppended()
+        val unflushed = recorder.unflushedLines()
+        val seconds = elapsedMs.coerceAtLeast(1L) / 1000.0
+        Log.i("WifiMapper", walkWindowLog(appended / seconds, unflushed, bleDropped.get()))
+        recorder.syncToDisk()
+    }
+
+    private fun registerScreen() {
+        if (screenRegistered) return
+        val filter = IntentFilter()
+        filter.addAction(Intent.ACTION_SCREEN_OFF)
+        filter.addAction(Intent.ACTION_SCREEN_ON)
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(screenReceiver, filter)
+            }
+            screenRegistered = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterScreen() {
+        if (!screenRegistered) return
+        screenRegistered = false
+        try {
+            context.unregisterReceiver(screenReceiver)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun haltBleScan() {
@@ -1163,8 +1379,25 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun stopBle() {
         main.removeCallbacks(bleRestart)
+        bleStop = true
         haltBleScan()
         scanner = null
+        val worker = bleWorker
+        worker?.interrupt()
+        try {
+            worker?.join()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        bleWorker = null
+        sealBleQueue()
+        recorder.syncToDisk()
+    }
+
+    private sealed class BleEvent {
+        class Ad(val sighting: BleSighting) : BleEvent()
+        class Failed(val code: Int) : BleEvent()
+        class Screen(val reason: String) : BleEvent()
     }
 
     /** Rooted listen. No packet socket in this process. A missing su or helper leaves nothing running. */

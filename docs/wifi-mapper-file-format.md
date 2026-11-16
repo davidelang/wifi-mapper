@@ -16,7 +16,7 @@ A level's marked SSIDs and saved radio positions are `filesDir/venue/<level>.jso
 
 These are preference files, not walk lines:
 
-- `walk_settings` stores `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `gps`, `steps`, `arcore`, `gps_anchor_m`, `green_dbm`, `yellow_dbm`, `orange_dbm`, `contention_floor_dbm`, `contention_margin_db`, `contention_tint`, `hidden_ssids`, and `hidden_bssids`. A missing `gps`, `steps`, or `arcore` value follows the phone.
+- `walk_settings` stores `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `gps`, `steps`, `arcore`, `gps_anchor_m`, `green_dbm`, `yellow_dbm`, `orange_dbm`, `contention_floor_dbm`, `contention_margin_db`, `contention_tint`, `hidden_ssids`, and `hidden_bssids`. A missing `gps`, `steps`, or `arcore` value follows the phone. `ble_window_ms` is the Bluetooth batch window. The choices are 1, 2, 5, and 10 seconds. The default is 1000 ms.
 - `walk_library` stores `tree` and `hidden`.
 - `device_id` stores `id`, written once. `device_id` is excluded from backup.
 - `tips` stores `tip_record` as `STATE|time|token`.
@@ -25,7 +25,7 @@ Sharing writes a temporary copy of the same walk bytes, or a zip of those files,
 
 ## Walk lines
 
-`Store` appends `run`, `level`, `position`, `scan`, `scan_attempt`, `association`, `rtt`, `uwb`, `uwb_state`, `mark`, `lldp`, and `ble`. There is no end line. A torn last line is skipped. Earlier lines still load.
+`Store` appends `run`, `level`, `position`, `scan`, `scan_attempt`, `association`, `rtt`, `uwb`, `uwb_state`, `mark`, `lldp`, `ble`, and `ble_state`. There is no end line. A torn last line is skipped. Earlier lines still load.
 
 `RecordedLine.toJson` writes `v`, `seq`, `type`, `device`, `run`, `level`, `utc_ms`, and `mono_us` on every line. Schema `v` stays 1. `gps_utc_offset_s` is written when the clocks have a GPS-UTC offset.
 
@@ -37,7 +37,7 @@ An older `rtt` line may still carry `scan_seq`, the `seq` of the scan in that sa
 
 ### `run`
 
-`RunInfo.write` adds, when set: `sdk`, `model`, `manufacturer`, `wifi`, `wifi_6ghz`, `rtt`, `uwb`, `ble_scan`, `gnss_measurements`, `barometer`, `step_counter`, `rotation_vector`, `arcore`, `location_services`, `device_label`, `version_name`, `automatic_time`, `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `gps_off`, `arcore_off`, `steps_off`, and `uwb_ranging`. `gps_off`, `arcore_off`, and `steps_off` are written only as `true`. The line may include an `association` object.
+`RunInfo.write` adds, when set: `sdk`, `model`, `manufacturer`, `wifi`, `wifi_6ghz`, `rtt`, `uwb`, `ble_scan`, `gnss_measurements`, `barometer`, `step_counter`, `rotation_vector`, `arcore`, `location_services`, `device_label`, `version_name`, `automatic_time`, `scan_timeout_ms`, `rtt_timeout_ms`, `pause_ms`, `ble_window_ms`, `ble_extended`, `gps_off`, `arcore_off`, `steps_off`, and `uwb_ranging`. `gps_off`, `arcore_off`, and `steps_off` are written only as `true`. `ble_window_ms` is the batch window used for that run. `ble_extended` is true when extended advertising was supported, and false when the adapter answered that it was not. The line may include an `association` object.
 
 ### `level`
 
@@ -61,7 +61,7 @@ The `association` object for the sample taken when the facts changed.
 
 ### `rtt`
 
-`bssid`, `rtt`, and a location snapshot. `mono_us` is the ranging timestamp in microseconds when the result provides one, and the snapshot is the trail position at that time. Otherwise `mono_us` is the callback time and the snapshot is the current one. If the trail has no bracket at that time, the snapshot is the arrival snapshot of the scan that started that ranging. The line omits `scan_seq`. A reader still loads `scan_seq` when an older line has it, and that key is used only when the line has no placeable snapshot. A fail, a timeout, and an abandoned result are still written.
+`bssid`, `rtt`, and a location snapshot. `utc_ms` is the callback time. `mono_us` is the ranging time when the result has one, and the snapshot is the trail position at that time. Otherwise `mono_us` is the callback time and the snapshot is the current one. If the trail has no bracket at that time, the snapshot is the arrival snapshot of the scan that started that ranging. The line omits `scan_seq`. A reader still loads `scan_seq` when an older line has it, and that key is used only when the line has no placeable snapshot. A fail, a timeout, and an abandoned result are still written.
 
 ### `uwb`
 
@@ -81,7 +81,11 @@ The result is flat on the line: `address`, `distance_m`, `azimuth_deg`, `elevati
 
 ### `ble`
 
-One advertisement that has an address: `address`, `rssi`, `adv`, and `tx_power` and `placement` when the parser has them, the clocks, and a phone snapshot. `adv` is the advertising bytes, lowercase, with no separators. `mono_us` is the advertisement timestamp in microseconds when that timestamp is positive, and the snapshot is the trail position at that time when one exists, otherwise the current trail snapshot. A line with no `placement` still parses when it has `address` and `adv`. An old line with `placement` and no `adv` still parses. Duplicates are not collapsed. The map does not draw this line. Scan and mark snapshots do not take these sightings.
+One `ble` line per window that has at least one advertisement. An empty window writes nothing. The line has no location snapshot. Its `utc_ms` and `mono_us` are the write time. `ads` has one object per advertisement, with no dedupe. Each object has `address`, `rssi`, `adv`, and `mono_us`. `adv` is the advertising bytes, lowercase, with no separators. That `mono_us` is the advertisement timestamp in microseconds when the timestamp is positive, otherwise the enqueue time. The line does not invent a UTC time for the advert. `tx_power` and `placement` stay as the advertisement parser provides them. When the scan result reports them, the advert also has `is_connectable`, `primary_phy`, `secondary_phy`, `advertising_sid`, `scan_tx_power`, `periodic_advertising_interval`, and `data_status`. An unused phy, a missing advertising SID, and a zero periodic interval are omitted. A real zero `data_status` is stored. `is_connectable` is stored as `true` or `false`. An old single-advert `ble` line with a top-level `address` and no `ads` still parses, snapshot included. On that old line, `mono_us` is the advertisement timestamp when it is positive, and the snapshot is the trail position at that time when one exists, otherwise the current trail snapshot. A line with no `placement` still parses when it has `address` and `adv`. An old line with `placement` and no `adv` still parses. Duplicates are not collapsed. The map does not draw this line. Scan and mark snapshots do not take these sightings.
+
+### `ble_state`
+
+Not an advertisement. `error` is the platform scan failure code. `reason` is `screen_off` when the screen turns off during a run, and `screen_on` when it turns back on.
 
 ## `association` object
 

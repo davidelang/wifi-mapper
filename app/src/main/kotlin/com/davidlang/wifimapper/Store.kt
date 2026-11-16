@@ -5,7 +5,10 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.zip.ZipInputStream
 
 data class LevelEntry(val id: String, val label: String?)
@@ -54,45 +57,108 @@ class LevelCatalog(private val file: File) {
 
 interface LineSink {
     fun appendLine(text: String)
+    fun sync()
+    fun pendingCount(): Int
     fun close()
 }
 
 class FileLineSink(file: File) : LineSink {
     private val stream = FileOutputStream(file, true)
-    private var closed = false
+    private val pending = ArrayList<String>()
+    private val lock = Any()
+    @Volatile private var closed = false
+    private val syncThreadName = "walk-sync-" + System.identityHashCode(this)
+    private val io = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, syncThreadName).apply { isDaemon = true }
+    }
 
     override fun appendLine(text: String) {
-        check(!closed)
-        stream.write(text.toByteArray(Charsets.UTF_8))
-        stream.write('\n'.code)
-        stream.flush()
-        stream.fd.sync()
+        synchronized(lock) {
+            check(!closed)
+            pending.add(text)
+        }
+    }
+
+    override fun pendingCount(): Int = synchronized(lock) { pending.size }
+
+    /** Flush and fsync. Not the recorder lock, and not the caller's thread when that thread is not the sync thread. */
+    override fun sync() {
+        if (closed) return
+        try {
+            runSync {
+                synchronized(lock) {
+                    if (!closed) writePendingLocked()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
     }
 
     override fun close() {
         if (closed) return
+        try {
+            runSync {
+                synchronized(lock) {
+                    if (closed) return@runSync
+                    writePendingLocked()
+                    stream.close()
+                    closed = true
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
+        io.shutdown()
+    }
+
+    private fun writePendingLocked() {
+        for (text in pending) {
+            stream.write(text.toByteArray(Charsets.UTF_8))
+            stream.write('\n'.code)
+        }
+        pending.clear()
         stream.flush()
-        stream.fd.sync()
-        stream.close()
-        closed = true
+        try {
+            stream.fd.sync()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun runSync(block: () -> Unit) {
+        if (Thread.currentThread().name == syncThreadName) {
+            block()
+        } else {
+            io.submit(block).get()
+        }
     }
 }
 
 class DirectoryRuns(val dir: File) {
+    private val openSinks = HashMap<String, FileLineSink>()
+
     fun file(runId: String): File = File(dir, "$runId.jsonl")
 
     fun open(runId: String): FileLineSink {
         dir.mkdirs()
-        return FileLineSink(file(runId))
+        val sink = FileLineSink(file(runId))
+        synchronized(openSinks) { openSinks[runId] = sink }
+        return sink
+    }
+
+    fun release(runId: String) {
+        synchronized(openSinks) { openSinks.remove(runId) }
     }
 
     fun readLines(runId: String): List<String> {
+        synchronized(openSinks) { openSinks[runId] }?.sync()
         val f = file(runId)
         if (!f.isFile) return emptyList()
         return f.readText(Charsets.UTF_8).split('\n').filter { it.isNotEmpty() }
     }
 
-    fun readBytes(runId: String): ByteArray = file(runId).readBytes()
+    fun readBytes(runId: String): ByteArray {
+        synchronized(openSinks) { openSinks[runId] }?.sync()
+        return file(runId).readBytes()
+    }
 
     fun files(): List<File> {
         val found = dir.listFiles() ?: return emptyList()
@@ -125,6 +191,10 @@ class WalkRecorder(
     private var seq = 0
     private var sink: LineSink? = null
     private val trail = ArrayList<RecordedLine>()
+    private val held = ArrayList<RecordedLine>()
+    private var appendedSinceLog = 0
+    @Volatile var batchWindowMs: Long = WalkConstants.BLE_WINDOW_MS
+        private set
     private val marksBySeq = HashMap<Int, OpenMark>()
     private val prompt = LevelPromptDetector()
     private var lastPressure: Pair<Double, Double>? = null
@@ -180,6 +250,9 @@ class WalkRecorder(
         markNotes.clear()
         latest = emptyList()
         trail.clear()
+        held.clear()
+        appendedSinceLog = 0
+        batchWindowMs = info.bleWindowMs?.takeIf { it > 0L } ?: WalkConstants.BLE_WINDOW_MS
         marksBySeq.clear()
         prompt.rearm(0.0, null)
         promptOpen = false
@@ -283,10 +356,19 @@ class WalkRecorder(
         return append("rtt", clocks, rttBssid = bssid, rtt = fix, location = location)
     }
 
+    /** One batch line. No location snapshot. An empty window writes nothing. */
     @Synchronized
-    fun addBle(clocks: Clocks, sighting: BleSighting, location: LocationSnapshot?): Int {
+    fun addBleBatch(clocks: Clocks, ads: List<BleSighting>): Int? {
         check(sink != null) { "no open run" }
-        return append("ble", clocks, location = location, bleSighting = sighting)
+        if (ads.isEmpty()) return null
+        return append("ble", clocks, bleAds = ads)
+    }
+
+    /** A scan failure or a screen change. Not an advertisement. */
+    @Synchronized
+    fun addBleState(clocks: Clocks, reason: String? = null, error: Int? = null): Int {
+        check(sink != null) { "no open run" }
+        return append("ble_state", clocks, bleReason = reason, bleError = error)
     }
 
     @Synchronized
@@ -366,15 +448,41 @@ class WalkRecorder(
         )
     }
 
-    @Synchronized
+    /** Lines already appended for the open run. The live map reads this and not the file. */
+    fun recordedLines(): List<RecordedLine> = synchronized(this) { held.toList() }
+
+    fun takeAppended(): Int = synchronized(this) {
+        val count = appendedSinceLog
+        appendedSinceLog = 0
+        count
+    }
+
+    fun unflushedLines(): Int {
+        val open = synchronized(this) { sink } ?: return 0
+        return open.pendingCount()
+    }
+
+    /** Fsync off the recorder lock. The sink does the sync off the main thread. */
+    fun syncToDisk() {
+        val open = synchronized(this) { sink } ?: return
+        open.sync()
+    }
+
     fun close() {
-        val open = sink ?: return
-        open.close()
-        sink = null
-        openRunId = null
-        promptOpen = false
-        trail.clear()
-        marksBySeq.clear()
+        val closing = synchronized(this) {
+            val open = sink ?: return
+            val run = openRunId
+            sink = null
+            openRunId = null
+            promptOpen = false
+            trail.clear()
+            held.clear()
+            marksBySeq.clear()
+            open to run
+        }
+        closing.first.close()
+        val run = closing.second
+        if (run != null) runs.release(run)
     }
 
     private fun writeLevel(clocks: Clocks) {
@@ -408,6 +516,9 @@ class WalkRecorder(
         markSeq: Int? = null,
         requestedUs: Long? = null,
         bleSighting: BleSighting? = null,
+        bleAds: List<BleSighting>? = null,
+        bleReason: String? = null,
+        bleError: Int? = null,
         levelOverride: String? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
@@ -445,9 +556,14 @@ class WalkRecorder(
             markSeq = markSeq,
             requestedUs = requestedUs,
             bleSighting = bleSighting,
+            bleAds = bleAds,
+            bleReason = bleReason,
+            bleError = bleError,
         )
         if (type == "position") trail += line
         if (type == "mark") marksBySeq[seq] = OpenMark(level, location, markBssid)
+        held += line
+        appendedSinceLog += 1
         sink.appendLine(line.text())
         return seq
     }
@@ -483,6 +599,11 @@ fun parseWalkText(text: String): List<RecordedLine> {
 }
 
 data class MarkNote(val label: String, val bssid: String?)
+
+internal fun walkWindowLog(linesPerSecond: Double, unflushed: Int, dropped: Long): String {
+    val rate = String.format(Locale.US, "%.2f", linesPerSecond)
+    return "lines/s=$rate unflushed=$unflushed dropped=$dropped"
+}
 
 fun isWalkName(name: String): Boolean {
     val lower = name.lowercase()

@@ -133,14 +133,15 @@ fun highlightContention(
     hiddenSsids: Set<String>,
     hiddenBssids: Set<String>,
 ): LevelDrawing {
+    val radios = radioIndex(lines)
     val scans = HashMap<Int, RecordedLine>()
     for (line in lines) {
         if (line.type == "scan") scans[line.seq] = line
     }
     val samples = drawing.samples.map { sample ->
         val scan = scans[sample.seq] ?: return@map sample
-        val hit = contentionOf(
-            lines,
+        val hit = contentionUsing(
+            radios,
             scan.bssids.orEmpty(),
             floorDbm,
             marginDb,
@@ -163,8 +164,27 @@ fun contentionOf(
     hiddenSsids: Set<String> = emptySet(),
     hiddenBssids: Set<String> = emptySet(),
 ): ContentionHit? {
+    return contentionUsing(
+        radioIndex(lines),
+        observations,
+        floorDbm,
+        marginDb,
+        ssidFocus,
+        hiddenSsids,
+        hiddenBssids,
+    )
+}
+
+private fun contentionUsing(
+    radios: RadioGroups,
+    observations: List<BssidObs>,
+    floorDbm: Int,
+    marginDb: Int,
+    ssidFocus: String?,
+    hiddenSsids: Set<String>,
+    hiddenBssids: Set<String>,
+): ContentionHit? {
     val focus = ssidFocus?.takeIf { it.isNotEmpty() } ?: return null
-    val radios = radioIndex(lines)
     data class Presence(
         val key: String,
         val bssid: String,
