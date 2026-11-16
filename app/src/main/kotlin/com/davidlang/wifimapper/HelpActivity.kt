@@ -21,6 +21,10 @@ class HelpActivity : Activity() {
             S("A level change is your choice."),
             S("A fast pressure change asks which level you are on and does not pick one."),
             S("Marks are optional. The same mark label in two walks lines those walks up, and a mark can name a BSSID."),
+            S("The screen turns red when the camera, steps, and a fresh accurate GPS fix are all unavailable. Go back to a good position and continue. The app does not fill the gap."),
+            S("Before Start, pick one venue file for the level, or None. The list shows the name, the date, and the source. None uses no saved positions. Several files require a choice."),
+            S("I am at an AP searches, then asks you to confirm. Stand so your body does not block the access point. Leaving the search stores no mark."),
+            S("Record Bluetooth devices we hear records devices and does not turn Bluetooth off."),
         ).joinToString("\n\n")
         val notice = findViewById<TextView>(R.id.notice)
         findViewById<Button>(R.id.send_report).apply {

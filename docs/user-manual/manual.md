@@ -10,7 +10,7 @@ A level is one floor, or one flat slice of the building. Pick an existing level 
 
 If the air pressure changes faster than weather, the app asks you to pick the level. It does not pick for you, and it does not say how far you moved. Until you answer, new reports stay on the current level and are marked as waiting. Choose the level you are on, including the one already selected.
 
-A mark is optional. You can type a label. The screen lists the marks for this walk. The same mark label in two walks lines those walks up, and a mark can name a BSSID. I am at an AP records that you are standing at the strongest access point in the latest scan. The mark keeps that access point, and the map shows a pin there when the walk has a place for it. If the phone is not already on that access point, and a network there is open, Android asks you before joining. The app does not ask for a password. The screen says when this Android version cannot show an LLDP name for that access point.
+A mark is optional. You can type a label. The screen lists the marks for this walk. The same mark label in two walks lines those walks up, and a mark can name a BSSID. You are never asked to type a MAC.
 
 The walk list shows walks recorded on this phone, walks you open or receive, and walks in a folder you grant. A zip lists each walk inside it. Share sends one walk as that file, or several walks as a zip. Delete removes this app's copy. A file that only lives outside the app stays where it is and leaves the list. Import reads a file you choose, including one from another phone, and leaves that file's identity as it was.
 
@@ -20,7 +20,7 @@ Send debug report emails the developer with the app version, the Android version
 
 # About
 
-Wi-Fi Mapper records the walk on this phone. About shows the version. The recording is a text file of one report per Wi-Fi scan. Each report has the scan and one snapshot of the location sources the phone had at that moment.
+Wi-Fi Mapper records the walk on this phone. About shows the version. The recording is a text file. Position is recorded while the walk is open, not only when a scan completes. A scan report has the scan and one snapshot of the location sources the phone had at that moment.
 
 Tip offers a small, medium, or large tip through Google Play. A build that is not from the Play Store says tips are on the Play Store version.
 
@@ -30,8 +30,26 @@ Use a level for each 2d slice you walk. A building usually has only a few. Going
 
 One run is one walk. Stop closes it. The next start is a new run. Channel, power, and position may have changed since the last walk, so the app keeps the walks apart.
 
+# Walk
+
+Hold the phone upright, with the screen toward you. Walk at a steady pace. Leave the back camera able to see the space.
+
+The path is the camera while it is tracking, otherwise steps, otherwise a fresh accurate GPS fix. Position is recorded while the walk is open, not only when a scan completes.
+
+Before Start, a notice says when neither camera tracking nor steps will produce a path. Start still starts.
+
+The check screen appears only when a check fails. The checks are fine location, the camera when the camera is wanted, Bluetooth scan permission on Android 12 and newer, location services, Wi-Fi, Bluetooth while Record Bluetooth devices we hear is on, battery optimization, Wi-Fi scan throttling on Android 10 and newer, and ARCore missing or too old. Each row opens its fix. Continue does not start the walk. Start still needs fine location and a level.
+
+The screen turns red when none of those position sources is good. It tells you to go back to a good position and continue. The app does not fill the gap. Going back to a place already on the path, or tagging a known access point, is how the walk recovers.
+
+I am at an AP searches, then asks you to confirm the access point it found. Reject shows the others. Leaving the search stores no mark. A name read from the beacon does not join the network. Listening can ask Android to join an open network and does not ask for a password. Stand so your body does not block the access point. A phone hotspot, an access point with no round-trip range, a range that is off by calibration, a short range from another floor, a ceiling antenna, a difference in transmit power, and two access points close together can make the offered one the wrong one.
+
+The venue pick is one file for the level, or none, shown by name, date, and source. None uses no saved positions. Several files require a choice before Start. Import of a venue file keeps the file already on the phone, and export writes the selected venue file. The venue file is not inside the walk.
+
+Record Bluetooth devices we hear records devices and does not turn Bluetooth off. On with no list, it records every device heard. On with a list, it records that list.
+
 # What is recorded
 
-Each scan report lists the access points heard in that scan, with signal and frequency. A range is stored when the access point can answer a round-trip measurement, including a weak result, and that range does not hold up the next scan. The phone stores a GPS fix when a new satellite position has arrived since the last scan, satellite measurements by constellation, steps, pressure, and camera tracking when those sources have something new to say. A source that has not updated is marked as not updating, and the old position is left out. GPS, steps, and camera tracking can each be switched off. The file also stores whether the phone is associated to Wi-Fi, the addresses on that network, and a line when a scan times out or is refused. When this phone has UWB and a peer is in range, the file stores that peer's distance and angle. Network and fused positions are not stored. A zero that was really measured is kept.
+Each scan report lists the access points heard in that scan, with signal and frequency. A range is stored when the access point can answer a round-trip measurement, including a weak result, and that range does not hold up the next scan. The path is the camera while it is tracking, otherwise steps, otherwise a fresh accurate GPS fix. Position is recorded while the walk is open, not only when a scan completes. The phone also stores satellite measurements by constellation, steps, pressure, and camera tracking when those sources have something new to say. A source that has not updated is marked as not updating, and the old position is left out. GPS, steps, and camera tracking can each be switched off. The file also stores whether the phone is associated to Wi-Fi, the addresses on that network, and a line when a scan times out or is refused. When this phone has UWB and a peer is in range, the file stores that peer's distance and angle. Network and fused positions are not stored. A zero that was really measured is kept.
 
 The file is append-only. A line stands on its own.

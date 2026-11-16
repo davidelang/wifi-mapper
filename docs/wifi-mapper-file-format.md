@@ -139,10 +139,14 @@ A fix (`gps`, and the same shape for `network` and `fused`) has `lat`, `lon`, `a
 
 `arcore` has `tracking`, `generation`, and `pose`. `pose` has `tx`, `ty`, `tz`, `qx`, `qy`, `qz`, and `qw`. `tracking_failure` is stored when the pose is not `TRACKING` and the platform reports a reason.
 
-`steps` has `raw`, `heading`, `step_length_m`, `x`, and `y`. `heading` here is the same magnetic radians as the position line. `step_length_m` stays 0.75. The anchor heading does not rotate `x` or `y`.
+`steps` has `raw`, `heading`, `step_length_m`, `x`, and `y`. `x` is east and `y` is north. `heading` here is the same magnetic radians as the position line. `step_length_m` stays 0.75. The anchor heading does not rotate `x` or `y`.
 
 Each entry in the snapshot's `uwb` array has `address`, `distance_m`, `rssi`, `azimuth_deg`, `elevation_deg`, `heading`, and `map_azimuth_deg`. That array is not the `uwb` line.
 
 A BLE advertisement with an address is its own `ble` line, including one the placement parser does not recognize. An old snapshot may still carry a `ble` array, and a reader still loads that array. Each sighting has `address`, `rssi`, `tx_power`, `placement`, and `adv` when the advertisement bytes were stored. `placement` has `kind`, `uuid`, `major`, `minor`, `measured_power`, `namespace`, `instance`, `latitude`, `longitude`, `north_m`, `east_m`, `tx_power`, `floor`, `altitude_m`, `stationary`, and `precision`. `kind` is `ibeacon`, `altbeacon`, `eddystone-uid`, or `indoor`. An old line with `placement` and no `adv` still parses. A line with no `placement` still parses when it has `address` and `adv`.
 
 Each `nan` entry has `address`, `distance_m`, and `rssi`. Collection does not add NAN sightings, so a recorded line omits `nan`. The writer emits the array when the snapshot has one.
+
+## Reading a line
+
+An unknown key is ignored. A missing key is omitted. Schema `v` stays 1. `heading` and `heading_accuracy_rad` are radians. `azimuth_deg`, `elevation_deg`, `bearing_deg`, `declination_deg`, and `map_azimuth_deg` are degrees. `heading` is magnetic. `bearing_deg` is true north. `azimuth_deg` and `elevation_deg` are phone-relative. `utc_ms` is raw UTC milliseconds. `mono_us`, `heard_us`, and `requested_us` are elapsed-realtime microseconds. ARCore `tx` and `tz` stay in that session's frame. Step `x` is east and `y` is north. GPS stays latitude and longitude. `map_x` and `map_y` are written on a combined file. An unplaced stretch omits that level. A weak stretch is copied and stays weak. The original walks are not rewritten. A join uses `source_run` together with `seq`.
