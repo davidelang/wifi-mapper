@@ -74,6 +74,7 @@ data class RunInfo(
     val ntripMount: String? = null,
     val ntripIntervalMs: Long? = null,
     val ntripMinIntervalMs: Long? = null,
+    val checks: StartupChecks? = null,
 ) {
     companion object
 }
@@ -554,6 +555,7 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("ntrip_mount", ntripMount)
     o.putValue("ntrip_interval_ms", ntripIntervalMs)
     o.putValue("ntrip_min_interval_ms", ntripMinIntervalMs)
+    checks?.writeInto(o)
 }
 
 private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
@@ -625,6 +627,7 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     ntripMount = o.optStringOrNull("ntrip_mount"),
     ntripIntervalMs = o.optLongOrNull("ntrip_interval_ms"),
     ntripMinIntervalMs = o.optLongOrNull("ntrip_min_interval_ms"),
+    checks = if (o.has("checks")) StartupChecks.parse(o.getJSONObject("checks")) else null,
 )
 
 private fun jsonStrings(values: List<String>): JSONArray {

@@ -26,6 +26,8 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.util.AttributeSet
 import androidx.core.content.FileProvider
+import com.google.ar.core.ArCoreApk
+import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
@@ -100,12 +102,22 @@ class RecordingActivity : Activity() {
     private var markChoices: List<BssidObs> = emptyList()
     private var chosenMarkBssid: String? = null
     private var markBind = false
+    private var checksReady = false
+    private var checksAbsent = false
+    private var checksContinued = false
+    private var cameraPending = false
+    private var arInstallRequested = false
 
     private val onRecorded: () -> Unit = { if (!isDestroyed) refresh() }
     private val stopThisAr: () -> Unit = { arWalker?.stop() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            checksAbsent = savedInstanceState.getBoolean("checks_absent")
+            checksContinued = savedInstanceState.getBoolean("checks_continued")
+            arInstallRequested = savedInstanceState.getBoolean("ar_install_requested")
+        }
         app = application as WifiMapperApp
         setContentView(R.layout.recording)
         title = S("Wi-Fi Mapper")
@@ -234,25 +246,16 @@ class RecordingActivity : Activity() {
         blankCover.setOnClickListener { setBlank(false) }
         bindMap(savedInstanceState)
         val throttle = findViewById<TextView>(R.id.throttle)
-        val cap = S("A foreground phone allows about four Wi-Fi scans in two minutes. Location services must be on, or the BSSID list is empty.")
-        val how = if (Build.VERSION.SDK_INT >= 29) {
-            S("To lift that cap, turn on Developer options by tapping Build number seven times. Build number is under About phone, or under Software information on phones that put it there. Then turn off Developer options → Networking → Wi-Fi scan throttling. Wording and menu depth differ by phone, and some builds omit the toggle. These steps stay on screen.")
-        } else {
-            S("Android 8 and 9 keep that cap and have no Wi-Fi scan throttling toggle.")
-        }
         val wifi = getSystemService(WifiManager::class.java)
         val showThrottle = Build.VERSION.SDK_INT >= 30 && throttleOn(wifi)
-        throttle.text = if (showThrottle) {
-            cap + "\n" + how + "\n" + "adb shell settings put global wifi_scan_throttle_enabled 0"
-        } else {
-            cap + "\n" + how
-        }
-        if (showThrottle) {
-            throttle.setOnClickListener {
-                try {
-                    startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                } catch (_: Throwable) {
-                }
+        throttle.text = throttleScreenText(Build.VERSION.SDK_INT, showThrottle)
+        if (showThrottle) throttle.setOnClickListener { openDeveloperSettings() }
+        findViewById<TextView>(R.id.startup_title).text = S("Some checks failed.")
+        findViewById<Button>(R.id.startup_continue).apply {
+            text = S("Continue")
+            setOnClickListener {
+                checksContinued = true
+                hideStartupChecks()
             }
         }
         app.ui = onRecorded
@@ -271,6 +274,9 @@ class RecordingActivity : Activity() {
         outState.putInt("show_mode", showMode.selectedItemPosition)
         outState.putString("show_bssid", selectedBssid)
         outState.putBoolean("follow", following)
+        outState.putBoolean("checks_absent", checksAbsent)
+        outState.putBoolean("checks_continued", checksContinued)
+        outState.putBoolean("ar_install_requested", arInstallRequested)
     }
 
     /** A restored unchecked box is the view from before ARCore answered, not a user choice. */
@@ -300,6 +306,9 @@ class RecordingActivity : Activity() {
     override fun onResume() {
         super.onResume()
         arWalker?.onHostResume()
+        checksReady = true
+        if (arInstallRequested) requestArcoreInstall()
+        refreshStartupChecks()
         applyScreen()
         refresh()
         refreshWalks()
@@ -433,6 +442,14 @@ class RecordingActivity : Activity() {
             dhcpHostname = base.deviceLabel,
             netHostname = identity.netHostname,
             scanThrottle = if (sdkNow >= 30) throttleOn(getSystemService(WifiManager::class.java)) else null,
+            checks = startupChecksOf(
+                readStartupCheckInput(
+                    this,
+                    cameraOn = arcoreOn.isChecked,
+                    cameraUnset = !WalkSettings.arcoreStored(this),
+                    bluetoothRecordOn = bleOnNow,
+                ),
+            ),
             scanThrottleToggle = if (sdkNow >= 30) null else false,
             atApConfirm = WalkSettings.atApConfirm(this),
             atApSsidFilter = WalkSettings.atApSsidFilter(this),
@@ -783,6 +800,142 @@ class RecordingActivity : Activity() {
         return bleAllowMacs(VenueFiles.load(File(filesDir, "venue"), levelId).ble.map { it.address })
     }
 
+    private fun refreshStartupChecks() {
+        if (isDestroyed || !checksReady) return
+        if (checksContinued || app.recorder.openRunId != null) {
+            if (app.recorder.openRunId != null) checksContinued = true
+            hideStartupChecks()
+            return
+        }
+        if (checksAbsent) return
+        val input = readStartupCheckInput(
+            this,
+            cameraOn = arcoreOn.isChecked,
+            cameraUnset = !WalkSettings.arcoreStored(this),
+            bluetoothRecordOn = bluetoothRecordWanted(),
+        )
+        val waiting = input.arcore == ArcoreAvailability.TRANSIENT && cameraPending
+        val rows = startupRows(input)
+        if (waiting && rows.isEmpty()) {
+            hideStartupChecks()
+            return
+        }
+        if (!waiting) checksAbsent = rows.isEmpty()
+        if (!startupScreenShown(rows.size, runOpen = false, continued = false)) {
+            hideStartupChecks()
+            return
+        }
+        val holder = findViewById<LinearLayout>(R.id.startup_rows)
+        holder.removeAllViews()
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        for (kind in rows) {
+            val view = TextView(this)
+            view.text = startupRowText(kind)
+            view.setPadding(0, pad, 0, pad)
+            view.setTextColor(0xFF1565C0.toInt())
+            view.setOnClickListener { openStartupRow(kind) }
+            holder.addView(
+                view,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        findViewById<View>(R.id.startup_checks).visibility = View.VISIBLE
+    }
+
+    private fun hideStartupChecks() {
+        if (isDestroyed) return
+        findViewById<View>(R.id.startup_checks).visibility = View.GONE
+    }
+
+    private fun bluetoothRecordWanted(): Boolean {
+        val level = if (::levels.isInitialized) selectedLevel(create = false) else null
+        return bleRecordOn(WalkSettings.bleRecordStored(this), bleAllowFor(level))
+    }
+
+    private fun startupRowText(kind: StartupRowKind): String {
+        return when (kind) {
+            StartupRowKind.LOCATION_PERMISSION -> S("Fine location is not allowed.")
+            StartupRowKind.CAMERA_PERMISSION -> S("The camera is not allowed.")
+            StartupRowKind.BLUETOOTH_PERMISSION -> S("Bluetooth scanning is not allowed.")
+            StartupRowKind.LOCATION_SERVICES -> S("Location services are off.")
+            StartupRowKind.WIFI -> S("Wi-Fi is off.")
+            StartupRowKind.BLUETOOTH -> S("Bluetooth is off.")
+            StartupRowKind.BATTERY -> S("Battery use is restricted.")
+            StartupRowKind.THROTTLE -> throttleScreenText(Build.VERSION.SDK_INT, true)
+            StartupRowKind.ARCORE_NOT_INSTALLED -> S("ARCore is not installed.")
+            StartupRowKind.ARCORE_TOO_OLD -> S("ARCore is too old.")
+        }
+    }
+
+    private fun openStartupRow(kind: StartupRowKind) {
+        when (kind) {
+            StartupRowKind.LOCATION_PERMISSION,
+            StartupRowKind.CAMERA_PERMISSION,
+            StartupRowKind.BLUETOOTH_PERMISSION,
+            -> openAppDetails()
+            StartupRowKind.LOCATION_SERVICES -> openSettings(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            StartupRowKind.WIFI -> openSettings(Intent(Settings.ACTION_WIFI_SETTINGS))
+            StartupRowKind.BLUETOOTH -> openSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            StartupRowKind.BATTERY -> {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                intent.data = Uri.parse("package:$packageName")
+                openSettings(intent)
+            }
+            StartupRowKind.THROTTLE -> openDeveloperSettings()
+            StartupRowKind.ARCORE_NOT_INSTALLED,
+            StartupRowKind.ARCORE_TOO_OLD,
+            -> requestArcoreInstall()
+        }
+    }
+
+    private fun openAppDetails() {
+        openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+    }
+
+    private fun openDeveloperSettings() {
+        openSettings(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+    }
+
+    private fun openSettings(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun requestArcoreInstall() {
+        val userRequested = !arInstallRequested
+        try {
+            when (ArCoreApk.getInstance().requestInstall(this, userRequested)) {
+                ArCoreApk.InstallStatus.INSTALL_REQUESTED -> arInstallRequested = true
+                ArCoreApk.InstallStatus.INSTALLED -> {
+                    arInstallRequested = false
+                    onArcoreInstallFinished(cancelled = false)
+                }
+                else -> {
+                    arInstallRequested = false
+                    onArcoreInstallFinished(cancelled = true)
+                }
+            }
+        } catch (_: UnavailableUserDeclinedInstallationException) {
+            arInstallRequested = false
+            onArcoreInstallFinished(cancelled = true)
+        } catch (_: Throwable) {
+            arInstallRequested = false
+            onArcoreInstallFinished(cancelled = true)
+        }
+    }
+
+    /** A cancel does not write the camera off. Success settles an unset box and does not store it. */
+    private fun onArcoreInstallFinished(cancelled: Boolean) {
+        val wasStored = WalkSettings.arcoreStored(this)
+        if (arcoreStoredAfterInstall(wasStored, cancelled) != wasStored) return
+        if (!cancelled) settleCameraDefault()
+    }
+
     private fun wireArcore() {
         arcoreOn.setOnCheckedChangeListener { _, checked ->
             WalkSettings.setArcoreOn(this, checked)
@@ -802,9 +955,15 @@ class RecordingActivity : Activity() {
         if (!WalkSettings.arcoreStored(this)) {
             val tracking = cameraTracking(this)
             if (tracking == CameraTracking.UNKNOWN) {
-                if (cameraChecks >= 10) return
+                if (cameraChecks >= 10) {
+                    cameraPending = false
+                    refreshStartupChecks()
+                    return
+                }
                 cameraChecks += 1
+                cameraPending = true
                 arcoreOn.postDelayed(cameraDefaultRetry, 200)
+                refreshStartupChecks()
                 return
             }
             val on = tracking == CameraTracking.PRESENT
@@ -815,8 +974,10 @@ class RecordingActivity : Activity() {
                 app.hub?.setArcoreEnabled(on)
             }
         }
+        cameraPending = false
         if (arcoreOn.isChecked) followCameraOn()
         if (::atApButton.isInitialized) refresh()
+        refreshStartupChecks()
     }
 
     private fun followCameraOn() {

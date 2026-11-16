@@ -119,6 +119,69 @@ class WalkCodecTest {
     }
 
     @Test
+    fun checksRoundTripOnTheRunLine() {
+        val checks = StartupChecks(
+            locationPermission = false,
+            cameraPermission = true,
+            bluetoothPermission = false,
+            locationServices = true,
+            wifiOn = false,
+            bluetoothOn = true,
+            batteryUnrestricted = false,
+            arcoreInstalled = false,
+        )
+        val h = harness()
+        val level = h.recorder.createLevel("A")
+        h.recorder.start(level, RunInfo(checks = checks, scanThrottle = true), clocks())
+        val run = JSONObject(h.runs.readLines(h.recorder.openRunId!!)[0])
+        assertEquals(1, run.getInt("v"))
+        val parsed = RecordedLine.parse(run.toString()).runInfo!!
+        assertEquals(checks, parsed.checks)
+        assertEquals(true, parsed.scanThrottle)
+        val body = run.getJSONObject("checks")
+        assertFalse(body.getBoolean("location_permission"))
+        assertTrue(body.getBoolean("camera_permission"))
+        assertFalse(body.getBoolean("bluetooth_permission"))
+        assertTrue(body.getBoolean("location_services"))
+        assertFalse(body.getBoolean("wifi_on"))
+        assertTrue(body.getBoolean("bluetooth_on"))
+        assertFalse(body.getBoolean("battery_unrestricted"))
+        assertFalse(body.getBoolean("arcore_installed"))
+        val omitted = checks.copy(arcoreInstalled = null)
+        val text = RecordedLine(
+            seq = 1,
+            type = "run",
+            device = "d",
+            run = "r",
+            level = level,
+            clocks = clocks(),
+            runInfo = RunInfo(checks = omitted),
+        ).text()
+        val json = JSONObject(text)
+        assertFalse(json.getJSONObject("checks").has("arcore_installed"))
+        assertNull(RecordedLine.parse(text).runInfo!!.checks!!.arcoreInstalled)
+        assertEquals(omitted, RecordedLine.parse(text).runInfo!!.checks)
+        val format = fileFormatDoc().readText()
+        for (key in listOf(
+            "checks",
+            "location_permission",
+            "camera_permission",
+            "bluetooth_permission",
+            "location_services",
+            "wifi_on",
+            "bluetooth_on",
+            "battery_unrestricted",
+            "arcore_installed",
+        )) {
+            assertTrue(key, format.contains("`$key`"))
+        }
+        val design = repoFile("docs/wifi-mapper-design.md").readText()
+        assertTrue(design.contains("appears only when a check fails"))
+        assertTrue(design.contains("Continue starts nothing by itself"))
+        assertTrue(design.contains("A missing ARCore install is not stored as the camera being off."))
+    }
+
+    @Test
     fun levelSwitchLeavesEarlierLinesAndSecondRunHasItsOwnFile() {
         val h = harness()
         val lobbyA = h.recorder.createLevel("Lobby")
@@ -1734,6 +1797,16 @@ class WalkCodecTest {
         ntripMount = "MOUNT",
         ntripIntervalMs = 180_000L,
         ntripMinIntervalMs = 60_000L,
+        checks = StartupChecks(
+            locationPermission = true,
+            cameraPermission = false,
+            bluetoothPermission = true,
+            locationServices = false,
+            wifiOn = true,
+            bluetoothOn = false,
+            batteryUnrestricted = true,
+            arcoreInstalled = false,
+        ),
     )
 
     private fun fullBssid(fix: RttFix): BssidObs = BssidObs(
