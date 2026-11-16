@@ -1066,6 +1066,118 @@ class StretchPlaceTest {
         }
     }
 
+    @Test
+    fun repeatedGpsTimeIsOneFixOnThePoseAtThatTime() {
+        val time = 10_000L
+        val lines = listOf(anchor(1, 1, 0.0)) + (0 until 4).map { step ->
+            val clock = time + step * 500L
+            withGpsTime(
+                pose(
+                    2 + step,
+                    1,
+                    1.4 * step * 0.5,
+                    0.0,
+                    east = 50.0,
+                    north = 7.0,
+                    accuracy = 4.0,
+                    utc = clock,
+                    mono = clock,
+                ),
+                time,
+            )
+        }
+        val placement = solve(lines).single().placement
+        assertEquals(GRADE_STRONG, placement.grade)
+        assertEquals(1, placement.fixCount)
+        assertEquals(50.0, placement.tx, 1e-6)
+        assertEquals(7.0, placement.ty, 1e-6)
+    }
+
+    @Test
+    fun differentialAndAndroidAtOneTimeAreOneFix() {
+        val time = 5_000L
+        val android = withGpsTime(
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 8.0, utc = time, mono = time),
+            time,
+        )
+        val differential = withGpsTime(
+            pose(3, 1, 2.1, 0.0, east = 12.0, north = 3.0, accuracy = 1.0, utc = time + 1_500L, mono = time + 1_500L, type = "gps"),
+            time,
+        )
+        val gps = differential.location!!.gps!!.copy(source = "differential")
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            android,
+            differential.copy(location = differential.location!!.copy(gps = gps)),
+        )
+        val placement = solve(lines).single().placement
+        assertEquals(GRADE_STRONG, placement.grade)
+        assertEquals(1, placement.fixCount)
+        assertEquals(12.0, placement.tx, 1e-6)
+        assertEquals(3.0, placement.ty, 1e-6)
+        assertTrue(placement.seqs.contains(2))
+        assertTrue(placement.seqs.contains(3))
+    }
+
+    @Test
+    fun aFixWithNoTimeIsNotMerged() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            withGpsTime(pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 5.0, utc = 1_000L, mono = 1_000L), null),
+            withGpsTime(pose(3, 1, 1.0, 0.0, east = 1.0, north = 0.0, accuracy = 5.0, utc = 2_000L, mono = 2_000L), null),
+        )
+        val placement = solve(lines).single().placement
+        assertEquals(GRADE_SOLID, placement.grade)
+        assertEquals(listOf(2, 3), placement.seqs)
+    }
+
+    @Test
+    fun aStopAndANearbyFixAreOneConstraintUntilTheySeparate() {
+        val still = (0 until 5).map { i ->
+            val clock = 10_000L + i * 1_000L
+            pose(2 + i, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 8.0, utc = clock, mono = clock)
+        }
+        val near = pose(7, 1, 1.0, 0.0, east = 3.0, north = 0.0, accuracy = 8.0, utc = 20_000L, mono = 20_000L)
+        val close = solve(listOf(anchor(1, 1, 0.0)) + still + near).single().placement
+        assertEquals(GRADE_STRONG, close.grade)
+        assertEquals(5, close.fixCount)
+        val far = pose(7, 1, 25.0, 0.0, east = 25.0, north = 0.0, accuracy = 8.0, utc = 20_000L, mono = 20_000L)
+        val apart = solve(listOf(anchor(1, 1, 0.0)) + still + far).single().placement
+        assertEquals(GRADE_SOLID, apart.grade)
+        assertEquals(5, apart.fixCount)
+    }
+
+    @Test
+    fun anUndirectedArcoreStretchNeedsTwoSeparatedFixes() {
+        val one = listOf(pose(1, 1, 1.0, 2.0, east = 10.0, north = 4.0, accuracy = 3.0))
+        val missing = solve(one).single().placement
+        assertEquals(GRADE_UNPLACED, missing.grade)
+        val hidden = attach(one)
+        assertNull(drawPlace(one[0], placementIndexOf(hidden)))
+        assertTrue(drawLevel(hidden, "L", MapQuery(ShowMode.NONE)).samples.none { it.seq == 1 })
+        val two = listOf(
+            pose(1, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0, utc = 1_000L, mono = 1_000L),
+            pose(2, 1, 20.0, 0.0, east = 20.0, north = 0.0, accuracy = 3.0, utc = 2_000L, mono = 2_000L),
+        )
+        val placed = solve(two).single().placement
+        assertEquals(GRADE_SOLID, placed.grade)
+        assertTrue(drawPlace(two[0], placementIndexOf(attach(two))) != null)
+        val opening = listOf(
+            line(1, "anchor", anchor = NorthAnchor(1, 0.0, "magnetic", "start", null)),
+            pose(2, 1, 1.0, 2.0),
+        )
+        val weak = solve(opening).single().placement
+        assertEquals(GRADE_WEAK, weak.grade)
+        val drawn = drawLevel(attach(opening), "L", MapQuery(ShowMode.NONE))
+        assertEquals(1, drawn.samples.size)
+        assertFalse(drawn.samples.single().dashed)
+    }
+
+    private fun withGpsTime(line: RecordedLine, timeMs: Long?): RecordedLine {
+        val gps = line.location!!.gps!!.copy(timeMs = timeMs)
+        return line.copy(location = line.location!!.copy(gps = gps))
+    }
+
     private fun rttAt(seq: Int, generation: Int, x: Double, z: Double, bssid: String, distance: Double): RecordedLine {
         return pose(seq, generation, x, z).copy(
             type = "rtt",

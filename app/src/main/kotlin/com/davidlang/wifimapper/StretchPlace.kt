@@ -331,6 +331,9 @@ private fun fitConstraints(
     val compassQ = compassQuality(fieldUt, spread, anchorAccuracy(lines, key))
     val readings = directionReadings(constraints)
     val choice = chooseDirection(readings, compass, compassQ, settings)
+    if (key.frame.startsWith("ar:") && constraints.size < 2 && !choice.directionChosen) {
+        return base(key, GRADE_UNPLACED, 0.0, 0.0, 1.0, emptyList(), null, fieldUt, spread, null)
+    }
     val geometryYaw = choice.yawRad ?: compass ?: 0.0
     val solvedScale = if (constraints.size >= 2 && key.frame != "gps") farthestScale(constraints) else 1.0
     val arcore = key.frame.startsWith("ar:")
@@ -650,34 +653,23 @@ private fun absoluteConstraints(
     venue: VenueMap,
     settings: PlaceSettings,
 ): List<Constraint> {
-    val fixes = ArrayList<FixObs>()
-    for (line in members) {
-        val gps = goodFix(line, settings) ?: continue
-        val local = placeSample(line) ?: continue
-        fixes += FixObs(
-            line.seq,
-            line.clocks.utcMs,
-            line.clocks.monoUs,
-            local.x,
-            local.y,
-            gps.east,
-            gps.north,
-            gps.accuracy,
-            line.location?.gps?.source == "differential",
-        )
-    }
+    val fixes = collapseGpsTimes(gpsObservations(members, settings))
     val consumed = HashSet<Int>()
-    val out = ArrayList<Constraint>()
+    val stops = ArrayList<Constraint>()
     for (span in stillSpans(members.filter { it.type == "position" }.sortedBy { it.seq })) {
-        val inStop = fixes.filter {
-            !it.differential && (it.monoUs in span.startMono..span.endMono || it.seq in span.seqs)
+        val inStop = fixes.filter { fix ->
+            fix.timeMs != null && !fix.differential &&
+                (fix.monoUs in span.startMono..span.endMono || fix.seq in span.seqs)
         }
         if (inStop.size < 2) continue
-        inStop.forEach { consumed += it.seq }
-        out += stopConstraint(inStop)
+        inStop.forEach { fix -> consumed.addAll(fix.seqs) }
+        stops += stopConstraint(inStop)
     }
-    val free = fixes.filter { it.seq !in consumed }
-    out += clusterFixes(free, settings.gpsPairFactor)
+    val free = fixes.filter { it.timeMs != null && it.seqs.none { seq -> seq in consumed } }
+    val gps = mergeGpsConstraints(stops + clusterFixes(free, settings.gpsPairFactor), settings.gpsPairFactor)
+    val out = ArrayList<Constraint>()
+    out += gps
+    out += fixes.filter { it.timeMs == null }.map { loneFix(it) }
     for (line in lines) {
         if (line.type != "mark" || line.level != key.level || sourceRunOf(line) != key.run) continue
         val local = placeSample(line) ?: continue
@@ -706,6 +698,10 @@ private data class FixObs(
     val north: Double,
     val accuracy: Double,
     val differential: Boolean = false,
+    val timeMs: Long? = null,
+    val seqs: List<Int> = listOf(seq),
+    val lineCount: Int = 1,
+    val spanMs: Long = 0L,
 )
 
 private data class GoodFix(val east: Double, val north: Double, val accuracy: Double)
@@ -781,7 +777,7 @@ private fun stopConstraint(fixes: List<FixObs>): Constraint {
     }
     val accuracy = max(acc, spread)
     val span = fixes.maxOf { it.utcMs } - fixes.minOf { it.utcMs }
-    val seqs = fixes.map { it.seq }.distinct().sorted()
+    val seqs = fixes.flatMap { it.seqs }.distinct().sorted()
     return Constraint(
         seqs.first(),
         seqs,
@@ -812,15 +808,111 @@ private fun clusterFixes(fixes: List<FixObs>, factor: Double): List<Constraint> 
     for (i in fixes.indices) groups.getOrPut(find(i)) { ArrayList() }.add(fixes[i])
     return groups.values.map { group ->
         val best = group.minWith(compareBy<FixObs> { it.accuracy }.thenBy { it.seq })
+        val repeated = group.size == 1 && best.lineCount > 1
         Constraint(
             best.seq,
-            group.map { it.seq }.distinct().sorted(),
+            group.flatMap { it.seqs }.distinct().sorted(),
             best.localX,
             best.localY,
             best.east,
             best.north,
             best.accuracy,
+            if (repeated) StopStats(1, best.spanMs, 0.0, best.accuracy) else null,
         )
+    }
+}
+
+/** One `time_ms` is one fix. A missing time stays apart and is not merged. */
+private fun collapseGpsTimes(fixes: List<FixObs>): List<FixObs> {
+    val timed = LinkedHashMap<Long, MutableList<FixObs>>()
+    val apart = ArrayList<FixObs>()
+    for (fix in fixes) {
+        val time = fix.timeMs
+        if (time == null) apart += fix else timed.getOrPut(time) { ArrayList() }.add(fix)
+    }
+    val out = ArrayList<FixObs>(timed.size + apart.size)
+    for ((time, group) in timed) out += collapseOneTime(time, group)
+    out += apart
+    return out
+}
+
+/** Local pose is the line closest to the fix time. A differential fix supplies the world point. */
+private fun collapseOneTime(time: Long, group: List<FixObs>): FixObs {
+    val local = group.minWith(compareBy<FixObs>({ abs(it.utcMs - time) }, { it.seq }))
+    val world = group.filter { it.differential }.minWithOrNull(
+        compareBy<FixObs>({ abs(it.utcMs - time) }, { it.accuracy }, { it.seq }),
+    ) ?: local
+    return local.copy(
+        east = world.east,
+        north = world.north,
+        accuracy = world.accuracy,
+        differential = world.differential,
+        timeMs = time,
+        seqs = group.map { it.seq }.distinct().sorted(),
+        lineCount = group.size,
+        spanMs = group.maxOf { it.utcMs } - group.minOf { it.utcMs },
+    )
+}
+
+private fun gpsObservations(
+    members: List<RecordedLine>,
+    settings: PlaceSettings,
+    frame: String? = null,
+): List<FixObs> {
+    val out = ArrayList<FixObs>()
+    for (line in members) {
+        val gps = goodFix(line, settings) ?: continue
+        val local = placeSample(line) ?: continue
+        if (frame != null && local.key != frame) continue
+        out += FixObs(
+            line.seq,
+            line.clocks.utcMs,
+            line.clocks.monoUs,
+            local.x,
+            local.y,
+            gps.east,
+            gps.north,
+            gps.accuracy,
+            line.location?.gps?.source == "differential",
+            line.location?.gps?.timeMs,
+        )
+    }
+    return out
+}
+
+private fun loneFix(fix: FixObs): Constraint {
+    return Constraint(fix.seq, fix.seqs, fix.localX, fix.localY, fix.east, fix.north, fix.accuracy)
+}
+
+/** A stop and a free fix stay apart only past `gps_pair_factor` times the larger accuracy. */
+private fun mergeGpsConstraints(rows: List<Constraint>, factor: Double): List<Constraint> {
+    if (rows.size < 2) return rows
+    val parent = IntArray(rows.size) { it }
+    fun find(i: Int): Int {
+        var at = i
+        while (parent[at] != at) at = parent[at]
+        return at
+    }
+    for (i in rows.indices) {
+        for (j in i + 1 until rows.size) {
+            val dist = hypot(rows[i].worldX - rows[j].worldX, rows[i].worldY - rows[j].worldY)
+            val limit = factor * max(rows[i].accuracyM, rows[j].accuracyM)
+            if (dist <= limit) parent[find(i)] = find(j)
+        }
+    }
+    val groups = LinkedHashMap<Int, MutableList<Constraint>>()
+    for (i in rows.indices) groups.getOrPut(find(i)) { ArrayList() }.add(rows[i])
+    return groups.values.map { group ->
+        if (group.size == 1) {
+            group[0]
+        } else {
+            val primary = group.minWith(
+                compareBy<Constraint>({ it.stop == null }, { -(it.stop?.fixCount ?: 0) }, { it.accuracyM }, { it.seq }),
+            )
+            val stop = group.mapNotNull { it.stop }.maxByOrNull { it.fixCount }
+            val seqs = group.flatMap { it.seqs }.distinct().sorted()
+            primary.copy(seq = seqs.first(), seqs = seqs, stop = stop ?: primary.stop)
+        }
     }
 }
 
@@ -1423,12 +1515,9 @@ private fun refitStretch(
 
 private fun gpsPoints(key: StretchRef, members: List<RecordedLine>, settings: PlaceSettings): List<WPoint> {
     val out = ArrayList<WPoint>()
-    for (line in members) {
-        val gps = goodFix(line, settings) ?: continue
-        val local = placeSample(line) ?: continue
-        if (local.key != key.frame) continue
-        val weight = 1.0 / (gps.accuracy * gps.accuracy)
-        out += WPoint(line.seq, local.x, local.y, gps.east, gps.north, weight, gps.accuracy, PointKind.GPS)
+    for (fix in collapseGpsTimes(gpsObservations(members, settings, key.frame))) {
+        val weight = 1.0 / (fix.accuracy * fix.accuracy)
+        out += WPoint(fix.seq, fix.localX, fix.localY, fix.east, fix.north, weight, fix.accuracy, PointKind.GPS)
     }
     return out
 }

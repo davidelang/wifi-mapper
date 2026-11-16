@@ -254,3 +254,7 @@
 - Approved plan: sandbox/plans/incremental-placement-20261116-0544-plan.md
 - Work: solve dirty stretches on one worker off the caller, write a placement line only past the draw thresholds, and open a finished walk with one full solve
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-16 - One GPS time is one constraint
+
+- Implementing gps-one-constraint-20261116-0719-plan.md: collapse repeated GPS time_ms into one constraint paired with the pose at that time, apply the same separation test to a stop and a nearby fix, and leave an undirected ARCore stretch unplaced until two separated constraints exist.
