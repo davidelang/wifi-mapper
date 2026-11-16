@@ -100,6 +100,26 @@ object WalkSettings {
 
     fun setDirectionDisagreeDeg(context: Context, degrees: Double) = putPositive(context, DIRECTION_DISAGREE_DEG, degrees)
 
+    fun atApConfirm(context: Context): Boolean = storedBool(context, "at_ap_confirm") ?: true
+
+    fun atApSsidFilter(context: Context): Boolean = storedBool(context, "at_ap_ssid_filter") ?: true
+
+    fun lldpListen(context: Context): Boolean = storedBool(context, "lldp_listen") ?: true
+
+    fun atApBands(context: Context): String {
+        val stored = prefs(context).getString("at_ap_bands", null)?.trim()
+        return if (stored.isNullOrEmpty()) WalkConstants.AT_AP_BANDS else stored
+    }
+
+    fun rttAtApM(context: Context): Double = positive(context, "rtt_at_ap_m", WalkConstants.RTT_AT_AP_M)
+
+    fun atApMoveM(context: Context): Double = positive(context, "at_ap_move_m", WalkConstants.AT_AP_MOVE_M)
+
+    fun lldpTimeoutMs(context: Context): Long {
+        val stored = prefs(context).getLong("lldp_timeout_ms", WalkConstants.LLDP_TIMEOUT_MS)
+        return if (stored > 0L) stored else WalkConstants.LLDP_TIMEOUT_MS
+    }
+
     fun placeSettings(context: Context): PlaceSettings = PlaceSettings(
         gpsAnchorM = gpsAnchorAccuracyM(context),
         stepDriftM = stepDriftM(context),

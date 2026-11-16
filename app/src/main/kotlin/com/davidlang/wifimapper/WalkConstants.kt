@@ -9,6 +9,10 @@ object WalkConstants {
     const val SCAN_TIMEOUT_MS = 15_000L
     const val RTT_TIMEOUT_MS = 5_000L
     const val PAUSE_MS = 5_000L
+    const val RTT_AT_AP_M = 8.0
+    const val AT_AP_MOVE_M = 2.0
+    const val LLDP_TIMEOUT_MS = 10_000L
+    const val AT_AP_BANDS = "2.4,5,6"
     const val BLE_WINDOW_MS = 1_000L
     const val THROTTLE_RETRY_MS = 30_000L
     const val GPS_ANCHOR_ACCURACY_M = 15.0

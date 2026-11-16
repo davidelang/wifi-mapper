@@ -1382,13 +1382,13 @@ class WalkCodecTest {
         assertTrue(format.contains("empty array means every heard device was recorded"))
         assertTrue(format.contains("not an anchor"))
         assertTrue(format.contains("walk_settings"))
-        assertTrue(format.contains("The phone MAC is not stored."))
+        assertTrue(format.contains("The user is never asked to type a MAC."))
         assertEquals(1, WalkConstants.VERSION)
         val design = repoFile("docs/wifi-mapper-design.md").readText()
         assertTrue(design.contains("A checkbox records Bluetooth devices the walk hears."))
         assertTrue(design.contains("Off leaves UWB and other Bluetooth use running."))
         assertTrue(design.contains("With no list, the box defaults off until the user turns it on."))
-        assertTrue(design.contains("The phone MAC is not read."))
+        assertTrue(design.contains("The user is never asked to type a MAC."))
     }
 
     @Test
@@ -1408,7 +1408,7 @@ class WalkCodecTest {
         assertTrue(doc.contains("excluded from backup"))
         assertTrue(doc.contains("not inside the walk file"))
         assertTrue(doc.contains("NETWORK_PROVIDER"))
-        assertTrue(doc.contains("The phone MAC is not stored"))
+        assertTrue(doc.contains("The user is never asked to type a MAC"))
         assertTrue(doc.contains("no end line"))
         assertTrue(doc.contains("torn last line"))
         assertTrue(doc.contains("same source file"))
@@ -1537,7 +1537,7 @@ class WalkCodecTest {
             periodicInterval = 100,
             dataStatus = 0,
         )
-        h.recorder.addBleBatch(clocks(), listOf(advert, advert))
+        h.recorder.addBleBatch(clocks(), listOf(advert.copy(duringPause = true), advert))
         h.recorder.addBleState(clocks(), reason = "screen_off")
         h.recorder.addBleState(clocks(), error = 1)
         h.recorder.addUwb(
@@ -1551,6 +1551,29 @@ class WalkCodecTest {
             richLocation(),
             "aa:bb:cc:dd:ee:02",
             LldpId("chassis", "Gi1/0/1", "switch"),
+            scanSeq = 3,
+            scanAgeMs = 0L,
+            proposedBssid = "aa:bb:cc:dd:ee:02",
+            chosenBssid = "aa:bb:cc:dd:ee:02",
+            markOverride = false,
+            identityMethod = "beacon",
+            moved = false,
+            bssidMismatch = false,
+            outcome = "got",
+            candidates = listOf(
+                AtApCandidate(
+                    bssid = "aa:bb:cc:dd:ee:02",
+                    rssi = -50,
+                    freqMhz = 2412,
+                    band = "2.4",
+                    ssid = "lobby",
+                    apName = "Lobby",
+                    apNameSource = "cisco",
+                    capabilities = "[ESS]",
+                    distanceM = 3.5,
+                ),
+            ),
+            posStart = trailLocation(),
         )
         h.recorder.addLldp(clocks(), markSeq, LldpId("chassis-2", "Gi1/0/2", "core"))
         h.recorder.addHeardLldp(clocks(), "aa:bb:cc:dd:ee:02", LldpId("chassis-3", "Te1/0/1", "edge"), trailLocation())
@@ -1665,6 +1688,22 @@ class WalkCodecTest {
         arcoreScaleMax = 1.1,
         gpsPairFactor = 3.0,
         directionDisagreeDeg = 20.0,
+        wifiIface = "wlan0",
+        wifiMac = "02:11:22:33:44:55",
+        wifiMacSource = "ip link",
+        wifiMacFactory = "aa:bb:cc:dd:ee:ff",
+        wifiMacUnavailable = true,
+        dhcpHostname = "phone",
+        netHostname = "pixel",
+        scanThrottle = false,
+        scanThrottleToggle = false,
+        atApConfirm = true,
+        atApSsidFilter = true,
+        atApBands = "2.4,5,6",
+        rttAtApM = 8.0,
+        atApMoveM = 2.0,
+        lldpListen = true,
+        lldpTimeoutMs = 10_000L,
     )
 
     private fun fullBssid(fix: RttFix): BssidObs = BssidObs(
@@ -1684,6 +1723,9 @@ class WalkCodecTest {
         mld = "aa:bb:cc:dd:ee:05",
         rtt = fix,
         vendor = listOf(VendorIe(221, "0050f20a"), VendorIe(133, "00")),
+        ies = listOf(VendorIe(0, "00"), VendorIe(221, "0050f20a"), VendorIe(133, "00")),
+        apName = "Lobby",
+        apNameSource = "cisco",
     )
 
     private fun trailLocation(): LocationSnapshot {

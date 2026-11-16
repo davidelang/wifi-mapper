@@ -203,3 +203,10 @@
 - Work: placement lines for stretch transforms, live map through the latest placement, compass quality rule, stop average, weak combine
 - Plan: sandbox/plans/stretch-placement-20261115-1846-plan.md
 - Started from builds c20f5524b1c377154e2ed9d0d776db83f1a63138
+
+## 2026-11-15 - At-AP confirm, beacon names, and phone identity
+
+- Implementing plan sandbox/plans/at-ap-confirm-20261115-2014-plan.md from f9e9ebe.
+- Store every IE, decode beacon AP names, record on-air Wi-Fi MAC and sent hostname.
+- Fresh scan, rank, confirm card, LLDP only when the beacon has no name.
+- Throttle screen on API 30+ when throttling is on. Format and design docs updated.

@@ -50,9 +50,16 @@ data class ParsedIe(
     val rnr: List<RnrNeighbor>?,
     val mbssid: List<MbssidProfile>?,
     val vendor: List<VendorIe>? = null,
+    val ies: List<VendorIe>? = null,
+    val apName: String? = null,
+    val apNameSource: String? = null,
 )
 
-fun parseInformationElements(transmittedBssid: String, elements: List<Pair<Int, ByteArray>>): ParsedIe {
+fun parseInformationElements(
+    transmittedBssid: String,
+    elements: List<Pair<Int, ByteArray>>,
+    includeIes: Boolean = true,
+): ParsedIe {
     var rnr: List<RnrNeighbor>? = null
     var mbssid: List<MbssidProfile>? = null
     var sawRnr = false
@@ -60,7 +67,11 @@ fun parseInformationElements(transmittedBssid: String, elements: List<Pair<Int, 
     val neighbors = mutableListOf<RnrNeighbor>()
     val profiles = mutableListOf<MbssidProfile>()
     val vendor = mutableListOf<VendorIe>()
+    val ies = mutableListOf<VendorIe>()
+    var apName: String? = null
+    var apNameSource: String? = null
     for ((id, body) in elements) {
+        if (includeIes) ies += VendorIe(id, hexBytes(body))
         if (id == IE_RNR) {
             sawRnr = true
             neighbors += parseRnr(body)
@@ -70,10 +81,103 @@ fun parseInformationElements(transmittedBssid: String, elements: List<Pair<Int, 
         } else if (id == IE_VENDOR || id == IE_CISCO) {
             vendor += VendorIe(id, hexBytes(body))
         }
+        if (apName == null) {
+            val named = beaconApName(id, body)
+            if (named != null) {
+                apName = named.first
+                apNameSource = named.second
+            }
+        }
     }
     if (sawRnr && neighbors.isNotEmpty()) rnr = neighbors
     if (sawMbssid && profiles.isNotEmpty()) mbssid = profiles
-    return ParsedIe(rnr, mbssid, vendor.takeIf { it.isNotEmpty() })
+    return ParsedIe(
+        rnr,
+        mbssid,
+        vendor.takeIf { it.isNotEmpty() },
+        ies.takeIf { includeIes && it.isNotEmpty() },
+        apName,
+        apNameSource,
+    )
+}
+
+/** Cisco 133, then Aruba, Ruckus, MikroTik, Cisco v2, and OpenWrt WPS. A non-match returns null. */
+internal fun beaconApName(id: Int, body: ByteArray): Pair<String, String>? {
+    if (id == IE_CISCO) {
+        val name = asciiField(body, 10, 16, body.size >= 26)
+        return name?.let { it to "cisco" }
+    }
+    if (id != IE_VENDOR || body.size < 4) return null
+    val oui = "%02x:%02x:%02x".format(body[0].toInt() and 0xff, body[1].toInt() and 0xff, body[2].toInt() and 0xff)
+    if (oui == "00:0b:86" && body.size >= 6 && (body[4].toInt() and 0xff) == 3) {
+        return asciiRest(body, 6)?.let { it to "aruba" }
+    }
+    if (oui == "00:13:92" && (body[3].toInt() and 0xff) == 3) {
+        return asciiRest(body, 4)?.let { it to "ruckus" }
+    }
+    if (oui == "00:0c:42") {
+        return mikrotikName(body)?.let { it to "mikrotik" }
+    }
+    if (oui == "00:40:96" && (body[3].toInt() and 0xff) == 0x2f) {
+        return asciiRest(body, 4)?.let { it to "cisco" }
+    }
+    if (oui == "00:50:f2" && (body[3].toInt() and 0xff) == 4) {
+        return openWrtName(body)?.let { it to "openwrt" }
+    }
+    return null
+}
+
+private fun mikrotikName(body: ByteArray): String? {
+    var i = 6
+    while (i + 2 <= body.size) {
+        val type = body[i].toInt() and 0xff
+        val len = body[i + 1].toInt() and 0xff
+        val start = i + 2
+        if (start + len > body.size) break
+        if (type == 1 && len == 30) return asciiField(body, start + 10, 20, true)
+        i = start + len
+    }
+    return null
+}
+
+private fun openWrtName(body: ByteArray): String? {
+    var manufacturer = false
+    var device: String? = null
+    var i = 4
+    while (i + 4 <= body.size) {
+        val type = u16be(body, i)
+        val len = u16be(body, i + 2)
+        val start = i + 4
+        if (start + len > body.size) break
+        if (type == 0x1021) {
+            val text = asciiField(body, start, len, true)
+            if (text != null && text.contains("openwrt", ignoreCase = true)) manufacturer = true
+        } else if (type == 0x1011) {
+            device = asciiField(body, start, len, true)
+        }
+        i = start + len
+    }
+    if (!manufacturer) return null
+    return device
+}
+
+private fun u16be(bytes: ByteArray, offset: Int): Int {
+    return ((bytes[offset].toInt() and 0xff) shl 8) or (bytes[offset + 1].toInt() and 0xff)
+}
+
+private fun asciiRest(body: ByteArray, offset: Int): String? {
+    if (offset >= body.size) return null
+    return asciiField(body, offset, body.size - offset, true)
+}
+
+private fun asciiField(body: ByteArray, offset: Int, length: Int, enabled: Boolean): String? {
+    if (!enabled || offset < 0 || length <= 0 || offset + length > body.size) return null
+    val slice = body.copyOfRange(offset, offset + length)
+    val end = slice.indexOf(0).let { if (it < 0) slice.size else it }
+    val text = String(slice, 0, end, Charsets.US_ASCII).trim()
+    if (text.isEmpty()) return null
+    if (text.any { it.code < 32 || it.code > 126 }) return null
+    return text
 }
 
 fun parseRnr(body: ByteArray): List<RnrNeighbor> {

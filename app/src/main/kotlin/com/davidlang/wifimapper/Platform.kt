@@ -261,11 +261,11 @@ fun toPending(result: ScanResult): PendingAp? {
     val bssid = result.BSSID?.lowercase() ?: return null
     val mc = result.is80211mcResponder
     val az = if (Build.VERSION.SDK_INT >= 35) result.is80211azNtbResponder else false
-    val ies = if (Build.VERSION.SDK_INT >= 30) {
-        parseInformationElements(bssid, informationElements(result))
-    } else {
-        ParsedIe(null, null)
-    }
+    val ies = parseInformationElements(
+        bssid,
+        informationElements(result),
+        includeIes = Build.VERSION.SDK_INT >= 30,
+    )
     val mld = if (Build.VERSION.SDK_INT >= 33) result.apMldMacAddress?.toString()?.lowercase() else null
     val obs = BssidObs(
         bssid = bssid,
@@ -283,6 +283,9 @@ fun toPending(result: ScanResult): PendingAp? {
         mbssid = ies.mbssid,
         mld = mld,
         vendor = ies.vendor,
+        ies = ies.ies,
+        apName = ies.apName,
+        apNameSource = ies.apNameSource,
     )
     val responder = if ((mc || az) && Build.VERSION.SDK_INT >= 28) {
         try {
@@ -373,9 +376,71 @@ fun wifiAddresses(context: Context): List<IpAddress> {
     return out.distinctBy { it.address }.sortedBy { it.address }
 }
 
+fun wifiInterfaceName(context: Context): String? {
+    val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
+    val networks = try {
+        cm.allNetworks
+    } catch (_: Throwable) {
+        return null
+    }
+    for (network in networks) {
+        val caps = try {
+            cm.getNetworkCapabilities(network)
+        } catch (_: Throwable) {
+            null
+        } ?: continue
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+        val name = try {
+            cm.getLinkProperties(network)?.interfaceName
+        } catch (_: Throwable) {
+            null
+        }
+        if (!name.isNullOrBlank()) return name
+    }
+    return null
+}
+
+/** Root read of the Wi-Fi interface. Not the LLDP helper. A failure does not stop the walk. */
+fun readWifiIdentity(context: Context): WifiMacRead {
+    val iface = wifiInterfaceName(context)
+    if (iface.isNullOrBlank() || !iface.matches(Regex("^[A-Za-z0-9._-]+$"))) {
+        return classifyWifiMac(iface, null, readFailed = true)
+    }
+    val su = suBinary()
+    if (su == "su" || !java.io.File(su).isFile) {
+        return classifyWifiMac(iface, null, suMissing = true)
+    }
+    val cmd = "ip -o link show $iface; echo WIFI_MAPPER_SPLIT; cat /sys/class/net/$iface/address; echo WIFI_MAPPER_SPLIT; cat /proc/sys/kernel/hostname"
+    val proc = try {
+        ProcessBuilder(su, "-c", cmd).redirectErrorStream(true).start()
+    } catch (_: Throwable) {
+        return classifyWifiMac(iface, null, suMissing = true)
+    }
+    val finished = try {
+        proc.waitFor(2, TimeUnit.SECONDS)
+    } catch (_: Throwable) {
+        false
+    }
+    if (!finished) {
+        try {
+            proc.destroyForcibly()
+        } catch (_: Throwable) {
+        }
+        return classifyWifiMac(iface, null, readFailed = true)
+    }
+    val text = try {
+        proc.inputStream.bufferedReader().readText()
+    } catch (_: Throwable) {
+        return classifyWifiMac(iface, null, readFailed = true)
+    }
+    if (proc.exitValue() != 0 && text.isBlank()) return classifyWifiMac(iface, null, readFailed = true)
+    return classifyWifiMac(iface, text)
+}
+
 /**
  * This compile SDK's WifiInfo and LinkProperties expose no LLDP neighbor.
- * There is no chassis id, port id, or system name to store. The phone MAC is not read.
+ * There is no chassis id, port id, or system name to store.
+ * The on-air MAC is a separate root read. The user is never asked to type it.
  */
 fun lldpNeighborOnSdk(): Boolean = false
 
@@ -461,6 +526,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var previousKey: List<Pair<String, Long>>? = null
     private val gate = ScanAttemptGate()
     private val sleepLock = Object()
+    @Volatile private var atApKick = 0
+    @Volatile private var atApAwaiting = false
+    @Volatile private var joinHeld = false
+    @Volatile private var lastSubmittedSeq = -1
     @Volatile private var gps: Fix? = null
     @Volatile private var gpsElapsed: Long = 0L
     @Volatile private var gnss: GnssFix? = null
@@ -673,8 +742,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
      * Asks the system to join one open or OWE SSID. No passphrase is set, and saved networks are not changed.
      * WifiNetworkSpecifier is API 29. Older releases keep the mark and do not join.
      */
-    fun requestOpenJoin(ssid: String, bssid: String, owe: Boolean, markSeq: Int) {
-        if (Build.VERSION.SDK_INT < 29) return
+    fun requestOpenJoin(ssid: String, bssid: String, owe: Boolean, markSeq: Int): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return false
         val specifier = try {
             val builder = WifiNetworkSpecifier.Builder().setSsid(ssid)
             val mac = realMac(bssid)
@@ -682,7 +751,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             if (owe) builder.setIsEnhancedOpen(true)
             builder.build()
         } catch (_: Throwable) {
-            return
+            return false
         }
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -694,7 +763,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = noteArrived(markSeq)
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = noteArrived(markSeq)
         }
-        val cm = connectivity ?: return
+        val cm = connectivity ?: return false
         synchronized(joinLock) {
             val previous = joinCallback
             joinCallback = callback
@@ -706,26 +775,32 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
             try {
                 cm.requestNetwork(request, callback)
+                true
             } catch (denied: SecurityException) {
                 // Missing CHANGE_NETWORK_STATE. The callback was never registered.
                 if (joinCallback === callback) joinCallback = null
                 throw denied
             } catch (_: Throwable) {
                 if (joinCallback === callback) joinCallback = null
+                false
             }
         }
     }
 
     fun releaseApJoin() {
+        joinHeld = false
         val callback = synchronized(joinLock) {
             val current = joinCallback
             joinCallback = null
             current
-        } ?: return
-        try {
-            connectivity?.unregisterNetworkCallback(callback)
-        } catch (_: Throwable) {
         }
+        if (callback != null) {
+            try {
+                connectivity?.unregisterNetworkCallback(callback)
+            } catch (_: Throwable) {
+            }
+        }
+        synchronized(sleepLock) { sleepLock.notifyAll() }
     }
 
     private fun noteArrived(markSeq: Int) {
@@ -892,6 +967,17 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     /** One attempt at a time. The next startScan waits until this one finishes, then the pause. */
     private fun scanLoop(gen: Int) {
         while (running && generation == gen) {
+            if (joinHeld) {
+                synchronized(sleepLock) {
+                    while (running && generation == gen && joinHeld) {
+                        try {
+                            sleepLock.wait(250)
+                        } catch (_: InterruptedException) {
+                        }
+                    }
+                }
+                continue
+            }
             val sample = try {
                 sampleAssociation(context)
             } catch (_: Throwable) {
@@ -917,7 +1003,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 val throttled = throttleOn(wifi)
                 finishAttempt()
                 if (!writeLine { recorder.addScanAttempt(clocks(), "refused", throttled, sample) }) return
-                sleepMs(retryWaitMs(refused = true, throttled = throttled, pauseMs = pauseMs), gen)
+                val retry = if (atApAwaiting) 1_000L else retryWaitMs(refused = true, throttled = throttled, pauseMs = pauseMs)
+                sleepMs(retry, gen)
                 continue
             }
             val requestedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
@@ -935,7 +1022,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                         recorder.addScanAttempt(clocks(), "timeout", throttled, sample, scanTimeoutMs, requestedUs)
                     }
                 ) return
-                sleepMs(retryWaitMs(refused = false, throttled = throttled, pauseMs = pauseMs), gen)
+                val retry = if (atApAwaiting) 1_000L else retryWaitMs(refused = false, throttled = throttled, pauseMs = pauseMs)
+                sleepMs(retry, gen)
                 continue
             }
             val updated = gate.resultsUpdated
@@ -959,6 +1047,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             if (seq == null) return
             val responders = captured.pending.filter { it.responder != null }
             if (canRange() && responders.isNotEmpty()) ranging.submit(seq, responders, snap)
+            lastSubmittedSeq = seq
+            synchronized(sleepLock) { sleepLock.notifyAll() }
             sleepMs(pauseMs, gen)
         }
     }
@@ -969,8 +1059,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun sleepMs(ms: Long, gen: Int) {
         val end = SystemClock.elapsedRealtime() + ms
+        val seen = atApKick
         synchronized(sleepLock) {
             while (running && generation == gen && SystemClock.elapsedRealtime() < end) {
+                if (atApKick != seen && !joinHeld) return
                 val remain = end - SystemClock.elapsedRealtime()
                 if (remain <= 0L) break
                 try {
@@ -979,6 +1071,186 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 }
             }
         }
+    }
+
+    private fun armAtApScan() {
+        synchronized(sleepLock) {
+            atApAwaiting = true
+            atApKick += 1
+            sleepLock.notifyAll()
+        }
+    }
+
+    data class AtApAsk(val kind: String, val index: Int = 0)
+
+    /**
+     * Fresh scan, rank, optional confirm, and a join only when the beacon has no name.
+     * The position trail stays held until this returns.
+     */
+    fun runAtAp(label: String?, ask: (String, List<Pair<Int, String>>) -> AtApAsk): String {
+        if (!running || recorder.openRunId == null) return "idle"
+        val info = recorder.runInfo
+        val pause = info?.pauseMs ?: WalkConstants.PAUSE_MS
+        val scanTimeout = info?.scanTimeoutMs ?: WalkConstants.SCAN_TIMEOUT_MS
+        val rttTimeout = info?.rttTimeoutMs ?: WalkConstants.RTT_TIMEOUT_MS
+        val confirmOn = info?.atApConfirm ?: true
+        val filter = info?.atApSsidFilter ?: true
+        val bands = atApBandSet(info?.atApBands)
+        val rttLimit = info?.rttAtApM ?: WalkConstants.RTT_AT_AP_M
+        val moveLimit = info?.atApMoveM ?: WalkConstants.AT_AP_MOVE_M
+        val listenOn = info?.lldpListen ?: true
+        val lldpTimeout = info?.lldpTimeoutMs ?: WalkConstants.LLDP_TIMEOUT_MS
+        val startSnap = recorder.frozenSnapshot(snapshot())
+        recorder.suppressTrail = true
+        recorder.blePauseSnap = startSnap
+        try {
+            val prev = recorder.newestScan()
+            val press = SystemClock.elapsedRealtime()
+            val prevAge = if (prev == null) null else (press - prev.elapsedMs).coerceAtLeast(0L)
+            val seqAtPress = prev?.seq
+            armAtApScan()
+            val arrived = waitForScan(seqAtPress, scanTimeout)
+            atApAwaiting = false
+            val pick = pickAtApScan(
+                completedDuringWait = arrived != null,
+                completedSeq = arrived?.seq,
+                previousSeq = prev?.seq,
+                previousAgeMs = prevAge,
+                pauseMs = pause,
+                scanTimeoutMs = scanTimeout,
+            ) ?: return "none"
+            awaitRanging(pick.seq, rttTimeout)
+            val obs = recorder.scanRecord(pick.seq)?.obs ?: arrived?.obs ?: prev?.obs ?: emptyList()
+            val venue = recorder.venueForLevel(recorder.levelId ?: "").ssids
+            val ranked = rankAtAp(obs, ranging.successMeters(pick.seq), venue, filter, bands, rttLimit)
+            if (ranked.isEmpty()) return "none"
+            var index = 0
+            var resolved = resolveCandidate(ranked[index], listenOn, lldpTimeout)
+            if (confirmOn) {
+                while (running) {
+                    val others = ranked.indices.filter { it != index }.map { it to foundDetail(ranked[it]) }
+                    val answer = ask(foundDetail(ranked[index]), others)
+                    if (answer.kind == "leave" || !running) return "left"
+                    if (answer.kind == "confirm") break
+                    releaseApJoin()
+                    if (answer.index !in ranked.indices) return "left"
+                    index = answer.index
+                    resolved = resolveCandidate(ranked[index], listenOn, lldpTimeout)
+                }
+            }
+            if (!running) return "left"
+            val choice = atApChoice(confirmOn, index, left = false) ?: return "left"
+            val chosen = ranked[choice.index]
+            val end = recorder.frozenSnapshot(snapshot())
+            writeSeq {
+                recorder.addMark(
+                    clocks(),
+                    label,
+                    end,
+                    chosen.bssid,
+                    scanSeq = pick.seq,
+                    scanAgeMs = pick.ageMs,
+                    proposedBssid = ranked.first().bssid,
+                    chosenBssid = chosen.bssid,
+                    markOverride = choice.markOverride,
+                    identityMethod = resolved.method,
+                    moved = atApMoved(startSnap, end, moveLimit),
+                    bssidMismatch = resolved.mismatch,
+                    outcome = resolved.outcome,
+                    candidates = ranked,
+                    posStart = startSnap,
+                )
+            }
+            return "wrote"
+        } finally {
+            atApAwaiting = false
+            releaseApJoin()
+            recorder.suppressTrail = false
+            recorder.blePauseSnap = null
+        }
+    }
+
+    private data class Resolved(val method: String, val outcome: String?, val mismatch: Boolean?)
+
+    private fun resolveCandidate(candidate: AtApCandidate, listenOn: Boolean, timeoutMs: Long): Resolved {
+        val assoc = try {
+            sampleAssociation(context)
+        } catch (_: Throwable) {
+            Association(associated = false)
+        }
+        val up = synchronized(lldpLock) { lldpProcess != null }
+        val plan = atApListen(candidate, listenOn, assoc.bssid, up, Build.VERSION.SDK_INT >= 29)
+        if (plan == AtApListen.JOIN) {
+            val target = atApJoinTarget(candidate, assoc.bssid)
+            if (target != null) {
+                joinHeld = true
+                val joined = try {
+                    requestOpenJoin(target.ssid, target.bssid, target.owe, 0)
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!joined) {
+                    joinHeld = false
+                    return Resolved(atApIdentity(candidate.apName, false), "not_available", null)
+                }
+            }
+        }
+        val frame = if (plan == AtApListen.JOIN || plan == AtApListen.WAIT_EXISTING) waitLldp(timeoutMs) else null
+        val mismatch = if (frame != null) {
+            val now = try {
+                sampleAssociation(context)
+            } catch (_: Throwable) {
+                assoc
+            }
+            bssidMismatch(candidate.bssid, now.bssid ?: frame.markBssid, frame.lldpPort, true)
+        } else {
+            null
+        }
+        return Resolved(atApIdentity(candidate.apName, frame != null), atApLldpOutcome(plan, frame != null), mismatch)
+    }
+
+    private fun waitForScan(seqAtPress: Int?, timeoutMs: Long): HeldScan? {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (running && SystemClock.elapsedRealtime() < end) {
+            val newest = recorder.newestScan()
+            if (newest != null && (seqAtPress == null || newest.seq > seqAtPress)) return newest
+            val remain = end - SystemClock.elapsedRealtime()
+            if (remain <= 0L) break
+            synchronized(sleepLock) {
+                try {
+                    sleepLock.wait(remain.coerceAtMost(200L))
+                } catch (_: InterruptedException) {
+                }
+            }
+        }
+        return null
+    }
+
+    private fun awaitRanging(seq: Int, timeoutMs: Long) {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (running && SystemClock.elapsedRealtime() < end) {
+            if (lastSubmittedSeq >= seq && !ranging.busy(seq)) return
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                return
+            }
+        }
+    }
+
+    private fun waitLldp(timeoutMs: Long): RecordedLine? {
+        val start = recorder.recordedLines().lastOrNull()?.seq ?: 0
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (running && SystemClock.elapsedRealtime() < end) {
+            val hit = recorder.recordedLines().lastOrNull { it.type == "lldp" && it.seq > start }
+            if (hit != null) return hit
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                return null
+            }
+        }
+        return null
     }
 
     private fun writeLine(block: () -> Int): Boolean = writeSeq(block) != null
@@ -1386,13 +1658,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 if (carrying.isNotEmpty()) {
                     val batch = carrying.toList()
                     carrying.clear()
-                    writeSeq { recorder.addBleBatch(clocks(), batch) ?: error("empty ble") }
+                    writeBleBatch(batch)
                 }
                 logAndSync(SystemClock.elapsedRealtime() - started)
             }
         } finally {
             if (carrying.isNotEmpty()) {
-                writeSeq { recorder.addBleBatch(clocks(), carrying.toList()) ?: error("empty ble") }
+                writeBleBatch(carrying.toList())
             }
             drainBleQueue()
             recorder.syncToDisk()
@@ -1418,7 +1690,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val event = bleQueue.poll() ?: break
             acceptBle(event, ads)
         }
-        if (ads.isNotEmpty()) writeSeq { recorder.addBleBatch(clocks(), ads) ?: error("empty ble") }
+        if (ads.isNotEmpty()) writeBleBatch(ads)
     }
 
     private fun sealBleQueue() {
@@ -1432,7 +1704,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         val ads = ArrayList<BleSighting>()
         for (event in left) acceptBle(event, ads)
-        if (ads.isNotEmpty()) writeSeq { recorder.addBleBatch(clocks(), ads) ?: error("empty ble") }
+        if (ads.isNotEmpty()) writeBleBatch(ads)
+    }
+
+    private fun writeBleBatch(ads: List<BleSighting>) {
+        val pause = recorder.blePauseSnap
+        val stamped = if (pause != null) ads.map { it.copy(duringPause = true) } else ads
+        writeSeq { recorder.addBleBatch(clocks(), stamped, pause) ?: error("empty ble") }
     }
 
     private fun logAndSync(elapsedMs: Long) {
@@ -1618,6 +1896,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         private val pending = ArrayDeque<Group>()
         private val inflight = LinkedHashMap<Int, Group>()
         private val timeouts = HashMap<Int, Runnable>()
+        private val ranges = HashMap<Int, MutableMap<String, RttFix>>()
         private var nextId = 0
         private var closed = false
         private var pumping = false
@@ -1643,6 +1922,19 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 for (peers in groups) pending.add(Group(scanSeq, peers, 0, nextId++, scanSnap))
             }
             pump()
+        }
+
+        fun busy(scanSeq: Int): Boolean = synchronized(lock) {
+            pending.any { it.scanSeq == scanSeq } || inflight.values.any { it.scanSeq == scanSeq }
+        }
+
+        fun successMeters(scanSeq: Int): Map<String, Double> = synchronized(lock) {
+            val out = HashMap<String, Double>()
+            for ((bssid, fix) in ranges[scanSeq].orEmpty()) {
+                val meters = fix.distanceM
+                if (fix.status == "success" && meters != null) out[bssid] = meters
+            }
+            out
         }
 
         fun abandonAll() {
@@ -1713,19 +2005,29 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
 
         private fun finished(id: Int, code: Int?, results: List<RangingResult>?) {
-            val group = synchronized(lock) { inflight.remove(id) } ?: return
+            val group = synchronized(lock) { inflight[id] } ?: return
             cancelTimeout(id)
             if (results != null) {
                 val byMac = results.associateBy { it.macAddress?.toString()?.lowercase() }
                 for (item in group.peers) {
                     val result = byMac[item.obs.bssid]
                     val fix = if (result == null) requestedFix(item, "fail") else rttFix(item, result)
+                    remember(group.scanSeq, item.obs.bssid, fix)
                     writeRtt(group, item, fix, result)
                 }
+                synchronized(lock) {
+                    inflight.remove(id)
+                    lock.notifyAll()
+                }
             } else if (code == RangingResultCallback.STATUS_CODE_FAIL) {
+                synchronized(lock) { inflight.remove(id) }
                 retryOrFail(group)
             } else {
                 record(group, "fail")
+                synchronized(lock) {
+                    inflight.remove(id)
+                    lock.notifyAll()
+                }
             }
             pump()
         }
@@ -1759,9 +2061,20 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
 
         private fun onTimeout(id: Int) {
-            val group = synchronized(lock) { inflight.remove(id) } ?: return
+            val group = synchronized(lock) { inflight[id] } ?: return
             record(group, "timeout")
+            synchronized(lock) {
+                inflight.remove(id)
+                lock.notifyAll()
+            }
             pump()
+        }
+
+        private fun remember(scanSeq: Int, bssid: String, fix: RttFix) {
+            synchronized(lock) {
+                val map = ranges.getOrPut(scanSeq) { HashMap() }
+                map[bssid.lowercase()] = fix
+            }
         }
 
         private fun record(group: Group, status: String) {
@@ -1771,6 +2084,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
 
         private fun writeRtt(group: Group, item: PendingAp, fix: RttFix, result: RangingResult?) {
+            remember(group.scanSeq, item.obs.bssid, fix)
             val now = clocks()
             val stamp = result?.let { rangingMonoUs(it) }
             val whenClocks = if (stamp != null) Clocks(now.utcMs, stamp, now.gpsUtcOffsetS) else now

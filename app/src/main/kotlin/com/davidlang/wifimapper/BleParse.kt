@@ -35,6 +35,7 @@ data class BleSighting(
     val scanTxPower: Int? = null,
     val periodicInterval: Int? = null,
     val dataStatus: Int? = null,
+    val duringPause: Boolean? = null,
 ) {
     companion object
 }

@@ -186,6 +186,12 @@ fun drawLevel(
         val utc = line.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
+        if (line.type == "ble" && line.bleAds.orEmpty().any { it.duringPause == true }) {
+            val placed = placeSample(line) ?: continue
+            val sample = mapSample(line, placed, query, pathOnly = false)
+            if (hasTrail) blobs += sample else legacy += sample
+            continue
+        }
         if (!hasTrail) {
             if (line.type == "rtt" || line.type == "lldp" || line.type == "ble") continue
             val placed = (if (useStoredMap) drawPlace(line, index) else placeSample(line)) ?: continue

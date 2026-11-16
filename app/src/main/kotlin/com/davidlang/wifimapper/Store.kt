@@ -1,5 +1,6 @@
 package com.davidlang.wifimapper
 
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -204,6 +205,11 @@ class WalkRecorder(
     private val distinct = linkedSetOf<String>()
     private val markNotes = mutableListOf<MarkNote>()
     private var latest = emptyList<BssidObs>()
+    private val scanLog = ArrayDeque<HeldScan>()
+    var runInfo: RunInfo? = null
+        private set
+    @Volatile var suppressTrail: Boolean = false
+    @Volatile var blePauseSnap: LocationSnapshot? = null
     private var seq = 0
     private var sink: LineSink? = null
     private val trail = ArrayList<RecordedLine>()
@@ -220,6 +226,28 @@ class WalkRecorder(
     val distinctBssids: Int get() = distinct.size
     val marks: List<MarkNote> get() = markNotes.toList()
     val latestScan: List<BssidObs> get() = latest
+
+    fun newestScan(): HeldScan? = synchronized(this) { scanLog.lastOrNull() }
+
+    fun scanRecord(seq: Int): HeldScan? = synchronized(this) { scanLog.lastOrNull { it.seq == seq } }
+
+    /** A placeable snapshot that does not reset step drift. */
+    fun frozenSnapshot(location: LocationSnapshot): LocationSnapshot {
+        val level = levelId ?: return location
+        val gps = location.gps
+        val accuracy = gps?.accuracyM
+        val gpsOk = gps != null && accuracy != null && accuracy.isFinite() && accuracy <= gpsAnchorLimit()
+        val tracking = location.arcore?.tracking == "TRACKING"
+        val driftM = drift.meters
+        val good = goodSource(tracking, location.steps != null, driftM, stepDriftLimitM, gpsOk)
+        val eastNorth = if (gps != null) gpsMeters(level, gps) else null
+        return location.copy(
+            goodSource = good,
+            stepDriftM = driftM,
+            gpsEastM = eastNorth?.first ?: location.gpsEastM,
+            gpsNorthM = eastNorth?.second ?: location.gpsNorthM,
+        )
+    }
 
     @Synchronized
     fun levels(): List<LevelEntry> = catalog.all()
@@ -278,6 +306,10 @@ class WalkRecorder(
         distinct.clear()
         markNotes.clear()
         latest = emptyList()
+        scanLog.clear()
+        runInfo = info
+        suppressTrail = false
+        blePauseSnap = null
         trail.clear()
         held.clear()
         appendedSinceLog = 0
@@ -326,7 +358,7 @@ class WalkRecorder(
         observations += bssids.size
         latest = bssids.toList()
         bssids.forEach { distinct += it.bssid }
-        return append(
+        val written = append(
             "scan",
             clocks,
             bssids = bssids,
@@ -337,6 +369,14 @@ class WalkRecorder(
             resultsUpdated = resultsUpdated,
             requestedUs = requestedUs,
         )
+        val elapsed = try {
+            SystemClock.elapsedRealtime()
+        } catch (_: Throwable) {
+            0L
+        }
+        scanLog.addLast(HeldScan(written, elapsed, bssids.toList()))
+        while (scanLog.size > 8) scanLog.removeFirst()
+        return written
     }
 
     @Synchronized
@@ -371,6 +411,7 @@ class WalkRecorder(
     @Synchronized
     fun addPosition(clocks: Clocks, location: LocationSnapshot?): Int {
         check(sink != null) { "no open run" }
+        if (suppressTrail) return seq
         return append("position", clocks, location = location)
     }
 
@@ -410,10 +451,10 @@ class WalkRecorder(
 
     /** One batch line. No location snapshot. An empty window writes nothing. */
     @Synchronized
-    fun addBleBatch(clocks: Clocks, ads: List<BleSighting>): Int? {
+    fun addBleBatch(clocks: Clocks, ads: List<BleSighting>, location: LocationSnapshot? = null): Int? {
         check(sink != null) { "no open run" }
         if (ads.isEmpty()) return null
-        return append("ble", clocks, bleAds = ads)
+        return append("ble", clocks, location = location, bleAds = ads)
     }
 
     /** A scan failure or a screen change. Not an advertisement. */
@@ -442,6 +483,17 @@ class WalkRecorder(
         location: LocationSnapshot?,
         markBssid: String? = null,
         lldp: LldpId? = null,
+        scanSeq: Int? = null,
+        scanAgeMs: Long? = null,
+        proposedBssid: String? = null,
+        chosenBssid: String? = null,
+        markOverride: Boolean? = null,
+        identityMethod: String? = null,
+        moved: Boolean? = null,
+        bssidMismatch: Boolean? = null,
+        outcome: String? = null,
+        candidates: List<AtApCandidate>? = null,
+        posStart: LocationSnapshot? = null,
     ): Int {
         check(sink != null) { "no open run" }
         val clean = label?.takeIf { it.isNotBlank() }
@@ -456,9 +508,20 @@ class WalkRecorder(
             markBssid = bssid,
             location = location,
             promptFlag = promptOpen,
+            outcome = outcome,
+            scanSeq = scanSeq,
             lldpChassis = id?.chassis,
             lldpPort = id?.port,
             lldpSystem = id?.system,
+            scanAgeMs = scanAgeMs,
+            proposedBssid = proposedBssid,
+            chosenBssid = chosenBssid,
+            markOverride = markOverride,
+            identityMethod = identityMethod,
+            moved = moved,
+            bssidMismatch = bssidMismatch,
+            candidates = candidates,
+            posStart = posStart,
         )
     }
 
@@ -586,6 +649,15 @@ class WalkRecorder(
         bleAllow: List<String>? = null,
         anchor: NorthAnchor? = null,
         placement: StretchPlacement? = null,
+        scanAgeMs: Long? = null,
+        proposedBssid: String? = null,
+        chosenBssid: String? = null,
+        markOverride: Boolean? = null,
+        identityMethod: String? = null,
+        moved: Boolean? = null,
+        bssidMismatch: Boolean? = null,
+        candidates: List<AtApCandidate>? = null,
+        posStart: LocationSnapshot? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
         val level = levelOverride ?: checkNotNull(levelId)
@@ -635,6 +707,15 @@ class WalkRecorder(
             unplaced = unplaced,
             anchor = anchor,
             placement = placement,
+            scanAgeMs = scanAgeMs,
+            proposedBssid = proposedBssid,
+            chosenBssid = chosenBssid,
+            markOverride = markOverride,
+            identityMethod = identityMethod,
+            moved = moved,
+            bssidMismatch = bssidMismatch,
+            candidates = candidates,
+            posStart = posStart,
         )
         if (type == "position") trail += line
         if (type == "mark") marksBySeq[seq] = OpenMark(level, stamped, markBssid)
@@ -773,6 +854,8 @@ fun parseWalkText(text: String): List<RecordedLine> {
 }
 
 data class MarkNote(val label: String, val bssid: String?)
+
+data class HeldScan(val seq: Int, val elapsedMs: Long, val obs: List<BssidObs>)
 
 internal fun walkWindowLog(linesPerSecond: Double, unflushed: Int, dropped: Long): String {
     val rate = String.format(Locale.US, "%.2f", linesPerSecond)

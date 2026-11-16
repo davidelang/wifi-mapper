@@ -10,6 +10,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.provider.Settings
+import android.net.wifi.WifiManager
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
@@ -72,6 +74,15 @@ class RecordingActivity : Activity() {
     private lateinit var showSsid: EditText
     private lateinit var followButton: Button
     private lateinit var atApButton: Button
+    private lateinit var atApCard: View
+    private lateinit var atApFound: TextView
+    private lateinit var atApConfirm: Button
+    private lateinit var atApReject: Button
+    private lateinit var atApLeave: Button
+    private lateinit var atApOthers: LinearLayout
+    private val atApLock = Object()
+    private var atApAnswer: SourceHub.AtApAsk? = null
+    @Volatile private var atApRunning = false
     private lateinit var hiddenList: LinearLayout
     private lateinit var thresholdGreen: EditText
     private lateinit var thresholdYellow: EditText
@@ -229,7 +240,21 @@ class RecordingActivity : Activity() {
         } else {
             S("Android 8 and 9 keep that cap and have no Wi-Fi scan throttling toggle.")
         }
-        throttle.text = cap + "\n" + how
+        val wifi = getSystemService(WifiManager::class.java)
+        val showThrottle = Build.VERSION.SDK_INT >= 30 && throttleOn(wifi)
+        throttle.text = if (showThrottle) {
+            cap + "\n" + how + "\n" + "adb shell settings put global wifi_scan_throttle_enabled 0"
+        } else {
+            cap + "\n" + how
+        }
+        if (showThrottle) {
+            throttle.setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                } catch (_: Throwable) {
+                }
+            }
+        }
         app.ui = onRecorded
         app.stopAr = stopThisAr
         app.hub?.onLine = onRecorded
@@ -293,6 +318,7 @@ class RecordingActivity : Activity() {
         mapWait?.let { wait ->
             if (::mapView.isInitialized) mapView.removeCallbacks(wait)
         }
+        if (atApRunning) answerAtAp(SourceHub.AtApAsk("leave"))
         if (app.ui === onRecorded) app.ui = null
         if (app.stopAr === stopThisAr) app.stopAr = null
         if (app.hub?.onLine === onRecorded) app.hub?.onLine = null
@@ -359,7 +385,10 @@ class RecordingActivity : Activity() {
         }
         val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
         val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
-        val caps = readCapabilities(this).copy(
+        val identity = readWifiIdentity(this)
+        val sdkNow = Build.VERSION.SDK_INT
+        val base = readCapabilities(this)
+        val caps = base.copy(
             versionName = versionNameOf(this),
             automaticTime = automaticTimeOn(this),
             scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
@@ -375,6 +404,22 @@ class RecordingActivity : Activity() {
             arcoreScaleMax = WalkSettings.arcoreScaleMax(this),
             gpsPairFactor = WalkSettings.gpsPairFactor(this),
             directionDisagreeDeg = WalkSettings.directionDisagreeDeg(this),
+            wifiIface = identity.iface,
+            wifiMac = identity.wifiMac,
+            wifiMacSource = identity.wifiMacSource,
+            wifiMacFactory = identity.wifiMacFactory,
+            wifiMacUnavailable = identity.wifiMacUnavailable,
+            dhcpHostname = base.deviceLabel,
+            netHostname = identity.netHostname,
+            scanThrottle = if (sdkNow >= 30) throttleOn(getSystemService(WifiManager::class.java)) else null,
+            scanThrottleToggle = if (sdkNow >= 30) null else false,
+            atApConfirm = WalkSettings.atApConfirm(this),
+            atApSsidFilter = WalkSettings.atApSsidFilter(this),
+            atApBands = WalkSettings.atApBands(this),
+            rttAtApM = WalkSettings.rttAtApM(this),
+            atApMoveM = WalkSettings.atApMoveM(this),
+            lldpListen = WalkSettings.lldpListen(this),
+            lldpTimeoutMs = WalkSettings.lldpTimeoutMs(this),
             gpsOff = if (gpsOn.isChecked) null else true,
             stepsOff = if (stepsOn.isChecked) null else true,
             arcoreOff = if (arcoreOn.isChecked) null else true,
@@ -439,28 +484,73 @@ class RecordingActivity : Activity() {
     }
 
     private fun atAp() {
-        if (app.recorder.openRunId == null) return
-        val scan = app.recorder.latestScan
-        val row = apForMark(scan)
-        if (row == null) {
-            notice = S("There is no scan yet.")
-            refresh()
-            return
-        }
-        notice = null
-        val clocks = app.hub?.clocks() ?: nowClocks(null)
-        val snap = app.hub?.snapshot()
-        val known = readLinkLldp()?.stored()
-        val seq = app.recorder.addMark(clocks, markLabel.text?.toString(), snap, row.bssid, known)
-        if (known != null) app.hub?.rememberLldp(seq)
-        val association = try {
-            sampleAssociation(this)
-        } catch (_: Throwable) {
-            Association(associated = false)
-        }
-        val target = openJoin(row, scan, association)
-        if (target != null) app.hub?.requestOpenJoin(target.ssid, target.bssid, target.owe, seq)
+        if (app.recorder.openRunId == null || atApRunning) return
+        val hub = app.hub ?: return
+        atApRunning = true
+        notice = S("Searching for AP...")
         refresh()
+        val label = markLabel.text?.toString()
+        io.execute {
+            val done = hub.runAtAp(label, ::askAtAp)
+            runOnUiThread {
+                atApRunning = false
+                hideAtApCard()
+                notice = if (done == "none") S("There is no scan yet.") else null
+                refresh()
+            }
+        }
+    }
+
+    private fun askAtAp(detail: String, others: List<Pair<Int, String>>): SourceHub.AtApAsk {
+        runOnUiThread { showAtApCard(detail, others) }
+        synchronized(atApLock) {
+            while (atApAnswer == null) {
+                try {
+                    atApLock.wait()
+                } catch (_: InterruptedException) {
+                    return SourceHub.AtApAsk("leave")
+                }
+            }
+            val answer = atApAnswer ?: SourceHub.AtApAsk("leave")
+            atApAnswer = null
+            return answer
+        }
+    }
+
+    private fun showAtApCard(detail: String, others: List<Pair<Int, String>>) {
+        atApFound.text = S("Found %1$s", detail)
+        atApOthers.removeAllViews()
+        atApConfirm.visibility = View.VISIBLE
+        atApReject.visibility = View.VISIBLE
+        atApConfirm.setOnClickListener { answerAtAp(SourceHub.AtApAsk("confirm")) }
+        atApReject.setOnClickListener { showAtApOthers(others) }
+        atApLeave.setOnClickListener { answerAtAp(SourceHub.AtApAsk("leave")) }
+        atApCard.visibility = View.VISIBLE
+    }
+
+    private fun showAtApOthers(others: List<Pair<Int, String>>) {
+        app.hub?.releaseApJoin()
+        atApOthers.removeAllViews()
+        atApConfirm.visibility = View.GONE
+        atApReject.visibility = View.GONE
+        for ((index, text) in others) {
+            val button = Button(this)
+            button.text = text
+            button.setOnClickListener { answerAtAp(SourceHub.AtApAsk("pick", index)) }
+            atApOthers.addView(button)
+        }
+    }
+
+    private fun answerAtAp(answer: SourceHub.AtApAsk) {
+        hideAtApCard()
+        synchronized(atApLock) {
+            atApAnswer = answer
+            atApLock.notifyAll()
+        }
+    }
+
+    private fun hideAtApCard() {
+        if (::atApCard.isInitialized) atApCard.visibility = View.GONE
     }
 
     private fun shareSelected() {
@@ -819,7 +909,7 @@ class RecordingActivity : Activity() {
             ""
         }
         refreshMarkChoices()
-        atApButton.isEnabled = recording
+        atApButton.isEnabled = recording && !atApRunning
         val listed = app.recorder.marks
         marks.text = if (listed.isEmpty()) {
             S("No marks")
@@ -920,6 +1010,15 @@ class RecordingActivity : Activity() {
         atApButton = findViewById(R.id.at_ap)
         atApButton.text = S("I am at an AP")
         atApButton.setOnClickListener { atAp() }
+        atApCard = findViewById(R.id.at_ap_card)
+        atApFound = findViewById(R.id.at_ap_found)
+        atApConfirm = findViewById(R.id.at_ap_confirm)
+        atApReject = findViewById(R.id.at_ap_reject)
+        atApLeave = findViewById(R.id.at_ap_leave)
+        atApOthers = findViewById(R.id.at_ap_others)
+        atApConfirm.text = S("Confirm")
+        atApReject.text = S("Reject")
+        atApLeave.text = S("Leave")
         findViewById<TextView>(R.id.lldp_note).text = if (lldpNeighborOnSdk()) {
             ""
         } else {

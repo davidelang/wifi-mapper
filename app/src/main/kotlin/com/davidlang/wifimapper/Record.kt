@@ -40,6 +40,22 @@ data class RunInfo(
     val arcoreScaleMax: Double? = null,
     val gpsPairFactor: Double? = null,
     val directionDisagreeDeg: Double? = null,
+    val wifiIface: String? = null,
+    val wifiMac: String? = null,
+    val wifiMacSource: String? = null,
+    val wifiMacFactory: String? = null,
+    val wifiMacUnavailable: Boolean? = null,
+    val dhcpHostname: String? = null,
+    val netHostname: String? = null,
+    val scanThrottle: Boolean? = null,
+    val scanThrottleToggle: Boolean? = null,
+    val atApConfirm: Boolean? = null,
+    val atApSsidFilter: Boolean? = null,
+    val atApBands: String? = null,
+    val rttAtApM: Double? = null,
+    val atApMoveM: Double? = null,
+    val lldpListen: Boolean? = null,
+    val lldpTimeoutMs: Long? = null,
 ) {
     companion object
 }
@@ -109,6 +125,9 @@ data class BssidObs(
     val mld: String? = null,
     val rtt: RttFix? = null,
     val vendor: List<VendorIe>? = null,
+    val ies: List<VendorIe>? = null,
+    val apName: String? = null,
+    val apNameSource: String? = null,
 ) {
     companion object
 }
@@ -272,6 +291,15 @@ data class RecordedLine(
     val unplaced: Boolean? = null,
     val anchor: NorthAnchor? = null,
     val placement: StretchPlacement? = null,
+    val scanAgeMs: Long? = null,
+    val proposedBssid: String? = null,
+    val chosenBssid: String? = null,
+    val markOverride: Boolean? = null,
+    val identityMethod: String? = null,
+    val moved: Boolean? = null,
+    val bssidMismatch: Boolean? = null,
+    val candidates: List<AtApCandidate>? = null,
+    val posStart: LocationSnapshot? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -329,6 +357,21 @@ data class RecordedLine(
         if (unplaced == true) o.put("unplaced", true)
         if (type == "anchor" && anchor != null) anchor.write(o)
         if (type == "placement" && placement != null) placement.write(o)
+        o.putValue("scan_age_ms", scanAgeMs)
+        o.putValue("proposed_bssid", proposedBssid)
+        o.putValue("chosen_bssid", chosenBssid)
+        if (markOverride != null) o.put("override", markOverride)
+        o.putValue("identity_method", identityMethod)
+        if (moved != null) o.put("moved", moved)
+        if (bssidMismatch != null) o.put("bssid_mismatch", bssidMismatch)
+        if (candidates != null) {
+            o.put("candidates", JSONArray().apply { candidates.forEach { put(it.toJson()) } })
+        }
+        if (posStart != null) {
+            val child = JSONObject()
+            posStart.write(child)
+            o.put("pos_start", child)
+        }
         return o
     }
 
@@ -385,6 +428,20 @@ data class RecordedLine(
                 unplaced = if (o.optBoolOrNull("unplaced") == true) true else null,
                 anchor = if (type == "anchor") NorthAnchor.parse(o) else null,
                 placement = if (type == "placement") StretchPlacement.parse(o) else null,
+                scanAgeMs = o.optLongOrNull("scan_age_ms"),
+                proposedBssid = o.optStringOrNull("proposed_bssid"),
+                chosenBssid = o.optStringOrNull("chosen_bssid"),
+                markOverride = o.optBoolOrNull("override"),
+                identityMethod = o.optStringOrNull("identity_method"),
+                moved = o.optBoolOrNull("moved"),
+                bssidMismatch = o.optBoolOrNull("bssid_mismatch"),
+                candidates = if (o.has("candidates")) {
+                    val arr = o.getJSONArray("candidates")
+                    (0 until arr.length()).map { AtApCandidate.parse(arr.getJSONObject(it)) }
+                } else {
+                    null
+                },
+                posStart = if (o.has("pos_start")) LocationSnapshot.parse(o.getJSONObject("pos_start"), true) else null,
             )
         }
     }
@@ -425,6 +482,22 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("arcore_scale_max", arcoreScaleMax)
     o.putValue("gps_pair_factor", gpsPairFactor)
     o.putValue("direction_disagree_deg", directionDisagreeDeg)
+    o.putValue("wifi_iface", wifiIface)
+    o.putValue("wifi_mac", wifiMac)
+    o.putValue("wifi_mac_source", wifiMacSource)
+    o.putValue("wifi_mac_factory", wifiMacFactory)
+    if (wifiMacUnavailable == true) o.put("wifi_mac_unavailable", true)
+    o.putValue("dhcp_hostname", dhcpHostname)
+    o.putValue("net_hostname", netHostname)
+    if (scanThrottle != null) o.put("scan_throttle", scanThrottle)
+    if (scanThrottleToggle != null) o.put("scan_throttle_toggle", scanThrottleToggle)
+    if (atApConfirm != null) o.put("at_ap_confirm", atApConfirm)
+    if (atApSsidFilter != null) o.put("at_ap_ssid_filter", atApSsidFilter)
+    o.putValue("at_ap_bands", atApBands)
+    o.putValue("rtt_at_ap_m", rttAtApM)
+    o.putValue("at_ap_move_m", atApMoveM)
+    if (lldpListen != null) o.put("lldp_listen", lldpListen)
+    o.putValue("lldp_timeout_ms", lldpTimeoutMs)
 }
 
 private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
@@ -462,6 +535,22 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     arcoreScaleMax = o.optDoubleOrNull("arcore_scale_max"),
     gpsPairFactor = o.optDoubleOrNull("gps_pair_factor"),
     directionDisagreeDeg = o.optDoubleOrNull("direction_disagree_deg"),
+    wifiIface = o.optStringOrNull("wifi_iface"),
+    wifiMac = o.optStringOrNull("wifi_mac"),
+    wifiMacSource = o.optStringOrNull("wifi_mac_source"),
+    wifiMacFactory = o.optStringOrNull("wifi_mac_factory"),
+    wifiMacUnavailable = if (o.optBoolOrNull("wifi_mac_unavailable") == true) true else null,
+    dhcpHostname = o.optStringOrNull("dhcp_hostname"),
+    netHostname = o.optStringOrNull("net_hostname"),
+    scanThrottle = o.optBoolOrNull("scan_throttle"),
+    scanThrottleToggle = o.optBoolOrNull("scan_throttle_toggle"),
+    atApConfirm = o.optBoolOrNull("at_ap_confirm"),
+    atApSsidFilter = o.optBoolOrNull("at_ap_ssid_filter"),
+    atApBands = o.optStringOrNull("at_ap_bands"),
+    rttAtApM = o.optDoubleOrNull("rtt_at_ap_m"),
+    atApMoveM = o.optDoubleOrNull("at_ap_move_m"),
+    lldpListen = o.optBoolOrNull("lldp_listen"),
+    lldpTimeoutMs = o.optLongOrNull("lldp_timeout_ms"),
 )
 
 private fun jsonStrings(values: List<String>): JSONArray {
@@ -510,6 +599,13 @@ private fun BssidObs.toJson(): JSONObject {
             vendor.forEach { put(JSONObject().put("id", it.id).put("hex", it.hex)) }
         })
     }
+    if (!ies.isNullOrEmpty()) {
+        o.put("ies", JSONArray().apply {
+            ies.forEach { put(JSONObject().put("id", it.id).put("hex", it.hex)) }
+        })
+    }
+    o.putValue("ap_name", apName)
+    o.putValue("ap_name_source", apNameSource)
     return o
 }
 
@@ -563,6 +659,17 @@ private fun BssidObs.Companion.parse(o: JSONObject): BssidObs {
         } else {
             null
         },
+        ies = if (o.has("ies")) {
+            val arr = o.getJSONArray("ies")
+            (0 until arr.length()).map {
+                val v = arr.getJSONObject(it)
+                VendorIe(v.getInt("id"), v.getString("hex"))
+            }.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        },
+        apName = o.optStringOrNull("ap_name"),
+        apNameSource = o.optStringOrNull("ap_name_source"),
     )
 }
 
@@ -864,6 +971,7 @@ private fun BleSighting.toJson(): JSONObject {
     o.putValue("scan_tx_power", scanTxPower)
     o.putValue("periodic_advertising_interval", periodicInterval)
     o.putValue("data_status", dataStatus)
+    if (duringPause == true) o.put("during_pause", true)
     return o
 }
 
@@ -897,6 +1005,7 @@ private fun BleSighting.Companion.parseAdvert(o: JSONObject, eventTime: Boolean)
         scanTxPower = o.optIntOrNull("scan_tx_power"),
         periodicInterval = o.optIntOrNull("periodic_advertising_interval"),
         dataStatus = o.optIntOrNull("data_status"),
+        duringPause = if (o.optBoolOrNull("during_pause") == true) true else null,
     )
 }
 
