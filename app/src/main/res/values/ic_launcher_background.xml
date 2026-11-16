@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Navy background of launcher icon v1 (sandbox icon-v1-fullbleed-1024.png). -->
+    <color name="ic_launcher_background">#031942</color>
+</resources>

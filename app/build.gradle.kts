@@ -31,7 +31,9 @@ android {
         applicationId = "com.davidlang.wifimapper"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        // Play needs a higher versionCode on every upload. ./build_app --play sets app/versionCode.txt
+        // to Play's highest plus one and commits it. A missing or non-numeric file fails the build.
+        versionCode = file("versionCode.txt").readText().trim().toInt()
         val described = providers.exec {
             workingDir = project.rootDir
             isIgnoreExitValue = true

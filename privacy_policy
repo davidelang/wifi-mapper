@@ -1,0 +1,18 @@
+Wi-Fi Mapper privacy policy
+
+I don't collect your data. Wi-Fi Mapper has no server and no account, and it sends nothing to me on its own.
+
+What the app records, and where it stays
+While you record a walk, the app reads Wi-Fi access points, nearby Bluetooth devices (if you turn that on), UWB ranges, GPS and other location, the camera's motion tracking (ARCore), steps, the compass, and air pressure. It saves these walks, venue files and settings on your phone. Camera images are not saved. A random ID for this install is written into your walks so walks from different phones can be told apart. It is not sent anywhere.
+
+Nothing is shared by default
+Your data leaves the phone only when you make it:
+- Send debug report (Help) opens your own email app with a message to me. It holds only the app version, Android version, and phone model, plus whatever you type. You see it and choose to send it. No walk, location or Wi-Fi data is included.
+- Share or export a walk sends that file to the app or person you pick.
+- Differential GPS corrections, if you set up a caster, connect to the caster you chose with the login you entered. The app downloads corrections from it and does not send your location.
+- Tips go through Google Play. Google handles the payment. I don't see your card or account.
+
+Backup
+If Android backup is on for your phone, Android may copy your walks and settings to your own Google account backup, so you can restore them. That is you keeping your own data. I have no access to it. The install ID is not backed up.
+
+Contact: david+wifimapper@lang.hm
