@@ -236,3 +236,9 @@
 - Implementing plan sandbox/plans/walk-manual-20261116-0025-plan.md from 584732a.
 - Manual, Help, design note, and format doc match the walk the app records now.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-16 - sandbox tmp cleanup execution start
+
+- Approved plan: sandbox/plans/sandbox-tmp-cleanup-20261116-0420-plan.md
+- Work: point each build and its unit-test workers at sandbox/tmp/build_app.<pid> and remove that directory, Gradle temp directories, and leaked /tmp test directories on exit
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

@@ -1352,6 +1352,14 @@ fi
 # GRADLE_USER_HOME differs). The EXIT trap (also on INT/TERM) stops it, success or failure. The
 # idle timeout (10 min) is the backstop only for a build_app killed with SIGKILL.
 # org.gradle.daemon=false in gradle.properties is overridden by --daemon.
+#
+# Temp files for this run, including directories unit tests create with Files.createTempDirectory,
+# live under the shared sandbox at sandbox/tmp/build_app.<pid>. Java on Linux does not take
+# java.io.tmpdir from TMPDIR, so the daemon is also started with -Djava.io.tmpdir. Unit-test
+# workers read WIFI_MAPPER_TMP (app/build.gradle.kts). The EXIT trap removes this run's directory
+# after the daemon stops. A live sibling build_app.<pid> is left alone. /tmp directories this
+# user cannot remove are skipped.
+BUILD_APP_TMP="$_BA_HERE/sandbox/tmp/build_app.$$"
 DAEMON_REGISTRY="$GRADLE_USER_HOME/daemon-run.$$"
 if [ -e "$DAEMON_REGISTRY" ]; then
   echo "ERROR: $DAEMON_REGISTRY already exists (a stale run with this pid); remove it." >&2
@@ -1359,6 +1367,66 @@ if [ -e "$DAEMON_REGISTRY" ]; then
 fi
 mkdir "$DAEMON_REGISTRY" || exit 1
 DAEMON_PROPS=( -Dorg.gradle.daemon.registry.base="$DAEMON_REGISTRY" -Dorg.gradle.daemon.idletimeout=600000 )
+# Missing is success. Refuses an empty path or the filesystem root. Prints the path on failure.
+remove_build_temp() {
+  local path="$1"
+  case "$path" in
+    ""|/|.) echo "ERROR: refusing to remove '$path'" >&2; return 1 ;;
+  esac
+  if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+    return 0
+  fi
+  if ! rm -rf -- "$path"; then
+    echo "ERROR: cannot remove $path" >&2
+    return 1
+  fi
+}
+# Direct children of /tmp named <prefix><digits> for this app's test prefixes. Files stay
+# (including *-msg.txt). A directory this user cannot remove is skipped.
+remove_leaked_app_tmp() {
+  local prefix name rest path
+  for prefix in wifi-walk wifi-flush venue-ssid venue-files venue-fail \
+    stretch-place stretch-outlier stretch-uwb at-ap gnss-rtcm
+  do
+    for path in /tmp/"${prefix}"*; do
+      [ -e "$path" ] || [ -L "$path" ] || continue
+      [ -L "$path" ] && continue
+      [ -d "$path" ] || continue
+      name=${path##*/}
+      rest=${name#"$prefix"}
+      [[ "$rest" =~ ^[0-9]+$ ]] || continue
+      rm -rf -- "$path" 2>/dev/null || true
+    done
+  done
+}
+# After the daemon stops. Own directory, dead build_app.<pid> siblings, unscoped, and Gradle
+# tmp dirs. Does not touch .gradle-home caches, APKs, test reports, or test results.
+cleanup_build_temps() {
+  local failed=0 base dir name pid
+  remove_build_temp "$BUILD_APP_TMP" || failed=1
+  base="$_BA_HERE/sandbox/tmp"
+  if [ -d "$base" ]; then
+    for dir in "$base"/build_app.*; do
+      [ -e "$dir" ] || [ -L "$dir" ] || continue
+      name=${dir##*/}
+      pid=${name#build_app.}
+      [[ "$pid" =~ ^[0-9]+$ ]] || continue
+      # This run is still alive here, and so is any other build_app whose pid is running.
+      if [ -d "/proc/$pid" ]; then
+        continue
+      fi
+      remove_build_temp "$dir" || failed=1
+    done
+  fi
+  remove_build_temp "$base/unscoped" || failed=1
+  remove_build_temp "$_BA_HERE/app/build/tmp" || failed=1
+  remove_build_temp "$_BA_HERE/build/tmp" || failed=1
+  if [ -n "${GRADLE_USER_HOME:-}" ]; then
+    remove_build_temp "$GRADLE_USER_HOME/tmp" || failed=1
+  fi
+  remove_leaked_app_tmp
+  return "$failed"
+}
 stop_gradle_daemon() {
   local rc=$? out
   trap - EXIT INT TERM
@@ -1368,22 +1436,33 @@ stop_gradle_daemon() {
       echo "ERROR: could not stop this run's Gradle daemon (registry $DAEMON_REGISTRY):" >&2
       printf '%s\n' "$out" >&2
       if [ "$rc" -eq 0 ]; then
-        exit 1
+        rc=1
+      else
+        echo "ERROR: (the build had already failed, exit $rc)" >&2
       fi
-      echo "ERROR: (the build had already failed, exit $rc)" >&2
-      exit "$rc"
+    else
+      echo "Gradle daemon stopped (this run's only)."
     fi
-    echo "Gradle daemon stopped (this run's only)."
   fi
   if ! rm -rf "$DAEMON_REGISTRY"; then
     echo "ERROR: cannot remove $DAEMON_REGISTRY" >&2
-    if [ "$rc" -eq 0 ]; then exit 1; fi
+    if [ "$rc" -eq 0 ]; then rc=1; fi
+  fi
+  if ! cleanup_build_temps; then
+    if [ "$rc" -eq 0 ]; then rc=1; fi
   fi
   exit "$rc"
 }
 trap stop_gradle_daemon EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+if ! mkdir -p -- "$BUILD_APP_TMP"; then
+  echo "ERROR: cannot create $BUILD_APP_TMP" >&2
+  exit 1
+fi
+export TMPDIR="$BUILD_APP_TMP"
+export WIFI_MAPPER_TMP="$BUILD_APP_TMP"
+DAEMON_PROPS+=( -Djava.io.tmpdir="$BUILD_APP_TMP" )
 
 GRADLE_BASE=( ./gradlew --daemon "${DAEMON_PROPS[@]}" --no-configuration-cache
   -Pandroid.aapt2FromMavenOverride="$_AAPT2"

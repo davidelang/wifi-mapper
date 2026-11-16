@@ -192,3 +192,25 @@ androidComponents {
         )
     }
 }
+
+// Java on Linux ignores TMPDIR for java.io.tmpdir. build_app exports WIFI_MAPPER_TMP for this
+// run's sandbox directory. Without it, workers use sandbox/tmp/unscoped.
+afterEvaluate {
+    tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+        val fromEnv = System.getenv("WIFI_MAPPER_TMP")
+        val tmpDir = if (!fromEnv.isNullOrBlank()) {
+            fromEnv
+        } else {
+            rootProject.layout.projectDirectory.dir("sandbox/tmp/unscoped").asFile.absolutePath
+        }
+        systemProperty("java.io.tmpdir", tmpDir)
+        environment("TMPDIR", tmpDir)
+        environment("WIFI_MAPPER_TMP", tmpDir)
+        doFirst {
+            val dir = java.io.File(tmpDir)
+            if (!dir.isDirectory && !dir.mkdirs()) {
+                error("cannot create $tmpDir")
+            }
+        }
+    }
+}
