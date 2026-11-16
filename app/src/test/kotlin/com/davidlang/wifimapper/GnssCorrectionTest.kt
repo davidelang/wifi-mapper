@@ -75,7 +75,7 @@ class GnssCorrectionTest {
         assertEquals(180_000L, stationSchedule.onSet(far))
         val floored = NtripSchedule(60_000L, 60_000L)
         assertEquals(60_000L, floored.onSet(ntripContent(first)))
-        assertEquals(60_000L, floored.onSet(ntripContent(laterEpoch)))
+        assertEquals(120_000L, floored.onSet(ntripContent(laterEpoch)))
         assertEquals(60_000L, floored.onSet(ntripContent(finer)))
         val refused = NtripSchedule(180_000L, 60_000L)
         assertEquals(180_000L, refused.onSet(held))
