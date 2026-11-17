@@ -308,8 +308,12 @@ fun foundDetail(candidate: AtApCandidate): String {
     val name = candidate.apName?.takeIf { it.isNotBlank() }
         ?: candidate.ssid?.takeIf { it.isNotBlank() }
         ?: candidate.bssid
-    val rtt = if (candidate.distanceM != null) "${candidate.distanceM} m" else "no RTT"
-    return "$name, ${candidate.band}, ${candidate.rssi} dBm, $rtt"
+    val distance = candidate.distanceM
+    return if (distance != null) {
+        S("%1\$s, %2\$s, %3\$d dBm, %4\$.1f m", name, candidate.band, candidate.rssi, distance)
+    } else {
+        S("%1\$s, %2\$s, %3\$d dBm", name, candidate.band, candidate.rssi)
+    }
 }
 
 /**

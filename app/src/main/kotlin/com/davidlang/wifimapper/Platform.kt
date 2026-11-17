@@ -618,7 +618,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val gate = ScanAttemptGate()
     private val sleepLock = Object()
     @Volatile private var atApKick = 0
-    @Volatile private var atApAwaiting = false
     @Volatile private var joinHeld = false
     @Volatile private var lastSubmittedSeq = -1
     @Volatile private var gps: Fix? = null
@@ -1169,7 +1168,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 val throttled = throttleOn(wifi)
                 finishAttempt()
                 if (!writeLine { recorder.addScanAttempt(clocks(), "refused", throttled, sample) }) return
-                val retry = if (atApAwaiting) 1_000L else retryWaitMs(refused = true, throttled = throttled, pauseMs = pauseMs)
+                val retry = retryWaitMs(refused = true, throttled = throttled, pauseMs = pauseMs)
                 sleepMs(retry, gen)
                 continue
             }
@@ -1188,7 +1187,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                         recorder.addScanAttempt(clocks(), "timeout", throttled, sample, scanTimeoutMs, requestedUs)
                     }
                 ) return
-                val retry = if (atApAwaiting) 1_000L else retryWaitMs(refused = false, throttled = throttled, pauseMs = pauseMs)
+                val retry = retryWaitMs(refused = false, throttled = throttled, pauseMs = pauseMs)
                 sleepMs(retry, gen)
                 continue
             }
@@ -1241,7 +1240,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun armAtApScan() {
         synchronized(sleepLock) {
-            atApAwaiting = true
             atApKick += 1
             sleepLock.notifyAll()
         }
@@ -1276,7 +1274,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val seqAtPress = prev?.seq
             armAtApScan()
             val arrived = waitForScan(seqAtPress, scanTimeout)
-            atApAwaiting = false
             val pick = pickAtApScan(
                 completedDuringWait = arrived != null,
                 completedSeq = arrived?.seq,
@@ -1333,7 +1330,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
             return "wrote"
         } finally {
-            atApAwaiting = false
             releaseApJoin()
             recorder.suppressTrail = false
             recorder.blePauseSnap = null

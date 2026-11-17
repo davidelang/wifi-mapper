@@ -285,6 +285,101 @@ class AtApTest {
     }
 
     @Test
+    fun cardTextUsesOneDecimalAndTheLivePoseStaysInFrame() {
+        val named = AtApCandidate("aa:aa:aa:aa:aa:01", -40, 2412, "2.4", ssid = "lobby", apName = "Lobby", distanceM = 4.26)
+        assertEquals(
+            S("%1\$s, %2\$s, %3\$d dBm, %4\$.1f m", "Lobby", "2.4", -40, 4.26),
+            foundDetail(named),
+        )
+        val quiet = named.copy(distanceM = null, apName = null, ssid = null)
+        assertEquals(S("%1\$s, %2\$s, %3\$d dBm", quiet.bssid, "2.4", -40), foundDetail(quiet))
+        assertFalse(foundDetail(quiet).contains("no RTT"))
+        assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/AtAp.kt").readText().contains("no RTT"))
+
+        val h = recorder()
+        val level = h.recorder.createLevel("A")
+        h.recorder.start(level, RunInfo(), clocks())
+        val generation = ArGeneration()
+        generation.onSessionCreated()
+        generation.onTracking(true)
+        val gen = generation.value
+        val start = cameraSnap(gen, 0.0, 0.0)
+        val still = cameraSnap(gen, 0.4, 0.0)
+        val far = cameraSnap(gen, 3.0, 0.0)
+        assertEquals(false, atApMoved(start, still, WalkConstants.AT_AP_MOVE_M))
+        assertEquals(true, atApMoved(start, far, WalkConstants.AT_AP_MOVE_M))
+        assertNull(atApMoved(start, cameraSnap(gen + 1, 0.4, 0.0), WalkConstants.AT_AP_MOVE_M))
+        assertNull(atApMoved(start, LocationSnapshot(), WalkConstants.AT_AP_MOVE_M))
+        h.recorder.suppressTrail = true
+        val origin = h.recorder.noteSteps(10L, 0.0)
+        val stepped = h.recorder.noteSteps(12L, 0.0)
+        assertTrue(stepped!!.y > origin!!.y)
+        val held = h.recorder.recordedLines().count { it.type == "position" }
+        h.recorder.addPosition(clocks(), still)
+        assertEquals(held, h.recorder.recordedLines().count { it.type == "position" })
+        h.recorder.suppressTrail = false
+        generation.onTracking(true)
+        h.recorder.addPosition(clocks(), still)
+        val line = h.recorder.recordedLines().last { it.type == "position" }
+        assertEquals(gen, line.location!!.arcore!!.generation)
+        assertEquals(0.4, line.location!!.arcore!!.pose.tx, 0.0)
+        generation.onTracking(false)
+        assertEquals(gen + 1, generation.value)
+        h.recorder.addMark(clocks(), null, far, "aa:aa:aa:aa:aa:01", moved = atApMoved(start, far, WalkConstants.AT_AP_MOVE_M), posStart = start)
+        h.recorder.addMark(clocks(), null, LocationSnapshot(), "aa:aa:aa:aa:aa:01", moved = atApMoved(start, LocationSnapshot(), WalkConstants.AT_AP_MOVE_M), posStart = start)
+        val written = h.recorder.recordedLines().filter { it.type == "mark" }
+        assertEquals(true, written[0].moved)
+        assertEquals(3.0, written[0].location!!.arcore!!.pose.tx, 0.0)
+        assertEquals(0.0, written[0].posStart!!.arcore!!.pose.tx, 0.0)
+        assertNull(written[1].moved)
+    }
+
+    @Test
+    fun cardDoesNotPauseTrackingAndARefusedWaitUsesTheThrottleInterval() {
+        val retry = retryWaitMs(true, true, WalkConstants.PAUSE_MS)
+        assertEquals(WalkConstants.THROTTLE_RETRY_MS, retry)
+        assertEquals(1, attemptsInside(WalkConstants.SCAN_TIMEOUT_MS, retry))
+        assertEquals(WalkConstants.PAUSE_MS, retryWaitMs(false, true, WalkConstants.PAUSE_MS))
+        val platform = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
+        val run = platform.substring(platform.indexOf("fun runAtAp"), platform.indexOf("private data class Resolved"))
+        assertFalse(platform.contains("atApAwaiting"))
+        assertFalse(platform.contains("if (atApAwaiting)"))
+        val waits = platform.lineSequence().filter { "retryWaitMs(" in it }.toList()
+        assertEquals(listOf("refused = true", "refused = false"), waits.map { if ("refused = true" in it) "refused = true" else "refused = false" })
+        assertTrue(run.contains("val end = recorder.frozenSnapshot(snapshot())"))
+        assertTrue(run.contains("posStart = startSnap"))
+        assertTrue(run.contains("suppressTrail = true"))
+        assertFalse(run.contains("addPosition"))
+        assertFalse(run.contains("onHostPause"))
+        assertFalse(run.contains(".pause("))
+        val activity = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText()
+        val card = activity.substring(activity.indexOf("private fun atAp("), activity.indexOf("private fun shareSelected"))
+        assertFalse(card.contains("onHostPause"))
+        assertFalse(card.contains("Session"))
+        assertFalse(card.contains(".pause("))
+        val pause = activity.substring(activity.indexOf("override fun onPause()"), activity.indexOf("override fun onDestroy"))
+        assertTrue(pause.contains("arWalker?.onHostPause()"))
+        val walker = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/ArWalker.kt").readText()
+        assertEquals(1, walker.split("Session(").size - 1)
+        assertFalse(walker.contains("setRenderer"))
+        assertFalse(walker.contains("GLSurfaceView"))
+        assertTrue(walker.contains("fun onHostPause()"))
+        assertTrue(walker.contains("session?.pause()"))
+        val manual = repoFile("docs/user-manual/manual.md").readText()
+        assertTrue(manual.contains("On Android 11 and higher, the throttle check applies and you can lift the cap."))
+        assertTrue(manual.contains("Wi-Fi scan throttling on Android 11 and newer, which is also where you lift the cap"))
+        assertTrue(manual.contains("activity recognition on Android 10 and newer"))
+        assertFalse(manual.contains("Android 10 and higher you can lift"))
+        assertFalse(manual.contains("Wi-Fi scan throttling on Android 10"))
+        val design = repoFile("docs/wifi-mapper-design.md").readText()
+        assertTrue(design.contains("Camera tracking, steps, and the rotation vector keep running during the card."))
+        assertTrue(design.contains("The map may stay frozen."))
+        assertTrue(design.contains("The end position is that live pose."))
+        assertTrue(design.contains("you may be near that place"))
+        assertTrue(design.contains("one constraint per GPS `time_ms`"))
+    }
+
+    @Test
     fun factoryMacIsNotCopiedAndARedactedReadIsUnavailable() {
         val current = classifyWifiMac(
             "wlan0",
@@ -331,6 +426,24 @@ class AtApTest {
     }
 
     private fun clocks() = Clocks(1L, 2L)
+
+    private fun cameraSnap(generation: Int, tx: Double, tz: Double): LocationSnapshot {
+        return LocationSnapshot(
+            arcore = ArFix("TRACKING", generation, ArPose(tx, 0.0, tz, 0.0, 0.0, 0.0, 1.0)),
+            goodSource = "arcore",
+        )
+    }
+
+    /** Attempts that start inside a wait when the next one is [retryMs] later. */
+    private fun attemptsInside(waitMs: Long, retryMs: Long): Int {
+        var at = 0L
+        var count = 0
+        while (at < waitMs) {
+            count += 1
+            at += retryMs
+        }
+        return count
+    }
 
     private fun recorder(): Harness {
         val root = Files.createTempDirectory("at-ap").toFile()

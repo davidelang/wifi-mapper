@@ -5,7 +5,6 @@ import android.app.Activity
 import android.graphics.Color
 import android.content.Intent
 import android.net.Uri
-import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -1108,8 +1107,7 @@ class RecordingActivity : Activity() {
 
     private fun ensureAr() {
         if (!arcoreOn.isChecked) return
-        val view = findViewById<GLSurfaceView>(R.id.ar_view)
-        val walker = arWalker ?: ArWalker(this, view, app.arGeneration) { fix ->
+        val walker = arWalker ?: ArWalker(this, app.arGeneration) { fix ->
             app.hub?.ar = fix
         }.also { arWalker = it }
         if (granted(this, Manifest.permission.CAMERA)) walker.start() else app.hub?.ar = null

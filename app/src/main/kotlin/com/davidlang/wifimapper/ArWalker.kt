@@ -2,145 +2,128 @@ package com.davidlang.wifimapper
 
 import android.Manifest
 import android.content.Context
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
 import android.opengl.GLES20
-import android.opengl.GLSurfaceView
+import android.os.Handler
+import android.os.HandlerThread
 import com.google.ar.core.Config
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.opengles.GL10
 
 /**
- * One ARCore session on the 1dp view. Denied camera permission publishes nothing.
+ * One ARCore session, pumped on an offscreen context. The 1dp view is not the pump:
+ * a covered or scrolled-off surface stops drawing. Denied camera permission publishes nothing.
  * No install is requested: a missing ARCore install omits the source.
  */
 class ArWalker(
     private val context: Context,
-    private val view: GLSurfaceView,
     private val generation: ArGeneration,
     private val publish: (ArFix?) -> Unit,
-) : GLSurfaceView.Renderer {
+) {
+    private val life = Any()
     private var session: Session? = null
     private var textureId = 0
-    private var rendererSet = false
-    private var started = false
-    private var resumed = false
+    private var pumpThread: HandlerThread? = null
+    @Volatile private var handler: Handler? = null
+    @Volatile private var started = false
+    @Volatile private var resumed = false
+    private val egl = OffscreenEgl()
+    private val pumpRunnable = Runnable { pump() }
 
     fun start() {
-        if (started) return
-        if (!granted(context, Manifest.permission.CAMERA) || !installed()) {
+        synchronized(life) {
+            if (started) return
+            if (!granted(context, Manifest.permission.CAMERA) || !installed()) {
+                publish(null)
+                return
+            }
             publish(null)
-            return
+            val thread = HandlerThread("ar-pump")
+            thread.start()
+            val created = Handler(thread.looper)
+            pumpThread = thread
+            handler = created
+            started = true
+            resumed = true
+            created.post {
+                if (!egl.start()) {
+                    publish(null)
+                    return@post
+                }
+                bindCameraTexture()
+                openSession()
+                pump()
+            }
         }
-        publish(null)
-        if (!rendererSet) {
-            view.setEGLContextClientVersion(2)
-            view.setEGLConfigChooser(8, 8, 8, 8, 16, 0)
-            view.setRenderer(this)
-            view.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
-            rendererSet = true
-        }
-        started = true
-        onHostResume()
     }
 
     fun stop() {
-        if (!started && !rendererSet) return
-        started = false
-        if (resumed) {
+        val thread: HandlerThread?
+        val created: Handler?
+        synchronized(life) {
+            if (!started && handler == null) return
+            started = false
             resumed = false
-            try {
-                view.onPause()
-            } catch (_: Throwable) {
-            }
+            created = handler
+            thread = pumpThread
+            handler = null
+            pumpThread = null
         }
-        if (!rendererSet) return
-        try {
-            view.queueEvent {
-                session?.let {
-                    try {
-                        it.pause()
-                    } catch (_: Throwable) {
-                    }
-                    try {
-                        it.close()
-                    } catch (_: Throwable) {
-                    }
-                }
-                session = null
-                generation.onTracking(false)
-            }
-        } catch (_: Throwable) {
+        created?.post {
+            releaseSession()
+            egl.release()
         }
+        thread?.quitSafely()
     }
 
     fun onHostResume() {
-        if (!started || resumed) return
-        resumed = true
-        view.onResume()
-        if (!rendererSet) return
-        view.queueEvent {
-            if (session == null) openSession() else {
-                try {
-                    session?.resume()
-                } catch (_: Throwable) {
+        synchronized(life) {
+            if (!started || resumed) return
+            resumed = true
+            handler?.post {
+                if (session == null) openSession() else {
+                    try {
+                        session?.resume()
+                    } catch (_: Throwable) {
+                    }
                 }
+                pump()
             }
         }
     }
 
     fun onHostPause() {
-        if (!resumed) return
-        resumed = false
-        if (rendererSet) {
-            try {
-                view.queueEvent {
-                    try {
-                        session?.pause()
-                    } catch (_: Throwable) {
-                    }
-                    generation.onTracking(false)
-                }
-            } catch (_: Throwable) {
-            }
-        }
-        try {
-            view.onPause()
-        } catch (_: Throwable) {
-        }
-    }
-
-    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        val textures = IntArray(1)
-        GLES20.glGenTextures(1, textures, 0)
-        textureId = textures[0]
-        val current = session
-        if (current == null) {
-            if (started) openSession()
-        } else {
-            try {
-                current.setCameraTextureName(textureId)
-            } catch (_: Throwable) {
+        synchronized(life) {
+            if (!resumed) return
+            resumed = false
+            handler?.post {
                 try {
-                    current.close()
+                    session?.pause()
                 } catch (_: Throwable) {
                 }
-                session = null
                 generation.onTracking(false)
-                if (started) openSession()
             }
         }
     }
 
-    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+    private fun pump() {
+        if (!started || !resumed) return
+        drawFrame()
+        val current = handler
+        if (!started || !resumed || current == null) return
         try {
-            session?.setDisplayGeometry(0, width, height)
+            current.postDelayed(pumpRunnable, FRAME_MS)
         } catch (_: Throwable) {
         }
     }
 
-    override fun onDrawFrame(gl: GL10?) {
+    private fun drawFrame() {
         val current = session ?: return
         val frame = try {
             current.update()
@@ -177,6 +160,17 @@ class ArWalker(
 
     private fun installed(): Boolean = cameraTrackingPresent(context)
 
+    private fun bindCameraTexture() {
+        val textures = IntArray(1)
+        GLES20.glGenTextures(1, textures, 0)
+        textureId = textures[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+    }
+
     private fun openSession() {
         if (session != null || textureId == 0) return
         try {
@@ -188,11 +182,84 @@ class ArWalker(
             created.configure(config)
             created.setCameraTextureName(textureId)
             created.resume()
+            try {
+                created.setDisplayGeometry(0, 1, 1)
+            } catch (_: Throwable) {
+            }
             session = created
             generation.onSessionCreated()
         } catch (_: Throwable) {
             session = null
             publish(null)
         }
+    }
+
+    private fun releaseSession() {
+        session?.let {
+            try {
+                it.pause()
+            } catch (_: Throwable) {
+            }
+            try {
+                it.close()
+            } catch (_: Throwable) {
+            }
+        }
+        session = null
+        textureId = 0
+        generation.onTracking(false)
+    }
+
+    private class OffscreenEgl {
+        private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
+        private var context: EGLContext = EGL14.EGL_NO_CONTEXT
+        private var surface: EGLSurface = EGL14.EGL_NO_SURFACE
+
+        fun start(): Boolean {
+            val found = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            if (found == null || found == EGL14.EGL_NO_DISPLAY) return false
+            display = found
+            val version = IntArray(2)
+            if (!EGL14.eglInitialize(display, version, 0, version, 1)) return false
+            val attribs = intArrayOf(
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_DEPTH_SIZE, 16,
+                EGL14.EGL_NONE,
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val count = IntArray(1)
+            if (!EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0)) return false
+            val config = configs[0] ?: return false
+            if (count[0] <= 0) return false
+            val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+            val created = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+            if (created == null || created == EGL14.EGL_NO_CONTEXT) return false
+            context = created
+            val surfaceAttribs = intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE)
+            val buffer = EGL14.eglCreatePbufferSurface(display, config, surfaceAttribs, 0)
+            if (buffer == null || buffer == EGL14.EGL_NO_SURFACE) return false
+            surface = buffer
+            return EGL14.eglMakeCurrent(display, surface, surface, context)
+        }
+
+        fun release() {
+            if (display == EGL14.EGL_NO_DISPLAY) return
+            EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
+            if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
+            EGL14.eglTerminate(display)
+            display = EGL14.EGL_NO_DISPLAY
+            context = EGL14.EGL_NO_CONTEXT
+            surface = EGL14.EGL_NO_SURFACE
+        }
+    }
+
+    private companion object {
+        const val FRAME_MS = 33L
     }
 }

@@ -323,3 +323,9 @@
 - Implementing sandbox/plans/orientation-frames-20261116-2301-plan.md on master at e0eb594c52707ccfb654f62e3b6a2d167477afc5.
 - Declination from GPS, then network, then last known, then the venue row. UWB angle support and rotation-vector quaternion on the run and result. Angle frames, and camera map azimuth from ARCore yaw.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-16 - at-AP session execution start
+
+- Approved plan: sandbox/plans/at-ap-session-20261116-2342-plan.md
+- Work: keep camera, steps, and rotation running during the at-AP card; live end pose; S() range; throttle retry; Android 11 manual
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
