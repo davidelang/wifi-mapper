@@ -1971,8 +1971,8 @@ class WalkCodecTest {
                     moving.text() + "\n" + turned.text() + "\n",
                     FrameRole.MOVING,
                     mapOf(
-                        StretchKey("L", "steps") to Similarity.IDENTITY,
-                        StretchKey("L", "ar:2") to Similarity(radians = 0.4),
+                        StretchKey("move", "L", "steps") to Similarity.IDENTITY,
+                        StretchKey("move", "L", "ar:2") to Similarity(radians = 0.4),
                     ),
                 ),
             ),

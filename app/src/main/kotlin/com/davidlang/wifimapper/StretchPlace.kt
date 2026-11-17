@@ -210,6 +210,11 @@ fun retainedGrade(existing: String?, handFit: Boolean): String {
 
 fun sourceRunOf(line: RecordedLine): String = line.sourceRun?.takeIf { it.isNotEmpty() } ?: line.run
 
+/** One record in a combined file. A line with no `source_run` uses its `run`. */
+data class SourceSeq(val sourceRun: String, val seq: Int)
+
+fun sourceSeqOf(line: RecordedLine): SourceSeq = SourceSeq(sourceRunOf(line), line.seq)
+
 /**
  * One placement per stretch. Older lines are not an input.
  * The closed-form pass does not use RTT, UWB, or RSSI. A scan line is read only for a beacon position.

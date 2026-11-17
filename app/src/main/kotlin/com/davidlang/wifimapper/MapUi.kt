@@ -87,14 +87,19 @@ fun formatSample(sample: MapSample): String {
     return parts.joinToString("\n")
 }
 
-fun formatEstimate(estimate: RadioEstimate): String {
+fun formatEstimate(estimate: RadioEstimate, fileRun: String? = null): String {
     val parts = ArrayList<String>()
     val name = if (estimate.ssid.isNullOrEmpty()) S("SSID was not reported") else estimate.ssid
     parts += S("%1\$s, %2\$s", name, estimate.bssid)
     parts += if (estimate.rssiOnly) S("RSSI-only estimate.") else S("Estimate using ranges.")
     parts += S("Uncertainty %1$.1f m.", estimate.radiusM)
     for (sample in estimate.samples) {
-        parts += S("Sample %1\$d, RSSI %2\$d dBm.", sample.seq, sample.rssi)
+        val own = fileRun == null || sample.sourceRun.isEmpty() || sample.sourceRun == fileRun
+        parts += if (own) {
+            S("Sample %1\$d, RSSI %2\$d dBm.", sample.seq, sample.rssi)
+        } else {
+            S("Sample %1\$d from %2\$s, RSSI %3\$d dBm.", sample.seq, sample.sourceRun, sample.rssi)
+        }
         for (range in sample.ranges) {
             parts += S("Range %1$.1f m, %2\$s.", range.distanceM, range.bssid)
         }
@@ -110,17 +115,18 @@ fun contentionLegend(): String {
 fun formatGroupReport(reports: List<SsidGroupReport>): String {
     if (reports.isEmpty()) return S("No SSID to group.")
     return reports.joinToString("\n") { row ->
-        val verdict = if (row.anythingMoved) {
-            S("Something in this set moved.")
-        } else {
-            S("Nothing in this set moved.")
+        val verdict = when {
+            row.moved > 0 -> S("Something in this set moved.")
+            row.untested > 0 -> S("This set could not be tested.")
+            else -> S("Nothing in this set moved.")
         }
         S(
-            "%1\$s: %2\$d agree, %3\$d look moved, %4\$d in only one walk.",
+            "%1\$s: %2\$d agree, %3\$d look moved, %4\$d in only one walk, %5\$d untested.",
             row.ssid,
             row.agree,
             row.moved,
             row.onlyOne,
+            row.untested,
         ) + " " + S("%1\$d added, %2\$d removed.", row.added, row.removed) + " " + verdict
     }
 }

@@ -45,6 +45,7 @@ class LevelMapActivity : Activity() {
     private lateinit var channelEdit: EditText
     private lateinit var rssiMinEdit: EditText
     private lateinit var rssiMaxEdit: EditText
+    private lateinit var minSamplesEdit: EditText
     private lateinit var timeFrom: SeekBar
     private lateinit var timeTo: SeekBar
     private lateinit var timeFromLabel: TextView
@@ -88,6 +89,7 @@ class LevelMapActivity : Activity() {
     private var floorPins = mutableListOf<Pair<Double, Double>>()
     private var floorHidden = false
     private var floorSourceRun: String? = null
+    private var floorFrame: String? = null
     private var floorLevel: String? = null
     private lateinit var residualView: TextView
     private lateinit var scaleNote: TextView
@@ -139,13 +141,15 @@ class LevelMapActivity : Activity() {
         detail = findViewById(R.id.detail)
         map.follow = false
         map.onSample = { detail.text = formatSample(it) }
-        map.onEstimate = { detail.text = formatEstimate(it) }
-        otherMap.onEstimate = { detail.text = formatEstimate(it) }
+        map.onEstimate = { detail.text = formatEstimate(it, walkRunId()) }
+        otherMap.onEstimate = { detail.text = formatEstimate(it, walkRunId()) }
         map.onLayerNudge = { nudge ->
             when (map.gesture) {
-                LevelMapView.Gesture.MOVE_WALK -> showSimilarity(similarity.nudge(nudge))
+                LevelMapView.Gesture.MOVE_WALK -> {
+                    showSimilarity(similarity.nudge(rotationHeldNudge(nudge, selectedNorthAnchored())))
+                }
                 LevelMapView.Gesture.MOVE_PLAN -> {
-                    if (!floorEditBlocked(floorNudgeWrites(floorSourceRun, floorPicture(), walkRunId()))) {
+                    if (!floorEditBlocked(floorWriteAllowed())) {
                         floorSim = floorSim.nudge(nudge)
                         saveFloor()
                         render()
@@ -333,7 +337,7 @@ class LevelMapActivity : Activity() {
         val bitmap = floorBitmap
         val floorOverlay = if (
             bitmap != null &&
-            floorShownInPicture(floorSourceRun, floorPicture(), walkRunId())
+            floorShownNow()
         ) {
             LevelMapView.FloorOverlay(bitmap, floorSim, floorPins.toList(), floorHidden)
         } else {
@@ -396,6 +400,7 @@ class LevelMapActivity : Activity() {
             toUtcMs = to,
             hiddenSsids = WalkSettings.hiddenSsids(this),
             hiddenBssids = WalkSettings.hiddenBssids(this),
+            minSamples = positiveBound(minSamplesEdit),
         )
     }
 
@@ -494,6 +499,11 @@ class LevelMapActivity : Activity() {
         rssiMaxEdit = numberField()
         rssiMaxEdit.addTextChangedListener(redrawWatcher())
         parent.addView(rssiMaxEdit)
+        parent.addView(caption(S("Minimum samples")))
+        minSamplesEdit = field("")
+        minSamplesEdit.inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        minSamplesEdit.addTextChangedListener(redrawWatcher())
+        parent.addView(minSamplesEdit)
         parent.addView(caption(S("From")))
         timeFrom = SeekBar(this)
         timeFrom.max = 1000
@@ -601,6 +611,14 @@ class LevelMapActivity : Activity() {
         val text = edit.text?.toString()?.trim().orEmpty()
         if (text.isEmpty()) return null
         return text.toIntOrNull()
+    }
+
+    private fun positiveBound(edit: EditText): Int? {
+        if (!this::minSamplesEdit.isInitialized) return null
+        val text = edit.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val value = text.toIntOrNull() ?: return null
+        return value.takeIf { it > 0 }
     }
 
     private fun caption(text: String): TextView {
@@ -799,7 +817,7 @@ class LevelMapActivity : Activity() {
         hideFloor.text = S("Hide floor plan")
         hideFloor.setOnCheckedChangeListener { _, checked ->
             if (checked == floorHidden) return@setOnCheckedChangeListener
-            if (floorEditBlocked(floorNudgeWrites(floorSourceRun, floorPicture(), walkRunId()))) {
+            if (floorEditBlocked(floorWriteAllowed())) {
                 hideFloor.isChecked = floorHidden
                 return@setOnCheckedChangeListener
             }
@@ -809,7 +827,7 @@ class LevelMapActivity : Activity() {
         }
         parent.addView(hideFloor, 77)
         parent.addView(button(S("Clear pins")) {
-            if (floorEditBlocked(floorNudgeWrites(floorSourceRun, floorPicture(), walkRunId()))) return@button
+            if (floorEditBlocked(floorWriteAllowed())) return@button
             floorPins.clear()
             saveFloor()
             render()
@@ -899,7 +917,7 @@ class LevelMapActivity : Activity() {
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
         val raw = presentWalk(movingLines, movingLevel, filters, contention, floorDbm, marginDb, useStoredMap = false)
-        return raw.underFrames(fitsOnLevel(liveMovingFits(), movingLevel))
+        return raw.inNorthFrame(movingLines, movingLevel).underFrames(fitsOnLevel(liveMovingFits(), movingLevel))
     }
 
     /** Each stretch is already in the shared frame. The overlay similarity stays identity. */
@@ -973,9 +991,10 @@ class LevelMapActivity : Activity() {
         val pick = selectedStretch
         val onThisLevel = pick != null && pick.walk == WalkSide.MOVING && pick.key.levelId == movingLevel && pick.key.levelId == level
         val anchor = if (onThisLevel) pick!!.key.frameKey else null
-        val baseKey = if (anchor != null) baseFrameKey(lines, level) else null
-        val locked = if (anchor != null && baseKey != null) {
-            scaleStartsLocked(listOfNotNull(frameKind(baseKey)), listOfNotNull(frameKind(anchor)))
+        val anchorSource = if (onThisLevel) pick!!.key.sourceRun else null
+        val base = if (anchor != null) baseStretch(lines, level) else null
+        val locked = if (anchor != null && base != null) {
+            scaleStartsLocked(listOfNotNull(frameKind(base.frameKey)), listOfNotNull(frameKind(anchor)))
         } else {
             scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
         }
@@ -992,7 +1011,9 @@ class LevelMapActivity : Activity() {
             frameFits = fitsOnLevel(liveMovingFits(), movingLevel),
             anchorFrame = anchor,
             referenceFits = fitsOnLevel(openFits, level),
-            referenceFrame = baseKey,
+            referenceFrame = base?.frameKey,
+            anchorSource = anchorSource,
+            referenceSource = base?.sourceRun,
         )
     }
 
@@ -1150,7 +1171,7 @@ class LevelMapActivity : Activity() {
         val degrees = moveDegrees.text?.toString()?.trim()?.toDoubleOrNull() ?: return
         val scale = moveScale.text?.toString()?.trim()?.toDoubleOrNull() ?: return
         if (!scale.isFinite() || scale <= 0.0) return
-        val next = Similarity(tx, ty, Math.toRadians(degrees), scale)
+        val next = typedStretchSimilarity(tx, ty, degrees, scale, selectedNorthAnchored())
         val pick = selectedStretch
         if (pick != null) {
             storeFit(pick, next)
@@ -1178,14 +1199,24 @@ class LevelMapActivity : Activity() {
 
     private fun scaleCaption(level: String, movingLevel: String?): String {
         val pick = selectedStretch
-        if (pick == null) {
-            if (movingLines.isEmpty() || movingLevel == null) return ""
-            val locked = scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
-            return if (locked) S("Scale starts at 1.") else S("Scale starts free.")
+        val scale = if (pick == null) {
+            if (movingLines.isEmpty() || movingLevel == null) {
+                ""
+            } else {
+                val locked = scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
+                if (locked) S("Scale starts at 1.") else S("Scale starts free.")
+            }
+        } else {
+            val baseKey = baseFrameKey(lines, pick.key.levelId)
+            if (baseKey == null) {
+                ""
+            } else {
+                val locked = scaleStartsLocked(listOfNotNull(frameKind(baseKey)), listOfNotNull(frameKind(pick.key.frameKey)))
+                if (locked) S("Scale starts at 1.") else S("Scale starts free.")
+            }
         }
-        val baseKey = baseFrameKey(lines, pick.key.levelId) ?: return ""
-        val locked = scaleStartsLocked(listOfNotNull(frameKind(baseKey)), listOfNotNull(frameKind(pick.key.frameKey)))
-        return if (locked) S("Scale starts at 1.") else S("Scale starts free.")
+        val rotation = rotationStaysNote(selectedNorthAnchored())
+        return listOf(scale, rotation).filter { it.isNotEmpty() }.joinToString(" ")
     }
 
     private fun refreshResidual(level: String, movingLevel: String?) {
@@ -1197,22 +1228,7 @@ class LevelMapActivity : Activity() {
             return
         }
         val ends = stretchEnds(pick) ?: return
-        val pairs = tagAnchors(
-            lines,
-            ends.moving,
-            ends.referenceLevel,
-            ends.movingLevel,
-            ends.movingFrame,
-            ends.referenceFrame,
-        ) + gpsAnchors(
-            lines,
-            ends.moving,
-            ends.referenceLevel,
-            ends.movingLevel,
-            gpsLimit(),
-            ends.movingFrame,
-            ends.referenceFrame,
-        )
+        val pairs = stretchAnchorPairs(ends)
         if (pairs.isEmpty()) {
             residualView.text = S("No shared anchors.")
             return
@@ -1234,23 +1250,17 @@ class LevelMapActivity : Activity() {
             listOfNotNull(referenceKind),
             listOfNotNull(frameKind(ends.movingFrame)),
         )
-        val pairs = tagAnchors(
+        val fit = fitMovingStretch(
             lines,
             ends.moving,
-            ends.referenceLevel,
             ends.movingLevel,
+            ends.movingSource,
             ends.movingFrame,
+            ends.referenceSource,
             ends.referenceFrame,
-        ) + gpsAnchors(
-            lines,
-            ends.moving,
-            ends.referenceLevel,
-            ends.movingLevel,
+            locked,
             gpsLimit(),
-            ends.movingFrame,
-            ends.referenceFrame,
         )
-        val fit = fitSimilarity(pairs, locked)
         if (fit == null) {
             residualView.text = S("Not enough anchors.")
             return
@@ -1338,11 +1348,11 @@ class LevelMapActivity : Activity() {
         val bitmap = floorBitmap ?: return
         val picture = floorPicture()
         val runId = walkRunId()
-        if (!floorPinWrites(floorSourceRun, picture, runId)) {
+        if (!floorPinWrites(floorSourceRun, picture, runId, floorFrame, floorActive(selectedLevel()), lines, selectedLevel())) {
             tellNotLinedUp()
             return
         }
-        if (!floorShownInPicture(floorSourceRun, picture, runId)) floorPins.clear()
+        if (!floorShownNow()) floorPins.clear()
         if (floorPins.size >= 3) return
         floorPins += x to y
         val fit = fitImageToPins(bitmap.width, bitmap.height, floorPins)
@@ -1377,7 +1387,7 @@ class LevelMapActivity : Activity() {
         val fits = fitsOnLevel(openFits, level)
         if (fits.isEmpty()) return stored to stored
         val raw = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = false)
-        val placed = stored.placedByFits(raw, fits)
+        val placed = stored.placedByFits(raw.inNorthFrame(lines, level), fits)
         return placed to placed
     }
 
@@ -1400,7 +1410,7 @@ class LevelMapActivity : Activity() {
             return sim.apply(raw.x, raw.y)
         }
         val raw = placeSample(line)
-        val fit = if (raw == null) null else fitsOnLevel(openFits, line.level)[raw.key]
+        val fit = if (raw == null) null else fitsOnLevel(openFits, line.level)[FrameFit(sourceRunOf(line), raw.key)]
         if (fit != null && raw != null) return fit.apply(raw.x, raw.y)
         val drawn = drawPlace(line, if (openedReady) openedIndex else placementIndexOf(lines)) ?: return null
         return drawn.x to drawn.y
@@ -1738,6 +1748,7 @@ class LevelMapActivity : Activity() {
             floorPins.clear()
             floorHidden = false
             floorSourceRun = null
+            floorFrame = null
             floorSim = Similarity.IDENTITY
         } else {
             floorBitmap = loaded.first
@@ -1745,6 +1756,7 @@ class LevelMapActivity : Activity() {
             floorPins = loaded.second.pins.toMutableList()
             floorHidden = loaded.second.hidden
             floorSourceRun = loaded.second.sourceRun
+            floorFrame = loaded.second.frame
         }
         if (this::hideFloor.isInitialized) hideFloor.isChecked = floorHidden
     }
@@ -1778,10 +1790,37 @@ class LevelMapActivity : Activity() {
     private fun saveFloor() {
         val level = floorLevel ?: selectedLevel() ?: return
         if (floorBitmap == null) return
-        val source = floorSourceRunForPicture(floorPicture(), walkRunId())
-        floorSourceRun = source
-        FloorPlans.saveMeta(this, level, FloorMeta(floorSim, floorPins.toList(), floorHidden, source))
+        val stretch = if (floorPicture() == FloorPicture.VENUE) null else floorActive(level)
+        floorSourceRun = stretch?.sourceRun?.takeIf { it.isNotEmpty() }
+        floorFrame = stretch?.frameKey?.takeIf { it.isNotEmpty() }
+        FloorPlans.saveMeta(
+            this,
+            level,
+            FloorMeta(floorSim, floorPins.toList(), floorHidden, floorSourceRun, floorFrame),
+        )
     }
+
+    private fun floorActive(level: String?): StretchKey? {
+        if (level == null) return null
+        val selected = selectedStretch?.key
+        if (selected != null && selected.levelId == level) return selected
+        return positionedStretches(lines).firstOrNull { it.levelId == level }
+    }
+
+    private fun floorShownNow(): Boolean {
+        val level = selectedLevel()
+        return floorShownInPicture(
+            floorSourceRun,
+            floorPicture(),
+            walkRunId(),
+            floorFrame,
+            floorActive(level),
+            lines,
+            level,
+        )
+    }
+
+    private fun floorWriteAllowed(): Boolean = floorShownNow()
 
     private fun markSameConditions() {
         if (selectedLevel() == null) return
@@ -1938,12 +1977,14 @@ class LevelMapActivity : Activity() {
         val movingLevel: String,
         val movingFrame: String,
         val referenceFrame: String?,
+        val movingSource: String,
+        val referenceSource: String?,
     )
 
     private fun syncStretches() {
         if (!this::stretchPick.isInitialized) return
         val choices = stretchOptions()
-        val key = choices.joinToString("\n") { "${it.walk}:${it.key.levelId}:${it.key.frameKey}" }
+        val key = choices.joinToString("\n") { "${it.walk}:${it.key.sourceRun}:${it.key.levelId}:${it.key.frameKey}" }
         if (key == stretchListKey && choices.isNotEmpty() && selectedStretch != null) return
         if (key == stretchListKey && choices.isEmpty() && selectedStretch == null && stretchPick.visibility == View.GONE) {
             return
@@ -2003,7 +2044,7 @@ class LevelMapActivity : Activity() {
             out += StretchChoice(WalkSide.MOVING, stretch, stretchChoiceLabel(WalkSide.MOVING, stretch))
         }
         for (stretch in positionedStretches(lines)) {
-            if (stretch.frameKey == baseFrameKey(lines, stretch.levelId)) continue
+            if (stretch == baseStretch(lines, stretch.levelId)) continue
             out += StretchChoice(WalkSide.OPEN, stretch, stretchChoiceLabel(WalkSide.OPEN, stretch))
         }
         return out
@@ -2012,12 +2053,20 @@ class LevelMapActivity : Activity() {
     private fun stretchChoiceLabel(walk: WalkSide, key: StretchKey): String {
         val who = if (walk == WalkSide.OPEN) S("This walk") else S("Other walk")
         val choices = if (walk == WalkSide.OPEN) levels else movingLevels
-        return S("%1\$s, %2\$s, %3\$s", who, levelName(key.levelId, choices), frameName(key.frameKey))
+        val fileLines = if (walk == WalkSide.OPEN) lines else movingLines
+        val sources = fileLines.map { sourceRunOf(it) }.filter { it.isNotEmpty() }.toSet()
+        val level = levelName(key.levelId, choices)
+        val frame = frameName(key.frameKey)
+        return if (sources.size > 1) {
+            S("%1\$s, %2\$s, %3\$s, %4\$s", who, level, frame, key.sourceRun)
+        } else {
+            S("%1\$s, %2\$s, %3\$s", who, level, frame)
+        }
     }
 
     private fun stretchName(key: StretchKey): String {
         val choices = if (movingLevels.any { it.id == key.levelId }) movingLevels else levels
-        return S("%1\$s, %2\$s", levelName(key.levelId, choices), frameName(key.frameKey))
+        return S("%1\$s, %2\$s, %3\$s", key.sourceRun, levelName(key.levelId, choices), frameName(key.frameKey))
     }
 
     private fun levelName(id: String, choices: List<LevelChoice>): String {
@@ -2059,16 +2108,55 @@ class LevelMapActivity : Activity() {
         return live
     }
 
-    private fun fitsOnLevel(fits: Map<StretchKey, Similarity>, levelId: String): Map<String, Similarity> {
-        val out = LinkedHashMap<String, Similarity>()
-        for ((key, sim) in fits) if (key.levelId == levelId) out[key.frameKey] = sim
+    private fun fitsOnLevel(fits: Map<StretchKey, Similarity>, levelId: String): Map<FrameFit, Similarity> {
+        val out = LinkedHashMap<FrameFit, Similarity>()
+        for ((key, sim) in fits) {
+            if (key.levelId == levelId) out[FrameFit(key.sourceRun, key.frameKey)] = sim
+        }
         return out
     }
 
     private fun stretchEnds(choice: StretchChoice): StretchEnds? {
-        val referenceFrame = baseFrameKey(lines, choice.key.levelId)
+        val base = baseStretch(lines, choice.key.levelId)
         val moving = if (choice.walk == WalkSide.OPEN) lines else movingLines
-        return StretchEnds(moving, choice.key.levelId, choice.key.levelId, choice.key.frameKey, referenceFrame)
+        return StretchEnds(
+            moving,
+            choice.key.levelId,
+            choice.key.levelId,
+            choice.key.frameKey,
+            base?.frameKey,
+            choice.key.sourceRun,
+            base?.sourceRun,
+        )
+    }
+
+    private fun stretchAnchorPairs(ends: StretchEnds): List<AnchorPair> {
+        return tagAnchors(
+            lines,
+            ends.moving,
+            ends.referenceLevel,
+            ends.movingLevel,
+            ends.movingFrame,
+            ends.referenceFrame,
+            ends.movingSource,
+            ends.referenceSource,
+        ) + gpsAnchors(
+            lines,
+            ends.moving,
+            ends.referenceLevel,
+            ends.movingLevel,
+            gpsLimit(),
+            ends.movingFrame,
+            ends.referenceFrame,
+            ends.movingSource,
+            ends.referenceSource,
+        )
+    }
+
+    private fun selectedNorthAnchored(): Boolean {
+        val pick = selectedStretch ?: return false
+        val ends = stretchEnds(pick) ?: return false
+        return stretchNorthAnchored(ends.moving, ends.movingSource, ends.movingLevel, ends.movingFrame)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

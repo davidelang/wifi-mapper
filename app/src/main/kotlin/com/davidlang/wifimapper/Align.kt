@@ -277,9 +277,11 @@ fun tagAnchors(
     movingLevel: String,
     movingFrame: String? = null,
     referenceFrame: String? = null,
+    movingSource: String? = null,
+    referenceSource: String? = null,
 ): List<AnchorPair> {
-    val to = firstMarks(reference, referenceLevel, referenceFrame, onMap = true, placementIndexOf(reference))
-    val from = firstMarks(moving, movingLevel, movingFrame, onMap = false, null)
+    val to = firstMarks(reference, referenceLevel, referenceFrame, referenceSource, onMap = true, placementIndexOf(reference))
+    val from = firstMarks(moving, movingLevel, movingFrame, movingSource, onMap = false, null)
     val pairs = ArrayList<AnchorPair>()
     for ((label, src) in from) {
         val dst = to[label] ?: continue
@@ -301,10 +303,12 @@ fun gpsAnchors(
     limitM: Double,
     movingFrame: String? = null,
     referenceFrame: String? = null,
+    movingSource: String? = null,
+    referenceSource: String? = null,
 ): List<AnchorPair> {
     if (limitM <= 0.0) return emptyList()
-    val refPts = gpsPlaced(reference, referenceLevel, limitM, referenceFrame, onMap = true, placementIndexOf(reference))
-    val movPts = gpsPlaced(moving, movingLevel, limitM, movingFrame, onMap = false, null)
+    val refPts = gpsPlaced(reference, referenceLevel, limitM, referenceFrame, referenceSource, onMap = true, placementIndexOf(reference))
+    val movPts = gpsPlaced(moving, movingLevel, limitM, movingFrame, movingSource, onMap = false, null)
     if (refPts.size < 2 || movPts.isEmpty()) return emptyList()
     val origin = refPts[0].fix
     val framePairs = refPts.map { point ->
@@ -322,8 +326,11 @@ fun gpsAnchors(
     }
 }
 
-/** Null when fewer than two anchors can determine a shift and a rotation. */
-fun fitSimilarity(pairs: List<AnchorPair>, lockScale: Boolean): Similarity? {
+/**
+ * Null when fewer than two anchors can determine the free parameters.
+ * [lockRotation] solves translation and scale only and stores radians 0.
+ */
+fun fitSimilarity(pairs: List<AnchorPair>, lockScale: Boolean, lockRotation: Boolean = false): Similarity? {
     val rows = pairs.filter { it.weight > 0.0 && it.weight.isFinite() }
     if (rows.size < 2) return null
     var wsum = 0.0
@@ -366,6 +373,15 @@ fun fitSimilarity(pairs: List<AnchorPair>, lockScale: Boolean): Similarity? {
     c11 /= wsum
     varFrom /= wsum
     if (varFrom < 1e-12) return null
+    if (lockRotation) {
+        val scale = if (lockScale) {
+            1.0
+        } else {
+            val dot = c00 + c11
+            if (dot <= 0.0) 1.0 else dot / varFrom
+        }
+        return Similarity(nx - scale * mx, ny - scale * my, 0.0, scale)
+    }
     val svd = svd2(c00, c01, c10, c11)
     val detU = svd.u00 * svd.u11 - svd.u01 * svd.u10
     val detV = svd.v00 * svd.v11 - svd.v01 * svd.v10
@@ -436,14 +452,17 @@ fun transformedMapPoints(
     levelId: String,
     sim: Similarity,
     frameKey: String? = null,
-): Map<Int, Pair<Double, Double>> {
+    sourceRun: String? = null,
+): Map<SourceSeq, Pair<Double, Double>> {
     if (!sim.isApplied()) return emptyMap()
-    val out = LinkedHashMap<Int, Pair<Double, Double>>()
+    val out = LinkedHashMap<SourceSeq, Pair<Double, Double>>()
     for (line in lines) {
         if (line.level != levelId) continue
         val placed = placeSample(line) ?: continue
         if (frameKey != null && placed.key != frameKey) continue
-        out[line.seq] = sim.apply(placed.x, placed.y)
+        if (sourceRun != null && sourceRunOf(line) != sourceRun) continue
+        val point = northFramePoint(lines, line, placed)
+        out[sourceSeqOf(line)] = sim.apply(point.x, point.y)
     }
     return out
 }
@@ -452,7 +471,7 @@ fun transformedMapPoints(
  * Writes `map_x` and `map_y` on the lines whose sequence is in [updates].
  * Every other line is copied unchanged. An empty update returns [text].
  */
-fun applyMapPoints(text: String, updates: Map<Int, Pair<Double, Double>>): String {
+fun applyMapPoints(text: String, updates: Map<SourceSeq, Pair<Double, Double>>): String {
     if (updates.isEmpty()) return text
     val rows = text.split('\n')
     val out = ArrayList<String>(rows.size)
@@ -471,7 +490,8 @@ fun applyMapPoints(text: String, updates: Map<Int, Pair<Double, Double>>): Strin
             out += row
             continue
         }
-        val point = updates[obj.getInt("seq")]
+        val source = obj.optStringOrNull("source_run")?.takeIf { it.isNotEmpty() } ?: obj.optString("run", "")
+        val point = updates[SourceSeq(source, obj.getInt("seq"))]
         if (point == null) {
             out += row
         } else {
@@ -485,8 +505,8 @@ fun applyMapPoints(text: String, updates: Map<Int, Pair<Double, Double>>): Strin
 
 enum class FrameRole { FIRST, MOVING, MAPPED }
 
-/** One frame key on one level. An ARCore generation, or the step frame. */
-data class StretchKey(val levelId: String, val frameKey: String)
+/** The source walk, the level, and the frame key. An ARCore generation, steps, or GPS. */
+data class StretchKey(val sourceRun: String, val levelId: String, val frameKey: String)
 
 data class CombinePart(
     val text: String,
@@ -499,19 +519,128 @@ fun positionedStretches(lines: List<RecordedLine>): List<StretchKey> {
     val out = LinkedHashSet<StretchKey>()
     for (line in lines) {
         val placed = placeSample(line) ?: continue
-        out += StretchKey(line.level, placed.key)
+        out += StretchKey(sourceRunOf(line), line.level, placed.key)
     }
     return out.toList()
 }
 
-/** The first walk's frame for [levelId]: the first positioned frame key on that level. */
-fun baseFrameKey(lines: List<RecordedLine>, levelId: String): String? {
+/** The first positioned stretch on [levelId]. That stretch is the base frame. */
+fun baseStretch(lines: List<RecordedLine>, levelId: String): StretchKey? {
     for (line in lines) {
         if (line.level != levelId) continue
         val placed = placeSample(line) ?: continue
-        return placed.key
+        return StretchKey(sourceRunOf(line), line.level, placed.key)
     }
     return null
+}
+
+/** The first walk's frame key for [levelId]. */
+fun baseFrameKey(lines: List<RecordedLine>, levelId: String): String? = baseStretch(lines, levelId)?.frameKey
+
+/**
+ * Steps and GPS are already north. An ARCore generation is north-anchored when this
+ * source has an anchor line for that generation with a finite heading.
+ */
+fun stretchNorthAnchored(
+    lines: List<RecordedLine>,
+    sourceRun: String,
+    levelId: String,
+    frameKey: String,
+): Boolean {
+    if (frameKey == "steps" || frameKey == "gps") return true
+    if (!frameKey.startsWith("ar:")) return false
+    val generation = frameKey.removePrefix("ar:").toIntOrNull() ?: return false
+    return lines.any { line ->
+        sourceRunOf(line) == sourceRun &&
+            line.level == levelId &&
+            line.anchor?.generation == generation &&
+            line.anchor.heading?.isFinite() == true
+    }
+}
+
+/** Compass yaw drawing already applies: minus the anchor heading. Null when this stretch is not north-anchored. */
+fun anchorYawRadians(
+    lines: List<RecordedLine>,
+    sourceRun: String,
+    levelId: String,
+    frameKey: String,
+): Double? {
+    if (!stretchNorthAnchored(lines, sourceRun, levelId, frameKey)) return null
+    if (frameKey == "steps" || frameKey == "gps") return 0.0
+    val generation = frameKey.removePrefix("ar:").toIntOrNull() ?: return null
+    val heading = lines.firstOrNull { line ->
+        sourceRunOf(line) == sourceRun &&
+            line.level == levelId &&
+            line.anchor?.generation == generation &&
+            line.anchor.heading?.isFinite() == true
+    }?.anchor?.heading ?: return null
+    return -heading
+}
+
+/** Steps and GPS as recorded. A north-anchored ARCore point after the compass yaw. Otherwise the raw pose. */
+internal fun northFramePoint(lines: List<RecordedLine>, line: RecordedLine, raw: Placed): Placed {
+    val yaw = anchorYawRadians(lines, sourceRunOf(line), line.level, raw.key) ?: return raw
+    if (yaw == 0.0) return raw
+    val (x, y) = Similarity(radians = yaw).apply(raw.x, raw.y)
+    return raw.copy(x = x, y = y)
+}
+
+/** Tag and GPS anchors for one stretch. A north-anchored stretch solves translation and scale only. */
+fun fitMovingStretch(
+    reference: List<RecordedLine>,
+    moving: List<RecordedLine>,
+    levelId: String,
+    movingSource: String,
+    movingFrame: String,
+    referenceSource: String?,
+    referenceFrame: String?,
+    lockScale: Boolean,
+    gpsLimitM: Double,
+): Similarity? {
+    val pairs = tagAnchors(
+        reference,
+        moving,
+        levelId,
+        levelId,
+        movingFrame,
+        referenceFrame,
+        movingSource,
+        referenceSource,
+    ) + gpsAnchors(
+        reference,
+        moving,
+        levelId,
+        levelId,
+        gpsLimitM,
+        movingFrame,
+        referenceFrame,
+        movingSource,
+        referenceSource,
+    )
+    val north = stretchNorthAnchored(moving, movingSource, levelId, movingFrame)
+    return fitSimilarity(pairs, lockScale, lockRotation = north)
+}
+
+/** A north-anchored stretch ignores a rotation nudge. Pan and pinch still apply. */
+fun rotationHeldNudge(nudge: LayerNudge, northAnchored: Boolean): LayerNudge {
+    if (!northAnchored || nudge.dRadians == 0.0) return nudge
+    return nudge.copy(dRadians = 0.0)
+}
+
+/** A typed degree value does not rotate a north-anchored stretch. */
+fun typedStretchSimilarity(
+    tx: Double,
+    ty: Double,
+    degrees: Double,
+    scale: Double,
+    northAnchored: Boolean,
+): Similarity {
+    val radians = if (northAnchored) 0.0 else Math.toRadians(degrees)
+    return Similarity(tx, ty, radians, scale)
+}
+
+fun rotationStaysNote(northAnchored: Boolean): String {
+    return if (northAnchored) S("Rotation stays 0.") else ""
 }
 
 /**
@@ -526,8 +655,8 @@ fun partInBaseFrame(
     baseLines: List<RecordedLine>,
 ): Boolean {
     for (stretch in positionedStretches(lines)) {
-        val base = baseFrameKey(baseLines, stretch.levelId)
-        if (role == FrameRole.FIRST && stretch.frameKey == base) continue
+        val base = baseStretch(baseLines, stretch.levelId)
+        if (role == FrameRole.FIRST && stretch == base) continue
         if (stretch !in fits) return false
     }
     return true
@@ -559,11 +688,14 @@ private fun stretchIsLined(
     baseLines: List<RecordedLine>,
     index: PlacementIndex?,
 ): Boolean {
-    val base = baseFrameKey(baseLines, stretch.levelId)
-    if (part.role == FrameRole.FIRST && stretch.frameKey == base) return true
+    val base = baseStretch(baseLines, stretch.levelId)
+    if (part.role == FrameRole.FIRST && stretch == base) return true
     if (stretch in part.fits) return true
-    val sample = lines.firstOrNull { it.level == stretch.levelId && placeSample(it)?.key == stretch.frameKey }
-        ?: return false
+    val sample = lines.firstOrNull {
+        it.level == stretch.levelId &&
+            sourceRunOf(it) == stretch.sourceRun &&
+            placeSample(it)?.key == stretch.frameKey
+    } ?: return false
     val grade = index?.get(sample, stretch.frameKey)?.grade
     return grade == GRADE_WEAK || grade == GRADE_STRONG || grade == GRADE_SOLID
 }
@@ -608,7 +740,7 @@ fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
             out += rewriteCombinedRow(
                 row,
                 newRunId,
-                sharedPoint(line, part, baseLines, index),
+                sharedPoint(line, part, baseLines, index, partLines),
                 azimuth,
                 line.type == "uwb",
                 mapQ,
@@ -623,11 +755,12 @@ fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
 private fun frameSimilarity(
     part: CombinePart,
     baseLines: List<RecordedLine>,
+    sourceRun: String,
     levelId: String,
     frameKey: String,
 ): Similarity? {
-    val stretch = StretchKey(levelId, frameKey)
-    val base = part.role == FrameRole.FIRST && frameKey == baseFrameKey(baseLines, levelId)
+    val stretch = StretchKey(sourceRun, levelId, frameKey)
+    val base = part.role == FrameRole.FIRST && stretch == baseStretch(baseLines, levelId)
     if (base && stretch !in part.fits) return Similarity.IDENTITY
     return part.fits[stretch]
 }
@@ -696,7 +829,7 @@ private fun uwbMapAzimuth(
     val azimuth = sighting.azimuthDeg ?: return null
     if (!azimuth.isFinite()) return null
     val key = frameKey ?: return null
-    val sim = placementOrHand(part, line, key, index) ?: frameSimilarity(part, baseLines, line.level, key) ?: return null
+    val sim = placementOrHand(part, line, key, index) ?: frameSimilarity(part, baseLines, sourceRunOf(line), line.level, key) ?: return null
     if (!sim.radians.isFinite()) return null
     val base = if (key.startsWith("ar:")) {
         cameraYawRadians(lines, line, key) ?: return null
@@ -739,7 +872,7 @@ private fun combinedPoseQuaternion(
     val ar = line.location?.arcore ?: return null
     if (ar.tracking != "TRACKING") return null
     val key = "ar:" + ar.generation
-    val sim = placementOrHand(part, line, key, index) ?: frameSimilarity(part, baseLines, line.level, key) ?: return null
+    val sim = placementOrHand(part, line, key, index) ?: frameSimilarity(part, baseLines, sourceRunOf(line), line.level, key) ?: return null
     return turnedPoseQuaternion(ar.pose.qx, ar.pose.qy, ar.pose.qz, ar.pose.qw, sim.radians)
 }
 
@@ -751,7 +884,7 @@ private fun placementOrHand(
     index: PlacementIndex?,
 ): Similarity? {
     val placement = index?.get(line, frameKey)
-    val hand = part.fits[StretchKey(line.level, frameKey)]
+    val hand = part.fits[StretchKey(sourceRunOf(line), line.level, frameKey)]
     if (placement != null && (placement.grade == GRADE_STRONG || placement.grade == GRADE_SOLID) && index != null) {
         return Similarity(placement.tx, placement.ty, index.yaw(line, frameKey, placement), placement.scale)
     }
@@ -767,6 +900,7 @@ private fun sharedPoint(
     part: CombinePart,
     baseLines: List<RecordedLine>,
     index: PlacementIndex?,
+    partLines: List<RecordedLine>,
 ): Pair<Double, Double>? {
     val placed = placeSample(line) ?: return null
     if (placed.frame == PlaceFrame.GPS) {
@@ -776,16 +910,29 @@ private fun sharedPoint(
             return localMeters(gps.lat, gps.lon, origin.first, origin.second)
         }
     }
-    val fromPlacement = placementOrHand(part, line, placed.key, index)
-    if (fromPlacement != null) return fromPlacement.apply(placed.x, placed.y)
-    val stretch = StretchKey(line.level, placed.key)
-    val base = part.role == FrameRole.FIRST && placed.key == baseFrameKey(baseLines, line.level)
+    val stretch = StretchKey(sourceRunOf(line), line.level, placed.key)
+    val hand = part.fits[stretch]
+    val placement = index?.get(line, placed.key)
+    val strong = placement != null && index != null &&
+        (placement.grade == GRADE_STRONG || placement.grade == GRADE_SOLID)
+    if (strong) {
+        val sim = Similarity(placement.tx, placement.ty, index.yaw(line, placed.key, placement), placement.scale)
+        return sim.apply(placed.x, placed.y)
+    }
+    if (hand != null) {
+        val point = northFramePoint(partLines, line, placed)
+        return hand.apply(point.x, point.y)
+    }
+    if (placement != null && placement.grade == GRADE_WEAK && index != null) {
+        val sim = Similarity(placement.tx, placement.ty, index.yaw(line, placed.key, placement), placement.scale)
+        return sim.apply(placed.x, placed.y)
+    }
+    val base = part.role == FrameRole.FIRST && stretch == baseStretch(baseLines, line.level)
     if (base && stretch !in part.fits) {
         val drawn = drawPlace(line) ?: return null
         return drawn.x to drawn.y
     }
-    val sim = part.fits[stretch] ?: return null
-    return sim.apply(placed.x, placed.y)
+    return null
 }
 
 private fun rewriteCombinedRow(
@@ -848,6 +995,7 @@ private fun gpsPlaced(
     levelId: String,
     limitM: Double,
     frameKey: String?,
+    sourceRun: String?,
     onMap: Boolean,
     index: PlacementIndex?,
 ): List<GpsPoint> {
@@ -855,9 +1003,10 @@ private fun gpsPlaced(
     val seenTime = HashSet<Long>()
     for (line in lines) {
         if (line.level != levelId) continue
+        if (sourceRun != null && sourceRunOf(line) != sourceRun) continue
         if (line.type != "scan" && line.type != "position") continue
         val gps = freshSatellite(line, limitM) ?: continue
-        val placed = anchorPlace(line, onMap, index) ?: continue
+        val placed = anchorPlace(line, onMap, index, lines) ?: continue
         val time = gps.timeMs
         if (time != null && !seenTime.add(time)) continue
         if (frameKey != null && placed.key != frameKey) continue
@@ -870,26 +1019,39 @@ private fun firstMarks(
     lines: List<RecordedLine>,
     levelId: String,
     frameKey: String?,
+    sourceRun: String?,
     onMap: Boolean,
     index: PlacementIndex?,
 ): LinkedHashMap<String, Placed> {
     val marks = LinkedHashMap<String, Placed>()
     for (line in lines) {
         if (line.level != levelId || line.type != "mark") continue
+        if (sourceRun != null && sourceRunOf(line) != sourceRun) continue
         val label = line.markLabel ?: continue
         if (label.isEmpty() || label in marks) continue
-        val placed = anchorPlace(line, onMap, index) ?: continue
+        val placed = anchorPlace(line, onMap, index, lines) ?: continue
         if (frameKey != null && placed.key != frameKey) continue
         marks[label] = placed
     }
     return marks
 }
 
-/** Reference anchors sit on the stored map. Moving anchors stay on the raw pose. */
-private fun anchorPlace(line: RecordedLine, onMap: Boolean, index: PlacementIndex?): Placed? {
+/**
+ * Reference anchors sit on the stored map.
+ * A moving north-anchored point is the north frame. Anything else stays on the raw pose.
+ */
+private fun anchorPlace(
+    line: RecordedLine,
+    onMap: Boolean,
+    index: PlacementIndex?,
+    lines: List<RecordedLine>,
+): Placed? {
     val raw = placeSample(line) ?: return null
-    if (!onMap) return raw
-    return drawPlace(line, index)
+    if (onMap) {
+        if (line.mapX != null && line.mapY != null) return drawPlace(line, index)
+        if (index?.get(line, raw.key) != null) return drawPlace(line, index)
+    }
+    return northFramePoint(lines, line, raw)
 }
 
 private data class Svd2(

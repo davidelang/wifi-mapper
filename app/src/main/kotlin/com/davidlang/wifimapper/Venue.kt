@@ -748,9 +748,16 @@ private fun sourceRun(
     estimate: RadioEstimate?,
 ): String {
     if (estimate != null) {
-        val seq = estimate.samples.maxByOrNull { it.rssi }?.seq
-        val line = lines.firstOrNull { it.seq == seq && it.level == levelId }
-        if (line != null) return line.sourceRun?.takeIf { it.isNotEmpty() } ?: line.run
+        val sample = estimate.samples.maxByOrNull { it.rssi }
+        if (sample != null) {
+            val line = lines.firstOrNull { row ->
+                row.seq == sample.seq && row.level == levelId &&
+                    (sample.sourceRun.isEmpty() || sourceRunOf(row) == sample.sourceRun)
+            }
+            if (line != null && (sample.sourceRun.isEmpty() || sourceRunOf(line) == sample.sourceRun)) {
+                return sourceRunOf(line)
+            }
+        }
     }
     val mark = lines.lastOrNull { line ->
         line.level == levelId && line.type == "mark" && realMac(line.markBssid) in macs

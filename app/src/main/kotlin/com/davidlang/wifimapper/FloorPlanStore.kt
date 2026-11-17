@@ -13,6 +13,8 @@ data class FloorMeta(
     val hidden: Boolean,
     /** Run id when the pins were saved from that walk's own picture. Omitted for a venue frame. */
     val sourceRun: String? = null,
+    /** `ar:<generation>`, `steps`, or `gps` for a walk save. Omitted for a venue save and for an old file. */
+    val frame: String? = null,
 ) {
     fun toJson(): JSONObject {
         val pinsJson = JSONArray()
@@ -28,6 +30,8 @@ data class FloorMeta(
             .put("pins", pinsJson)
         val run = sourceRun?.takeIf { it.isNotEmpty() }
         if (run != null) obj.put("source_run", run)
+        val named = frame?.takeIf { it.isNotEmpty() }
+        if (named != null) obj.put("frame", named)
         return obj
     }
 
@@ -52,6 +56,7 @@ data class FloorMeta(
                 pins = pins,
                 hidden = o.optBoolean("hidden", false),
                 sourceRun = o.optStringOrNull("source_run")?.takeIf { it.isNotEmpty() },
+                frame = o.optStringOrNull("frame")?.takeIf { it.isNotEmpty() },
             )
         }
     }
@@ -62,18 +67,48 @@ enum class FloorPicture { OWN, VENUE }
 
 /**
  * A venue similarity shows the stored transform, including a floor saved from another walk.
- * The walk's own picture shows it only when source_run is that walk.
+ * The walk's own picture shows it for the named stretch only.
+ * An old file with source_run and no frame is that source's first positioned stretch.
  * The walk similarity is not applied to the image.
  */
-fun floorShownInPicture(sourceRun: String?, picture: FloorPicture, walkRunId: String): Boolean {
+fun floorShownInPicture(
+    sourceRun: String?,
+    picture: FloorPicture,
+    walkRunId: String,
+    frame: String? = null,
+    active: StretchKey? = null,
+    lines: List<RecordedLine> = emptyList(),
+    levelId: String? = null,
+): Boolean {
     if (picture == FloorPicture.VENUE) return true
-    val saved = sourceRun?.takeIf { it.isNotEmpty() }
-    return saved != null && saved == walkRunId
+    val saved = sourceRun?.takeIf { it.isNotEmpty() } ?: return false
+    if (active == null && frame.isNullOrEmpty() && lines.isEmpty()) return saved == walkRunId
+    val level = levelId ?: active?.levelId
+    if (level == null) return frame.isNullOrEmpty() && saved == walkRunId
+    val savedKey = if (frame.isNullOrEmpty()) {
+        positionedStretches(lines).firstOrNull { it.levelId == level && it.sourceRun == saved }
+    } else {
+        StretchKey(saved, level, frame)
+    } ?: return false
+    val current = if (active != null && active.levelId == level) {
+        active
+    } else {
+        positionedStretches(lines).firstOrNull { it.levelId == level }
+    } ?: return false
+    return current == savedKey
 }
 
 /** A nudge rewrites the file only when the image is already in this picture. */
-fun floorNudgeWrites(sourceRun: String?, picture: FloorPicture, walkRunId: String): Boolean {
-    return floorShownInPicture(sourceRun, picture, walkRunId)
+fun floorNudgeWrites(
+    sourceRun: String?,
+    picture: FloorPicture,
+    walkRunId: String,
+    frame: String? = null,
+    active: StretchKey? = null,
+    lines: List<RecordedLine> = emptyList(),
+    levelId: String? = null,
+): Boolean {
+    return floorShownInPicture(sourceRun, picture, walkRunId, frame, active, lines, levelId)
 }
 
 /**
@@ -81,9 +116,17 @@ fun floorNudgeWrites(sourceRun: String?, picture: FloorPicture, walkRunId: Strin
  * is on screen so the new pins are stored in that level frame.
  * Pins are not saved from another walk's own picture.
  */
-fun floorPinWrites(sourceRun: String?, picture: FloorPicture, walkRunId: String): Boolean {
+fun floorPinWrites(
+    sourceRun: String?,
+    picture: FloorPicture,
+    walkRunId: String,
+    frame: String? = null,
+    active: StretchKey? = null,
+    lines: List<RecordedLine> = emptyList(),
+    levelId: String? = null,
+): Boolean {
     if (picture == FloorPicture.VENUE) return true
-    return floorShownInPicture(sourceRun, picture, walkRunId)
+    return floorShownInPicture(sourceRun, picture, walkRunId, frame, active, lines, levelId)
 }
 
 /** Null omits `source_run`. A venue picture stores pins in the venue frame. */

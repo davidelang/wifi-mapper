@@ -1354,6 +1354,236 @@ class LevelMapTest {
         return line(seq, steps = step(seq, x, 0.0)).copy(type = "position", bssids = null, clocks = Clocks(mono, mono))
     }
 
+    @Test
+    fun mapFrameIsOneEstimateAndTrailsStayOnTheSource() {
+        val loud = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby")
+        val quiet = obs("aa:aa:aa:aa:aa:01", -55, 2412, ssid = "lobby")
+        val onMapA = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(loud)).copy(mapX = 5.0, mapY = 6.0)
+        val onMapB = line(2, ar = tracking(1, 9.0, 0.0, 8.0), bssids = listOf(quiet)).copy(mapX = 5.5, mapY = 6.5)
+        val raw = line(3, steps = step(3, 40.0, 0.0), bssids = listOf(loud))
+        val query = MapQuery(ShowMode.STRONGEST)
+        val grouped = radioEstimates(listOf(onMapA, onMapB, raw), "L", query, emptyList(), useStoredMap = true).single()
+        assertEquals("map", grouped.frameKey)
+        assertEquals(listOf(1, 2), grouped.samples.map { it.seq })
+        val rawSteps = line(4, steps = step(4, 1.0, 0.0), bssids = listOf(loud))
+        val rawAgain = line(5, steps = step(5, 2.0, 0.0), bssids = listOf(quiet))
+        val stayed = radioEstimates(listOf(onMapA, rawSteps, rawAgain), "L", query, emptyList(), useStoredMap = true).single()
+        assertEquals("steps", stayed.frameKey)
+        assertEquals(listOf(4, 5), stayed.samples.map { it.seq })
+        val a0 = position(1, 1_000L, 0.0).copy(sourceRun = "a")
+        val a1 = position(2, 3_000L, 10.0).copy(sourceRun = "a")
+        val b0 = position(3, 1_000L, 100.0).copy(sourceRun = "b")
+        val b1 = position(4, 3_000L, 200.0).copy(sourceRun = "b")
+        val trail = trailAt(listOf(a0, a1, b0, b1), "L", 2_000L, useStoredMap = false)
+        assertNotNull(trail)
+        assertEquals(5.0, trail!!.placed.x, 0.0)
+        assertEquals("steps", trail.placed.key)
+        val drawing = drawLevel(listOf(a0, a1, b0, b1), "L", MapQuery(ShowMode.NONE))
+        assertEquals(2, drawing.paths.size)
+        assertEquals(listOf("a", "a"), drawing.paths[0].map { drawing.samples[it].sourceRun })
+        assertEquals(listOf("b", "b"), drawing.paths[1].map { drawing.samples[it].sourceRun })
+    }
+
+    @Test
+    fun sharedSeqStaysOnItsSource() {
+        val left = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "one")
+        val right = obs("aa:aa:aa:aa:aa:02", -50, 2412, ssid = "one")
+        val scanA = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(left, right)).copy(run = "file", sourceRun = "a")
+        val scanB = line(1, steps = step(1, 8.0, 0.0), bssids = listOf(left)).copy(run = "file", sourceRun = "b")
+        val highlighted = highlightContention(
+            drawLevel(listOf(scanA, scanB), "L", MapQuery(ShowMode.SSID, ssid = "one")),
+            listOf(scanA, scanB),
+            -82,
+            10,
+            "one",
+            emptySet(),
+            emptySet(),
+        )
+        assertEquals(CONTEND_MARGIN, highlighted.samples.first { it.sourceRun == "a" }.colorName)
+        assertNull(highlighted.samples.first { it.sourceRun == "b" }.colorName)
+        val markA = line(1, steps = step(1, 1.0, 2.0)).copy(
+            type = "mark",
+            run = "file",
+            sourceRun = "a",
+            bssids = null,
+            markBssid = "aa:aa:aa:aa:aa:01",
+        )
+        val markB = line(1, steps = step(1, 3.0, 4.0)).copy(
+            type = "mark",
+            run = "file",
+            sourceRun = "b",
+            bssids = null,
+            markBssid = "bb:bb:bb:bb:bb:02",
+        )
+        val lldpA = line(2).copy(type = "lldp", location = null, sourceRun = "a", markSeq = 1, lldpChassis = "from-a")
+        val lldpB = line(3).copy(type = "lldp", location = null, sourceRun = "b", markSeq = 1, lldpChassis = "from-b")
+        val pins = apPins(listOf(markA, markB, lldpA, lldpB), "L", MapQuery(ShowMode.NONE))
+        assertEquals("from-a", pins.first { it.sourceRun == "a" }.lldp)
+        assertEquals("from-b", pins.first { it.sourceRun == "b" }.lldp)
+        val rangeA = rttLine(4, 1, "aa:aa:aa:aa:aa:01", 4.0).copy(sourceRun = "a")
+        val rangeB = rttLine(5, 1, "aa:aa:aa:aa:aa:01", 8.0).copy(sourceRun = "b")
+        val ranged = radioEstimates(
+            listOf(scanA, scanB, rangeA, rangeB),
+            "L",
+            MapQuery(ShowMode.STRONGEST),
+            emptyList(),
+            useStoredMap = true,
+        ).single { it.bssid == "aa:aa:aa:aa:aa:01" }
+        assertEquals(4.0, ranged.samples.first { it.sourceRun == "a" }.ranges.single().distanceM, 0.0)
+        assertEquals(8.0, ranged.samples.first { it.sourceRun == "b" }.ranges.single().distanceM, 0.0)
+        val estimate = RadioEstimate(
+            "aa:aa:aa:aa:aa:01",
+            "one",
+            8.0,
+            0.0,
+            4.0,
+            false,
+            "steps",
+            listOf(UsedSample(1, 8.0, 0.0, -40, emptyList(), sourceRun = "b")),
+        )
+        val built = buildVenue(
+            listOf(scanA, scanB),
+            "L",
+            MapQuery(ShowMode.STRONGEST),
+            listOf("one"),
+            LevelDrawing(emptyList(), emptyList(), estimates = listOf(estimate)),
+            0.0,
+        ) { null }
+        assertEquals("b", built.map.radios.single().sourceRun)
+        val raw = drawLevel(listOf(scanA, scanB), "L", MapQuery(ShowMode.NONE), useStoredMap = false)
+        val stored = drawLevel(listOf(scanA, scanB), "L", MapQuery(ShowMode.NONE))
+        val moved = stored.placedByFits(raw, mapOf(FrameFit("b", "steps") to Similarity(10.0, 0.0, 0.0, 1.0)))
+        assertEquals(0.0, moved.samples.first { it.sourceRun == "a" }.x, 0.0)
+        assertEquals(18.0, moved.samples.first { it.sourceRun == "b" }.x, 0.0)
+    }
+
+    @Test
+    fun minimumSamplesHidesPinsAndEstimatesNotBlobs() {
+        val many = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby")
+        val once = obs("bb:bb:bb:bb:bb:02", -42, 2412, ssid = "lobby")
+        val lines = listOf(
+            line(1, steps = step(1, 0.0, 0.0), bssids = listOf(once)),
+            line(2, steps = step(2, 1.0, 0.0), bssids = listOf(many)),
+            line(3, steps = step(3, 2.0, 0.0), bssids = listOf(many)),
+            pinLine(4, 0.0, 1.0, "bb:bb:bb:bb:bb:02"),
+            pinLine(5, 1.0, 1.0, "aa:aa:aa:aa:aa:01"),
+        )
+        val before = lines.map { it.toJson().toString() }
+        val open = MapQuery(ShowMode.STRONGEST)
+        assertEquals(2, drawLevel(lines, "L", open).pins.size)
+        assertEquals(2, radioEstimates(listOf(lines[0], lines[1], lines[2]), "L", open, emptyList(), useStoredMap = true).size)
+        val limited = open.copy(minSamples = 2)
+        val drawn = drawLevel(lines, "L", limited)
+        assertEquals(listOf("aa:aa:aa:aa:aa:01"), drawn.pins.map { it.bssid })
+        assertTrue(drawn.samples.any { it.seq == 1 && it.blobRssi == -42 })
+        val estimates = radioEstimates(listOf(lines[0], lines[1], lines[2]), "L", limited, emptyList(), useStoredMap = true)
+        assertEquals(listOf("aa:aa:aa:aa:aa:01"), estimates.map { it.bssid })
+        assertEquals(before, lines.map { it.toJson().toString() })
+        val own = formatEstimate(
+            RadioEstimate("aa:aa:aa:aa:aa:01", "lobby", 0.0, 0.0, 1.0, false, "steps", listOf(UsedSample(1, 0.0, 0.0, -40, emptyList(), sourceRun = "file"))),
+            "file",
+        )
+        assertTrue(own.contains("Sample 1, RSSI -40 dBm."))
+        assertFalse(own.contains("from"))
+        val other = formatEstimate(
+            RadioEstimate("aa:aa:aa:aa:aa:01", "lobby", 0.0, 0.0, 1.0, false, "steps", listOf(UsedSample(1, 0.0, 0.0, -41, emptyList(), sourceRun = "walk-b"))),
+            "file",
+        )
+        assertTrue(other.contains("Sample 1 from walk-b, RSSI -41 dBm."))
+    }
+
+    @Test
+    fun rssiOnlyRadiosAreUntestedAndNorthFramesKeepRotationAtZero() {
+        val query = MapQuery(ShowMode.STRONGEST)
+        val shared = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby")
+        val onlyRef = obs("bb:bb:bb:bb:bb:02", -40, 2412, ssid = "lobby")
+        val onlyMov = obs("cc:cc:cc:cc:cc:03", -40, 2412, ssid = "lobby")
+        val reference = listOf(
+            line(1, steps = step(1, 0.0, 0.0), bssids = listOf(shared)),
+            line(2, steps = step(2, 1.0, 0.0), bssids = listOf(onlyRef)),
+        )
+        val moving = listOf(
+            line(1, steps = step(1, 40.0, 0.0), bssids = listOf(shared)),
+            line(2, steps = step(2, 41.0, 0.0), bssids = listOf(onlyMov)),
+        )
+        val alone = ssidGroupFit(
+            listOf(line(1, steps = step(1, 0.0, 0.0), bssids = listOf(shared))),
+            listOf(line(1, steps = step(1, 40.0, 0.0), bssids = listOf(shared))),
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            Similarity.IDENTITY,
+            lockScale = false,
+        )
+        assertEquals(1, alone.reports.single().untested)
+        assertEquals(0, alone.reports.single().added)
+        assertEquals(0, alone.reports.single().removed)
+        assertTrue(formatGroupReport(alone.reports).contains("This set could not be tested."))
+        val onlyUntested = ssidGroupFit(reference, moving, "L", "L", query, query, emptyMap(), Similarity.IDENTITY, lockScale = false)
+        val report = onlyUntested.reports.single()
+        assertEquals(1, report.untested)
+        assertEquals(0, report.agree)
+        assertEquals(0, report.moved)
+        assertEquals(1, report.added)
+        assertEquals(1, report.removed)
+        assertFalse(report.anythingMoved)
+        assertNull(onlyUntested.similarity)
+        val text = formatGroupReport(listOf(SsidGroupReport("lobby", 0, 0, 0, 0, 0, 1, false)))
+        assertTrue(text.contains("1 untested"))
+        assertTrue(text.contains("This set could not be tested."))
+        val movedText = formatGroupReport(listOf(SsidGroupReport("lobby", 0, 2, 0, 0, 0, 1, true)))
+        assertTrue(movedText.contains("Something in this set moved."))
+        val still = formatGroupReport(listOf(SsidGroupReport("lobby", 1, 0, 0, 0, 0, 0, false)))
+        assertTrue(still.contains("Nothing in this set moved."))
+        val pinnedRef = heardPin(1, 0.0, 0.0, "dd:dd:dd:dd:dd:04", "lobby") +
+            heardPin(3, 0.0, 10.0, "ee:ee:ee:ee:ee:05", "lobby") +
+            listOf(line(5, steps = step(5, 0.0, 0.0), bssids = listOf(shared)))
+        val pinnedMov = heardPin(1, 0.0, 0.0, "dd:dd:dd:dd:dd:04", "lobby") +
+            heardPin(3, 0.0, 10.0, "ee:ee:ee:ee:ee:05", "lobby") +
+            listOf(line(5, steps = step(5, 40.0, 0.0), bssids = listOf(shared)))
+        val mixed = ssidGroupFit(pinnedRef, pinnedMov, "L", "L", query, query, emptyMap(), Similarity.IDENTITY, lockScale = false)
+        val mixedReport = mixed.reports.single()
+        assertEquals(2, mixedReport.agree)
+        assertEquals(1, mixedReport.untested)
+        assertEquals(0, mixedReport.moved)
+        assertFalse(mixedReport.anythingMoved)
+        assertNotNull(mixed.similarity)
+        assertEquals(0.0, mixed.similarity!!.tx, 0.05)
+        assertEquals(0.0, mixed.similarity!!.radians, 1e-6)
+        val turned = Similarity(radians = Math.PI / 2.0)
+        val stepRef = heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+            heardPin(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby")
+        val stepMov = heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+            heardPin(3, 10.0, 0.0, "bb:bb:bb:bb:bb:02", "lobby")
+        val held = ssidGroupFit(stepRef, stepMov, "L", "L", query, query, emptyMap(), turned, lockScale = true)
+        assertNotNull(held.similarity)
+        assertEquals(0.0, held.similarity!!.radians, 1e-6)
+        val arRef = heardAr(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby", 1) +
+            heardAr(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby", 1)
+        val arMov = heardAr(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby", 1) +
+            heardAr(3, 10.0, 0.0, "bb:bb:bb:bb:bb:02", "lobby", 1)
+        val solved = ssidGroupFit(arRef, arMov, "L", "L", query, query, emptyMap(), turned, lockScale = true)
+        assertNotNull(solved.similarity)
+        assertEquals(Math.PI / 2.0, solved.similarity!!.radians, 1e-5)
+        val both = ssidGroupFit(
+            stepRef + heardAr(5, 0.0, 10.0, "cc:cc:cc:cc:cc:03", "lobby", 1),
+            heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+                heardPin(3, 10.0, 0.0, "bb:bb:bb:bb:bb:02", "lobby") +
+                heardAr(5, 10.0, 0.0, "cc:cc:cc:cc:cc:03", "lobby", 1),
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            turned,
+            lockScale = true,
+        )
+        assertNotNull(both.similarity)
+        assertEquals(Math.PI / 2.0, both.similarity!!.radians, 1e-5)
+    }
+
     private fun step(seq: Int, x: Double, y: Double) = StepSample(seq.toLong(), null, 0.7, x, y)
 
     private fun pinLine(seq: Int, x: Double, y: Double, bssid: String): RecordedLine {

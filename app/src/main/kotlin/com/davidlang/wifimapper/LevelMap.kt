@@ -41,6 +41,7 @@ data class MapQuery(
     val toUtcMs: Long? = null,
     val hiddenSsids: Set<String> = emptySet(),
     val hiddenBssids: Set<String> = emptySet(),
+    val minSamples: Int? = null,
 )
 
 data class HeardAp(
@@ -80,6 +81,7 @@ data class MapSample(
     val contenders: List<ContendingRadio> = emptyList(),
     val pathOnly: Boolean = false,
     val dashed: Boolean = false,
+    val sourceRun: String = "",
 )
 
 data class ApPin(
@@ -88,6 +90,7 @@ data class ApPin(
     val bssid: String,
     val lldp: String?,
     val frameKey: String = "",
+    val sourceRun: String = "",
 )
 
 data class LevelDrawing(
@@ -212,7 +215,77 @@ fun drawLevel(
     }
     val samples = if (hasTrail) path + blobs else legacy
     val paths = if (hasTrail) pathsOf(path) else pathsOf(samples)
-    return LevelDrawing(samples, paths, apPins(lines, levelId, query, index))
+    return LevelDrawing(samples, paths, filterPinsBySamples(apPins(lines, levelId, query, index), lines, levelId, query))
+}
+
+/** Scans on this level whose radio passes [query]. Coverage blobs are not this count. */
+internal fun passingRadioCounts(lines: List<RecordedLine>, levelId: String, query: MapQuery): Map<String, Int> {
+    val radios = radioIndex(lines)
+    val counts = HashMap<String, Int>()
+    for (line in lines) {
+        if (line.type != "scan" || line.level != levelId) continue
+        val utc = line.clocks.utcMs
+        if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
+        if (query.toUtcMs != null && utc > query.toUtcMs) continue
+        val keys = LinkedHashSet<String>()
+        for (obs in line.bssids.orEmpty()) {
+            if (!passes(obs, query)) continue
+            val mac = realMac(obs.bssid) ?: continue
+            keys += radios.keyOf(mac)
+        }
+        for (key in keys) counts[key] = (counts[key] ?: 0) + 1
+    }
+    return counts
+}
+
+/** North-anchored ARCore points, in the same frame a hand fit solves. Steps and GPS stay as recorded. */
+internal fun LevelDrawing.inNorthFrame(lines: List<RecordedLine>, levelId: String): LevelDrawing {
+    fun adjust(source: String, frame: String, x: Double, y: Double): Pair<Double, Double> {
+        val yaw = anchorYawRadians(lines, source, levelId, frame) ?: return x to y
+        if (yaw == 0.0 || frame == "steps" || frame == "gps") return x to y
+        return Similarity(radians = yaw).apply(x, y)
+    }
+    val movedSamples = samples.map { sample ->
+        val (x, y) = adjust(sample.sourceRun, sample.frameKey, sample.x, sample.y)
+        if (x == sample.x && y == sample.y) sample else sample.copy(x = x, y = y)
+    }
+    val movedPins = pins.map { pin ->
+        val (x, y) = adjust(pin.sourceRun, pin.frameKey, pin.x, pin.y)
+        if (x == pin.x && y == pin.y) pin else pin.copy(x = x, y = y)
+    }
+    val movedEstimates = estimates.map { estimate ->
+        val source = estimate.samples.firstOrNull()?.sourceRun.orEmpty()
+        val (x, y) = adjust(source, estimate.frameKey, estimate.x, estimate.y)
+        if (x == estimate.x && y == estimate.y) {
+            estimate
+        } else {
+            estimate.copy(
+                x = x,
+                y = y,
+                samples = estimate.samples.map { sample ->
+                    val (sx, sy) = adjust(sample.sourceRun, estimate.frameKey, sample.x, sample.y)
+                    if (sx == sample.x && sy == sample.y) sample else sample.copy(x = sx, y = sy)
+                },
+            )
+        }
+    }
+    return copy(samples = movedSamples, pins = movedPins, estimates = movedEstimates)
+}
+
+internal fun filterPinsBySamples(
+    pins: List<ApPin>,
+    lines: List<RecordedLine>,
+    levelId: String,
+    query: MapQuery,
+): List<ApPin> {
+    val min = query.minSamples ?: return pins
+    if (min <= 0) return pins
+    val counts = passingRadioCounts(lines, levelId, query)
+    val radios = radioIndex(lines)
+    return pins.filter { pin ->
+        val mac = realMac(pin.bssid) ?: return@filter false
+        (counts[radios.keyOf(mac)] ?: 0) >= min
+    }
 }
 
 /** A walk circle is painted when a color or an RSSI is present. */
@@ -236,6 +309,7 @@ private fun mapSample(line: RecordedLine, placed: Placed, query: MapQuery, pathO
         association = line.association,
         pathOnly = pathOnly,
         dashed = placed.dashed,
+        sourceRun = sourceRunOf(line),
     )
 }
 
@@ -370,19 +444,21 @@ internal fun trailAt(
     for (line in lines) {
         if (line.type != "position" || line.level != levelId) continue
         val key = positionFrameKey(line) ?: continue
+        val bracket = sourceRunOf(line) + "\u0000" + key
         val mono = line.clocks.monoUs
-        val lo = before[key]
-        if (mono <= timeUs && (lo == null || mono >= lo.clocks.monoUs)) before[key] = line
-        val hi = after[key]
-        if (mono >= timeUs && (hi == null || mono <= hi.clocks.monoUs)) after[key] = line
+        val lo = before[bracket]
+        if (mono <= timeUs && (lo == null || mono >= lo.clocks.monoUs)) before[bracket] = line
+        val hi = after[bracket]
+        if (mono >= timeUs && (hi == null || mono <= hi.clocks.monoUs)) after[bracket] = line
     }
     var bestKey: String? = null
     var bestSpan = Long.MAX_VALUE
     var bestCamera = false
-    for (key in before.keys) {
-        val start = before[key] ?: continue
-        val stop = after[key] ?: continue
-        val camera = key.startsWith("ar:")
+    for (bracket in before.keys) {
+        val start = before[bracket] ?: continue
+        val stop = after[bracket] ?: continue
+        val frame = bracket.substringAfter('\u0000')
+        val camera = frame.startsWith("ar:")
         val span = stop.clocks.monoUs - start.clocks.monoUs
         if (span > WalkConstants.SOURCE_MAX_AGE_NS / 1_000L) continue
         val better = when {
@@ -392,7 +468,7 @@ internal fun trailAt(
             else -> false
         }
         if (better) {
-            bestKey = key
+            bestKey = bracket
             bestSpan = span
             bestCamera = camera
         }
@@ -460,12 +536,15 @@ private fun pathsOf(samples: List<MapSample>): List<List<Int>> {
     val paths = ArrayList<List<Int>>()
     var current = ArrayList<Int>()
     var key: String? = null
+    var source: String? = null
     for (i in samples.indices) {
         val next = samples[i].frameKey
-        if (next != key) {
+        val nextSource = samples[i].sourceRun
+        if (next != key || nextSource != source) {
             if (current.isNotEmpty()) paths += current
             current = ArrayList()
             key = next
+            source = nextSource
         }
         current += i
     }
@@ -575,7 +654,7 @@ internal fun apPins(
         for (i in lines.indices) {
             val line = lines[i]
             if (line.type != "lldp") continue
-            val bySeq = line.markSeq != null && line.markSeq == mark.seq
+            val bySeq = line.markSeq != null && line.markSeq == mark.seq && sourceRunOf(line) == sourceRunOf(mark)
             val lineMac = realMac(line.markBssid)
             val byBssid = line.level == levelId && lineMac != null && lineMac == realMac(bssid)
             if (!bySeq && !byBssid) continue
@@ -595,7 +674,7 @@ internal fun apPins(
                 systemAt = i
             }
         }
-        pins += ApPin(placed.x, placed.y, bssid, lldpCaption(chassis, port, system), placed.key)
+        pins += ApPin(placed.x, placed.y, bssid, lldpCaption(chassis, port, system), placed.key, sourceRunOf(mark))
     }
     return pins
 }

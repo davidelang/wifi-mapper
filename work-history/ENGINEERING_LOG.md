@@ -343,3 +343,8 @@
 - Work: join LLDP multicast in the helper, record sender and interface, hold a multicast lock, attribute a listen line to the pinned join network's WifiInfo
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
 - Started from builds 8043bff354d58be7e46fe745f9f8bd8532afeca4
+
+## 2026-11-17 - Combined-file identity and map selectors
+
+- Implementing sandbox/plans/map-combine-20261117-0208-plan.md on master at 2efffd1a0612756bbc151be872510ac76d7a7ea8.
+- Stretch identity becomes source run plus level plus frame. Record joins use source run plus seq. North-anchored hand fits store rotation 0. Estimates group by the map frame. SSID report counts untested radios. Floor meta names its stretch. Map query gains a minimum-sample field.

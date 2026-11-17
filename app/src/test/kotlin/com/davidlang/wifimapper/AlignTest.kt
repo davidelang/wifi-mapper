@@ -278,8 +278,8 @@ class AlignTest {
         val sim = Similarity(tx = 10.0, ty = -3.0, radians = 0.0, scale = 1.0)
         val stepped = steps(6, 4.0, 5.0)
         val onlyCamera = transformedMapPoints(listOf(posed, stepped), "L", sim, "ar:3")
-        assertEquals(setOf(4), onlyCamera.keys)
-        assertEquals(11.25, onlyCamera.getValue(4).first, 1e-6)
+        assertEquals(setOf(SourceSeq("r", 4)), onlyCamera.keys)
+        assertEquals(11.25, onlyCamera.getValue(SourceSeq("r", 4)).first, 1e-6)
         val updated = applyMapPoints(text, transformedMapPoints(listOf(posed, other), "L", sim))
         val rows = updated.trimEnd().split('\n')
         assertEquals(other.text(), rows[1])
@@ -296,7 +296,7 @@ class AlignTest {
         assertTrue(rows[0].contains("\"arcore\""))
         assertFalse(other.text().contains("map_x"))
         val torn = updated + "{not-json"
-        val kept = applyMapPoints(torn, mapOf(4 to (1.0 to 2.0)))
+        val kept = applyMapPoints(torn, mapOf(SourceSeq("r", 4) to (1.0 to 2.0)))
         assertTrue(kept.endsWith("{not-json"))
     }
 
@@ -315,9 +315,9 @@ class AlignTest {
         val noted = JSONObject(first.text())
         noted.put("note", "keep")
         val firstText = noted.toString() + "\n" + firstOther.text() + "\n"
-        val stepsKey = StretchKey("L", "steps")
-        val arKey = StretchKey("L", "ar:4")
-        val otherKey = StretchKey("Other", "ar:1")
+        val stepsKey = StretchKey("move", "L", "steps")
+        val arKey = StretchKey("move", "L", "ar:4")
+        val otherKey = StretchKey("old", "Other", "ar:1")
         val simSteps = Similarity(tx = 10.0, ty = -3.0, radians = 0.0, scale = 1.0)
         val simAr = Similarity(tx = 1.0, ty = 2.0, radians = 0.0, scale = 1.0)
         val simOther = Similarity(tx = 5.0, ty = 6.0, radians = 0.0, scale = 1.0)
@@ -368,7 +368,7 @@ class AlignTest {
             ),
         )
         assertEquals(
-            StretchKey("L", "ar:2"),
+            StretchKey("base", "L", "ar:2"),
             unlinedStretch(
                 listOf(
                     CombinePart(first.text() + "\n" + second.text() + "\n", FrameRole.FIRST),
@@ -408,13 +408,13 @@ class AlignTest {
         assertEquals(13.0, rows[2].mapX!!, 0.0)
         assertEquals(15.0, rows[2].mapY!!, 0.0)
         val expectedSteps = transformedMapPoints(listOf(stepped), "L", simSteps, "steps")
-        assertEquals(expectedSteps.getValue(5).first, rows[3].mapX!!, 1e-6)
-        assertEquals(expectedSteps.getValue(5).second, rows[3].mapY!!, 1e-6)
+        assertEquals(expectedSteps.getValue(SourceSeq("move", 5)).first, rows[3].mapX!!, 1e-6)
+        assertEquals(expectedSteps.getValue(SourceSeq("move", 5)).second, rows[3].mapY!!, 1e-6)
         assertEquals(1.0, rows[3].location!!.steps!!.x, 0.0)
         assertEquals(1.0, rows[3].location!!.steps!!.y, 0.0)
         val expectedAr = transformedMapPoints(listOf(arMoving), "L", simAr, "ar:4")
-        assertEquals(expectedAr.getValue(6).first, rows[4].mapX!!, 1e-6)
-        assertEquals(expectedAr.getValue(6).second, rows[4].mapY!!, 1e-6)
+        assertEquals(expectedAr.getValue(SourceSeq("move", 6)).first, rows[4].mapX!!, 1e-6)
+        assertEquals(expectedAr.getValue(SourceSeq("move", 6)).second, rows[4].mapY!!, 1e-6)
         assertEquals(2.0, rows[4].location!!.arcore!!.pose.tx, 0.0)
         assertEquals(2.0, rows[4].location!!.arcore!!.pose.tz, 0.0)
         assertEquals(4, rows[4].location!!.arcore!!.generation)
@@ -430,7 +430,7 @@ class AlignTest {
         val again = combineWalkText(
             listOf(
                 CombinePart(keptSource.text() + "\n", FrameRole.FIRST),
-                CombinePart(parked.text() + "\n", FrameRole.MAPPED, mapOf(stepsKey to Similarity.IDENTITY)),
+                CombinePart(parked.text() + "\n", FrameRole.MAPPED, mapOf(StretchKey("m", "L", "steps") to Similarity.IDENTITY)),
             ),
             "newer",
         )
@@ -456,7 +456,7 @@ class AlignTest {
         val handed = combineWalkText(
             listOf(
                 CombinePart(first.text() + "\n", FrameRole.FIRST),
-                CombinePart(handWalk.text() + "\n", FrameRole.MOVING, mapOf(stepsKey to hand)),
+                CombinePart(handWalk.text() + "\n", FrameRole.MOVING, mapOf(StretchKey("hand", "L", "steps") to hand)),
             ),
             "hand-run",
         )
@@ -477,7 +477,7 @@ class AlignTest {
         assertEquals(15.0, movedLevel.mapY!!, 0.0)
         assertEquals(8.0, movedLevel.location!!.arcore!!.pose.tx, 0.0)
         val drawing = drawLevel(listOf(camera(1, 1.0, 0.0), steps(2, 4.0, 5.0)), "L", MapQuery(ShowMode.NONE))
-        val moved = drawing.underFrames(mapOf("ar:1" to Similarity(10.0, 0.0, 0.0, 1.0)))
+        val moved = drawing.underFrames(mapOf(FrameFit("r", "ar:1") to Similarity(10.0, 0.0, 0.0, 1.0)))
         assertEquals(11.0, moved.samples.first { it.seq == 1 }.x, 0.0)
         assertEquals(4.0, moved.samples.first { it.seq == 2 }.x, 0.0)
     }
@@ -492,7 +492,7 @@ class AlignTest {
         val combined = combineWalkText(
             listOf(
                 CombinePart(firstText, FrameRole.FIRST),
-                CombinePart(stepped.text() + "\n", FrameRole.MOVING, mapOf(StretchKey("L", "steps") to sim)),
+                CombinePart(stepped.text() + "\n", FrameRole.MOVING, mapOf(StretchKey("move", "L", "steps") to sim)),
             ),
             "new-run",
         )
@@ -523,12 +523,12 @@ class AlignTest {
         val stored = drawLevel(listOf(storedBase, storedSteps), "L", query, useStoredMap = true)
         val raw = drawLevel(listOf(storedBase, storedSteps), "L", query, useStoredMap = false)
         val shift = Similarity(tx = 10.0, ty = 0.0, radians = 0.0, scale = 1.0)
-        val fitted = stored.placedByFits(raw, mapOf("steps" to shift))
+        val fitted = stored.placedByFits(raw, mapOf(FrameFit("r", "steps") to shift))
         assertEquals(5.0, fitted.samples.first { it.seq == 1 }.x, 0.0)
         assertEquals(6.0, fitted.samples.first { it.seq == 1 }.y, 0.0)
         assertEquals(11.0, fitted.samples.first { it.seq == 2 }.x, 0.0)
         assertEquals(1.0, fitted.samples.first { it.seq == 2 }.y, 0.0)
-        val identity = stored.placedByFits(raw, mapOf("steps" to Similarity.IDENTITY))
+        val identity = stored.placedByFits(raw, mapOf(FrameFit("r", "steps") to Similarity.IDENTITY))
         assertEquals(5.0, identity.samples.first { it.seq == 1 }.x, 0.0)
         assertEquals(1.0, identity.samples.first { it.seq == 2 }.x, 0.0)
         assertEquals(1.0, identity.samples.first { it.seq == 2 }.y, 0.0)
@@ -779,10 +779,10 @@ class AlignTest {
                     movingText,
                     FrameRole.MOVING,
                     mapOf(
-                        StretchKey("L", "steps") to stepsSim,
-                        StretchKey("L", "ar:4") to turnedSim,
-                        StretchKey("Other", "steps") to otherSim,
-                        StretchKey("Yaw", "ar:1") to Similarity.IDENTITY,
+                        StretchKey("move", "L", "steps") to stepsSim,
+                        StretchKey("move", "L", "ar:4") to turnedSim,
+                        StretchKey("move", "Other", "steps") to otherSim,
+                        StretchKey("move", "Yaw", "ar:1") to Similarity.IDENTITY,
                     ),
                 ),
             ),
@@ -858,6 +858,319 @@ class AlignTest {
             .getJSONObject("arcore").getJSONObject("pose")
         assertFalse(yawPose.has("map_qx"))
         assertEquals(Math.PI / 2.0, arcoreYawRadians(0.0, -Math.sqrt(2.0) / 2.0, 0.0, Math.sqrt(2.0) / 2.0)!!, 1e-9)
+    }
+
+    @Test
+    fun combinedFileKeepsBothSourcesWhenSequenceNumbersRepeat() {
+        val aDoor = steps(1, 0.0, 0.0, "door").copy(run = "walk-a")
+        val aWindow = steps(2, 0.0, 10.0, "window").copy(run = "walk-a")
+        val bDoor = steps(1, 2.0, 1.0, "door").copy(run = "walk-b")
+        val bWindow = steps(2, 2.0, 21.0, "window").copy(run = "walk-b")
+        val skipped = steps(3, 4.0, 4.0).copy(run = "walk-b", level = "Skip")
+        val firstText = aDoor.text() + "\n" + aWindow.text() + "\n"
+        val movingText = bDoor.text() + "\n" + bWindow.text() + "\n" + skipped.text() + "\n"
+        val fit = Similarity(tx = -2.0, ty = -1.0, radians = 0.0, scale = 0.5)
+        val parts = listOf(
+            CombinePart(firstText, FrameRole.FIRST),
+            CombinePart(
+                movingText,
+                FrameRole.MOVING,
+                mapOf(StretchKey("walk-b", "L", "steps") to fit),
+            ),
+        )
+        assertEquals(
+            listOf(StretchKey("walk-a", "L", "steps"), StretchKey("walk-b", "L", "steps"), StretchKey("walk-b", "Skip", "steps")),
+            positionedStretches(parseWalkText(firstText + movingText)),
+        )
+        assertEquals(listOf(StretchKey("walk-b", "Skip", "steps")), unplacedStretches(parts))
+        val combined = combineWalkText(parts, "new-run")
+        assertTrue(combined != null)
+        val keptIn = listOf(aDoor, aWindow, bDoor, bWindow)
+        val outRows = parseWalkText(combined!!)
+        assertEquals(keptIn.size, outRows.size)
+        assertEquals(keptIn.size, combined.split('\n').count { it.isNotBlank() })
+        assertTrue(outRows.none { it.level == "Skip" })
+        val seqOnes = outRows.filter { it.seq == 1 }
+        assertEquals(setOf("walk-a", "walk-b"), seqOnes.map { it.sourceRun }.toSet())
+        assertEquals(0.0, seqOnes.first { it.sourceRun == "walk-a" }.location!!.steps!!.x, 0.0)
+        assertEquals(2.0, seqOnes.first { it.sourceRun == "walk-b" }.location!!.steps!!.x, 0.0)
+        val touched = applyMapPoints(combined, mapOf(SourceSeq("walk-a", 1) to (9.0 to 8.0)))
+        val touchedRows = parseWalkText(touched)
+        assertEquals(9.0, touchedRows.first { it.sourceRun == "walk-a" && it.seq == 1 }.mapX!!, 0.0)
+        assertEquals(8.0, touchedRows.first { it.sourceRun == "walk-a" && it.seq == 1 }.mapY!!, 0.0)
+        val other = touchedRows.first { it.sourceRun == "walk-b" && it.seq == 1 }
+        val before = outRows.first { it.sourceRun == "walk-b" && it.seq == 1 }
+        assertEquals(before.mapX!!, other.mapX!!, 0.0)
+        assertEquals(before.mapY!!, other.mapY!!, 0.0)
+        assertEquals(combined, applyMapPoints(combined, mapOf(SourceSeq("walk-b-missing", 1) to (1.0 to 1.0))))
+        val plain = applyMapPoints(aDoor.text(), mapOf(SourceSeq("walk-a", 1) to (4.0 to 5.0)))
+        assertEquals(4.0, RecordedLine.parse(plain.trim()).mapX!!, 0.0)
+        val points = transformedMapPoints(listOf(aDoor, bDoor), "L", Similarity(1.0, 0.0, 0.0, 1.0), "steps", "walk-a")
+        assertEquals(setOf(SourceSeq("walk-a", 1)), points.keys)
+    }
+
+    @Test
+    fun northAnchoredStretchSolvesTranslationAndScaleOnly() {
+        val refDoor = steps(1, 0.0, 0.0, "door").copy(
+            run = "base",
+            location = LocationSnapshot(
+                steps = StepSample(1L, 0.2, 0.7, 0.0, 0.0),
+                heading = 0.2,
+                headingFrame = "magnetic",
+                goodSource = "steps",
+            ),
+        )
+        val refWindow = steps(2, 0.0, 10.0, "window").copy(
+            run = "base",
+            location = LocationSnapshot(
+                steps = StepSample(2L, 0.4, 0.7, 0.0, 10.0),
+                heading = 0.4,
+                headingFrame = "magnetic",
+                goodSource = "steps",
+            ),
+        )
+        val movDoor = steps(1, 2.0, 1.0, "door").copy(
+            run = "move",
+            location = LocationSnapshot(
+                steps = StepSample(1L, 1.1, 0.7, 2.0, 1.0),
+                gps = Fix(37.0, -122.0, accuracyM = 5.0, bearingDeg = 12.0),
+                heading = 1.1,
+                headingFrame = "magnetic",
+                goodSource = "steps",
+            ),
+        )
+        val movWindow = steps(2, 2.0, 21.0, "window").copy(
+            run = "move",
+            location = LocationSnapshot(
+                steps = StepSample(2L, 1.3, 0.7, 2.0, 21.0),
+                heading = 1.3,
+                headingFrame = "magnetic",
+                goodSource = "steps",
+            ),
+        )
+        val fit = fitMovingStretch(
+            listOf(refDoor, refWindow),
+            listOf(movDoor, movWindow),
+            "L",
+            "move",
+            "steps",
+            "base",
+            "steps",
+            lockScale = false,
+            gpsLimitM = 15.0,
+        )
+        assertNotNullFit(fit)
+        assertEquals(0.0, fit!!.radians, 0.0)
+        assertEquals(0.5, fit.scale, 1e-6)
+        assertEquals(-1.0, fit.tx, 1e-6)
+        assertEquals(-0.5, fit.ty, 1e-6)
+        val door = fit.apply(2.0, 1.0)
+        val east = fit.apply(3.0, 1.0)
+        assertEquals(door.second, east.second, 1e-6)
+        assertTrue(east.first > door.first)
+        val combined = combineWalkText(
+            listOf(
+                CombinePart(refDoor.text() + "\n" + refWindow.text() + "\n", FrameRole.FIRST),
+                CombinePart(
+                    movDoor.text() + "\n" + movWindow.text() + "\n",
+                    FrameRole.MOVING,
+                    mapOf(StretchKey("move", "L", "steps") to fit),
+                ),
+            ),
+            "new-run",
+        )
+        val written = parseWalkText(combined!!).first { it.sourceRun == "move" && it.seq == 1 }
+        assertEquals(1.1, written.location!!.heading!!, 0.0)
+        assertEquals(1.1, written.location!!.steps!!.heading!!, 0.0)
+        assertEquals(12.0, written.location!!.gps!!.bearingDeg!!, 0.0)
+        assertEquals(2.0, written.location!!.steps!!.x, 0.0)
+        val moveRow = combined.lineSequence().first { line ->
+            line.startsWith("{") && JSONObject(line).optString("source_run") == "move" && JSONObject(line).optInt("seq") == 1
+        }
+        assertFalse(JSONObject(moveRow).has("map_qx"))
+        val freeAr = listOf(
+            camera(1, 0.0, 0.0, "door").copy(run = "base"),
+            camera(2, 0.0, 10.0, "window").copy(run = "base"),
+        )
+        val turnedAr = listOf(
+            camera(1, 0.0, 0.0, "door").copy(run = "move"),
+            camera(2, 10.0, 0.0, "window").copy(run = "move"),
+        )
+        assertFalse(stretchNorthAnchored(turnedAr, "move", "L", "ar:1"))
+        assertTrue(scaleStartsLocked(placedFrames(freeAr, "L"), placedFrames(turnedAr, "L")))
+        assertFalse(scaleStartsLocked(placedFrames(listOf(refDoor), "L"), placedFrames(listOf(movDoor), "L")))
+        val rotated = fitMovingStretch(freeAr, turnedAr, "L", "move", "ar:1", "base", "ar:1", lockScale = true, gpsLimitM = 15.0)
+        assertNotNullFit(rotated)
+        assertEquals(Math.PI / 2.0, rotated!!.radians, 1e-6)
+        assertEquals(1.0, rotated.scale, 1e-6)
+        val yaw = Math.PI / 2.0
+        val anchoredRef = listOf(
+            northAnchor(3, 1, yaw, "base"),
+            camera(1, 0.0, 0.0, "door").copy(run = "base"),
+            camera(2, 0.0, 10.0, "window").copy(run = "base"),
+        )
+        val anchoredMov = listOf(
+            northAnchor(3, 1, yaw, "move"),
+            arMark(1, "door", "move", -1.0, 2.0, heading = 0.7, bearing = 33.0),
+            arMark(2, "window", "move", -1.0, 22.0, heading = 0.8, bearing = 34.0),
+        )
+        assertTrue(stretchNorthAnchored(anchoredMov, "move", "L", "ar:1"))
+        val northFit = fitMovingStretch(
+            anchoredRef,
+            anchoredMov,
+            "L",
+            "move",
+            "ar:1",
+            "base",
+            "ar:1",
+            lockScale = false,
+            gpsLimitM = 15.0,
+        )
+        assertNotNullFit(northFit)
+        assertEquals(0.0, northFit!!.radians, 1e-9)
+        assertEquals(0.5, northFit.scale, 1e-6)
+        assertEquals(-1.0, northFit.tx, 1e-6)
+        assertEquals(-0.5, northFit.ty, 1e-6)
+        val northWindow = Similarity(radians = -yaw).apply(-1.0, 22.0)
+        val once = northFit.apply(northWindow.first, northWindow.second)
+        val writtenPoints = transformedMapPoints(anchoredMov, "L", northFit, "ar:1", "move")
+        assertEquals(once.first, writtenPoints.getValue(SourceSeq("move", 2)).first, 1e-6)
+        assertEquals(once.second, writtenPoints.getValue(SourceSeq("move", 2)).second, 1e-6)
+        assertEquals(10.0, once.first, 1e-6)
+        assertEquals(0.0, once.second, 1e-6)
+        val northCombined = combineWalkText(
+            listOf(
+                CombinePart(anchoredRef.joinToString("\n") { it.text() } + "\n", FrameRole.FIRST),
+                CombinePart(
+                    anchoredMov.joinToString("\n") { it.text() } + "\n",
+                    FrameRole.MOVING,
+                    mapOf(StretchKey("move", "L", "ar:1") to northFit),
+                ),
+            ),
+            "new-run",
+        )
+        val poseRow = JSONObject(northCombined!!.lineSequence().first { line ->
+            line.startsWith("{") && JSONObject(line).optString("source_run") == "move" && JSONObject(line).optInt("seq") == 2
+        })
+        assertFalse(poseRow.getJSONObject("arcore").getJSONObject("pose").has("map_qx"))
+        val keptHeading = parseWalkText(northCombined).first { it.sourceRun == "move" && it.seq == 1 }
+        assertEquals(0.7, keptHeading.location!!.heading!!, 0.0)
+        assertEquals(33.0, keptHeading.location!!.gps!!.bearingDeg!!, 0.0)
+        val held = rotationHeldNudge(LayerNudge(1.0, 2.0, 0.4, 1.5, 3.0, 4.0), true)
+        assertEquals(0.0, held.dRadians, 0.0)
+        assertEquals(1.0, held.dx, 0.0)
+        assertEquals(2.0, held.dy, 0.0)
+        assertEquals(1.5, held.dScale, 0.0)
+        assertEquals(rotationHeldNudge(LayerNudge(1.0, 2.0, 0.4, 1.5, 3.0, 4.0), false).dRadians, 0.4, 0.0)
+        val typed = typedStretchSimilarity(1.0, 2.0, 90.0, 2.0, true)
+        assertEquals(0.0, typed.radians, 0.0)
+        assertEquals(1.0, typed.tx, 0.0)
+        assertEquals(2.0, typed.scale, 0.0)
+        assertEquals(Math.PI / 2.0, typedStretchSimilarity(1.0, 2.0, 90.0, 2.0, false).radians, 1e-9)
+        assertEquals("Rotation stays 0.", rotationStaysNote(true))
+        assertEquals("", rotationStaysNote(false))
+        val lon0 = -122.0
+        val tie = venueTiePoint(
+            37.0,
+            lon0 + metersToLon(20.0, 37.0),
+            listOf(
+                VenueGps(1L, 37.0, lon0, 3.0, 0.0, 0.0),
+                VenueGps(2L, 37.0, lon0 + metersToLon(10.0, 37.0), 3.0, 0.0, 10.0),
+            ),
+        )
+        assertTrue(tie != null)
+        assertEquals(0.0, tie!!.first, 1e-3)
+        assertEquals(20.0, tie.second, 1e-2)
+        val image = fitImageToPins(100, 50, listOf(0.0 to 0.0, 0.0 to 10.0))
+        assertNotNullFit(image)
+        assertEquals(Math.PI / 2.0, image!!.radians, 1e-6)
+        val origin = Fix(37.0, lon0, accuracyM = 3.0, timeMs = 1L)
+        val eastFix = Fix(37.0, lon0 + metersToLon(10.0, 37.0), accuracyM = 3.0, timeMs = 2L)
+        val referenceGps = listOf(
+            gpsSteps(1, "base", 0.0, 0.0, origin),
+            gpsSteps(2, "base", 0.0, 10.0, eastFix),
+        )
+        val movingGps = listOf(gpsSteps(1, "move", 5.0, 6.0, eastFix.copy(timeMs = 3L)))
+        val gps = gpsAnchors(referenceGps, movingGps, "L", "L", 15.0)
+        assertEquals(1, gps.size)
+        assertEquals(0.0, gps[0].toX, 1e-2)
+        assertEquals(10.0, gps[0].toY, 1e-2)
+    }
+
+    @Test
+    fun floorNamesTheStretchItWasSavedFor() {
+        val sim = Similarity(tx = 2.0, ty = 3.0, radians = 0.0, scale = 0.5)
+        val pins = listOf(1.0 to 2.0)
+        val walk = FloorMeta(sim, pins, false, "walk-a", "steps")
+        val text = walk.toJson().toString()
+        assertTrue(text.contains("\"source_run\":\"walk-a\""))
+        assertTrue(text.contains("\"frame\":\"steps\""))
+        val parsed = FloorMeta.parse(text)
+        assertEquals("walk-a", parsed.sourceRun)
+        assertEquals("steps", parsed.frame)
+        val venue = FloorMeta(sim, pins, false, null, null)
+        val venueText = venue.toJson().toString()
+        assertFalse(venueText.contains("source_run"))
+        assertFalse(venueText.contains("frame"))
+        val own = listOf(
+            camera(1, 0.0, 0.0).copy(run = "walk-a"),
+            steps(2, 1.0, 1.0).copy(run = "walk-a"),
+        )
+        val other = listOf(steps(1, 3.0, 4.0).copy(run = "walk-b"))
+        val lines = own + other
+        val stepsKey = StretchKey("walk-a", "L", "steps")
+        val cameraKey = StretchKey("walk-a", "L", "ar:1")
+        assertTrue(floorShownInPicture("walk-a", FloorPicture.OWN, "file", "steps", stepsKey, lines, "L"))
+        assertFalse(floorShownInPicture("walk-a", FloorPicture.OWN, "file", "steps", cameraKey, lines, "L"))
+        assertTrue(floorShownInPicture("walk-b", FloorPicture.OWN, "file", null, StretchKey("walk-b", "L", "steps"), lines, "L"))
+        assertFalse(floorShownInPicture("walk-b", FloorPicture.OWN, "file", null, cameraKey, lines, "L"))
+        assertTrue(floorShownInPicture("walk-a", FloorPicture.VENUE, "other", "steps", StretchKey("walk-b", "L", "steps"), lines, "L"))
+        assertTrue(floorNudgeWrites("walk-a", FloorPicture.OWN, "file", "steps", stepsKey, lines, "L"))
+        assertFalse(floorPinWrites("walk-a", FloorPicture.OWN, "file", "ar:1", stepsKey, lines, "L"))
+    }
+
+    private fun northAnchor(seq: Int, generation: Int, heading: Double?, run: String): RecordedLine {
+        return RecordedLine(
+            seq = seq,
+            type = "anchor",
+            device = "d",
+            run = run,
+            level = "L",
+            clocks = Clocks(seq.toLong(), seq.toLong()),
+            anchor = NorthAnchor(generation, heading, "magnetic", "magnetic", null),
+        )
+    }
+
+    private fun arMark(
+        seq: Int,
+        label: String,
+        run: String,
+        x: Double,
+        y: Double,
+        heading: Double,
+        bearing: Double,
+    ): RecordedLine {
+        return camera(seq, x, y, label).copy(
+            run = run,
+            location = LocationSnapshot(
+                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, y, 0.0, 0.0, 0.0, 1.0)),
+                gps = Fix(37.0, -122.0, accuracyM = 4.0, bearingDeg = bearing),
+                heading = heading,
+                headingFrame = "magnetic",
+                goodSource = "arcore",
+            ),
+        )
+    }
+
+    private fun gpsSteps(seq: Int, run: String, x: Double, y: Double, fix: Fix): RecordedLine {
+        return steps(seq, x, y).copy(
+            run = run,
+            location = LocationSnapshot(
+                steps = StepSample(seq.toLong(), 0.0, 0.7, x, y),
+                gps = fix,
+                goodSource = "steps",
+            ),
+        )
     }
 
     private fun uwb(seq: Int, heading: Double?, azimuth: Double?, elevation: Double): RecordedLine {
