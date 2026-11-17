@@ -205,6 +205,7 @@ class WalkRecorder(
     @Volatile var fieldUt: Double? = null
     private val fieldHeadings = ArrayDeque<Double>()
     private var pendingShift: PlacementShift? = null
+    private var pendingUnusedFixM: Double? = null
     private val pendingPlace = ArrayList<Int>()
     private val closedPlacements = HashMap<StretchRef, StretchPlacement>()
     private val drawnPlacements = HashMap<StretchRef, StretchPlacement>()
@@ -338,6 +339,7 @@ class WalkRecorder(
         fieldUt = null
         fieldHeadings.clear()
         pendingShift = null
+        pendingUnusedFixM = null
         stepDriftLimitM = info.stepDriftM ?: WalkConstants.STEP_DRIFT_M
         levelId = level
         val run = newRunId()
@@ -739,6 +741,13 @@ class WalkRecorder(
         shift
     }
 
+    /** Meters of a GPS fix left unused because the new grade was lower. One take clears it. */
+    fun takeUnusedFixM(): Double? = synchronized(this) {
+        val meters = pendingUnusedFixM
+        pendingUnusedFixM = null
+        meters
+    }
+
     fun takeAppended(): Int = synchronized(this) {
         val count = appendedSinceLog
         appendedSinceLog = 0
@@ -1041,6 +1050,13 @@ class WalkRecorder(
         for (key in keys) {
             val placement = drawn.getValue(key)
             val prevMem = drawnPlacements[key]
+            if (prevMem != null && gradeRank(placement.grade) < gradeRank(prevMem.grade)) {
+                val unused = placement.rejected.filter { it.reason == REJECT_RESIDUAL }.maxByOrNull { it.residualM }
+                if (unused != null && (pendingUnusedFixM == null || unused.residualM > pendingUnusedFixM!!)) {
+                    pendingUnusedFixM = unused.residualM
+                }
+                if (unused != null) continue
+            }
             if (prevMem != null && !placementChanged(prevMem, placement)) continue
             val prevWritten = latestPlacement(key.run, key.level, placement.frame)
             val compass = compassYawOf(key.run, key.level, placement.frame)

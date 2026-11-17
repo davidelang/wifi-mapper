@@ -65,6 +65,9 @@ data class RunInfo(
     val rttMaxM: Double? = null,
     val fitStrongM: Double? = null,
     val fitWeakM: Double? = null,
+    val residualSolidM: Double? = null,
+    val residualStrongM: Double? = null,
+    val residualWeakM: Double? = null,
     val uwbMaxErrorM: Double? = null,
     val uwbMinCount: Int? = null,
     val uwbOffAxisDeg: Double? = null,
@@ -639,6 +642,9 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("rtt_max_m", rttMaxM)
     o.putValue("fit_strong_m", fitStrongM)
     o.putValue("fit_weak_m", fitWeakM)
+    o.putValue("residual_solid_m", residualSolidM)
+    o.putValue("residual_strong_m", residualStrongM)
+    o.putValue("residual_weak_m", residualWeakM)
     o.putValue("uwb_max_error_m", uwbMaxErrorM)
     o.putValue("uwb_min_count", uwbMinCount)
     o.putValue("uwb_off_axis_deg", uwbOffAxisDeg)
@@ -718,6 +724,9 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     rttMaxM = o.optDoubleOrNull("rtt_max_m"),
     fitStrongM = o.optDoubleOrNull("fit_strong_m"),
     fitWeakM = o.optDoubleOrNull("fit_weak_m"),
+    residualSolidM = o.optDoubleOrNull("residual_solid_m"),
+    residualStrongM = o.optDoubleOrNull("residual_strong_m"),
+    residualWeakM = o.optDoubleOrNull("residual_weak_m"),
     uwbMaxErrorM = o.optDoubleOrNull("uwb_max_error_m"),
     uwbMinCount = o.optIntOrNull("uwb_min_count"),
     uwbOffAxisDeg = o.optDoubleOrNull("uwb_off_axis_deg"),

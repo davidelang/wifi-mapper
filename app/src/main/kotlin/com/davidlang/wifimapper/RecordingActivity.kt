@@ -462,6 +462,9 @@ class RecordingActivity : Activity() {
             rttMaxM = WalkSettings.rttMaxM(this),
             fitStrongM = WalkSettings.fitStrongM(this),
             fitWeakM = WalkSettings.fitWeakM(this),
+            residualSolidM = WalkSettings.residualSolidM(this),
+            residualStrongM = WalkSettings.residualStrongM(this),
+            residualWeakM = WalkSettings.residualWeakM(this),
             uwbMaxErrorM = WalkSettings.uwbMaxErrorM(this),
             uwbMinCount = WalkSettings.uwbMinCount(this),
             uwbOffAxisDeg = WalkSettings.uwbOffAxisDeg(this),
@@ -1162,8 +1165,11 @@ class RecordingActivity : Activity() {
     }
 
     private fun refresh() {
+        val unusedFixM = app.recorder.takeUnusedFixM()
         val shift = app.recorder.takeMapShift()
-        if (shift != null) {
+        if (unusedFixM != null) {
+            notice = S("GPS fix %1$.0f m off; not used.", unusedFixM)
+        } else if (shift != null) {
             notice = S(
                 "Map adjusted: stretch %1\$s moved %2\$.1f m (now %3\$s)",
                 shift.frame,

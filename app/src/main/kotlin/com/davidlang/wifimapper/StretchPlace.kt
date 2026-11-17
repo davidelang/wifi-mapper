@@ -35,6 +35,7 @@ const val INTO_VENUE = "venue"
 const val REJECT_FAR_FROM_WALK = "far_from_walk"
 const val REJECT_UNKNOWN_FLOOR = "unknown_floor"
 const val REJECT_ZERO = "zero"
+const val REJECT_RESIDUAL = "residual"
 
 /** Test hook. Live passes do not call [solvePlacements]; this counts the full walk solve. */
 internal val fullWalkSolveCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -55,6 +56,9 @@ data class PlaceSettings(
     val rttMaxM: Double = WalkConstants.RTT_MAX_M,
     val fitStrongM: Double = WalkConstants.FIT_STRONG_M,
     val fitWeakM: Double = WalkConstants.FIT_WEAK_M,
+    val residualSolidM: Double = WalkConstants.RESIDUAL_SOLID_M,
+    val residualStrongM: Double = WalkConstants.RESIDUAL_STRONG_M,
+    val residualWeakM: Double = WalkConstants.RESIDUAL_WEAK_M,
     val uwbMaxErrorM: Double = WalkConstants.UWB_MAX_ERROR_M,
     val uwbMinCount: Int = WalkConstants.UWB_MIN_COUNT,
     val uwbOffAxisDeg: Double = WalkConstants.UWB_OFF_AXIS_DEG,
@@ -342,56 +346,79 @@ private fun fitConstraints(
 ): StretchPlacement {
     val compass = compassYaw(lines, key)
     val compassQ = compassQuality(fieldUt, anchorQualitySpread(lines, key, spread), anchorAccuracy(lines, key))
-    val readings = directionReadings(constraints)
-    val choice = chooseDirection(readings, compass, compassQ, settings)
-    if (key.frame.startsWith("ar:") && constraints.size < 2 && !choice.directionChosen) {
-        return base(key, GRADE_UNPLACED, 0.0, 0.0, 1.0, emptyList(), null, fieldUt, spread, null)
+    fun closedFit(rows: List<Constraint>, rejected: List<RejectedFix>, allowExclude: Boolean): StretchPlacement {
+        val choice = chooseDirection(directionReadings(rows), compass, compassQ, settings)
+        if (rows.isEmpty() || (key.frame.startsWith("ar:") && rows.size < 2 && !choice.directionChosen)) {
+            return base(key, GRADE_UNPLACED, 0.0, 0.0, 1.0, emptyList(), null, fieldUt, spread, null)
+                .copy(rejected = rejected)
+        }
+        val geometryYaw = choice.yawRad ?: compass ?: 0.0
+        val solvedScale = if (rows.size >= 2 && key.frame != "gps") farthestScale(rows) else 1.0
+        val arcore = key.frame.startsWith("ar:")
+        val rejectedScale = if (arcore && solvedScale.isFinite() && (solvedScale < settings.arcoreScaleMin || solvedScale > settings.arcoreScaleMax)) {
+            solvedScale
+        } else {
+            null
+        }
+        val scale = when {
+            rejectedScale != null -> 1.0
+            key.frame == "gps" -> 1.0
+            solvedScale.isFinite() && solvedScale > 0.05 -> solvedScale
+            else -> 1.0
+        }
+        val (tx, ty) = translation(geometryYaw, scale, rows)
+        var grade = when {
+            rows.size >= 2 -> GRADE_SOLID
+            choice.directionChosen -> GRADE_STRONG
+            else -> GRADE_WEAK
+        }
+        if (choice.undecided) grade = lowerGrade(grade)
+        val fitResidual = if (rows.size >= 2) residual(tx, ty, geometryYaw, scale, rows) else null
+        val worst = if (rows.size >= 2) rows.maxByOrNull { constraintError(tx, ty, geometryYaw, scale, it) } else null
+        if (rows.size >= 2 && fitResidual != null && fitResidual > settings.residualSolidM) {
+            grade = capGrade(grade, GRADE_STRONG)
+        }
+        if (rows.size >= 2 && fitResidual != null && fitResidual > settings.residualStrongM) {
+            grade = capGrade(grade, GRADE_WEAK)
+        }
+        if (allowExclude && rows.size >= 2 && fitResidual != null && fitResidual > settings.residualWeakM && worst != null) {
+            val err = constraintError(tx, ty, geometryYaw, scale, worst)
+            val rest = rows.filter { it !== worst }
+            return closedFit(rest, rejected + RejectedFix(worst.seq, err, REJECT_RESIDUAL), false)
+        }
+        val marked = ArrayList(rejected)
+        if (rows.size >= 2 && fitResidual != null && fitResidual > settings.residualSolidM && worst != null) {
+            val err = constraintError(tx, ty, geometryYaw, scale, worst)
+            if (marked.none { it.seq == worst.seq && it.reason == REJECT_RESIDUAL }) {
+                marked += RejectedFix(worst.seq, err, REJECT_RESIDUAL)
+            }
+        }
+        val stop = rows.mapNotNull { it.stop }.maxByOrNull { it.fixCount }
+        val seqs = rows.flatMap { it.seqs }.distinct().sorted()
+        return StretchPlacement(
+            version = 0,
+            frame = key.frame,
+            grade = grade,
+            tx = tx,
+            ty = ty,
+            scale = scale,
+            seqs = seqs,
+            yawRad = choice.yawRad,
+            residualM = fitResidual,
+            rejectedScale = rejectedScale,
+            fieldUt = fieldUt?.takeIf { it.isFinite() },
+            headingSpreadRad = spread,
+            fixCount = stop?.fixCount,
+            spanMs = stop?.spanMs,
+            spreadM = stop?.spreadM,
+            accuracyM = stop?.accuracyM,
+            compassRejected = if (choice.rejected) true else null,
+            rejectReason = choice.reason,
+            rejected = marked,
+            into = into,
+        )
     }
-    val geometryYaw = choice.yawRad ?: compass ?: 0.0
-    val solvedScale = if (constraints.size >= 2 && key.frame != "gps") farthestScale(constraints) else 1.0
-    val arcore = key.frame.startsWith("ar:")
-    val rejected = if (arcore && solvedScale.isFinite() && (solvedScale < settings.arcoreScaleMin || solvedScale > settings.arcoreScaleMax)) {
-        solvedScale
-    } else {
-        null
-    }
-    val scale = when {
-        rejected != null -> 1.0
-        key.frame == "gps" -> 1.0
-        solvedScale.isFinite() && solvedScale > 0.05 -> solvedScale
-        else -> 1.0
-    }
-    val (tx, ty) = translation(geometryYaw, scale, constraints)
-    var grade = when {
-        constraints.size >= 2 -> GRADE_SOLID
-        choice.directionChosen -> GRADE_STRONG
-        else -> GRADE_WEAK
-    }
-    if (choice.undecided) grade = lowerGrade(grade)
-    val residual = if (constraints.size >= 2) residual(tx, ty, geometryYaw, scale, constraints) else null
-    val stop = constraints.mapNotNull { it.stop }.maxByOrNull { it.fixCount }
-    val seqs = constraints.flatMap { it.seqs }.distinct().sorted()
-    return StretchPlacement(
-        version = 0,
-        frame = key.frame,
-        grade = grade,
-        tx = tx,
-        ty = ty,
-        scale = scale,
-        seqs = seqs,
-        yawRad = choice.yawRad,
-        residualM = residual,
-        rejectedScale = rejected,
-        fieldUt = fieldUt?.takeIf { it.isFinite() },
-        headingSpreadRad = spread,
-        fixCount = stop?.fixCount,
-        spanMs = stop?.spanMs,
-        spreadM = stop?.spreadM,
-        accuracyM = stop?.accuracyM,
-        compassRejected = if (choice.rejected) true else null,
-        rejectReason = choice.reason,
-        into = into,
-    )
+    return closedFit(constraints, emptyList(), true)
 }
 
 private data class DirectionChoice(
@@ -535,13 +562,16 @@ private fun translation(yaw: Double, scale: Double, constraints: List<Constraint
 
 private fun residual(tx: Double, ty: Double, yaw: Double, scale: Double, constraints: List<Constraint>): Double {
     var sum = 0.0
-    val sim = Similarity(tx, ty, yaw, scale)
     for (row in constraints) {
-        val (x, y) = sim.apply(row.localX, row.localY)
-        val err = hypot(x - row.worldX, y - row.worldY)
+        val err = constraintError(tx, ty, yaw, scale, row)
         sum += err * err
     }
     return sqrt(sum / constraints.size.toDouble())
+}
+
+private fun constraintError(tx: Double, ty: Double, yaw: Double, scale: Double, row: Constraint): Double {
+    val (x, y) = Similarity(tx, ty, yaw, scale).apply(row.localX, row.localY)
+    return hypot(x - row.worldX, y - row.worldY)
 }
 
 private fun bridgeOrUnplaced(
@@ -1110,6 +1140,17 @@ private fun lowerGrade(grade: String): String = when (grade) {
     else -> grade
 }
 
+internal fun gradeRank(grade: String): Int = when (grade) {
+    GRADE_SOLID -> 3
+    GRADE_STRONG -> 2
+    GRADE_WEAK -> 1
+    else -> 0
+}
+
+private fun capGrade(grade: String, cap: String): String {
+    return if (gradeRank(grade) > gradeRank(cap)) cap else grade
+}
+
 private fun circMean(yaws: List<Double>): Double {
     var x = 0.0
     var y = 0.0
@@ -1545,18 +1586,20 @@ private fun refitStretch(
 ): Refit {
     val members = groups[key].orEmpty()
     val venue = venues[key.level] ?: VenueMap.empty()
-    val gps = gpsPoints(key, members, settings, venue)
+    val heldOut = base.rejected.filter { it.reason == REJECT_RESIDUAL && it.seq !in base.seqs }.map { it.seq }.toSet()
+    val gps = gpsPoints(key, members, settings, venue).filter { it.seq !in heldOut }
     val survey = surveyPoints(key, lines, venues, settings)
-    if (gps.isEmpty() && survey.first.isEmpty()) {
+    val surveyAccepted = survey.first.filter { it.seq !in heldOut }
+    if (gps.isEmpty() && surveyAccepted.isEmpty()) {
         if (survey.second.isNotEmpty()) {
             val bridged = bridgeOrUnplaced(key, members, lines, settings, base.fieldUt, base.headingSpreadRad, closed)
-            return Refit(bridged.copy(rejected = survey.second), false)
+            return Refit(bridged.copy(rejected = keepResidual(base.rejected, survey.second)), false)
         }
         val measured = false
         return Refit(base, measured)
     }
-    val rejected = ArrayList(survey.second)
-    var active = gps + survey.first
+    val rejected = ArrayList(keepResidual(base.rejected, survey.second))
+    var active = gps + surveyAccepted
     val yaw = base.yawRad ?: compassYaw(lines, key) ?: 0.0
     var txTy = weightedTranslation(yaw, base.scale, active)
     repeat(8) {
@@ -1566,14 +1609,14 @@ private fun refitStretch(
         if (worst == null) return@repeat
         val err = pointResidual(tx, ty, yaw, base.scale, worst)
         if (err <= settings.outlierSigma * worst.accuracyM) return@repeat
-        rejected += RejectedFix(worst.seq, err)
+        if (rejected.none { it.seq == worst.seq && it.reason == null }) rejected += RejectedFix(worst.seq, err)
         active = active.filter { it.seq != worst.seq }
         if (active.isEmpty()) return@repeat
         txTy = weightedTranslation(yaw, base.scale, active)
     }
     if (active.isEmpty()) {
         val bridged = bridgeOrUnplaced(key, members, lines, settings, base.fieldUt, base.headingSpreadRad, closed)
-        return Refit(bridged.copy(rejected = rejected), false)
+        return Refit(bridged.copy(rejected = keepResidual(base.rejected, rejected)), false)
     }
     val residual = if (active.size >= 2) pointRms(txTy.first, txTy.second, yaw, base.scale, active) else base.residualM
     val measured = active.any { it.kind == PointKind.GPS || it.kind == PointKind.SURVEY }
@@ -1593,6 +1636,16 @@ private fun refitStretch(
         ),
         measured,
     )
+}
+
+private fun keepResidual(base: List<RejectedFix>, extra: List<RejectedFix>): List<RejectedFix> {
+    val out = ArrayList<RejectedFix>()
+    out += base.filter { it.reason == REJECT_RESIDUAL }
+    for (row in extra) {
+        if (out.any { it.seq == row.seq && it.reason == row.reason }) continue
+        out += row
+    }
+    return out
 }
 
 private fun gpsPoints(

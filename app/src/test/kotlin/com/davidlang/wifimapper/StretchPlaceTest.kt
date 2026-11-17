@@ -92,14 +92,99 @@ class StretchPlaceTest {
             pose(3, 1, 4.0, 0.0, east = 8.0, north = 0.0, accuracy = 1.0),
         )
         val placement = solve(lines).single().placement
-        assertEquals(GRADE_SOLID, placement.grade)
+        assertEquals(GRADE_STRONG, placement.grade)
         assertEquals(1.0, placement.scale, 1e-6)
         assertEquals(2.0, placement.rejectedScale!!, 1e-6)
         assertNull(placement.yawRad)
-        assertTrue(placement.residualM != null)
+        assertTrue(placement.residualM != null && placement.residualM!! > 1.0)
+        val worse = placement.rejected.single { it.reason == REJECT_RESIDUAL }
+        assertEquals(2.0, worse.residualM, 1e-6)
+        assertTrue(worse.seq == 2 || worse.seq == 3)
         val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
         assertEquals(6.0, drawn.samples.first { it.seq == 3 }.x, 1e-6)
         assertFalse(drawn.samples.first { it.seq == 3 }.dashed)
+    }
+
+    @Test
+    fun twoConstraintsInsideTheResidualLimitStaySolid() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0, utc = 1_000L, mono = 1_000L),
+            pose(3, 1, 4.0, 0.0, east = 4.0, north = 0.0, accuracy = 1.0, utc = 2_000L, mono = 2_000L),
+        )
+        val placement = solve(lines).single().placement
+        assertEquals(GRADE_SOLID, placement.grade)
+        assertTrue(placement.residualM != null && placement.residualM!! <= 1.0)
+        assertTrue(placement.rejected.none { it.reason == REJECT_RESIDUAL })
+        assertEquals(listOf(2, 3), placement.seqs)
+    }
+
+    @Test
+    fun aResidualPastTheWeakLimitDropsTheWorstConstraint() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0, utc = 1_000L, mono = 1_000L),
+            pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 1.0, utc = 2_000L, mono = 2_000L),
+            pose(4, 1, 5.0, 0.0, east = 80.0, north = 0.0, accuracy = 1.0, utc = 3_000L, mono = 3_000L),
+        )
+        val placement = solve(lines).single().placement
+        assertEquals(GRADE_SOLID, placement.grade)
+        assertFalse(placement.seqs.contains(4))
+        assertTrue(placement.residualM != null && placement.residualM!! <= 1.0)
+        val rejected = placement.rejected.single { it.reason == REJECT_RESIDUAL }
+        assertEquals(4, rejected.seq)
+        assertTrue(rejected.residualM > WalkConstants.RESIDUAL_WEAK_M)
+        val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
+        assertEquals(10.0, drawn.samples.first { it.seq == 3 }.x, 1e-6)
+        assertEquals(5.0, drawn.samples.first { it.seq == 4 }.x, 1e-6)
+    }
+
+    @Test
+    fun aLowerResidualGradeKeepsTheDrawnPlacementUntilAFitIsInsideTheLimit() {
+        val root = java.nio.file.Files.createTempDirectory("stretch-residual").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
+        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        val radius = 6_378_137.0
+        fun at(clock: Long, x: Double, east: Double, accuracy: Double) {
+            val lat = 37.0
+            val lon = -122.0 + Math.toDegrees(east / (radius * cos(Math.toRadians(lat))))
+            recorder.addPosition(
+                Clocks(clock, clock),
+                LocationSnapshot(
+                    arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                    gps = Fix(lat, lon, accuracyM = accuracy, timeMs = clock),
+                    heading = 0.0,
+                ),
+            )
+        }
+        at(3, 0.0, 0.0, 5.0)
+        recorder.joinPlacement()
+        val run = recorder.openRunId!!
+        val first = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
+        assertEquals(GRADE_STRONG, first.grade)
+        assertNull(recorder.takeUnusedFixM())
+        at(4, 2.0, 18.0, 5.0)
+        recorder.joinPlacement()
+        val held = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
+        assertEquals(GRADE_STRONG, held.grade)
+        assertEquals(first.tx, held.tx, 1e-6)
+        assertEquals(first.ty, held.ty, 1e-6)
+        assertEquals(first.seqs, held.seqs)
+        val unused = recorder.takeUnusedFixM()
+        assertTrue(unused != null && abs(unused - 8.0) < 1e-6)
+        val kept = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        assertEquals(GRADE_STRONG, kept.grade)
+        for (i in 0 until 260) {
+            val along = 40.0 + i * 20.0
+            at(100L + i, along, along, 5.0)
+        }
+        recorder.joinPlacement()
+        val raised = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
+        assertEquals(GRADE_SOLID, raised.grade)
+        assertTrue(raised.seqs.size > held.seqs.size)
+        recorder.close()
     }
 
     @Test
@@ -180,7 +265,7 @@ class StretchPlaceTest {
             pose(3, 1, 0.0, 10.0, east = 10.0, north = 0.0, accuracy = 3.0),
         )
         val placement = solve(lines).single().placement
-        assertEquals(GRADE_STRONG, placement.grade)
+        assertEquals(GRADE_WEAK, placement.grade)
         assertNull(placement.yawRad)
         assertNull(placement.compassRejected)
         assertNull(placement.rejectReason)

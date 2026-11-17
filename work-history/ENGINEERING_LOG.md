@@ -304,3 +304,10 @@
 - Implementing sandbox/plans/compass-per-stretch-20261116-2058-plan.md on master at 61c7f1bc.
 - Store field_ut and field_spread_rad on the anchor when it is written. Score each stretch from its own anchor. Count direction readings that share a constraint as one.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-16 - closed-form residual grade
+
+- Implementing sandbox/plans/residual-grade-20261116-2123-plan.md on master at 92a9f6e3.
+- A count-based solid grade drops past residual_solid_m and residual_strong_m. Over residual_weak_m the worst constraint is left out and the fit is solved once more.
+- The live map keeps a higher drawing and the recording screen names that fix. The three limits are walk settings on the run line.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

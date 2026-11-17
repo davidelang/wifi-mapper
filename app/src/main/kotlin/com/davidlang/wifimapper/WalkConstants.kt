@@ -29,6 +29,9 @@ object WalkConstants {
     const val RTT_MAX_M = 25.0
     const val FIT_STRONG_M = 5.0
     const val FIT_WEAK_M = 15.0
+    const val RESIDUAL_SOLID_M = 1.0
+    const val RESIDUAL_STRONG_M = 5.0
+    const val RESIDUAL_WEAK_M = 15.0
     const val UWB_MAX_ERROR_M = 1.0
     const val UWB_MIN_COUNT = 3
     const val UWB_OFF_AXIS_DEG = 60.0

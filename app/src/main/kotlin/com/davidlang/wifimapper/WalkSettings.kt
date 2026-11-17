@@ -195,6 +195,18 @@ object WalkSettings {
 
     fun setFitWeakM(context: Context, meters: Double) = putPositive(context, FIT_WEAK_M, meters)
 
+    fun residualSolidM(context: Context): Double = positive(context, RESIDUAL_SOLID_M, WalkConstants.RESIDUAL_SOLID_M)
+
+    fun setResidualSolidM(context: Context, meters: Double) = putPositive(context, RESIDUAL_SOLID_M, meters)
+
+    fun residualStrongM(context: Context): Double = positive(context, RESIDUAL_STRONG_M, WalkConstants.RESIDUAL_STRONG_M)
+
+    fun setResidualStrongM(context: Context, meters: Double) = putPositive(context, RESIDUAL_STRONG_M, meters)
+
+    fun residualWeakM(context: Context): Double = positive(context, RESIDUAL_WEAK_M, WalkConstants.RESIDUAL_WEAK_M)
+
+    fun setResidualWeakM(context: Context, meters: Double) = putPositive(context, RESIDUAL_WEAK_M, meters)
+
     fun uwbMaxErrorM(context: Context): Double = positive(context, UWB_MAX_ERROR_M, WalkConstants.UWB_MAX_ERROR_M)
 
     fun setUwbMaxErrorM(context: Context, meters: Double) = putPositive(context, UWB_MAX_ERROR_M, meters)
@@ -264,6 +276,9 @@ object WalkSettings {
         rttMaxM = rttMaxM(context),
         fitStrongM = fitStrongM(context),
         fitWeakM = fitWeakM(context),
+        residualSolidM = residualSolidM(context),
+        residualStrongM = residualStrongM(context),
+        residualWeakM = residualWeakM(context),
         uwbMaxErrorM = uwbMaxErrorM(context),
         uwbMinCount = uwbMinCount(context),
         uwbOffAxisDeg = uwbOffAxisDeg(context),
@@ -432,6 +447,9 @@ object WalkSettings {
     private const val RTT_MAX_M = "rtt_max_m"
     private const val FIT_STRONG_M = "fit_strong_m"
     private const val FIT_WEAK_M = "fit_weak_m"
+    private const val RESIDUAL_SOLID_M = "residual_solid_m"
+    private const val RESIDUAL_STRONG_M = "residual_strong_m"
+    private const val RESIDUAL_WEAK_M = "residual_weak_m"
     private const val UWB_MAX_ERROR_M = "uwb_max_error_m"
     private const val UWB_MIN_COUNT = "uwb_min_count"
     private const val UWB_OFF_AXIS_DEG = "uwb_off_axis_deg"
