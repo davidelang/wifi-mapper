@@ -1,5 +1,7 @@
 package com.davidlang.wifimapper
 
+import kotlin.math.abs
+
 /** Element id 201, Reduced Neighbor Report. Body bytes only, no element header. */
 const val IE_RNR = 201
 
@@ -53,6 +55,13 @@ data class ParsedIe(
     val ies: List<VendorIe>? = null,
     val apName: String? = null,
     val apNameSource: String? = null,
+    val beaconRadio: String? = null,
+    val beaconLabel: String? = null,
+    val beaconX: Double? = null,
+    val beaconY: Double? = null,
+    val beaconFloor: String? = null,
+    val beaconVersion: String? = null,
+    val beaconPosition: String? = null,
 )
 
 fun parseInformationElements(
@@ -70,6 +79,7 @@ fun parseInformationElements(
     val ies = mutableListOf<VendorIe>()
     var apName: String? = null
     var apNameSource: String? = null
+    var custom: CustomBeacon? = null
     for ((id, body) in elements) {
         if (includeIes) ies += VendorIe(id, hexBytes(body))
         if (id == IE_RNR) {
@@ -81,6 +91,7 @@ fun parseInformationElements(
         } else if (id == IE_VENDOR || id == IE_CISCO) {
             vendor += VendorIe(id, hexBytes(body))
         }
+        if (custom == null) custom = customBeacon(id, body)
         if (apName == null) {
             val named = beaconApName(id, body)
             if (named != null) {
@@ -88,6 +99,10 @@ fun parseInformationElements(
                 apNameSource = named.second
             }
         }
+    }
+    if (custom?.name != null) {
+        apName = custom.name
+        apNameSource = "custom"
     }
     if (sawRnr && neighbors.isNotEmpty()) rnr = neighbors
     if (sawMbssid && profiles.isNotEmpty()) mbssid = profiles
@@ -98,7 +113,148 @@ fun parseInformationElements(
         ies.takeIf { includeIes && it.isNotEmpty() },
         apName,
         apNameSource,
+        custom?.radio,
+        custom?.label,
+        custom?.x,
+        custom?.y,
+        custom?.floor,
+        custom?.version,
+        custom?.position,
     )
+}
+
+private data class CustomBeacon(
+    val name: String?,
+    val radio: String?,
+    val label: String?,
+    val position: String?,
+    val version: String?,
+    val x: Double?,
+    val y: Double?,
+    val floor: String?,
+)
+
+/** Vendor 221, OUI 57:4d:01, type 227. Five `|` fields. Not element id 227. */
+private fun customBeacon(id: Int, body: ByteArray): CustomBeacon? {
+    if (id != IE_VENDOR || body.size < 4) return null
+    if ((body[0].toInt() and 0xff) != 0x57) return null
+    if ((body[1].toInt() and 0xff) != 0x4d) return null
+    if ((body[2].toInt() and 0xff) != 0x01) return null
+    if ((body[3].toInt() and 0xff) != 227) return null
+    val text = asciiField(body, 4, body.size - 4, true) ?: return null
+    val fields = text.split('|')
+    if (fields.size != 5) return null
+    val name = fields[0].trim().takeIf { it.isNotEmpty() }
+    val radio = fields[1].trim().takeIf { it.isNotEmpty() }
+    val label = fields[2].trim().takeIf { it.isNotEmpty() }
+    val position = fields[3].trim().takeIf { it.isNotEmpty() }
+    val version = fields[4].trim().takeIf { it.isNotEmpty() }
+    val parsed = position?.let { parseBeaconPosition(it) }
+    return CustomBeacon(name, radio, label, position, version, parsed?.x, parsed?.y, parsed?.floor)
+}
+
+private data class ParsedBeaconPosition(val x: Double, val y: Double, val floor: String?)
+
+private fun parseBeaconPosition(position: String): ParsedBeaconPosition? {
+    val parts = position.split(',').map { it.trim() }
+    if (parts.size < 2) return null
+    val x = parts[0].toDoubleOrNull() ?: return null
+    val y = parts[1].toDoubleOrNull() ?: return null
+    if (!x.isFinite() || !y.isFinite()) return null
+    val floor = if (parts.size >= 3) parts[2].takeIf { it.isNotEmpty() } else null
+    return ParsedBeaconPosition(x, y, floor)
+}
+
+internal const val BEACON_REASON_EMPTY = "empty"
+internal const val BEACON_REASON_ZERO = "zero"
+internal const val BEACON_REASON_OUT_OF_BOUNDS = "out_of_bounds"
+internal const val BEACON_REASON_UNKNOWN_FLOOR = "unknown_floor"
+
+/**
+ * Empty, zero, floor, and bounds, in that order, against the level the scan is stored on.
+ * A level with no placed venue points does not get [BEACON_REASON_OUT_OF_BOUNDS].
+ */
+internal fun judgeBeaconPosition(
+    obs: BssidObs,
+    levelId: String?,
+    levels: List<LevelEntry>,
+    venue: VenueMap,
+): BssidObs {
+    if (!hasBeaconFields(obs)) return obs
+    val position = obs.beaconPosition?.trim()?.takeIf { it.isNotEmpty() }
+    val parsed = position?.let { parseBeaconPosition(it) }
+    if (position == null || parsed == null) {
+        return obs.copy(
+            beaconX = null,
+            beaconY = null,
+            beaconFloor = null,
+            beaconPosition = position,
+            beaconPositionReason = BEACON_REASON_EMPTY,
+        )
+    }
+    val judged = obs.copy(
+        beaconX = parsed.x,
+        beaconY = parsed.y,
+        beaconFloor = parsed.floor,
+        beaconPosition = position,
+        beaconPositionReason = null,
+    )
+    if (abs(parsed.x) < 1e-9 && abs(parsed.y) < 1e-9) {
+        return judged.copy(beaconPositionReason = BEACON_REASON_ZERO)
+    }
+    val floor = parsed.floor
+    if (floor != null && !floorMatchesThisLevel(floor, levelId, levels)) {
+        return judged.copy(beaconPositionReason = BEACON_REASON_UNKNOWN_FLOOR)
+    }
+    val box = placedVenueBox(venue)
+    if (box != null && (parsed.x < box.minX || parsed.x > box.maxX || parsed.y < box.minY || parsed.y > box.maxY)) {
+        return judged.copy(beaconPositionReason = BEACON_REASON_OUT_OF_BOUNDS)
+    }
+    return judged
+}
+
+private fun hasBeaconFields(obs: BssidObs): Boolean {
+    return obs.apNameSource == "custom" ||
+        obs.beaconRadio != null ||
+        obs.beaconLabel != null ||
+        obs.beaconVersion != null ||
+        obs.beaconPosition != null ||
+        obs.beaconFloor != null ||
+        obs.beaconX != null ||
+        obs.beaconY != null ||
+        obs.beaconPositionReason != null
+}
+
+private fun floorMatchesThisLevel(token: String, levelId: String?, levels: List<LevelEntry>): Boolean {
+    if (levelId == null) return false
+    if (token == levelId) return true
+    val label = levels.firstOrNull { it.id == levelId }?.label?.trim()?.takeIf { it.isNotEmpty() }
+    return label != null && token == label
+}
+
+private data class VenueBox(val minX: Double, val maxX: Double, val minY: Double, val maxY: Double)
+
+/** Radios that have x and y, plus GPS rows. Unplaced radios are not points. */
+private fun placedVenueBox(venue: VenueMap): VenueBox? {
+    var minX = Double.POSITIVE_INFINITY
+    var maxX = Double.NEGATIVE_INFINITY
+    var minY = Double.POSITIVE_INFINITY
+    var maxY = Double.NEGATIVE_INFINITY
+    var any = false
+    fun take(x: Double, y: Double) {
+        if (!x.isFinite() || !y.isFinite()) return
+        any = true
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+    }
+    for (radio in venue.radios) {
+        if (radio.placed) take(radio.x, radio.y)
+    }
+    for (fix in venue.gps) take(fix.x, fix.y)
+    if (!any) return null
+    return VenueBox(minX, maxX, minY, maxY)
 }
 
 /** Cisco 133, then Aruba, Ruckus, MikroTik, Cisco v2, and OpenWrt WPS. A non-match returns null. */

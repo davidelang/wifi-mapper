@@ -403,6 +403,204 @@ class AtApTest {
         assertNull(classifyWifiMac("wlan0", null, suMissing = true).wifiMac)
     }
 
+    @Test
+    fun customBeaconNameWinsAndOtherBodiesDoNot() {
+        val text = "north-ap|5|door|4,2,L1|1"
+        val body = customBody(text)
+        val cisco = ByteArray(26)
+        "LobbyAP".encodeToByteArray().copyInto(cisco, 10)
+        val parsed = parseInformationElements(
+            "aa:aa:aa:aa:aa:01",
+            listOf(133 to cisco, 221 to body, 0 to byteArrayOf(1)),
+        )
+        assertEquals("north-ap", parsed.apName)
+        assertEquals("custom", parsed.apNameSource)
+        assertEquals("5", parsed.beaconRadio)
+        assertEquals("door", parsed.beaconLabel)
+        assertEquals(4.0, parsed.beaconX!!, 0.0)
+        assertEquals(2.0, parsed.beaconY!!, 0.0)
+        assertEquals("L1", parsed.beaconFloor)
+        assertEquals("1", parsed.beaconVersion)
+        assertEquals("4,2,L1", parsed.beaconPosition)
+        assertEquals(listOf(133, 221), parsed.vendor!!.map { it.id })
+        assertEquals(listOf(133, 221, 0), parsed.ies!!.map { it.id })
+        assertTrue(parsed.vendor!!.last().hex.startsWith("574d01e3"))
+        assertNull(beaconApName(221, body))
+        assertEquals("cisco", beaconApName(133, cisco)!!.second)
+
+        val otherOui = parseInformationElements(
+            "aa:aa:aa:aa:aa:01",
+            listOf(221 to customBody(text, byteArrayOf(0x00, 0x11, 0x22))),
+        )
+        assertNull(otherOui.apName)
+        assertNull(otherOui.beaconRadio)
+        assertNull(otherOui.beaconPosition)
+        assertEquals(221, otherOui.vendor!!.single().id)
+
+        val otherType = parseInformationElements("aa:aa:aa:aa:aa:01", listOf(221 to customBody(text, type = 1)))
+        assertNull(otherType.apName)
+        assertNull(otherType.beaconX)
+        assertEquals(221, otherType.vendor!!.single().id)
+
+        val notVendor = parseInformationElements("aa:aa:aa:aa:aa:01", listOf(227 to body))
+        assertNull(notVendor.apName)
+        assertNull(notVendor.beaconPosition)
+        assertNull(notVendor.vendor)
+        assertEquals(227, notVendor.ies!!.single().id)
+
+        val shortFields = parseInformationElements(
+            "aa:aa:aa:aa:aa:01",
+            listOf(221 to customBody("north-ap|5|door|4,2,L1")),
+        )
+        assertNull(shortFields.apName)
+        assertNull(shortFields.beaconPosition)
+    }
+
+    @Test
+    fun beaconPositionIsJudgedWhenTheScanIsStored() {
+        val h = recorder()
+        val here = h.recorder.createLevel("L1")
+        val other = h.recorder.createLevel("Elsewhere")
+        val box = VenueMap(
+            emptyList(),
+            listOf(VenueRadio("bb:bb:bb:bb:bb:02", emptyList(), emptyList(), 0.0, 0.0, 1.0, false, "s")),
+            listOf(VenueGps(1L, 1.0, 2.0, 3.0, 10.0, 10.0)),
+        )
+        h.recorder.venueForLevel = { box }
+        h.recorder.start(here, RunInfo(), clocks())
+        val accepted = storedBeacon(h, "north-ap|5|door|4,2,L1|1")
+        assertEquals("north-ap", accepted.getString("ap_name"))
+        assertEquals("custom", accepted.getString("ap_name_source"))
+        assertEquals("5", accepted.getString("beacon_radio"))
+        assertEquals("door", accepted.getString("beacon_label"))
+        assertEquals(4.0, accepted.getDouble("beacon_x"), 0.0)
+        assertEquals(2.0, accepted.getDouble("beacon_y"), 0.0)
+        assertEquals("L1", accepted.getString("beacon_floor"))
+        assertEquals("1", accepted.getString("beacon_version"))
+        assertEquals("4,2,L1", accepted.getString("beacon_position"))
+        assertFalse(accepted.has("beacon_position_reason"))
+        assertFalse(containsJsonNull(accepted))
+        val round = RecordedLine.parse(scanText(h)).bssids!!.single()
+        assertEquals("north-ap", round.apName)
+        assertEquals(4.0, round.beaconX!!, 0.0)
+        assertNull(round.beaconPositionReason)
+
+        val withCisco = parseInformationElements(
+            "aa:aa:aa:aa:aa:01",
+            listOf(133 to ciscoName("LobbyAP"), 221 to customBody("north-ap|5|door|4,2,L1|1")),
+        )
+        h.recorder.addScan(clocks(), listOf(beaconObs(withCisco)), null)
+        val stillCustom = storedBeacon(h, null)
+        assertEquals("north-ap", stillCustom.getString("ap_name"))
+        assertEquals("custom", stillCustom.getString("ap_name_source"))
+
+        val blank = storedBeacon(h, "north-ap|5|door||1")
+        assertEquals("empty", blank.getString("beacon_position_reason"))
+        assertFalse(blank.has("beacon_x"))
+        assertFalse(blank.has("beacon_y"))
+        assertFalse(blank.has("beacon_position"))
+        assertEquals("north-ap", blank.getString("ap_name"))
+        assertEquals("5", blank.getString("beacon_radio"))
+
+        val zero = storedBeacon(h, "north-ap|5|door|0,0|1")
+        assertEquals("zero", zero.getString("beacon_position_reason"))
+        assertEquals(0.0, zero.getDouble("beacon_x"), 0.0)
+        assertEquals(0.0, zero.getDouble("beacon_y"), 0.0)
+        val zeroFloor = storedBeacon(h, "north-ap|5|door|0,0,0|1")
+        assertEquals("zero", zeroFloor.getString("beacon_position_reason"))
+        assertEquals(0.0, zeroFloor.getDouble("beacon_x"), 0.0)
+
+        val outside = storedBeacon(h, "north-ap|5|door|11,2,L1|1")
+        assertEquals("out_of_bounds", outside.getString("beacon_position_reason"))
+        assertEquals(11.0, outside.getDouble("beacon_x"), 0.0)
+        assertEquals(2.0, outside.getDouble("beacon_y"), 0.0)
+
+        val edge = storedBeacon(h, "north-ap|5|door|10,10,L1|1")
+        assertFalse(edge.has("beacon_position_reason"))
+        assertEquals(10.0, edge.getDouble("beacon_x"), 0.0)
+
+        val byId = storedBeacon(h, "north-ap|5|door|4,2,$here|1")
+        assertFalse(byId.has("beacon_position_reason"))
+        assertEquals(here, byId.getString("beacon_floor"))
+
+        val unknown = storedBeacon(h, "north-ap|5|door|4,2,nope|1")
+        assertEquals("unknown_floor", unknown.getString("beacon_position_reason"))
+        assertEquals(4.0, unknown.getDouble("beacon_x"), 0.0)
+        val otherLevel = storedBeacon(h, "north-ap|5|door|4,2,Elsewhere|1")
+        assertEquals("unknown_floor", otherLevel.getString("beacon_position_reason"))
+        val otherId = storedBeacon(h, "north-ap|5|door|4,2,$other|1")
+        assertEquals("unknown_floor", otherId.getString("beacon_position_reason"))
+
+        h.recorder.venueForLevel = { VenueMap.empty() }
+        val open = storedBeacon(h, "north-ap|5|door|100,100,L1|1")
+        assertFalse(open.has("beacon_position_reason"))
+        assertEquals(100.0, open.getDouble("beacon_x"), 0.0)
+
+        h.recorder.venueForLevel = {
+            VenueMap(
+                emptyList(),
+                listOf(VenueRadio("bb:bb:bb:bb:bb:02", emptyList(), emptyList(), 0.0, 0.0, 0.0, false, "s", placed = false)),
+                emptyList(),
+            )
+        }
+        val unplaced = storedBeacon(h, "north-ap|5|door|100,100,L1|1")
+        assertFalse(unplaced.has("beacon_position_reason"))
+
+        val old = RecordedLine.parse(
+            """{"v":1,"seq":1,"type":"scan","device":"d","run":"r","level":"L","utc_ms":1,"mono_us":1,"bssids":[{"bssid":"aa:aa:aa:aa:aa:01","rssi":-40,"freq_mhz":2412,"heard_us":1}]}""",
+        )
+        assertNull(old.bssids!!.single().beaconX)
+        assertNull(old.bssids!!.single().beaconPositionReason)
+        assertNull(old.bssids!!.single().apNameSource)
+        assertEquals(1, old.toJson().getInt("v"))
+    }
+
+    private fun ciscoName(name: String): ByteArray {
+        val cisco = ByteArray(26)
+        name.encodeToByteArray().copyInto(cisco, 10)
+        return cisco
+    }
+
+    private fun customBody(
+        text: String,
+        oui: ByteArray = byteArrayOf(0x57, 0x4d, 0x01),
+        type: Int = 227,
+    ): ByteArray {
+        return oui + byteArrayOf(type.toByte()) + text.toByteArray(Charsets.US_ASCII)
+    }
+
+    private fun beaconObs(parsed: ParsedIe): BssidObs {
+        return BssidObs(
+            bssid = "aa:aa:aa:aa:aa:01",
+            rssi = -40,
+            freqMhz = 2412,
+            heardUs = 1L,
+            vendor = parsed.vendor,
+            ies = parsed.ies,
+            apName = parsed.apName,
+            apNameSource = parsed.apNameSource,
+            beaconRadio = parsed.beaconRadio,
+            beaconLabel = parsed.beaconLabel,
+            beaconX = parsed.beaconX,
+            beaconY = parsed.beaconY,
+            beaconFloor = parsed.beaconFloor,
+            beaconVersion = parsed.beaconVersion,
+            beaconPosition = parsed.beaconPosition,
+        )
+    }
+
+    private fun storedBeacon(h: Harness, text: String?): JSONObject {
+        if (text != null) {
+            val parsed = parseInformationElements("aa:aa:aa:aa:aa:01", listOf(221 to customBody(text)))
+            h.recorder.addScan(clocks(), listOf(beaconObs(parsed)), null)
+        }
+        return JSONObject(scanText(h)).getJSONArray("bssids").getJSONObject(0)
+    }
+
+    private fun scanText(h: Harness): String {
+        return h.runs.readLines(h.recorder.openRunId!!).last { JSONObject(it).getString("type") == "scan" }
+    }
+
     private fun repoFile(name: String): File {
         var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
         while (true) {

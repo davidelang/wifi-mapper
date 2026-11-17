@@ -212,7 +212,7 @@ fun sourceRunOf(line: RecordedLine): String = line.sourceRun?.takeIf { it.isNotE
 
 /**
  * One placement per stretch. Older lines are not an input.
- * The closed-form pass does not use RTT, UWB, RSSI, or scan lines.
+ * The closed-form pass does not use RTT, UWB, or RSSI. A scan line is read only for a beacon position.
  * A second pass refits GPS and may place a weaker stretch from RTT or UWB.
  */
 fun solvePlacements(
@@ -1827,6 +1827,8 @@ private data class SurveyDecision(val radio: VenueRadio? = null, val reject: Rej
  * A surveyed radio is a venue-frame constraint only through a GPS tie.
  * No tie leaves it out. It is not an anchor when it is on another level, at 0,0, or farther than
  * [PlaceSettings.venueMaxM] from the walk's fixes in the venue frame.
+ * A placed venue radio wins. Otherwise an accepted beacon position uses that same tie and limit,
+ * with a 0.5 m radius. A rejected beacon position is not an anchor.
  */
 private fun surveyDecision(
     line: RecordedLine,
@@ -1838,12 +1840,57 @@ private fun surveyDecision(
 ): SurveyDecision {
     val radio = surveyedRadio(venue, line.markBssid)
     if (radio == null) {
+        val beacon = beaconAnchor(lines, line)
+        if (beacon != null) return tiedBeacon(beacon, line, key, lines, venue, settings)
         val other = otherLevelRadio(key, line.markBssid, venues) ?: return SurveyDecision()
         return SurveyDecision(reject = RejectedFix(line.seq, hypot(other.x, other.y), REJECT_UNKNOWN_FLOOR))
     }
     if (abs(radio.x) < 1e-9 && abs(radio.y) < 1e-9) {
         return SurveyDecision(reject = RejectedFix(line.seq, 0.0, REJECT_ZERO))
     }
+    if (venue.gps.isEmpty()) return SurveyDecision()
+    val nearest = nearestWalkFix(radio.x, radio.y, key, lines, venue, settings)
+    if (nearest != null && nearest > settings.venueMaxM) {
+        return SurveyDecision(reject = RejectedFix(line.seq, nearest, REJECT_FAR_FROM_WALK))
+    }
+    return SurveyDecision(radio = radio)
+}
+
+/** Latest beacon on this level at or before the mark. A stored rejection is not a point. */
+private fun beaconAnchor(lines: List<RecordedLine>, mark: RecordedLine): VenueRadio? {
+    val mac = realMac(mark.markBssid) ?: return null
+    var bestSeq = Int.MIN_VALUE
+    var best: BssidObs? = null
+    for (line in lines) {
+        if (line.type != "scan" || line.level != mark.level || sourceRunOf(line) != sourceRunOf(mark)) continue
+        if (line.seq > mark.seq || line.seq < bestSeq) continue
+        var row: BssidObs? = null
+        for (obs in line.bssids.orEmpty()) {
+            if (realMac(obs.bssid) != mac) continue
+            if (obs.beaconX == null && obs.beaconY == null && obs.beaconPositionReason == null) continue
+            row = obs
+        }
+        if (row != null) {
+            best = row
+            bestSeq = line.seq
+        }
+    }
+    val chosen = best ?: return null
+    if (chosen.beaconPositionReason != null) return null
+    val x = chosen.beaconX ?: return null
+    val y = chosen.beaconY ?: return null
+    if (!x.isFinite() || !y.isFinite()) return null
+    return VenueRadio(mac, listOf(mac), emptyList(), x, y, 0.5, false, "", placed = true)
+}
+
+private fun tiedBeacon(
+    radio: VenueRadio,
+    line: RecordedLine,
+    key: StretchRef,
+    lines: List<RecordedLine>,
+    venue: VenueMap,
+    settings: PlaceSettings,
+): SurveyDecision {
     if (venue.gps.isEmpty()) return SurveyDecision()
     val nearest = nearestWalkFix(radio.x, radio.y, key, lines, venue, settings)
     if (nearest != null && nearest > settings.venueMaxM) {

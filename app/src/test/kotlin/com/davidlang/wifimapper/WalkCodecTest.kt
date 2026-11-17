@@ -2043,6 +2043,13 @@ class WalkCodecTest {
         ies = listOf(VendorIe(0, "00"), VendorIe(221, "0050f20a"), VendorIe(133, "00")),
         apName = "Lobby",
         apNameSource = "cisco",
+        beaconRadio = "5",
+        beaconLabel = "door",
+        beaconX = 4.0,
+        beaconY = 2.0,
+        beaconFloor = "Nope",
+        beaconVersion = "1",
+        beaconPosition = "4,2,Nope",
     )
 
     private fun trailLocation(): LocationSnapshot {

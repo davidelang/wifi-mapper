@@ -188,6 +188,14 @@ data class BssidObs(
     val ies: List<VendorIe>? = null,
     val apName: String? = null,
     val apNameSource: String? = null,
+    val beaconRadio: String? = null,
+    val beaconLabel: String? = null,
+    val beaconX: Double? = null,
+    val beaconY: Double? = null,
+    val beaconFloor: String? = null,
+    val beaconVersion: String? = null,
+    val beaconPosition: String? = null,
+    val beaconPositionReason: String? = null,
 ) {
     companion object
 }
@@ -826,6 +834,14 @@ private fun BssidObs.toJson(): JSONObject {
     }
     o.putValue("ap_name", apName)
     o.putValue("ap_name_source", apNameSource)
+    o.putValue("beacon_radio", beaconRadio)
+    o.putValue("beacon_label", beaconLabel)
+    o.putValue("beacon_x", beaconX)
+    o.putValue("beacon_y", beaconY)
+    o.putValue("beacon_floor", beaconFloor)
+    o.putValue("beacon_version", beaconVersion)
+    o.putValue("beacon_position", beaconPosition)
+    o.putValue("beacon_position_reason", beaconPositionReason)
     return o
 }
 
@@ -890,6 +906,14 @@ private fun BssidObs.Companion.parse(o: JSONObject): BssidObs {
         },
         apName = o.optStringOrNull("ap_name"),
         apNameSource = o.optStringOrNull("ap_name_source"),
+        beaconRadio = o.optStringOrNull("beacon_radio"),
+        beaconLabel = o.optStringOrNull("beacon_label"),
+        beaconX = o.optDoubleOrNull("beacon_x"),
+        beaconY = o.optDoubleOrNull("beacon_y"),
+        beaconFloor = o.optStringOrNull("beacon_floor"),
+        beaconVersion = o.optStringOrNull("beacon_version"),
+        beaconPosition = o.optStringOrNull("beacon_position"),
+        beaconPositionReason = o.optStringOrNull("beacon_position_reason"),
     )
 }
 

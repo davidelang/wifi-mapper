@@ -410,13 +410,16 @@ class WalkRecorder(
     ): Int {
         check(sink != null) { "no open run" }
         scanLines += 1
-        observations += bssids.size
-        latest = bssids.toList()
-        bssids.forEach { distinct += it.bssid }
+        val level = levelId
+        val venue = if (level != null) venueForLevel(level) else VenueMap.empty()
+        val judged = bssids.map { judgeBeaconPosition(it, level, catalog.all(), venue) }
+        observations += judged.size
+        latest = judged
+        judged.forEach { distinct += it.bssid }
         val written = append(
             "scan",
             clocks,
-            bssids = bssids,
+            bssids = judged,
             location = location,
             promptFlag = promptOpen,
             association = association,
@@ -429,7 +432,7 @@ class WalkRecorder(
         } catch (_: Throwable) {
             0L
         }
-        scanLog.addLast(HeldScan(written, elapsed, bssids.toList()))
+        scanLog.addLast(HeldScan(written, elapsed, judged))
         while (scanLog.size > 8) scanLog.removeFirst()
         return written
     }

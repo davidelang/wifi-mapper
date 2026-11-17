@@ -1833,6 +1833,74 @@ class StretchPlaceTest {
         )
     }
 
+    @Test
+    fun anAcceptedBeaconPositionAnchorsWhenNoVenueRadioDoes() {
+        val tie = listOf(VenueGps(1L, 37.0, -122.0, 3.0, 0.0, 0.0))
+        val mark = pose(3, 1, 0.0, 0.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01")
+        val fix = atMeters(pose(4, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 15.0), 0.0, 0.0)
+        val beacon = BssidObs(
+            bssid = "aa:aa:aa:aa:aa:01",
+            rssi = -40,
+            freqMhz = 2412,
+            heardUs = 1L,
+            beaconX = 2.0,
+            beaconY = 0.0,
+            beaconFloor = "L",
+            beaconPosition = "2,0,L",
+        )
+        val scan = line(2, "scan").copy(bssids = listOf(beacon))
+        val lines = listOf(anchor(1, 1, 0.0), scan, mark, fix)
+        val venue = VenueMap(emptyList(), emptyList(), tie)
+        val anchored = solve(lines, venue).single { it.placement.frame == "ar:1" }.placement
+        val radioSame = solve(
+            listOf(anchor(1, 1, 0.0), mark, fix),
+            VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 2.0, 0.0, 0.5, false)), tie),
+        ).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(radioSame.tx, anchored.tx, 1e-6)
+        assertEquals(radioSame.ty, anchored.ty, 1e-6)
+        assertEquals(1800.0 / 901.0, anchored.tx, 1e-4)
+        assertEquals(0.0, anchored.ty, 1e-4)
+        assertTrue(anchored.seqs.contains(3))
+        assertEquals(INTO_VENUE, anchored.into)
+        assertTrue(anchored.rejected.none { it.reason == REJECT_FAR_FROM_WALK })
+
+        val heavier = solve(
+            listOf(anchor(1, 1, 0.0), mark, fix),
+            VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 2.0, 0.0, 5.0, false)), tie),
+        ).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(1.8, heavier.tx, 1e-3)
+        assertTrue(abs(heavier.tx - anchored.tx) > 0.05)
+
+        val farScan = scan.copy(bssids = listOf(beacon.copy(beaconX = 200.0, beaconY = 0.0, beaconPosition = "200,0,L")))
+        val far = solve(listOf(anchor(1, 1, 0.0), farScan, mark, fix), venue)
+            .single { it.placement.frame == "ar:1" }.placement
+        assertFalse(far.seqs.contains(3))
+        val farReject = far.rejected.single { it.seq == 3 }
+        assertEquals(REJECT_FAR_FROM_WALK, farReject.reason)
+        assertEquals(200.0, farReject.residualM, 1.0)
+
+        val rejected = scan.copy(bssids = listOf(beacon.copy(beaconPositionReason = BEACON_REASON_OUT_OF_BOUNDS)))
+        val dropped = solve(listOf(anchor(1, 1, 0.0), rejected, mark, fix), venue)
+            .single { it.placement.frame == "ar:1" }.placement
+        assertFalse(dropped.seqs.contains(3))
+        assertTrue(dropped.rejected.none { it.reason == REJECT_FAR_FROM_WALK })
+
+        val untied = solve(lines, VenueMap.empty()).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(INTO_WALK, untied.into)
+        assertFalse(untied.seqs.contains(3))
+        assertTrue(untied.rejected.isEmpty())
+
+        val pinned = VenueGps(1L, 37.0, -122.0, 3.0, 8.0, 9.0)
+        val both = solve(
+            lines,
+            VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, false)), listOf(pinned)),
+        ).single { it.placement.frame == "ar:1" }.placement
+        assertEquals(8.0, both.tx, 0.5)
+        assertEquals(9.0, both.ty, 0.5)
+        assertTrue(both.seqs.contains(3))
+        assertTrue(both.rejected.none { it.reason == REJECT_FAR_FROM_WALK })
+    }
+
     private fun solve(
         lines: List<RecordedLine>,
         venue: VenueMap = VenueMap.empty(),

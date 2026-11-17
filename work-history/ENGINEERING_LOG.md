@@ -329,3 +329,10 @@
 - Approved plan: sandbox/plans/at-ap-session-20261116-2342-plan.md
 - Work: keep camera, steps, and rotation running during the at-AP card; live end pose; S() range; throttle retry; Android 11 manual
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-17 - custom beacon position execution start
+
+- Approved plan: sandbox/plans/beacon-position-20261117-0101-plan.md
+- Work: decode vendor element 221 OUI 57:4d:01 type 227 into BSSID name and position; judge the position at scan store; use an accepted position as a mark anchor
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+- Started from builds 03e44e8e45c8e950f80fbed17b5a581259513c9e

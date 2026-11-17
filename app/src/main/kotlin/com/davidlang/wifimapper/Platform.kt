@@ -329,6 +329,13 @@ fun toPending(result: ScanResult): PendingAp? {
         ies = ies.ies,
         apName = ies.apName,
         apNameSource = ies.apNameSource,
+        beaconRadio = ies.beaconRadio,
+        beaconLabel = ies.beaconLabel,
+        beaconX = ies.beaconX,
+        beaconY = ies.beaconY,
+        beaconFloor = ies.beaconFloor,
+        beaconVersion = ies.beaconVersion,
+        beaconPosition = ies.beaconPosition,
     )
     val responder = if ((mc || az) && Build.VERSION.SDK_INT >= 28) {
         try {
