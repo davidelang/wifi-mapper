@@ -140,6 +140,29 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun aBundledConstraintPastTheWeakLimitIsLeftOutOfTheDrawnFit() {
+        val bundled = (4..9).toList()
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0, utc = 1_000L, mono = 1_000L),
+            pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 1.0, utc = 2_000L, mono = 2_000L),
+        ) + bundled.map { seq ->
+            pose(seq, 1, 5.0, 0.0, east = 80.0, north = 0.0, accuracy = 1.0, utc = 3_000L + seq, mono = 3_000L + seq)
+        }
+        val placement = solve(lines).single().placement
+        assertEquals(GRADE_SOLID, placement.grade)
+        assertEquals(listOf(2, 3), placement.seqs)
+        assertEquals(0.0, placement.tx, 1e-6)
+        assertEquals(0.0, placement.ty, 1e-6)
+        val rejected = placement.rejected.filter { it.reason == REJECT_RESIDUAL }
+        assertEquals(bundled, rejected.map { it.seq }.sorted())
+        assertTrue(rejected.all { it.residualM > WalkConstants.RESIDUAL_WEAK_M })
+        val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
+        assertEquals(10.0, drawn.samples.first { it.seq == 3 }.x, 1e-6)
+        assertEquals(5.0, drawn.samples.first { it.seq == 5 }.x, 1e-6)
+    }
+
+    @Test
     fun aLowerResidualGradeKeepsTheDrawnPlacementUntilAFitIsInsideTheLimit() {
         val root = java.nio.file.Files.createTempDirectory("stretch-residual").toFile()
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")

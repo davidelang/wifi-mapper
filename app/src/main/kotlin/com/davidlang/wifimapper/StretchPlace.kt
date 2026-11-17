@@ -384,7 +384,8 @@ private fun fitConstraints(
         if (allowExclude && rows.size >= 2 && fitResidual != null && fitResidual > settings.residualWeakM && worst != null) {
             val err = constraintError(tx, ty, geometryYaw, scale, worst)
             val rest = rows.filter { it !== worst }
-            return closedFit(rest, rejected + RejectedFix(worst.seq, err, REJECT_RESIDUAL), false)
+            val seqs = worst.seqs.ifEmpty { listOf(worst.seq) }.distinct()
+            return closedFit(rest, rejected + seqs.map { RejectedFix(it, err, REJECT_RESIDUAL) }, false)
         }
         val marked = ArrayList(rejected)
         if (rows.size >= 2 && fitResidual != null && fitResidual > settings.residualSolidM && worst != null) {
