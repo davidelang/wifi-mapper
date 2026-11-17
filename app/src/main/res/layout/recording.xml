@@ -299,7 +299,7 @@
             android:layout_height="wrap_content"
             android:paddingTop="12dp" />
 
-        <android.opengl.GLSurfaceView
+        <View
             android:id="@+id/ar_view"
             android:layout_width="1dp"
             android:layout_height="1dp" />
