@@ -1643,13 +1643,19 @@ class LevelMapTest {
     }
 
     @Test
-    fun venueScreenPointUsesTheNorthFrameOnce() {
+    fun venueScreenPointUsesTheRawPoseTheMapDraws() {
         val heading = Math.PI / 2.0
         val scan = heardAr(1, 0.0, 10.0, "aa:aa:aa:aa:aa:01", "lobby", 1).first()
         val lines = listOf(northAnchor(9, 1, heading), scan)
-        val venue = posedScreenPoint(scan, lines, Similarity(tx = 3.0), emptyMap(), 99.0 to 99.0)
+        val venue = posedScreenPoint(
+            scan,
+            lines,
+            Similarity(tx = 3.0, radians = Math.PI / 2.0),
+            emptyMap(),
+            99.0 to 99.0,
+        )
         assertNotNull(venue)
-        assertEquals(13.0, venue!!.first, 1e-6)
+        assertEquals(-7.0, venue!!.first, 1e-6)
         assertEquals(0.0, venue.second, 1e-6)
         val hand = posedScreenPoint(
             scan,

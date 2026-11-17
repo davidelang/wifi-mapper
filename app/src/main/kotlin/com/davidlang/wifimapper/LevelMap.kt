@@ -271,8 +271,9 @@ internal fun LevelDrawing.inNorthFrame(lines: List<RecordedLine>, levelId: Strin
 }
 
 /**
- * Venue GPS tie and a hand fit, in the frame the map draws.
- * Compass yaw once, then [venueSim] or the stored similarity.
+ * The point the map draws.
+ * [venueSim] is applied to the raw pose, the same as [LevelDrawing.under].
+ * A hand fit is the compass yaw once, then that stored similarity.
  * A stretch with no fit keeps that north frame while any other fit is present.
  * No fit and no venue similarity keeps [stored].
  */
@@ -284,11 +285,11 @@ internal fun posedScreenPoint(
     stored: Pair<Double, Double>?,
 ): Pair<Double, Double>? {
     val raw = placeSample(line)
-    val north = if (raw == null) null else northFramePoint(lines, line, raw)
     if (venueSim != null) {
-        if (north == null) return null
-        return venueSim.apply(north.x, north.y)
+        if (raw == null) return null
+        return venueSim.apply(raw.x, raw.y)
     }
+    val north = if (raw == null) null else northFramePoint(lines, line, raw)
     if (north != null && raw != null) {
         val fit = fits[FrameFit(sourceRunOf(line), raw.key)]
         if (fit != null) return fit.apply(north.x, north.y)
