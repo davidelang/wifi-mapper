@@ -415,9 +415,16 @@ class RecordingActivity : Activity() {
         val (bleOnNow, bleAllow) = currentBle(id)
         app.recorder.setBleLive(bleOnNow, bleAllow)
         val association = try {
-            sampleAssociation(this)
+            attachLinkNames(this, sampleAssociation(this))
         } catch (_: Throwable) {
-            Association(associated = false)
+            val none = dhcpHostnameFields("present", null)
+            Association(
+                associated = false,
+                ptrOutcome = "not_available",
+                dhcpOutcome = none.outcome,
+                dhcpHostname = none.hostname,
+                dhcpHostnameUnavailable = none.unavailable,
+            )
         }
         val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
         val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
@@ -467,7 +474,8 @@ class RecordingActivity : Activity() {
             wifiMacSource = identity.wifiMacSource,
             wifiMacFactory = identity.wifiMacFactory,
             wifiMacUnavailable = identity.wifiMacUnavailable,
-            dhcpHostname = base.deviceLabel,
+            dhcpHostname = association.dhcpHostname,
+            dhcpHostnameUnavailable = association.dhcpHostnameUnavailable,
             netHostname = identity.netHostname,
             scanThrottle = if (sdkNow >= 30) throttleOn(getSystemService(WifiManager::class.java)) else null,
             checks = startupChecksOf(

@@ -1631,6 +1631,17 @@ class WalkCodecTest {
             rssi = -40,
             freqMhz = 5180,
             addresses = listOf(IpAddress("192.168.1.9", 24, "unique-local")),
+            ptr = "phone.example",
+            ptrOutcome = "failed",
+            ptrReason = "forward_mismatch",
+            domains = "example",
+            dhcpOutcome = "got",
+            dhcp = listOf(
+                DhcpOption("request", 12, "70686f6e65", "phone"),
+                DhcpOption("ack", 15, "6578616d706c65", "example"),
+            ),
+            dhcpHostname = "phone",
+            dhcpHostnameUnavailable = true,
         )
         h.recorder.start(level, fullRunInfo(), clocks(), association = assoc)
         assertFalse(h.recorder.onPressure(0.0, 1000.0))
@@ -1854,7 +1865,8 @@ class WalkCodecTest {
         wifiMacSource = "ip link",
         wifiMacFactory = "aa:bb:cc:dd:ee:ff",
         wifiMacUnavailable = true,
-        dhcpHostname = "phone",
+        dhcpHostname = "from-request",
+        dhcpHostnameUnavailable = true,
         netHostname = "pixel",
         scanThrottle = false,
         scanThrottleToggle = false,

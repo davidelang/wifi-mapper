@@ -47,6 +47,7 @@ data class RunInfo(
     val wifiMacFactory: String? = null,
     val wifiMacUnavailable: Boolean? = null,
     val dhcpHostname: String? = null,
+    val dhcpHostnameUnavailable: Boolean? = null,
     val netHostname: String? = null,
     val scanThrottle: Boolean? = null,
     val scanThrottleToggle: Boolean? = null,
@@ -89,6 +90,13 @@ data class IpAddress(val address: String, val prefixLength: Int, val scope: Stri
     companion object
 }
 
+data class DhcpOption(
+    val side: String,
+    val id: Int,
+    val hex: String,
+    val text: String? = null,
+)
+
 data class Association(
     val associated: Boolean,
     val ssidUnreadable: Boolean? = null,
@@ -97,9 +105,29 @@ data class Association(
     val rssi: Int? = null,
     val freqMhz: Int? = null,
     val addresses: List<IpAddress>? = null,
+    val ptr: String? = null,
+    val ptrOutcome: String? = null,
+    val ptrReason: String? = null,
+    val domains: String? = null,
+    val dhcpOutcome: String? = null,
+    val dhcp: List<DhcpOption>? = null,
+    val dhcpHostname: String? = null,
+    val dhcpHostnameUnavailable: Boolean? = null,
 ) {
     companion object
 }
+
+/** Link facts only. A PTR or DHCP result does not by itself count as a new association. */
+fun Association.linkFacts(): Association = copy(
+    ptr = null,
+    ptrOutcome = null,
+    ptrReason = null,
+    domains = null,
+    dhcpOutcome = null,
+    dhcp = null,
+    dhcpHostname = null,
+    dhcpHostnameUnavailable = null,
+)
 
 /** Chassis id, port id, and system name. A missing part is omitted. */
 data class LldpId(
@@ -574,6 +602,7 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("wifi_mac_factory", wifiMacFactory)
     if (wifiMacUnavailable == true) o.put("wifi_mac_unavailable", true)
     o.putValue("dhcp_hostname", dhcpHostname)
+    if (dhcpHostnameUnavailable == true) o.put("dhcp_hostname_unavailable", true)
     o.putValue("net_hostname", netHostname)
     if (scanThrottle != null) o.put("scan_throttle", scanThrottle)
     if (scanThrottleToggle != null) o.put("scan_throttle_toggle", scanThrottleToggle)
@@ -655,6 +684,7 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     wifiMacFactory = o.optStringOrNull("wifi_mac_factory"),
     wifiMacUnavailable = if (o.optBoolOrNull("wifi_mac_unavailable") == true) true else null,
     dhcpHostname = o.optStringOrNull("dhcp_hostname"),
+    dhcpHostnameUnavailable = if (o.optBoolOrNull("dhcp_hostname_unavailable") == true) true else null,
     netHostname = o.optStringOrNull("net_hostname"),
     scanThrottle = o.optBoolOrNull("scan_throttle"),
     scanThrottleToggle = o.optBoolOrNull("scan_throttle_toggle"),
@@ -1362,6 +1392,26 @@ private fun Association.write(o: JSONObject) {
             }
         })
     }
+    body.putValue("ptr", ptr)
+    body.putValue("ptr_outcome", ptrOutcome)
+    body.putValue("ptr_reason", ptrReason)
+    body.putValue("domains", domains)
+    body.putValue("dhcp_outcome", dhcpOutcome)
+    if (dhcp != null) {
+        body.put("dhcp", JSONArray().apply {
+            dhcp.forEach {
+                put(
+                    JSONObject()
+                        .put("side", it.side)
+                        .put("id", it.id)
+                        .put("hex", it.hex)
+                        .putValue("text", it.text),
+                )
+            }
+        })
+    }
+    body.putValue("dhcp_hostname", dhcpHostname)
+    if (dhcpHostnameUnavailable == true) body.put("dhcp_hostname_unavailable", true)
     o.put("association", body)
 }
 
@@ -1383,7 +1433,27 @@ private fun Association.Companion.parse(o: JSONObject): Association {
         rssi = o.optIntOrNull("rssi"),
         freqMhz = o.optIntOrNull("freq_mhz"),
         addresses = addresses,
+        ptr = o.optStringOrNull("ptr"),
+        ptrOutcome = o.optStringOrNull("ptr_outcome"),
+        ptrReason = o.optStringOrNull("ptr_reason"),
+        domains = o.optStringOrNull("domains"),
+        dhcpOutcome = o.optStringOrNull("dhcp_outcome"),
+        dhcp = if (o.has("dhcp")) parseDhcpOptions(o.getJSONArray("dhcp")) else null,
+        dhcpHostname = o.optStringOrNull("dhcp_hostname"),
+        dhcpHostnameUnavailable = if (o.optBoolOrNull("dhcp_hostname_unavailable") == true) true else null,
     )
+}
+
+private fun parseDhcpOptions(arr: JSONArray): List<DhcpOption> {
+    val out = ArrayList<DhcpOption>()
+    for (i in 0 until arr.length()) {
+        val item = arr.optJSONObject(i) ?: continue
+        val side = item.optStringOrNull("side") ?: continue
+        val id = item.optIntOrNull("id") ?: continue
+        val hex = item.optStringOrNull("hex") ?: continue
+        out.add(DhcpOption(side, id, hex, item.optStringOrNull("text")))
+    }
+    return out
 }
 
 /** A delivery is fresh when its (bssid, heard_us) list differs from the previous one. The first list is fresh. */

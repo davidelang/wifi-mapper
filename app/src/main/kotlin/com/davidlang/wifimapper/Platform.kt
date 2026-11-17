@@ -679,7 +679,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         bleStop = false
         bleDropped.set(0L)
         bleQueue.clear()
-        lastAssociation = options.association
+        lastAssociation = options.association.linkFacts()
         lastAttemptDoneElapsed = SystemClock.elapsedRealtimeNanos()
         lastStepRaw = null
         synchronized(joinLock) { lldpWritten.clear() }
@@ -822,6 +822,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     fun stop() {
+        LinkNames.stop()
         releaseApJoin()
         synchronized(sleepLock) {
             if (!running) {
@@ -1195,11 +1196,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         val up = synchronized(lldpLock) { lldpProcess != null }
         val plan = atApListen(candidate, listenOn, assoc.bssid, up, Build.VERSION.SDK_INT >= 29)
+        var joined = false
         if (plan == AtApListen.JOIN) {
             val target = atApJoinTarget(candidate, assoc.bssid)
             if (target != null) {
                 joinHeld = true
-                val joined = try {
+                joined = try {
                     requestOpenJoin(target.ssid, target.bssid, target.owe, 0)
                 } catch (_: Throwable) {
                     false
@@ -1221,7 +1223,24 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } else {
             null
         }
+        if (joined) recordJoinedNames()
         return Resolved(atApIdentity(candidate.apName, frame != null), atApLldpOutcome(plan, frame != null), mismatch)
+    }
+
+    /** After an at-AP join that was already going to happen. Does not start another join. */
+    private fun recordJoinedNames() {
+        val now = try {
+            sampleAssociation(context)
+        } catch (_: Throwable) {
+            Association(associated = false)
+        }
+        val named = try {
+            attachLinkNames(context, now)
+        } catch (_: Throwable) {
+            now.copy(ptrOutcome = "not_available", dhcpOutcome = "not_available", dhcpHostnameUnavailable = true)
+        }
+        writeLine { recorder.addAssociation(clocks(), named) }
+        lastAssociation = named.linkFacts()
     }
 
     private fun waitForScan(seqAtPress: Int?, timeoutMs: Long): HeldScan? {

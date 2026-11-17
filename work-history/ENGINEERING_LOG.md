@@ -283,3 +283,8 @@
 - Approved plan: sandbox/plans/ble-no-list-off-20261116-0922-plan.md
 - Work: skip the walk scan when the allow list is empty, record ble_reason no_list, and stop saying an empty list records every device
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-16 - DHCP hostname from request and ACK
+
+- Implementing sandbox/plans/dhcp-hostname-20261116-0942-plan.md on master at 33c6718e.
+- Stop copying device_label into dhcp_hostname. Record PTR and DHCP request/ACK on the association line. Update the format doc and the format-key sample.

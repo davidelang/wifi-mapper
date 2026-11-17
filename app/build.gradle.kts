@@ -90,6 +90,7 @@ android {
         jniLibs {
             useLegacyPackaging = true
             keepDebugSymbols += "**/liblldp_listen.so"
+            keepDebugSymbols += "**/libdhcp_listen.so"
         }
     }
 }
