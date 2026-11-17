@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.ArrayDeque
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ExecutorService
@@ -176,6 +177,9 @@ data class LiveWalk(
     val drawn: Map<StretchRef, StretchPlacement>,
 )
 
+/** Recent compass headings kept so an anchor can store the spread at that moment. */
+private const val FIELD_HEADING_CAP = 32
+
 class WalkRecorder(
     private val runs: DirectoryRuns,
     private val catalog: LevelCatalog,
@@ -199,6 +203,7 @@ class WalkRecorder(
         synchronized(this) { venueMaps[level] ?: VenueMap.empty() }
     }
     @Volatile var fieldUt: Double? = null
+    private val fieldHeadings = ArrayDeque<Double>()
     private var pendingShift: PlacementShift? = null
     private val pendingPlace = ArrayList<Int>()
     private val closedPlacements = HashMap<StretchRef, StretchPlacement>()
@@ -331,6 +336,7 @@ class WalkRecorder(
         originToWrite = null
         anchoredGeneration = null
         fieldUt = null
+        fieldHeadings.clear()
         pendingShift = null
         stepDriftLimitM = info.stepDriftM ?: WalkConstants.STEP_DRIFT_M
         levelId = level
@@ -505,10 +511,12 @@ class WalkRecorder(
         if (anchoredGeneration == generation) return null
         val source = if (anchoredGeneration == null) "start" else "magnetic"
         anchoredGeneration = generation
+        val field = fieldUt?.takeIf { it.isFinite() }
+        val spread = fieldSpreadNow(heading)
         return append(
             "anchor",
             clocks,
-            anchor = NorthAnchor(generation, heading, "magnetic", source, headingAccuracyRad),
+            anchor = NorthAnchor(generation, heading, "magnetic", source, headingAccuracyRad, field, spread),
         )
     }
 
@@ -707,6 +715,22 @@ class WalkRecorder(
 
     fun noteFieldUt(ut: Double) {
         if (ut.isFinite() && ut >= 0.0) fieldUt = ut
+    }
+
+    /** One compass heading. The anchor stores the spread of the recent headings. */
+    fun noteHeading(heading: Double) {
+        if (!heading.isFinite()) return
+        synchronized(this) {
+            fieldHeadings.addLast(heading)
+            while (fieldHeadings.size > FIELD_HEADING_CAP) fieldHeadings.removeFirst()
+        }
+    }
+
+    private fun fieldSpreadNow(heading: Double?): Double? {
+        val sample = ArrayList<Double>(fieldHeadings.size + 1)
+        sample.addAll(fieldHeadings)
+        if (heading != null && heading.isFinite()) sample.add(heading)
+        return headingSpread(sample)
     }
 
     fun takeMapShift(): PlacementShift? = synchronized(this) {
@@ -954,7 +978,6 @@ class WalkRecorder(
         val closed: Map<StretchRef, StretchPlacement>,
         val drawn: Map<StretchRef, StretchPlacement>,
         val settings: PlaceSettings,
-        val fieldUt: Double?,
     )
 
     private fun placeLoop(generation: Int) {
@@ -979,7 +1002,6 @@ class WalkRecorder(
                     HashMap(closedPlacements),
                     HashMap(drawnPlacements),
                     placeSettings(),
-                    fieldUt,
                 )
             }
             var notify: (() -> Unit)? = null
@@ -991,7 +1013,6 @@ class WalkRecorder(
                     job.lines,
                     venues,
                     job.settings,
-                    job.fieldUt,
                     job.seqs,
                     job.closed,
                     job.drawn,

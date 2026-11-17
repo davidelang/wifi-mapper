@@ -1679,6 +1679,9 @@ class WalkCodecTest {
             Fix(lat = 1.0, lon = 2.0, accuracyM = 4.0, source = "differential"),
             trailLocation(),
         )
+        h.recorder.noteFieldUt(48.0)
+        h.recorder.noteHeading(0.25)
+        h.recorder.noteHeading(0.27)
         h.recorder.addAnchor(clocks(), 7, 0.25, 0.01)
         h.recorder.addScan(
             clocks(),

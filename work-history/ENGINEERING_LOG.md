@@ -298,3 +298,9 @@
 
 - Implementing sandbox/plans/startup-more-permissions-20261116-2049-plan.md on master at 96b060a2.
 - Add check-screen rows and checks keys for NEARBY_WIFI_DEVICES (API 33+) and ACTIVITY_RECOGNITION (API 29+). Rows open app details. Manual and format sample name both.
+
+## 2026-11-16 - compass quality stays with its stretch
+
+- Implementing sandbox/plans/compass-per-stretch-20261116-2058-plan.md on master at 61c7f1bc.
+- Store field_ut and field_spread_rad on the anchor when it is written. Score each stretch from its own anchor. Count direction readings that share a constraint as one.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

@@ -668,8 +668,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 Sensor.TYPE_ROTATION_VECTOR -> {
                     val r = FloatArray(9)
                     SensorManager.getRotationMatrixFromVector(r, event.values)
-                    lastHeading = uprightHeadingRadians(r)
+                    val heading = uprightHeadingRadians(r)
+                    lastHeading = heading
                     lastHeadingAccuracy = rotationHeadingAccuracy(event.values)
+                    recorder.noteHeading(heading)
                     if (stepsOn) publishSteps()
                 }
                 Sensor.TYPE_MAGNETIC_FIELD -> {

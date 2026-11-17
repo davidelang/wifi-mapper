@@ -248,6 +248,8 @@ data class NorthAnchor(
     val headingFrame: String,
     val source: String,
     val headingAccuracyRad: Double?,
+    val fieldUt: Double? = null,
+    val fieldSpreadRad: Double? = null,
 ) {
     companion object
 }
@@ -1023,6 +1025,8 @@ private fun NorthAnchor.write(o: JSONObject) {
     o.put("heading_frame", headingFrame)
     o.put("source", source)
     o.putValue("heading_accuracy_rad", headingAccuracyRad)
+    o.putValue("field_ut", fieldUt)
+    o.putValue("field_spread_rad", fieldSpreadRad)
 }
 
 private fun StretchPlacement.write(o: JSONObject) {
@@ -1130,6 +1134,8 @@ private fun NorthAnchor.Companion.parse(o: JSONObject) = NorthAnchor(
     headingFrame = o.optString("heading_frame", "magnetic"),
     source = o.optString("source", "magnetic"),
     headingAccuracyRad = o.optDoubleOrNull("heading_accuracy_rad"),
+    fieldUt = o.optDoubleOrNull("field_ut"),
+    fieldSpreadRad = o.optDoubleOrNull("field_spread_rad"),
 )
 
 private fun StepSample.toJson(): JSONObject {

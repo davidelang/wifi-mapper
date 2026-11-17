@@ -145,9 +145,8 @@ fun openWalkPlacements(
     lines: List<RecordedLine>,
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
-    fieldUt: Double?,
 ): PlacementIndex? {
-    val solved = solvePlacements(lines, venues, settings, fieldUt)
+    val solved = solvePlacements(lines, venues, settings)
     if (solved.isEmpty()) return null
     val map = LinkedHashMap<StretchRef, StretchPlacement>()
     for (item in solved) {
@@ -197,7 +196,6 @@ fun solvePlacements(
     lines: List<RecordedLine>,
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
-    fieldUt: Double?,
 ): List<SolvedStretch> {
     if (countFullWalkSolves) fullWalkSolveCount.incrementAndGet()
     val groups = groupStretches(lines)
@@ -216,7 +214,6 @@ fun solvePlacements(
                 lines,
                 venues,
                 settings,
-                fieldUt,
                 shared,
                 soFar,
             )
@@ -307,7 +304,7 @@ private data class Constraint(
 
 private data class StopStats(val fixCount: Int, val spanMs: Long, val spreadM: Double, val accuracyM: Double)
 
-private data class Reading(val yaw: Double, val quality: Double)
+private data class Reading(val yaw: Double, val quality: Double, val seqs: Set<Int>)
 
 private fun solveOne(
     key: StretchRef,
@@ -315,22 +312,22 @@ private fun solveOne(
     lines: List<RecordedLine>,
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
-    fieldUt: Double?,
     shared: List<Constraint>,
     known: Map<StretchRef, StretchPlacement>,
 ): StretchPlacement {
     val venue = venues[key.level] ?: VenueMap.empty()
     val spread = headingSpread(members.mapNotNull { it.location?.heading })
+    val field = anchorFieldUt(lines, key)
     val absolute = absoluteConstraints(key, members, lines, venue, settings, venues)
     val constraints = absolute + shared.filter { it.seq !in absolute.flatMap { row -> row.seqs }.toSet() }
     if (constraints.isNotEmpty()) {
         val into = if (constraints.any { it.intoVenue }) INTO_VENUE else INTO_WALK
-        return fitConstraints(key, members, lines, settings, fieldUt, spread, constraints, into)
+        return fitConstraints(key, members, lines, settings, field, spread, constraints, into)
     }
     if (key.frame.startsWith("ar:")) {
-        return bridgeOrUnplaced(key, members, lines, settings, fieldUt, spread, known)
+        return bridgeOrUnplaced(key, members, lines, settings, field, spread, known)
     }
-    return base(key, GRADE_WEAK, 0.0, 0.0, 1.0, emptyList(), null, fieldUt, spread, null)
+    return base(key, GRADE_WEAK, 0.0, 0.0, 1.0, emptyList(), null, field, spread, null)
 }
 
 private fun fitConstraints(
@@ -344,7 +341,7 @@ private fun fitConstraints(
     into: String,
 ): StretchPlacement {
     val compass = compassYaw(lines, key)
-    val compassQ = compassQuality(fieldUt, spread, anchorAccuracy(lines, key))
+    val compassQ = compassQuality(fieldUt, anchorQualitySpread(lines, key, spread), anchorAccuracy(lines, key))
     val readings = directionReadings(constraints)
     val choice = chooseDirection(readings, compass, compassQ, settings)
     if (key.frame.startsWith("ar:") && constraints.size < 2 && !choice.directionChosen) {
@@ -429,9 +426,9 @@ private fun chooseDirection(
     if (disagree.isEmpty()) {
         return DirectionChoice(null, false, null, false, true)
     }
-    val group = largestAgreeing(disagree, limit)
-    if (group.size >= 2) {
-        return DirectionChoice(circMean(group.map { it.yaw }), true, "two_directions", false, true)
+    val independent = independentAgreeing(disagree, limit)
+    if (independent != null) {
+        return DirectionChoice(circMean(independent.map { it.yaw }), true, "two_directions", false, true)
     }
     val best = disagree.maxByOrNull { it.quality }
     if (best != null && best.quality >= 2.0 * compassQ) {
@@ -459,6 +456,28 @@ private fun largestAgreeing(readings: List<Reading>, limit: Double): List<Readin
     return best
 }
 
+/** Largest set that agrees and contains two readings with no shared constraint. */
+private fun independentAgreeing(readings: List<Reading>, limit: Double): List<Reading>? {
+    var best: List<Reading>? = null
+    for (seed in readings) {
+        val group = readings.filter { angDiff(it.yaw, seed.yaw) <= limit }
+        if (!groupAgree(group, limit) || !twoIndependent(group)) continue
+        if (best == null || group.size > best.size) best = group
+    }
+    return best
+}
+
+/** Two readings are independent when they share no constraint. */
+private fun twoIndependent(readings: List<Reading>): Boolean {
+    for (i in readings.indices) {
+        val left = readings[i].seqs
+        for (j in i + 1 until readings.size) {
+            if (left.none { it in readings[j].seqs }) return true
+        }
+    }
+    return false
+}
+
 private fun directionReadings(constraints: List<Constraint>): List<Reading> {
     val out = ArrayList<Reading>()
     for (i in constraints.indices) {
@@ -474,7 +493,7 @@ private fun directionReadings(constraints: List<Constraint>): List<Reading> {
             if (local < 0.5 || world < 0.5) continue
             val yaw = wrapPi(atan2(wy, wx) - atan2(ly, lx))
             val acc = max(max(a.accuracyM, b.accuracyM), 0.5)
-            out += Reading(yaw, world / acc)
+            out += Reading(yaw, world / acc, (a.seqs + b.seqs).toSet())
         }
     }
     return out
@@ -1042,6 +1061,17 @@ private fun compassYaw(lines: List<RecordedLine>, key: StretchRef): Double? {
     return -heading
 }
 
+/** The magnitude stored on this stretch's anchor. A missing key is not another stretch's field. */
+private fun anchorFieldUt(lines: List<RecordedLine>, key: StretchRef): Double? {
+    return anchorLine(lines, key)?.anchor?.fieldUt?.takeIf { it.isFinite() }
+}
+
+/** Spread stored on the anchor. An older anchor keeps the stretch's own heading spread. */
+private fun anchorQualitySpread(lines: List<RecordedLine>, key: StretchRef, memberSpread: Double?): Double? {
+    val stored = anchorLine(lines, key)?.anchor?.fieldSpreadRad
+    return if (stored != null && stored.isFinite()) stored else memberSpread
+}
+
 private fun anchorAccuracy(lines: List<RecordedLine>, key: StretchRef): Double? {
     if (!key.frame.startsWith("ar:")) return null
     val generation = key.frame.removePrefix("ar:").toIntOrNull() ?: return null
@@ -1061,7 +1091,7 @@ private fun compassQuality(fieldUt: Double?, spread: Double?, accuracy: Double?)
     return quality
 }
 
-private fun headingSpread(headings: List<Double>): Double? {
+internal fun headingSpread(headings: List<Double>): Double? {
     if (headings.size < 2) return null
     var x = 0.0
     var y = 0.0
@@ -1175,7 +1205,6 @@ internal fun solveTouched(
     lines: List<RecordedLine>,
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
-    fieldUt: Double?,
     freshSeqs: Set<Int>,
     closedKnown: Map<StretchRef, StretchPlacement>,
     drawnKnown: Map<StretchRef, StretchPlacement>,
@@ -1201,7 +1230,6 @@ internal fun solveTouched(
                 lines,
                 venues,
                 settings,
-                fieldUt,
                 shared,
                 soFar,
             )

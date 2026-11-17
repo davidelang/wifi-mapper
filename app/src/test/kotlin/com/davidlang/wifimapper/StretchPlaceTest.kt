@@ -15,6 +15,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 
 class StretchPlaceTest {
     @Test
@@ -183,11 +184,109 @@ class StretchPlaceTest {
         assertNull(placement.yawRad)
         assertNull(placement.compassRejected)
         assertNull(placement.rejectReason)
-        val badField = solve(listOf(anchor(1, 1, 0.0), pose(2, 1, 0.0, 0.0, east = 1.0, north = 2.0, accuracy = 3.0)), field = 10.0)
+        val badAnchor = line(1, "anchor", anchor = NorthAnchor(1, 0.0, "magnetic", "magnetic", null, fieldUt = 10.0))
+        val badField = solve(listOf(badAnchor, pose(2, 1, 0.0, 0.0, east = 1.0, north = 2.0, accuracy = 3.0)))
             .single().placement
         assertNull(badField.compassRejected)
         assertEquals(10.0, badField.fieldUt!!, 0.0)
         assertEquals(GRADE_STRONG, badField.grade)
+    }
+
+    @Test
+    fun threeFixesOnOneLineDoNotRejectTheCompass() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            gpsAlong(2, 0.0),
+            gpsAlong(3, 10.0),
+            gpsAlong(4, 20.0),
+        )
+        val placement = solve(lines, settings = PlaceSettings(gpsPairFactor = 0.5)).single().placement
+        assertNull(placement.compassRejected)
+        assertNull(placement.rejectReason)
+        assertNull(placement.yawRad)
+    }
+
+    @Test
+    fun oneStrongPairStillRejectsTheCompass() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            gpsAlong(2, 0.0, accuracy = 3.0),
+            gpsAlong(3, 20.0, accuracy = 3.0),
+        )
+        val placement = solve(lines).single().placement
+        assertEquals(true, placement.compassRejected)
+        assertEquals("quality", placement.rejectReason)
+    }
+
+    @Test
+    fun aStretchWithNoFieldIsNotPenalizedByAnotherStretch() {
+        val lines = listOf(
+            line(1, "anchor", anchor = NorthAnchor(1, 0.0, "magnetic", "start", null, fieldUt = 5.0)),
+            gpsAlong(2, 0.0, accuracy = 3.0),
+            gpsAlong(3, 10.0, accuracy = 3.0),
+            anchor(4, 2, 0.0),
+            gpsAlong(5, 0.0, generation = 2, accuracy = 3.0),
+            gpsAlong(6, 10.0, generation = 2, accuracy = 3.0),
+        )
+        val solved = solve(lines)
+        val bad = solved.single { it.placement.frame == "ar:1" }.placement
+        val clean = solved.single { it.placement.frame == "ar:2" }.placement
+        assertEquals(true, bad.compassRejected)
+        assertEquals("quality", bad.rejectReason)
+        assertEquals(5.0, bad.fieldUt!!, 0.0)
+        assertNull(clean.compassRejected)
+        assertNull(clean.rejectReason)
+        assertNull(clean.fieldUt)
+        assertNull(clean.yawRad)
+    }
+
+    @Test
+    fun aLaterFieldDoesNotRewriteAnEarlierStretch() {
+        val root = java.nio.file.Files.createTempDirectory("stretch-field").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
+        recorder.noteHeading(0.0)
+        recorder.noteHeading(0.02)
+        recorder.noteFieldUt(40.0)
+        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        val anchorText = recorder.recordedLines().first { it.type == "anchor" }.text()
+        val stored = RecordedLine.parse(anchorText).anchor!!
+        assertEquals(40.0, stored.fieldUt!!, 0.0)
+        assertTrue(stored.fieldSpreadRad != null && stored.fieldSpreadRad!! > 0.0)
+        assertTrue(anchorText.contains("\"field_ut\""))
+        assertTrue(anchorText.contains("\"field_spread_rad\""))
+        assertEquals(1, JSONObject(anchorText).getInt("v"))
+        atField(recorder, 3, 0.0)
+        atField(recorder, 4, 10.0)
+        recorder.joinPlacement()
+        val placed = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        assertNull(placed.compassRejected)
+        assertNull(placed.yawRad)
+        assertEquals(40.0, placed.fieldUt!!, 0.0)
+        recorder.noteFieldUt(5.0)
+        recorder.addPosition(
+            Clocks(5, 5),
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 1, ArPose(10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                heading = 1.0,
+            ),
+        )
+        recorder.joinPlacement()
+        val still = recorder.recordedLines().first { it.type == "anchor" }
+        assertEquals(anchorText, still.text())
+        assertEquals(40.0, still.anchor!!.fieldUt!!, 0.0)
+        assertEquals(stored.fieldSpreadRad!!, still.anchor!!.fieldSpreadRad!!, 0.0)
+        val after = recorder.liveWalk().drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
+        assertEquals(placed.grade, after.grade)
+        assertEquals(placed.yawRad, after.yawRad)
+        assertEquals(40.0, after.fieldUt!!, 0.0)
+        assertNull(after.compassRejected)
+        val written = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        assertEquals(placed.grade, written.grade)
+        assertEquals(placed.yawRad, written.yawRad)
+        assertEquals(40.0, written.fieldUt!!, 0.0)
+        recorder.close()
     }
 
     @Test
@@ -531,7 +630,6 @@ class StretchPlaceTest {
                 "B" to VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 4.0, 5.0, 1.0, false)), emptyList()),
             ),
             PlaceSettings(),
-            null,
         ).single().placement
         assertEquals(GRADE_WEAK, other.grade)
         assertNull(other.bridge)
@@ -747,7 +845,6 @@ class StretchPlaceTest {
                 live.lines,
                 mapOf(level to VenueMap.empty()),
                 recorder.placeSettings(),
-                recorder.fieldUt,
             )
             assertEquals(1, fullWalkSolveCount.get() - solvesAt)
             assertTrue(before.contentEquals(runs.readBytes(recorder.openRunId!!)))
@@ -981,7 +1078,6 @@ class StretchPlaceTest {
             recorder.liveWalk().lines,
             mapOf(level to venue),
             recorder.placeSettings(),
-            recorder.fieldUt,
         )
         val sample = recorder.liveWalk().lines.first { it.type == "position" && it.location?.arcore?.generation == 1 }
         val openPlace = opened!!.get(sample, "ar:1")!!
@@ -1086,7 +1182,6 @@ class StretchPlaceTest {
                 recorder.liveWalk().lines,
                 mapOf(level to venue),
                 recorder.placeSettings(),
-                recorder.fieldUt,
             )
             assertEquals(1, fullWalkSolveCount.get() - solvesAt)
             assertTrue(beforeBytes.contentEquals(runs.readBytes(run)))
@@ -1248,7 +1343,6 @@ class StretchPlaceTest {
             lines,
             mapOf("L" to offset, "A" to offset, "B" to offset),
             PlaceSettings(venueMaxM = 40.0),
-            null,
         ).single { it.placement.frame == "ar:1" }.placement
         assertFalse(dropped.seqs.contains(2))
         assertEquals(REJECT_FAR_FROM_WALK, dropped.rejected.single().reason)
@@ -1393,8 +1487,12 @@ class StretchPlaceTest {
         )
     }
 
-    private fun solve(lines: List<RecordedLine>, venue: VenueMap = VenueMap.empty(), field: Double? = null): List<SolvedStretch> {
-        return solvePlacements(lines, mapOf("L" to venue, "A" to venue, "B" to venue), PlaceSettings(), field)
+    private fun solve(
+        lines: List<RecordedLine>,
+        venue: VenueMap = VenueMap.empty(),
+        settings: PlaceSettings = PlaceSettings(),
+    ): List<SolvedStretch> {
+        return solvePlacements(lines, mapOf("L" to venue, "A" to venue, "B" to venue), settings)
     }
 
     private fun attach(lines: List<RecordedLine>): List<RecordedLine> {
@@ -1413,6 +1511,28 @@ class StretchPlaceTest {
                 location = LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0), goodSource = "steps", heading = 0.0),
             ),
             pose(3, 2, 1.0, 2.0, drift = drift, stepsAt = 0.4 to 0.0),
+        )
+    }
+
+    private fun gpsAlong(seq: Int, x: Double, generation: Int = 1, accuracy: Double = 8.0): RecordedLine {
+        val east = x * cos(PI / 6.0)
+        val north = x * sin(PI / 6.0)
+        return pose(seq, generation, x, 0.0, east = east, north = north, accuracy = accuracy)
+    }
+
+    private fun atField(recorder: WalkRecorder, clock: Long, x: Double) {
+        val lat = 37.0
+        val east = x * cos(PI / 6.0)
+        val north = x * sin(PI / 6.0)
+        val lon = -122.0 + Math.toDegrees(east / (6_378_137.0 * cos(Math.toRadians(lat))))
+        val moved = lat + Math.toDegrees(north / 6_378_137.0)
+        recorder.addPosition(
+            Clocks(clock, clock),
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                gps = Fix(moved, lon, accuracyM = 3.0, timeMs = clock),
+                heading = 0.0,
+            ),
         )
     }
 
