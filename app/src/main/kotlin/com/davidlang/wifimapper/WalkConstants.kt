@@ -39,6 +39,8 @@ object WalkConstants {
     const val RSSI_MIN_APS = 4
     const val RSSI_MIN_DBM = -82
     const val RSSI_AGREE_DB = 10.0
+    const val FIELD_UT_MIN = 25.0
+    const val FIELD_UT_MAX = 65.0
     const val POSITION_INTERVAL_MS = 500L
     const val SOURCE_MAX_AGE_NS = 2_000_000_000L
     const val NTRIP_INTERVAL_MS = 180_000L

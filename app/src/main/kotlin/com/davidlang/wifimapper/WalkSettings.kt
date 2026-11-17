@@ -241,6 +241,14 @@ object WalkSettings {
 
     fun setRssiAgreeDb(context: Context, db: Double) = putPositive(context, RSSI_AGREE_DB, db)
 
+    fun fieldUtMin(context: Context): Double = positive(context, FIELD_UT_MIN, WalkConstants.FIELD_UT_MIN)
+
+    fun setFieldUtMin(context: Context, microtesla: Double) = putPositive(context, FIELD_UT_MIN, microtesla)
+
+    fun fieldUtMax(context: Context): Double = positive(context, FIELD_UT_MAX, WalkConstants.FIELD_UT_MAX)
+
+    fun setFieldUtMax(context: Context, microtesla: Double) = putPositive(context, FIELD_UT_MAX, microtesla)
+
     fun atApConfirm(context: Context): Boolean = storedBool(context, "at_ap_confirm") ?: true
 
     fun atApSsidFilter(context: Context): Boolean = storedBool(context, "at_ap_ssid_filter") ?: true
@@ -286,6 +294,8 @@ object WalkSettings {
         rssiMinAps = rssiMinAps(context),
         rssiMinDbm = rssiMinDbm(context),
         rssiAgreeDb = rssiAgreeDb(context),
+        fieldUtMin = fieldUtMin(context),
+        fieldUtMax = fieldUtMax(context),
     )
 
     fun thresholds(context: Context): RssiThresholds {
@@ -457,6 +467,8 @@ object WalkSettings {
     private const val RSSI_MIN_APS = "rssi_min_aps"
     private const val RSSI_MIN_DBM = "rssi_min_dbm"
     private const val RSSI_AGREE_DB = "rssi_agree_db"
+    private const val FIELD_UT_MIN = "field_ut_min"
+    private const val FIELD_UT_MAX = "field_ut_max"
     private const val CONTENTION_FLOOR = "contention_floor_dbm"
     private const val CONTENTION_MARGIN = "contention_margin_db"
     private const val CONTENTION_TINT = "contention_tint"

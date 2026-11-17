@@ -472,6 +472,8 @@ class RecordingActivity : Activity() {
             rssiMinAps = WalkSettings.rssiMinAps(this),
             rssiMinDbm = WalkSettings.rssiMinDbm(this),
             rssiAgreeDb = WalkSettings.rssiAgreeDb(this),
+            fieldUtMin = WalkSettings.fieldUtMin(this),
+            fieldUtMax = WalkSettings.fieldUtMax(this),
             wifiIface = identity.iface,
             wifiMac = identity.wifiMac,
             wifiMacSource = identity.wifiMacSource,

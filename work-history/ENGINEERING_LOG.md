@@ -311,3 +311,9 @@
 - A count-based solid grade drops past residual_solid_m and residual_strong_m. Over residual_weak_m the worst constraint is left out and the fit is solved once more.
 - The live map keeps a higher drawing and the recording screen names that fix. The three limits are walk settings on the run line.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-16 - range geometry and step drift
+
+- Implementing sandbox/plans/placement-quality-20261116-2212-plan.md on master at a56eb3b57fcc0cc260f4e2edfbf2535e3cb743aa.
+- A one-responder range fit along a line stays the closed form with geometry line. An L path or three responders is ok. Steps with two fixes store heading_drift_rad_per_m and draw it. Field band and UWB azimuth use existing limits.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

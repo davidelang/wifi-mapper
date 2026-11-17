@@ -75,6 +75,8 @@ data class RunInfo(
     val rssiMinAps: Int? = null,
     val rssiMinDbm: Int? = null,
     val rssiAgreeDb: Double? = null,
+    val fieldUtMin: Double? = null,
+    val fieldUtMax: Double? = null,
     val ntripHost: String? = null,
     val ntripMount: String? = null,
     val ntripIntervalMs: Long? = null,
@@ -652,6 +654,8 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("rssi_min_aps", rssiMinAps)
     o.putValue("rssi_min_dbm", rssiMinDbm)
     o.putValue("rssi_agree_db", rssiAgreeDb)
+    o.putValue("field_ut_min", fieldUtMin)
+    o.putValue("field_ut_max", fieldUtMax)
     o.putValue("ntrip_host", ntripHost)
     o.putValue("ntrip_mount", ntripMount)
     o.putValue("ntrip_interval_ms", ntripIntervalMs)
@@ -734,6 +738,8 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     rssiMinAps = o.optIntOrNull("rssi_min_aps"),
     rssiMinDbm = o.optIntOrNull("rssi_min_dbm"),
     rssiAgreeDb = o.optDoubleOrNull("rssi_agree_db"),
+    fieldUtMin = o.optDoubleOrNull("field_ut_min"),
+    fieldUtMax = o.optDoubleOrNull("field_ut_max"),
     ntripHost = o.optStringOrNull("ntrip_host"),
     ntripMount = o.optStringOrNull("ntrip_mount"),
     ntripIntervalMs = o.optLongOrNull("ntrip_interval_ms"),
@@ -1078,6 +1084,8 @@ private fun StretchPlacement.write(o: JSONObject) {
     o.putValue("near_label", nearLabel)
     if (bridge == true) o.put("bridge", true)
     o.putValue("into", into)
+    o.putValue("geometry", geometry)
+    o.putValue("heading_drift_rad_per_m", headingDriftRadPerM)
 }
 
 private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
@@ -1134,6 +1142,8 @@ private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
         nearLabel = o.optStringOrNull("near_label"),
         bridge = if (o.optBoolOrNull("bridge") == true) true else null,
         into = o.optStringOrNull("into"),
+        geometry = o.optStringOrNull("geometry"),
+        headingDriftRadPerM = o.optDoubleOrNull("heading_drift_rad_per_m"),
     )
 }
 

@@ -1788,6 +1788,8 @@ class WalkCodecTest {
                 accuracyM = 2.5,
                 compassRejected = true,
                 rejectReason = "quality",
+                geometry = "ok",
+                headingDriftRadPerM = 0.01,
             ),
         )
         return written + JSONObject(rich.text()) + combinedSamples()
@@ -1906,6 +1908,8 @@ class WalkCodecTest {
         rssiMinAps = 4,
         rssiMinDbm = -82,
         rssiAgreeDb = 10.0,
+        fieldUtMin = 25.0,
+        fieldUtMax = 65.0,
         ntripHost = "caster.example",
         ntripMount = "MOUNT",
         ntripIntervalMs = 180_000L,

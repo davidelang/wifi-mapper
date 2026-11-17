@@ -1568,6 +1568,244 @@ class StretchPlaceTest {
         assertTrue(abs(origin.mapY!! - 0.0) < 1.0)
     }
 
+    @Test
+    fun oneResponderOnALineStaysClosedAndABendOrThreePlaceIt() {
+        val a = "aa:aa:aa:aa:aa:01"
+        val b = "bb:bb:bb:bb:bb:02"
+        val c = "cc:cc:cc:cc:cc:03"
+        val strong = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 2.0),
+            pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 2.0),
+            rttAt(10, 1, 0.0, 0.0, a, 15.0),
+            rttAt(11, 1, 10.0, 0.0, a, hypot(10.0, 15.0)),
+            rttAt(12, 1, 0.0, 10.0, a, 5.0),
+            rttAt(13, 1, 0.0, 0.0, b, 15.0),
+            rttAt(14, 1, 10.0, 0.0, b, 5.0),
+            rttAt(15, 1, 0.0, 10.0, b, hypot(15.0, 10.0)),
+            rttAt(16, 1, 0.0, 0.0, c, hypot(10.0, 10.0)),
+            rttAt(17, 1, 10.0, 0.0, c, 10.0),
+            rttAt(18, 1, 0.0, 10.0, c, 10.0),
+            pose(20, 2, 0.0, 0.0, drift = 100.0),
+        )
+        val closed = solve(strong).single { it.placement.frame == "ar:2" }.placement
+        val line = solve(
+            strong + listOf(
+                rttAt(21, 2, 0.0, 0.0, a, 15.0),
+                rttAt(22, 2, 10.0, 0.0, a, hypot(10.0, 15.0)),
+                rttAt(23, 2, 20.0, 0.0, a, hypot(20.0, 15.0)),
+            ),
+        ).single { it.placement.frame == "ar:2" }.placement
+        assertEquals("line", line.geometry)
+        assertEquals(closed.grade, line.grade)
+        assertEquals(closed.tx, line.tx, 0.0)
+        assertEquals(closed.ty, line.ty, 0.0)
+        assertEquals(closed.yawRad, line.yawRad)
+        assertEquals(closed.scale, line.scale, 0.0)
+        assertEquals(GRADE_UNPLACED, line.grade)
+        val bent = solve(
+            strong + listOf(
+                rttAt(21, 2, 0.0, 0.0, a, 15.0),
+                rttAt(22, 2, 10.0, 0.0, a, hypot(10.0, 15.0)),
+                rttAt(23, 2, 10.0, 10.0, a, hypot(10.0, 5.0)),
+            ),
+        ).single { it.placement.frame == "ar:2" }.placement
+        assertEquals("ok", bent.geometry)
+        assertEquals(GRADE_WEAK, bent.grade)
+        val bad = solve(
+            strong + listOf(
+                rttAt(21, 2, 0.0, 0.0, a, 100.0),
+                rttAt(22, 2, 10.0, 0.0, a, 100.0),
+                rttAt(23, 2, 10.0, 10.0, a, 100.0),
+            ),
+        ).single { it.placement.frame == "ar:2" }.placement
+        assertNull(bad.geometry)
+        assertEquals(closed.grade, bad.grade)
+        assertEquals(closed.tx, bad.tx, 0.0)
+        assertEquals(closed.ty, bad.ty, 0.0)
+        val three = solve(
+            strong + listOf(
+                rttAt(21, 2, 0.0, 0.0, a, 15.0),
+                rttAt(22, 2, 0.0, 0.0, b, 15.0),
+                rttAt(23, 2, 0.0, 0.0, c, hypot(10.0, 10.0)),
+                rttAt(24, 2, 10.0, 0.0, a, hypot(10.0, 15.0)),
+                rttAt(25, 2, 10.0, 0.0, b, 5.0),
+                rttAt(26, 2, 10.0, 0.0, c, 10.0),
+                rttAt(27, 2, 20.0, 0.0, a, hypot(20.0, 15.0)),
+                rttAt(28, 2, 20.0, 0.0, b, 5.0),
+                rttAt(29, 2, 20.0, 0.0, c, hypot(10.0, 10.0)),
+            ),
+        ).single { it.placement.frame == "ar:2" }.placement
+        assertEquals("ok", three.geometry)
+        assertEquals(GRADE_STRONG, three.grade)
+    }
+
+    @Test
+    fun stepHeadingDriftMeetsTheSecondFixAndOneFixDoesNotInventIt() {
+        val rate = 0.02
+        val ds = 0.75
+        val n = 20
+        val h0 = PI / 2.0
+        val lines = ArrayList<RecordedLine>()
+        var x = 0.0
+        var y = 0.0
+        var along = 0.0
+        lines += stepAt(1, 0.0, 0.0, h0, 0L, east = 0.0, north = 0.0)
+        for (i in 1..n) {
+            val heading = h0 + rate * along
+            x += ds * sin(heading)
+            y += ds * cos(heading)
+            along += ds
+            val end = i == n
+            lines += stepAt(
+                i + 1,
+                x,
+                y,
+                heading,
+                i.toLong(),
+                east = if (end) along else null,
+                north = if (end) 0.0 else null,
+            )
+        }
+        val rawEnd = lines.last().location!!.steps!!
+        val solved = solve(lines).single().placement
+        assertEquals("steps", solved.frame)
+        assertEquals(rate, solved.headingDriftRadPerM!!, 1e-3)
+        val index = placementIndexFrom(
+            lines,
+            mapOf(StretchRef("r", "L", "steps") to solved),
+        )
+        val drawnEnd = drawPlace(lines.last(), index)!!
+        assertEquals(along, drawnEnd.x, 0.2)
+        assertEquals(0.0, drawnEnd.y, 0.2)
+        assertEquals(rawEnd.x, lines.last().location!!.steps!!.x, 0.0)
+        assertEquals(rawEnd.y, lines.last().location!!.steps!!.y, 0.0)
+        val mid = lines[n / 2]
+        val drawnMid = drawPlace(mid, index)!!
+        assertEquals(n / 2 * ds, drawnMid.x, 0.2)
+        assertEquals(0.0, drawnMid.y, 0.2)
+        val text = line(50, "placement", placement = solved.copy(version = 1)).text()
+        assertEquals(1, JSONObject(text).getInt("v"))
+        assertEquals(rate, RecordedLine.parse(text).placement!!.headingDriftRadPerM!!, 1e-3)
+        val straight = listOf(
+            stepAt(1, 0.0, 0.0, h0, 0L, east = 0.0, north = 0.0),
+            stepAt(2, 15.0, 0.0, h0, 20L, east = 15.0, north = 0.0),
+        )
+        assertNull(solve(straight).single().placement.headingDriftRadPerM)
+        val one = solve(listOf(stepAt(1, 0.0, 0.0, h0, 0L, east = 0.0, north = 0.0)) + lines.drop(1).map { row ->
+            row.copy(location = row.location!!.copy(gps = null, gpsEastM = null, gpsNorthM = null))
+        }).single().placement
+        assertNull(one.headingDriftRadPerM)
+    }
+
+    @Test
+    fun aLowFieldLowersCompassQualityUntilTheRunLowersTheMinimum() {
+        assertEquals(25.0, PlaceSettings().fieldUtMin, 0.0)
+        assertEquals(65.0, PlaceSettings().fieldUtMax, 0.0)
+        fun placed(field: Double, settings: PlaceSettings = PlaceSettings()): StretchPlacement {
+            return solve(
+                listOf(
+                    line(1, "anchor", anchor = NorthAnchor(1, 0.0, "magnetic", "magnetic", null, fieldUt = field)),
+                    gpsAlong(2, 0.0, accuracy = 3.0),
+                    gpsAlong(3, 11.0, accuracy = 3.0),
+                ),
+                settings = settings,
+            ).single().placement
+        }
+        assertEquals(true, placed(20.0).compassRejected)
+        assertNull(placed(40.0).compassRejected)
+        assertNull(placed(20.0, PlaceSettings(fieldUtMin = 10.0)).compassRejected)
+        val root = java.nio.file.Files.createTempDirectory("field-band").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(fieldUtMin = 20.0, fieldUtMax = 70.0), Clocks(1, 1))
+        val run = JSONObject(recorder.recordedLines().first { it.type == "run" }.text())
+        assertEquals(20.0, run.getDouble("field_ut_min"), 0.0)
+        assertEquals(70.0, run.getDouble("field_ut_max"), 0.0)
+        assertEquals(1, run.getInt("v"))
+        recorder.close()
+    }
+
+    @Test
+    fun anAzimuthPastTheOffAxisLimitIsNotUsed() {
+        val strong = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 2.0),
+            pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 2.0),
+            uwbAt(10, 1, 0.0, 0.0, 15.0, null, null),
+            uwbAt(11, 1, 10.0, 0.0, hypot(10.0, 15.0), null, null),
+            uwbAt(12, 1, 0.0, 10.0, 5.0, null, null),
+            pose(20, 2, 0.0, 0.0, drift = 100.0),
+        )
+        fun placed(azimuth: Double?, elevation: Double?, limit: Double): StretchPlacement {
+            val sight = uwbAt(23, 2, 10.0, 10.0, hypot(10.0, 5.0), azimuth, elevation)
+            val lines = strong + listOf(
+                uwbAt(21, 2, 0.0, 0.0, 15.0, null, null),
+                uwbAt(22, 2, 10.0, 0.0, hypot(10.0, 15.0), null, null),
+                sight,
+            )
+            val placement = solve(lines, settings = PlaceSettings(uwbOffAxisDeg = limit))
+                .single { it.placement.frame == "ar:2" }.placement
+            assertEquals(azimuth, sight.uwbResult!!.azimuthDeg)
+            return placement
+        }
+        val plain = placed(null, null, 60.0)
+        val used = placed(0.0, 0.0, 60.0)
+        val wideAzimuth = placed(80.0, 0.0, 60.0)
+        val steep = placed(0.0, 80.0, 60.0)
+        assertEquals("ok", plain.geometry)
+        assertTrue(hypot(used.tx - plain.tx, used.ty - plain.ty) > 0.05)
+        assertEquals(plain.tx, wideAzimuth.tx, 1e-6)
+        assertEquals(plain.ty, wideAzimuth.ty, 1e-6)
+        assertEquals(plain.tx, steep.tx, 1e-6)
+        assertEquals(plain.ty, steep.ty, 1e-6)
+        assertEquals(80.0, uwbAt(23, 2, 10.0, 10.0, 1.0, 80.0, 0.0).uwbResult!!.azimuthDeg!!, 0.0)
+    }
+
+    private fun stepAt(
+        seq: Int,
+        x: Double,
+        y: Double,
+        heading: Double,
+        raw: Long,
+        east: Double?,
+        north: Double?,
+    ): RecordedLine {
+        return line(
+            seq,
+            "position",
+            location = LocationSnapshot(
+                steps = StepSample(raw, heading, 0.75, x, y),
+                goodSource = "steps",
+                heading = heading,
+                gps = if (east != null && north != null) Fix(1.0, 2.0, accuracyM = 2.0, timeMs = 1_000L + seq) else null,
+                gpsEastM = east,
+                gpsNorthM = north,
+            ),
+        )
+    }
+
+    private fun uwbAt(
+        seq: Int,
+        generation: Int,
+        x: Double,
+        z: Double,
+        distance: Double,
+        azimuth: Double?,
+        elevation: Double?,
+    ): RecordedLine {
+        return pose(seq, generation, x, z).copy(
+            type = "uwb",
+            uwbResult = UwbSighting(
+                address = "uwb-1",
+                distanceM = distance,
+                azimuthDeg = azimuth,
+                elevationDeg = elevation,
+                heading = if (azimuth != null || elevation != null) 0.0 else null,
+            ),
+        )
+    }
+
     private fun gpsAt(seq: Int, run: String, lat: Double, lon: Double, east: Double, north: Double): RecordedLine {
         return line(
             seq,

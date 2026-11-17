@@ -1,10 +1,12 @@
 package com.davidlang.wifimapper
 
 import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -15,10 +17,6 @@ const val GRADE_SOLID = "solid"
 
 /** Pose motion under this, with no new step, is one stop. */
 private const val STILL_M = 0.25
-
-/** A normal geomagnetic field is this band, in microteslas. Outside it lowers compass quality. */
-private const val FIELD_UT_MIN = 25.0
-private const val FIELD_UT_MAX = 65.0
 
 /** Compass quality with a normal field and no heading spread. A pair must clear twice this. */
 private const val COMPASS_QUALITY = 2.0
@@ -66,6 +64,8 @@ data class PlaceSettings(
     val rssiMinAps: Int = WalkConstants.RSSI_MIN_APS,
     val rssiMinDbm: Int = WalkConstants.RSSI_MIN_DBM,
     val rssiAgreeDb: Double = WalkConstants.RSSI_AGREE_DB,
+    val fieldUtMin: Double = WalkConstants.FIELD_UT_MIN,
+    val fieldUtMax: Double = WalkConstants.FIELD_UT_MAX,
 )
 
 /** Derived transform for one stretch. Raw samples are not rewritten. */
@@ -94,6 +94,8 @@ data class StretchPlacement(
     val nearLabel: String? = null,
     val bridge: Boolean? = null,
     val into: String? = null,
+    val geometry: String? = null,
+    val headingDriftRadPerM: Double? = null,
 ) {
     companion object
 }
@@ -179,7 +181,24 @@ fun placementIndexOf(lines: List<RecordedLine>): PlacementIndex? {
 }
 
 fun applyPlacement(placement: StretchPlacement, x: Double, y: Double, yaw: Double): Pair<Double, Double> {
-    return Similarity(placement.tx, placement.ty, yaw, placement.scale).apply(x, y)
+    val (ux, uy) = undoHeadingDrift(x, y, placement.headingDriftRadPerM)
+    return Similarity(placement.tx, placement.ty, yaw, placement.scale).apply(ux, uy)
+}
+
+/**
+ * Recorded steps already include a steady heading bias. One rate, from the step origin,
+ * bends that arc back. A missing rate leaves the raw point.
+ */
+internal fun undoHeadingDrift(x: Double, y: Double, rate: Double?): Pair<Double, Double> {
+    if (rate == null || !rate.isFinite() || abs(rate) < 1e-12) return x to y
+    val radius = hypot(x, y)
+    if (radius < 1e-9) return x to y
+    val arg = (radius * abs(rate) / 2.0).coerceAtMost(1.0)
+    val theta = 2.0 * asin(arg) * if (rate < 0.0) -1.0 else 1.0
+    val along = theta / rate
+    val chord = atan2(x, y)
+    val heading = chord - theta / 2.0
+    return (along * sin(heading)) to (along * cos(heading))
 }
 
 /** A hand fit is weak unless a strong or solid placement is already on the stretch. */
@@ -246,6 +265,8 @@ fun placementLineDue(
     if ((prev.bridge == true) != (next.bridge == true)) return true
     if (prev.nearLabel != next.nearLabel) return true
     if ((prev.into ?: INTO_WALK) != (next.into ?: INTO_WALK)) return true
+    if (prev.geometry != next.geometry) return true
+    if (optChanged(prev.headingDriftRadPerM, next.headingDriftRadPerM, 1e-6)) return true
     if (prev.rejected != next.rejected) return true
     if (hypot(prev.tx - next.tx, prev.ty - next.ty) > PLACE_WRITE_M) return true
     if (angDiff(prevDrawnYaw, nextDrawnYaw) > Math.toRadians(PLACE_WRITE_YAW_DEG)) return true
@@ -275,6 +296,8 @@ fun placementChanged(prev: StretchPlacement?, next: StretchPlacement): Boolean {
     if (prev.nearLabel != next.nearLabel) return true
     if (prev.bridge != next.bridge) return true
     if ((prev.into ?: INTO_WALK) != (next.into ?: INTO_WALK)) return true
+    if (prev.geometry != next.geometry) return true
+    if (optChanged(prev.headingDriftRadPerM, next.headingDriftRadPerM, 1e-6)) return true
     return false
 }
 
@@ -334,6 +357,79 @@ private fun solveOne(
     return base(key, GRADE_WEAK, 0.0, 0.0, 1.0, emptyList(), null, field, spread, null)
 }
 
+private fun Constraint.withoutDrift(rate: Double): Constraint {
+    val (x, y) = undoHeadingDrift(localX, localY, rate)
+    return copy(localX = x, localY = y)
+}
+
+private data class StepAlong(
+    val x: Double,
+    val y: Double,
+    val heading: Double?,
+    val sBefore: Double,
+    val sAt: Double,
+)
+
+/** One constant heading rate between the fixes. A straight walk with no bias returns null. */
+private fun stepHeadingDrift(members: List<RecordedLine>, constraints: List<Constraint>): Double? {
+    if (constraints.size < 2) return null
+    val points = ArrayList<StepAlong>()
+    var prevX = 0.0
+    var prevY = 0.0
+    var along = 0.0
+    val steps = members.mapNotNull { line ->
+        val step = line.location?.steps ?: return@mapNotNull null
+        line.seq to step to (step.heading ?: line.location?.heading)
+    }.sortedBy { it.first.first }
+    for ((located, heading) in steps) {
+        val step = located.second
+        val ds = hypot(step.x - prevX, step.y - prevY)
+        val sBefore = along
+        along += ds
+        points += StepAlong(step.x, step.y, heading, sBefore, along)
+        prevX = step.x
+        prevY = step.y
+    }
+    if (points.size < 2) return null
+    val ordered = constraints.sortedBy { row ->
+        points.minBy { hypot(it.x - row.localX, it.y - row.localY) }.sAt
+    }
+    val samplesS = ArrayList<Double>()
+    val samplesR = ArrayList<Double>()
+    for (i in 0 until ordered.size - 1) {
+        val a = ordered[i]
+        val b = ordered[i + 1]
+        val chord = hypot(b.localX - a.localX, b.localY - a.localY)
+        if (chord < 0.5) continue
+        val hc = atan2(b.localX - a.localX, b.localY - a.localY)
+        val pa = points.minBy { hypot(it.x - a.localX, it.y - a.localY) }
+        val pb = points.minBy { hypot(it.x - b.localX, it.y - b.localY) }
+        val lo = min(pa.sAt, pb.sAt)
+        val hi = max(pa.sAt, pb.sAt)
+        for (point in points) {
+            if (point.sAt < lo - 1e-6 || point.sAt > hi + 1e-6) continue
+            val heading = point.heading ?: continue
+            if (!heading.isFinite()) continue
+            samplesS += point.sBefore
+            samplesR += wrapPi(heading - hc)
+        }
+    }
+    if (samplesS.size < 2) return null
+    val meanS = samplesS.average()
+    val meanR = samplesR.average()
+    var varS = 0.0
+    var cov = 0.0
+    for (i in samplesS.indices) {
+        val ds = samplesS[i] - meanS
+        varS += ds * ds
+        cov += ds * (samplesR[i] - meanR)
+    }
+    if (varS < 1e-6) return null
+    val slope = cov / varS
+    if (!slope.isFinite() || abs(slope) < 1e-4) return null
+    return slope
+}
+
 private fun fitConstraints(
     key: StretchRef,
     members: List<RecordedLine>,
@@ -345,15 +441,23 @@ private fun fitConstraints(
     into: String,
 ): StretchPlacement {
     val compass = compassYaw(lines, key)
-    val compassQ = compassQuality(fieldUt, anchorQualitySpread(lines, key, spread), anchorAccuracy(lines, key))
+    val compassQ = compassQuality(
+        fieldUt,
+        anchorQualitySpread(lines, key, spread),
+        anchorAccuracy(lines, key),
+        settings.fieldUtMin,
+        settings.fieldUtMax,
+    )
     fun closedFit(rows: List<Constraint>, rejected: List<RejectedFix>, allowExclude: Boolean): StretchPlacement {
-        val choice = chooseDirection(directionReadings(rows), compass, compassQ, settings)
+        val drift = if (key.frame == "steps" && rows.size >= 2) stepHeadingDrift(members, rows) else null
+        val fitRows = if (drift == null) rows else rows.map { it.withoutDrift(drift) }
+        val choice = chooseDirection(directionReadings(fitRows), compass, compassQ, settings)
         if (rows.isEmpty() || (key.frame.startsWith("ar:") && rows.size < 2 && !choice.directionChosen)) {
             return base(key, GRADE_UNPLACED, 0.0, 0.0, 1.0, emptyList(), null, fieldUt, spread, null)
                 .copy(rejected = rejected)
         }
         val geometryYaw = choice.yawRad ?: compass ?: 0.0
-        val solvedScale = if (rows.size >= 2 && key.frame != "gps") farthestScale(rows) else 1.0
+        val solvedScale = if (fitRows.size >= 2 && key.frame != "gps") farthestScale(fitRows) else 1.0
         val arcore = key.frame.startsWith("ar:")
         val rejectedScale = if (arcore && solvedScale.isFinite() && (solvedScale < settings.arcoreScaleMin || solvedScale > settings.arcoreScaleMax)) {
             solvedScale
@@ -366,36 +470,41 @@ private fun fitConstraints(
             solvedScale.isFinite() && solvedScale > 0.05 -> solvedScale
             else -> 1.0
         }
-        val (tx, ty) = translation(geometryYaw, scale, rows)
+        val (tx, ty) = translation(geometryYaw, scale, fitRows)
         var grade = when {
-            rows.size >= 2 -> GRADE_SOLID
+            fitRows.size >= 2 -> GRADE_SOLID
             choice.directionChosen -> GRADE_STRONG
             else -> GRADE_WEAK
         }
         if (choice.undecided) grade = lowerGrade(grade)
-        val fitResidual = if (rows.size >= 2) residual(tx, ty, geometryYaw, scale, rows) else null
-        val worst = if (rows.size >= 2) rows.maxByOrNull { constraintError(tx, ty, geometryYaw, scale, it) } else null
-        if (rows.size >= 2 && fitResidual != null && fitResidual > settings.residualSolidM) {
+        val fitResidual = if (fitRows.size >= 2) residual(tx, ty, geometryYaw, scale, fitRows) else null
+        val worstIndex = if (fitRows.size >= 2) {
+            fitRows.indices.maxByOrNull { constraintError(tx, ty, geometryYaw, scale, fitRows[it]) }
+        } else {
+            null
+        }
+        val worst = worstIndex?.let { fitRows[it] }
+        if (fitRows.size >= 2 && fitResidual != null && fitResidual > settings.residualSolidM) {
             grade = capGrade(grade, GRADE_STRONG)
         }
-        if (rows.size >= 2 && fitResidual != null && fitResidual > settings.residualStrongM) {
+        if (fitRows.size >= 2 && fitResidual != null && fitResidual > settings.residualStrongM) {
             grade = capGrade(grade, GRADE_WEAK)
         }
-        if (allowExclude && rows.size >= 2 && fitResidual != null && fitResidual > settings.residualWeakM && worst != null) {
+        if (allowExclude && fitRows.size >= 2 && fitResidual != null && fitResidual > settings.residualWeakM && worst != null && worstIndex != null) {
             val err = constraintError(tx, ty, geometryYaw, scale, worst)
-            val rest = rows.filter { it !== worst }
+            val rest = rows.filterIndexed { index, _ -> index != worstIndex }
             val seqs = worst.seqs.ifEmpty { listOf(worst.seq) }.distinct()
             return closedFit(rest, rejected + seqs.map { RejectedFix(it, err, REJECT_RESIDUAL) }, false)
         }
         val marked = ArrayList(rejected)
-        if (rows.size >= 2 && fitResidual != null && fitResidual > settings.residualSolidM && worst != null) {
+        if (fitRows.size >= 2 && fitResidual != null && fitResidual > settings.residualSolidM && worst != null) {
             val err = constraintError(tx, ty, geometryYaw, scale, worst)
             if (marked.none { it.seq == worst.seq && it.reason == REJECT_RESIDUAL }) {
                 marked += RejectedFix(worst.seq, err, REJECT_RESIDUAL)
             }
         }
-        val stop = rows.mapNotNull { it.stop }.maxByOrNull { it.fixCount }
-        val seqs = rows.flatMap { it.seqs }.distinct().sorted()
+        val stop = fitRows.mapNotNull { it.stop }.maxByOrNull { it.fixCount }
+        val seqs = fitRows.flatMap { it.seqs }.distinct().sorted()
         return StretchPlacement(
             version = 0,
             frame = key.frame,
@@ -417,6 +526,7 @@ private fun fitConstraints(
             rejectReason = choice.reason,
             rejected = marked,
             into = into,
+            headingDriftRadPerM = if (fitRows.size >= 2) drift else null,
         )
     }
     return closedFit(constraints, emptyList(), true)
@@ -1111,11 +1221,19 @@ private fun anchorAccuracy(lines: List<RecordedLine>, key: StretchRef): Double? 
     }?.anchor?.headingAccuracyRad
 }
 
-private fun compassQuality(fieldUt: Double?, spread: Double?, accuracy: Double?): Double {
+private fun compassQuality(
+    fieldUt: Double?,
+    spread: Double?,
+    accuracy: Double?,
+    fieldMin: Double,
+    fieldMax: Double,
+): Double {
     var quality = COMPASS_QUALITY
-    if (fieldUt != null && fieldUt.isFinite() && (fieldUt < FIELD_UT_MIN || fieldUt > FIELD_UT_MAX)) {
-        val excess = if (fieldUt < FIELD_UT_MIN) FIELD_UT_MIN - fieldUt else fieldUt - FIELD_UT_MAX
-        quality *= FIELD_UT_MIN / (FIELD_UT_MIN + excess)
+    val low = min(fieldMin, fieldMax)
+    val high = max(fieldMin, fieldMax)
+    if (fieldUt != null && fieldUt.isFinite() && low > 0.0 && (fieldUt < low || fieldUt > high)) {
+        val excess = if (fieldUt < low) low - fieldUt else fieldUt - high
+        quality *= low / (low + excess)
     }
     val wobble = spread ?: accuracy
     if (wobble != null && wobble.isFinite() && wobble > 0.0) quality *= 1.0 / (1.0 + wobble)
@@ -1588,9 +1706,14 @@ private fun refitStretch(
     val members = groups[key].orEmpty()
     val venue = venues[key.level] ?: VenueMap.empty()
     val heldOut = base.rejected.filter { it.reason == REJECT_RESIDUAL && it.seq !in base.seqs }.map { it.seq }.toSet()
-    val gps = gpsPoints(key, members, settings, venue).filter { it.seq !in heldOut }
+    val rate = base.headingDriftRadPerM
+    fun WPoint.drifted(): WPoint {
+        val (x, y) = undoHeadingDrift(localX, localY, rate)
+        return copy(localX = x, localY = y)
+    }
+    val gps = gpsPoints(key, members, settings, venue).filter { it.seq !in heldOut }.map { it.drifted() }
     val survey = surveyPoints(key, lines, venues, settings)
-    val surveyAccepted = survey.first.filter { it.seq !in heldOut }
+    val surveyAccepted = survey.first.filter { it.seq !in heldOut }.map { it.drifted() }
     if (gps.isEmpty() && surveyAccepted.isEmpty()) {
         if (survey.second.isNotEmpty()) {
             val bridged = bridgeOrUnplaced(key, members, lines, settings, base.fieldUt, base.headingSpreadRad, closed)
@@ -1994,7 +2117,8 @@ private fun placeFromRanges(
             if (successes < settings.rttMinSuccesses) continue
             val node = byBssid[line.rttBssid] ?: continue
             val weight = 1.0 / (stddev * stddev).coerceAtLeast(1e-4)
-            ranges += RangeSample(line.seq, 0.0, 0.0, local.x, local.y, distance, weight, key, node.node.bssid, null)
+            val (lx, ly) = undoHeadingDrift(local.x, local.y, base.headingDriftRadPerM)
+            ranges += RangeSample(line.seq, 0.0, 0.0, lx, ly, distance, weight, key, node.node.bssid, null)
         } else if (line.type == "uwb") {
             val local = uwbLocal(line, lines) ?: continue
             if (local.key != key.frame) continue
@@ -2004,14 +2128,18 @@ private fun placeFromRanges(
             val node = byAddress[sight.address] ?: continue
             if (!uwbNodeReady(lines, sight.address, settings)) continue
             val weight = 1.0 / (settings.uwbMaxErrorM * settings.uwbMaxErrorM).coerceAtLeast(1e-4)
-            ranges += RangeSample(line.seq, 0.0, 0.0, local.x, local.y, distance, weight, key, null, sight.address)
+            val (lx, ly) = undoHeadingDrift(local.x, local.y, base.headingDriftRadPerM)
+            ranges += RangeSample(line.seq, 0.0, 0.0, lx, ly, distance, weight, key, null, sight.address)
             val elevation = sight.elevationDeg
             val azimuth = sight.azimuthDeg
-            if (elevation != null && azimuth != null && abs(elevation) <= settings.uwbOffAxisDeg) {
+            if (elevation != null && azimuth != null &&
+                abs(elevation) <= settings.uwbOffAxisDeg &&
+                abs(azimuth) <= settings.uwbOffAxisDeg
+            ) {
                 angles += AngleSample(
                     line.seq,
-                    local.x,
-                    local.y,
+                    lx,
+                    ly,
                     Math.toRadians(azimuth),
                     elevation,
                     sight.heading,
@@ -2023,12 +2151,20 @@ private fun placeFromRanges(
         }
     }
     if (ranges.isEmpty() && angles.isEmpty()) return base
+    if (ranges.isNotEmpty()) {
+        val ids = ranges.mapNotNull { it.bssid ?: it.address }.distinct()
+        if (ids.size < 3) {
+            if (ids.size == 1 && phonePositionsCollinear(ranges)) return base.copy(geometry = "line")
+            if (ids.size != 1) return base
+        }
+    }
     val yaw = base.yawRad ?: compassYaw(lines, key) ?: 0.0
     val angledNodes = angles.map { it.address }.distinct()
     val headingKnown = angles.any { it.heading != null }
     val solveHeading = !headingKnown && angledNodes.size >= 2
     val usableAngles = angles.filter { angle ->
         if (abs(angle.elevationDeg) > settings.uwbOffAxisDeg) return@filter false
+        if (abs(Math.toDegrees(angle.azimuthRad)) > settings.uwbOffAxisDeg) return@filter false
         if (angledNodes.size < 2 && angle.heading == null) return@filter false
         true
     }
@@ -2042,7 +2178,51 @@ private fun placeFromRanges(
         else -> null
     } ?: return base
     val seqs = (ranges.map { it.seq } + usableAngles.map { it.seq }).distinct().sorted()
-    return base.copy(grade = grade, tx = fit.first, ty = fit.second, residualM = rms, seqs = seqs, bridge = null)
+    return base.copy(
+        grade = grade,
+        tx = fit.first,
+        ty = fit.second,
+        residualM = rms,
+        seqs = seqs,
+        bridge = null,
+        geometry = "ok",
+    )
+}
+
+/** One responder on a straight phone path can flip. Three points off that line cannot. */
+private fun phonePositionsCollinear(ranges: List<RangeSample>): Boolean {
+    val pts = ArrayList<Pair<Double, Double>>()
+    for (row in ranges) {
+        if (pts.any { hypot(it.first - row.lx, it.second - row.ly) < 0.05 }) continue
+        pts += row.lx to row.ly
+    }
+    if (pts.size < 3) return true
+    var best = 0.0
+    var ax = pts[0].first
+    var ay = pts[0].second
+    var bx = pts[1].first
+    var by = pts[1].second
+    for (i in pts.indices) {
+        for (j in i + 1 until pts.size) {
+            val span = hypot(pts[j].first - pts[i].first, pts[j].second - pts[i].second)
+            if (span > best) {
+                best = span
+                ax = pts[i].first
+                ay = pts[i].second
+                bx = pts[j].first
+                by = pts[j].second
+            }
+        }
+    }
+    if (best < 0.5) return true
+    val dx = bx - ax
+    val dy = by - ay
+    var off = 0.0
+    for (point in pts) {
+        val dist = abs((point.first - ax) * dy - (point.second - ay) * dx) / best
+        if (dist > off) off = dist
+    }
+    return off < 0.5
 }
 
 private fun uwbNodeReady(lines: List<RecordedLine>, address: String, settings: PlaceSettings): Boolean {
