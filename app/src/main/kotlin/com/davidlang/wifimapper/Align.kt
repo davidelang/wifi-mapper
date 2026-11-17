@@ -572,7 +572,8 @@ private fun stretchIsLined(
  * One JSONL walk whose positioned points are in the first run's frame for each level.
  * An unplaced stretch omits that level only. A weak placement is copied and keeps its grade.
  * Every other record is copied. A record with no position keeps its fields.
- * A UWB line may also gain `map_azimuth_deg`. Recorded poses and step points stay.
+ * A UWB line may also gain `map_azimuth_deg`. A camera stretch uses ARCore yaw, not compass heading.
+ * A non-zero similarity rotation writes `map_q*` on that pose. Recorded angles stay.
  * The source text is not rewritten here.
  */
 fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
@@ -581,7 +582,8 @@ fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
     val baseLines = parseWalkText(parts.first().text)
     val out = ArrayList<String>()
     for (part in parts) {
-        val index = placementIndexOf(parseWalkText(part.text))
+        val partLines = parseWalkText(part.text)
+        val index = placementIndexOf(partLines)
         val latestFrame = HashMap<String, String>()
         for (row in part.text.split('\n')) {
             if (row.isBlank()) {
@@ -598,11 +600,19 @@ fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
             val placed = placeSample(line)
             if (placed != null) latestFrame[line.level] = placed.key
             val azimuth = if (line.type == "uwb") {
-                uwbMapAzimuth(line, latestFrame[line.level], part, baseLines, index)
+                uwbMapAzimuth(line, latestFrame[line.level], part, baseLines, index, partLines)
             } else {
                 null
             }
-            out += rewriteCombinedRow(row, newRunId, sharedPoint(line, part, baseLines, index), azimuth, line.type == "uwb")
+            val mapQ = combinedPoseQuaternion(line, part, baseLines, index)
+            out += rewriteCombinedRow(
+                row,
+                newRunId,
+                sharedPoint(line, part, baseLines, index),
+                azimuth,
+                line.type == "uwb",
+                mapQ,
+            )
         }
     }
     if (out.none { it.isNotBlank() }) return null
@@ -623,8 +633,8 @@ private fun frameSimilarity(
 }
 
 /**
- * Degrees clockwise from north in the shared frame.
- * Heading is clockwise from north. Positive platform azimuth is to the right, so it adds.
+ * Degrees clockwise from the stretch zero in the shared frame.
+ * The base angle is clockwise. Positive platform azimuth is to the right, so it adds.
  * Only the similarity rotation is applied. Translation and scale do not change a direction.
  */
 private fun mapAzimuthDeg(headingRad: Double, azimuthDeg: Double, sim: Similarity): Double {
@@ -634,23 +644,103 @@ private fun mapAzimuthDeg(headingRad: Double, azimuthDeg: Double, sim: Similarit
     return if (deg == 0.0) 0.0 else deg
 }
 
+/**
+ * Clockwise yaw from the ARCore session zero, in the same sense as [mapAzimuthDeg].
+ * Identity looks along session -Z and is 0. A 90° clockwise turn is +π/2.
+ */
+internal fun arcoreYawRadians(qx: Double, qy: Double, qz: Double, qw: Double): Double? {
+    val n2 = qx * qx + qy * qy + qz * qz + qw * qw
+    if (!n2.isFinite() || n2 <= 0.0) return null
+    val n = sqrt(n2)
+    val x = qx / n
+    val y = qy / n
+    val z = qz / n
+    val w = qw / n
+    val fx = -2.0 * (x * z + w * y)
+    val fz = 2.0 * (x * x + y * y) - 1.0
+    val yaw = atan2(fx, -fz)
+    if (!yaw.isFinite()) return null
+    return yaw
+}
+
+/** Similarity rotation about Y, applied on the left. Translation and scale are not used. A zero rotation returns null. */
+internal fun turnedPoseQuaternion(qx: Double, qy: Double, qz: Double, qw: Double, radians: Double): DoubleArray? {
+    if (!radians.isFinite() || radians == 0.0) return null
+    val n2 = qx * qx + qy * qy + qz * qz + qw * qw
+    if (!n2.isFinite() || n2 <= 0.0) return null
+    val n = sqrt(n2)
+    val x = qx / n
+    val y = qy / n
+    val z = qz / n
+    val w = qw / n
+    val half = -radians / 2.0
+    val ry = sin(half)
+    val rw = cos(half)
+    return doubleArrayOf(
+        rw * x + ry * z,
+        rw * y + ry * w,
+        rw * z - ry * x,
+        rw * w - ry * y,
+    )
+}
+
 private fun uwbMapAzimuth(
     line: RecordedLine,
     frameKey: String?,
     part: CombinePart,
     baseLines: List<RecordedLine>,
     index: PlacementIndex?,
+    lines: List<RecordedLine>,
 ): Double? {
     val sighting = line.uwbResult ?: return null
-    val heading = sighting.heading ?: return null
     val azimuth = sighting.azimuthDeg ?: return null
-    if (!heading.isFinite() || !azimuth.isFinite()) return null
+    if (!azimuth.isFinite()) return null
     val key = frameKey ?: return null
     val sim = placementOrHand(part, line, key, index) ?: frameSimilarity(part, baseLines, line.level, key) ?: return null
     if (!sim.radians.isFinite()) return null
-    val deg = mapAzimuthDeg(heading, azimuth, sim)
+    val base = if (key.startsWith("ar:")) {
+        cameraYawRadians(lines, line, key) ?: return null
+    } else {
+        val heading = sighting.heading ?: return null
+        if (!heading.isFinite()) return null
+        heading
+    }
+    val deg = mapAzimuthDeg(base, azimuth, sim)
     if (!deg.isFinite()) return null
     return deg
+}
+
+/** Latest TRACKING pose of this camera stretch at or before [line]. */
+private fun cameraYawRadians(lines: List<RecordedLine>, line: RecordedLine, frameKey: String): Double? {
+    val generation = frameKey.removePrefix("ar:").toIntOrNull() ?: return null
+    var best: RecordedLine? = null
+    for (row in lines) {
+        if (row.level != line.level) continue
+        if (row.clocks.monoUs > line.clocks.monoUs) continue
+        if (row.clocks.monoUs == line.clocks.monoUs && row.seq > line.seq) continue
+        val ar = row.location?.arcore ?: continue
+        if (ar.generation != generation || ar.tracking != "TRACKING") continue
+        if (best == null || row.clocks.monoUs > best.clocks.monoUs ||
+            (row.clocks.monoUs == best.clocks.monoUs && row.seq > best.seq)
+        ) {
+            best = row
+        }
+    }
+    val pose = best?.location?.arcore?.pose ?: return null
+    return arcoreYawRadians(pose.qx, pose.qy, pose.qz, pose.qw)
+}
+
+private fun combinedPoseQuaternion(
+    line: RecordedLine,
+    part: CombinePart,
+    baseLines: List<RecordedLine>,
+    index: PlacementIndex?,
+): DoubleArray? {
+    val ar = line.location?.arcore ?: return null
+    if (ar.tracking != "TRACKING") return null
+    val key = "ar:" + ar.generation
+    val sim = placementOrHand(part, line, key, index) ?: frameSimilarity(part, baseLines, line.level, key) ?: return null
+    return turnedPoseQuaternion(ar.pose.qx, ar.pose.qy, ar.pose.qz, ar.pose.qw, sim.radians)
 }
 
 /** A strong or solid placement beats a hand fit. A hand fit beats a weak placement. */
@@ -704,6 +794,7 @@ private fun rewriteCombinedRow(
     point: Pair<Double, Double>?,
     mapAzimuthDeg: Double? = null,
     uwb: Boolean = false,
+    mapQuaternion: DoubleArray? = null,
 ): String {
     val obj = try {
         JSONObject(row)
@@ -722,6 +813,20 @@ private fun rewriteCombinedRow(
     if (uwb) {
         obj.remove("map_azimuth_deg")
         if (mapAzimuthDeg != null) obj.put("map_azimuth_deg", mapAzimuthDeg)
+    }
+    val pose = obj.optJSONObject("arcore")?.optJSONObject("pose")
+    if (pose != null) {
+        if (mapQuaternion == null) {
+            pose.remove("map_qx")
+            pose.remove("map_qy")
+            pose.remove("map_qz")
+            pose.remove("map_qw")
+        } else {
+            pose.put("map_qx", mapQuaternion[0])
+            pose.put("map_qy", mapQuaternion[1])
+            pose.put("map_qz", mapQuaternion[2])
+            pose.put("map_qw", mapQuaternion[3])
+        }
     }
     return obj.toString()
 }

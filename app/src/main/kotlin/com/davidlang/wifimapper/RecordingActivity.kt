@@ -428,6 +428,7 @@ class RecordingActivity : Activity() {
         }
         val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
         val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
+        val uwbAngles = uwbAngleSupport(this)
         val identity = readWifiIdentity(this)
         val sdkNow = Build.VERSION.SDK_INT
         val base = readCapabilities(this)
@@ -508,6 +509,8 @@ class RecordingActivity : Activity() {
             stepsOff = if (stepsOn.isChecked) null else true,
             arcoreOff = if (arcoreOn.isChecked) null else true,
             uwbRanging = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31) null else false,
+            uwbAzimuth = uwbAngles?.first,
+            uwbElevation = uwbAngles?.second,
         )
         try {
             app.recorder.start(id, caps, nowClocks(null), association, choice.second)

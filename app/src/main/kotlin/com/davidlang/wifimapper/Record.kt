@@ -87,6 +87,8 @@ data class RunInfo(
     val venueSavedMs: Long? = null,
     val venueSource: String? = null,
     val venueNone: Boolean? = null,
+    val uwbAzimuth: Boolean? = null,
+    val uwbElevation: Boolean? = null,
 ) {
     companion object
 }
@@ -235,7 +237,19 @@ data class GnssFix(
     companion object
 }
 
-data class ArPose(val tx: Double, val ty: Double, val tz: Double, val qx: Double, val qy: Double, val qz: Double, val qw: Double)
+data class ArPose(
+    val tx: Double,
+    val ty: Double,
+    val tz: Double,
+    val qx: Double,
+    val qy: Double,
+    val qz: Double,
+    val qw: Double,
+    val mapQx: Double? = null,
+    val mapQy: Double? = null,
+    val mapQz: Double? = null,
+    val mapQw: Double? = null,
+)
 
 data class ArFix(
     val tracking: String,
@@ -267,6 +281,11 @@ data class UwbSighting(
     val elevationDeg: Double? = null,
     val heading: Double? = null,
     val mapAzimuthDeg: Double? = null,
+    val orientQx: Double? = null,
+    val orientQy: Double? = null,
+    val orientQz: Double? = null,
+    val orientQw: Double? = null,
+    val orientFrame: String? = null,
 ) {
     companion object
 }
@@ -308,6 +327,9 @@ data class LocationSnapshot(
     val declinationLon: Double? = null,
     val declinationAltM: Double? = null,
     val declinationTimeMs: Long? = null,
+    val declinationSource: String? = null,
+    val declinationAccuracyM: Double? = null,
+    val declinationUnknown: Boolean = false,
     val goodSource: String? = null,
     val stepDriftM: Double? = null,
     val gpsEastM: Double? = null,
@@ -584,6 +606,8 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("wifi_6ghz", wifi6ghz)
     o.putValue("rtt", rtt)
     o.putValue("uwb", uwb)
+    o.putValue("uwb_azimuth", uwbAzimuth)
+    o.putValue("uwb_elevation", uwbElevation)
     o.putValue("ble_scan", bleScan)
     o.putValue("gnss_measurements", gnssMeasurements)
     o.putValue("barometer", barometer)
@@ -671,6 +695,8 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     wifi6ghz = o.optBoolOrNull("wifi_6ghz"),
     rtt = o.optBoolOrNull("rtt"),
     uwb = o.optBoolOrNull("uwb"),
+    uwbAzimuth = o.optBoolOrNull("uwb_azimuth"),
+    uwbElevation = o.optBoolOrNull("uwb_elevation"),
     bleScan = o.optBoolOrNull("ble_scan"),
     gnssMeasurements = o.optBoolOrNull("gnss_measurements"),
     barometer = o.optBoolOrNull("barometer"),
@@ -928,6 +954,7 @@ private fun Fix.toJson(): JSONObject {
     o.putValue("altitude_m", altitudeM)
     o.putValue("speed_mps", speedMps)
     o.putValue("bearing_deg", bearingDeg)
+    if (bearingDeg != null) o.put("bearing_frame", "true_north")
     o.putValue("time_ms", timeMs)
     o.putValue("vertical_accuracy_m", verticalAccuracyM)
     o.putValue("speed_accuracy_mps", speedAccuracyMps)
@@ -1016,7 +1043,12 @@ private fun ArFix.toJson(): JSONObject {
     val poseJson = JSONObject()
         .put("tx", pose.tx).put("ty", pose.ty).put("tz", pose.tz)
         .put("qx", pose.qx).put("qy", pose.qy).put("qz", pose.qz).put("qw", pose.qw)
+    poseJson.putValue("map_qx", pose.mapQx)
+    poseJson.putValue("map_qy", pose.mapQy)
+    poseJson.putValue("map_qz", pose.mapQz)
+    poseJson.putValue("map_qw", pose.mapQw)
     val o = JSONObject().put("tracking", tracking).put("generation", generation).put("pose", poseJson)
+    o.put("pose_frame", "arcore")
     o.putValue("tracking_failure", trackingFailure)
     return o
 }
@@ -1029,6 +1061,10 @@ private fun ArFix.Companion.parse(o: JSONObject): ArFix {
         ArPose(
             p.getDouble("tx"), p.getDouble("ty"), p.getDouble("tz"),
             p.getDouble("qx"), p.getDouble("qy"), p.getDouble("qz"), p.getDouble("qw"),
+            mapQx = p.optDoubleOrNull("map_qx"),
+            mapQy = p.optDoubleOrNull("map_qy"),
+            mapQz = p.optDoubleOrNull("map_qz"),
+            mapQw = p.optDoubleOrNull("map_qw"),
         ),
         trackingFailure = o.optStringOrNull("tracking_failure"),
     )
@@ -1273,20 +1309,30 @@ private fun UwbSighting.toJson(): JSONObject {
     o.put("address", address)
     o.putValue("distance_m", distanceM)
     o.putValue("rssi", rssi)
-    o.putValue("azimuth_deg", azimuthDeg)
-    o.putValue("elevation_deg", elevationDeg)
-    o.putValue("heading", heading)
-    o.putValue("map_azimuth_deg", mapAzimuthDeg)
+    appendAngles(o)
     return o
 }
 
 private fun UwbSighting.writeResult(o: JSONObject) {
     o.put("address", address)
     o.putValue("distance_m", distanceM)
+    appendAngles(o)
+}
+
+private fun UwbSighting.appendAngles(o: JSONObject) {
     o.putValue("azimuth_deg", azimuthDeg)
+    if (azimuthDeg != null) o.put("azimuth_frame", "phone")
     o.putValue("elevation_deg", elevationDeg)
+    if (elevationDeg != null) o.put("elevation_frame", "phone")
     o.putValue("heading", heading)
     o.putValue("map_azimuth_deg", mapAzimuthDeg)
+    if (orientQx != null && orientQy != null && orientQz != null && orientQw != null) {
+        o.put("orient_qx", orientQx)
+        o.put("orient_qy", orientQy)
+        o.put("orient_qz", orientQz)
+        o.put("orient_qw", orientQw)
+        o.put("orient_frame", orientFrame ?: "magnetic")
+    }
 }
 
 private fun UwbSighting.Companion.parseResult(o: JSONObject) = UwbSighting(
@@ -1296,6 +1342,11 @@ private fun UwbSighting.Companion.parseResult(o: JSONObject) = UwbSighting(
     elevationDeg = o.optDoubleOrNull("elevation_deg"),
     heading = o.optDoubleOrNull("heading"),
     mapAzimuthDeg = o.optDoubleOrNull("map_azimuth_deg"),
+    orientQx = o.optDoubleOrNull("orient_qx"),
+    orientQy = o.optDoubleOrNull("orient_qy"),
+    orientQz = o.optDoubleOrNull("orient_qz"),
+    orientQw = o.optDoubleOrNull("orient_qw"),
+    orientFrame = o.optStringOrNull("orient_frame"),
 )
 
 private fun NanSighting.toJson(): JSONObject {
@@ -1328,6 +1379,9 @@ private fun LocationSnapshot.write(o: JSONObject) {
     o.putValue("declination_lon", declinationLon)
     o.putValue("declination_alt_m", declinationAltM)
     o.putValue("declination_time_ms", declinationTimeMs)
+    o.putValue("declination_source", declinationSource)
+    o.putValue("declination_accuracy_m", declinationAccuracyM)
+    if (declinationUnknown) o.put("declination", "unknown")
     o.putValue("good_source", goodSource)
     o.putValue("step_drift_m", stepDriftM)
     o.putValue("gps_east_m", gpsEastM)
@@ -1348,6 +1402,11 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
                 u.optDoubleOrNull("elevation_deg"),
                 u.optDoubleOrNull("heading"),
                 u.optDoubleOrNull("map_azimuth_deg"),
+                orientQx = u.optDoubleOrNull("orient_qx"),
+                orientQy = u.optDoubleOrNull("orient_qy"),
+                orientQz = u.optDoubleOrNull("orient_qz"),
+                orientQw = u.optDoubleOrNull("orient_qw"),
+                orientFrame = u.optStringOrNull("orient_frame"),
             )
         }
     } else {
@@ -1391,6 +1450,9 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
         declinationLon = if (pose) o.optDoubleOrNull("declination_lon") else null,
         declinationAltM = if (pose) o.optDoubleOrNull("declination_alt_m") else null,
         declinationTimeMs = if (pose) o.optLongOrNull("declination_time_ms") else null,
+        declinationSource = if (pose) o.optStringOrNull("declination_source") else null,
+        declinationAccuracyM = if (pose) o.optDoubleOrNull("declination_accuracy_m") else null,
+        declinationUnknown = pose && o.optStringOrNull("declination") == "unknown",
         goodSource = if (pose) o.optStringOrNull("good_source") else null,
         stepDriftM = if (pose) o.optDoubleOrNull("step_drift_m") else null,
         gpsEastM = if (pose) o.optDoubleOrNull("gps_east_m") else null,
@@ -1402,7 +1464,9 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
         snap.arcoreUpdating == null && snap.stepsUpdating == null &&
         snap.heading == null && snap.headingFrame == null && snap.goodSource == null &&
         snap.stepDriftM == null && snap.gpsEastM == null && snap.gpsNorthM == null &&
-        snap.declinationDeg == null
+        snap.declinationDeg == null && snap.declinationLat == null && snap.declinationLon == null &&
+        snap.declinationAltM == null && snap.declinationTimeMs == null &&
+        snap.declinationSource == null && snap.declinationAccuracyM == null && !snap.declinationUnknown
     return if (empty) null else snap
 }
 

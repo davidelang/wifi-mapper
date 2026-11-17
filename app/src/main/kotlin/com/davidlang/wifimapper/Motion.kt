@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class StepSample(
     val raw: Long,
@@ -102,6 +103,26 @@ internal fun rotationHeadingAccuracy(values: FloatArray): Double? {
     val accuracy = values[4].toDouble()
     if (!accuracy.isFinite() || accuracy < 0.0) return null
     return accuracy
+}
+
+internal data class PhoneQuaternion(val x: Double, val y: Double, val z: Double, val w: Double)
+
+/** `values[3]` is w when the event has it. Otherwise w is the positive square root, or there is no quaternion. */
+internal fun rotationVectorQuaternion(values: FloatArray): PhoneQuaternion? {
+    if (values.size < 3) return null
+    val x = values[0].toDouble()
+    val y = values[1].toDouble()
+    val z = values[2].toDouble()
+    if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return null
+    val w = if (values.size >= 4) {
+        values[3].toDouble()
+    } else {
+        val rest = 1.0 - x * x - y * y - z * z
+        if (!(rest > 0.0)) return null
+        sqrt(rest)
+    }
+    if (!w.isFinite()) return null
+    return PhoneQuaternion(x, y, z, w)
 }
 
 private const val AXIS_X = 1

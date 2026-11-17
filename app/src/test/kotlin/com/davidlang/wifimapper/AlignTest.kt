@@ -742,9 +742,30 @@ class AlignTest {
         val otherBefore = uwb(11, heading = 0.0, azimuth = 20.0, elevation = 0.0).copy(level = "Other")
         val otherAnchor = steps(12, 3.0, 3.0).copy(run = "move", level = "Other")
         val otherAhead = uwb(13, heading = 0.0, azimuth = 0.0, elevation = 5.0).copy(level = "Other")
+        val yaw90 = RecordedLine(
+            seq = 15,
+            type = "scan",
+            device = "d",
+            run = "move",
+            level = "Yaw",
+            clocks = Clocks(1_015L, 1_015L),
+            location = LocationSnapshot(
+                arcore = ArFix(
+                    "TRACKING",
+                    1,
+                    ArPose(0.0, 0.0, 0.0, 0.0, -Math.sqrt(2.0) / 2.0, 0.0, Math.sqrt(2.0) / 2.0),
+                ),
+                goodSource = "arcore",
+            ),
+        )
+        val yawAhead = uwb(16, heading = 0.0, azimuth = 0.0, elevation = 0.0).copy(
+            level = "Yaw",
+            clocks = Clocks(1_016L, 1_016L),
+        )
         val sources = listOf(
             beforeAny, stepsAnchor, ahead, right, facingEast, noHeading, noAzimuth,
             cameraAnchor, turned, turnedRight, otherBefore, otherAnchor, otherAhead,
+            yaw90, yawAhead,
         )
         val movingText = sources.joinToString("\n") { it.text() } + "\n"
         val firstText = first.text() + "\n"
@@ -761,6 +782,7 @@ class AlignTest {
                         StretchKey("L", "steps") to stepsSim,
                         StretchKey("L", "ar:4") to turnedSim,
                         StretchKey("Other", "steps") to otherSim,
+                        StretchKey("Yaw", "ar:1") to Similarity.IDENTITY,
                     ),
                 ),
             ),
@@ -786,8 +808,11 @@ class AlignTest {
         assertEquals(0.2, pose.getDouble("qy"), 0.0)
         assertEquals(0.3, pose.getDouble("qz"), 0.0)
         assertEquals(0.9, pose.getDouble("qw"), 0.0)
+        assertEquals("arcore", base.getJSONObject("arcore").getString("pose_frame"))
+        assertEquals("true_north", base.getJSONObject("gps").getString("bearing_frame"))
         assertEquals(poseSrc.getDouble("qx"), pose.getDouble("qx"), 0.0)
         assertEquals(poseSrc.getDouble("qw"), pose.getDouble("qw"), 0.0)
+        assertFalse(pose.has("map_qx"))
         assertNull(bySeq.getValue(14).uwbResult!!.mapAzimuthDeg)
         assertFalse(JSONObject(jsonRows.first { JSONObject(it).getInt("seq") == 14 }).has("map_azimuth_deg"))
         assertEquals(30.0, bySeq.getValue(14).uwbResult!!.azimuthDeg!!, 0.0)
@@ -796,13 +821,15 @@ class AlignTest {
         assertEquals(90.0, bySeq.getValue(5).uwbResult!!.mapAzimuthDeg!!, 1e-6)
         assertNull(bySeq.getValue(6).uwbResult!!.mapAzimuthDeg)
         assertNull(bySeq.getValue(7).uwbResult!!.mapAzimuthDeg)
-        assertEquals(-90.0, bySeq.getValue(9).uwbResult!!.mapAzimuthDeg!!, 1e-6)
-        assertEquals(0.0, bySeq.getValue(10).uwbResult!!.mapAzimuthDeg!!, 1e-6)
+        assertEquals(-116.29479007058386, bySeq.getValue(9).uwbResult!!.mapAzimuthDeg!!, 1e-6)
+        assertEquals(-26.29479007058385, bySeq.getValue(10).uwbResult!!.mapAzimuthDeg!!, 1e-6)
         assertNull(bySeq.getValue(11).uwbResult!!.mapAzimuthDeg)
         assertEquals(0.0, bySeq.getValue(13).uwbResult!!.mapAzimuthDeg!!, 1e-6)
         val rightRow = JSONObject(jsonRows.first { JSONObject(it).getInt("seq") == 4 })
         assertEquals(90.0, rightRow.getDouble("azimuth_deg"), 0.0)
+        assertEquals("phone", rightRow.getString("azimuth_frame"))
         assertEquals(4.0, rightRow.getDouble("elevation_deg"), 0.0)
+        assertEquals("phone", rightRow.getString("elevation_frame"))
         assertEquals(0.0, rightRow.getDouble("heading"), 0.0)
         assertEquals(90.0, rightRow.getDouble("map_azimuth_deg"), 1e-6)
         assertFalse(JSONObject(jsonRows.first { JSONObject(it).getInt("seq") == 6 }).has("map_azimuth_deg"))
@@ -811,8 +838,26 @@ class AlignTest {
         assertEquals(-1.0, bySeq.getValue(9).uwbResult!!.elevationDeg!!, 0.0)
         assertEquals(0.1, bySeq.getValue(8).location!!.arcore!!.pose.qx, 0.0)
         assertEquals(0.9, bySeq.getValue(8).location!!.arcore!!.pose.qw, 0.0)
+        val turnedPose = JSONObject(jsonRows.first { JSONObject(it).getInt("seq") == 8 })
+            .getJSONObject("arcore").getJSONObject("pose")
+        assertEquals(0.1, turnedPose.getDouble("qx"), 0.0)
+        assertEquals(0.2, turnedPose.getDouble("qy"), 0.0)
+        assertEquals(0.3, turnedPose.getDouble("qz"), 0.0)
+        assertEquals(0.9, turnedPose.getDouble("qw"), 0.0)
+        assertEquals(-0.14509525002200227, turnedPose.getDouble("map_qx"), 1e-9)
+        assertEquals(-0.5078333750770081, turnedPose.getDouble("map_qy"), 1e-9)
+        assertEquals(0.29019050004400465, turnedPose.getDouble("map_qz"), 1e-9)
+        assertEquals(0.7980238751210128, turnedPose.getDouble("map_qw"), 1e-9)
         assertEquals(1.0, bySeq.getValue(2).location!!.steps!!.x, 0.0)
         assertEquals(0.0, bySeq.getValue(2).location!!.steps!!.heading!!, 0.0)
+        assertFalse(JSONObject(jsonRows.first { JSONObject(it).getInt("seq") == 2 }).has("map_qx"))
+        assertEquals(90.0, bySeq.getValue(16).uwbResult!!.mapAzimuthDeg!!, 1e-6)
+        assertEquals(0.0, bySeq.getValue(16).uwbResult!!.heading!!, 0.0)
+        assertEquals(0.0, bySeq.getValue(16).uwbResult!!.azimuthDeg!!, 0.0)
+        val yawPose = JSONObject(jsonRows.first { JSONObject(it).getInt("seq") == 15 })
+            .getJSONObject("arcore").getJSONObject("pose")
+        assertFalse(yawPose.has("map_qx"))
+        assertEquals(Math.PI / 2.0, arcoreYawRadians(0.0, -Math.sqrt(2.0) / 2.0, 0.0, Math.sqrt(2.0) / 2.0)!!, 1e-9)
     }
 
     private fun uwb(seq: Int, heading: Double?, azimuth: Double?, elevation: Double): RecordedLine {

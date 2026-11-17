@@ -2,6 +2,8 @@ package com.davidlang.wifimapper
 
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.AdvertiseCallback
+import android.content.pm.PackageManager
+import android.os.Build
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.ScanCallback
@@ -21,9 +23,36 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
+
+/**
+ * Azimuth and elevation support from a client scope.
+ * Does not call prepareSession and does not keep the scope for [UwbRanger].
+ * No radio, an unavailable service, or a thrown read returns null. It does not report false.
+ */
+internal fun uwbAngleSupport(context: Context): Pair<Boolean, Boolean>? {
+    if (Build.VERSION.SDK_INT < 31) return null
+    val present = try {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_UWB)
+    } catch (_: Throwable) {
+        return null
+    }
+    if (!present) return null
+    return try {
+        val caps = runBlocking {
+            withTimeout(3_000L) {
+                UwbManager.createInstance(context).clientSessionScope().rangingCapabilities
+            }
+        }
+        caps.isAzimuthalAngleSupported to caps.isElevationAngleSupported
+    } catch (_: Throwable) {
+        null
+    }
+}
 
 /**
  * Ranging session on the public UWB API. BLE advertisements carry the out-of-band

@@ -317,3 +317,9 @@
 - Implementing sandbox/plans/placement-quality-20261116-2212-plan.md on master at a56eb3b57fcc0cc260f4e2edfbf2535e3cb743aa.
 - A one-responder range fit along a line stays the closed form with geometry line. An L path or three responders is ok. Steps with two fixes store heading_drift_rad_per_m and draw it. Field band and UWB azimuth use existing limits.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-16 - orientation frames
+
+- Implementing sandbox/plans/orientation-frames-20261116-2301-plan.md on master at e0eb594c52707ccfb654f62e3b6a2d167477afc5.
+- Declination from GPS, then network, then last known, then the venue row. UWB angle support and rotation-vector quaternion on the run and result. Angle frames, and camera map azimuth from ARCore yaw.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

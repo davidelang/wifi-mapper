@@ -797,6 +797,11 @@ class WalkCodecTest {
         assertNull(rotationHeadingAccuracy(floatArrayOf(1f, 2f, 3f, 4f)))
         assertNull(rotationHeadingAccuracy(floatArrayOf(0f, 0f, 0f, 0f, -1f)))
         assertEquals(0.2, rotationHeadingAccuracy(floatArrayOf(0f, 0f, 0f, 0f, 0.2f))!!, 1e-6)
+        assertEquals(0.5, rotationVectorQuaternion(floatArrayOf(0.1f, 0.2f, 0.3f, 0.5f))!!.w, 0.0)
+        assertEquals(0.25, rotationVectorQuaternion(floatArrayOf(0f, 0f, 0f, 0.25f, 0.9f))!!.w, 0.0)
+        val implied = rotationVectorQuaternion(floatArrayOf(0.1f, 0.2f, 0.3f))!!
+        assertEquals(Math.sqrt(1.0 - 0.01 - 0.04 - 0.09), implied.w, 1e-6)
+        assertNull(rotationVectorQuaternion(floatArrayOf(1f, 0f, 0f)))
     }
 
     @Test
@@ -853,6 +858,7 @@ class WalkCodecTest {
         assertEquals(-122.0, loc.declinationLon!!, 0.0)
         assertEquals(10.0, loc.declinationAltM!!, 0.0)
         assertEquals(99L, loc.declinationTimeMs)
+        assertFalse(JSONObject(placed.text()).has("declination"))
         assertEquals(0.0, loc.gpsEastM!!, 0.0)
         assertEquals(0.0, loc.gpsNorthM!!, 0.0)
         assertEquals("steps", loc.goodSource)
@@ -1033,6 +1039,61 @@ class WalkCodecTest {
         assertNull(parsed.uwbResult!!.mapAzimuthDeg)
         assertEquals(90.0, uwbAzimuthToDegrees(90f), 0.0)
         assertEquals(Math.PI, uwbAzimuthToDegrees(Math.PI.toFloat()).toDouble(), 1e-6)
+        assertEquals("phone", JSONObject(text).getString("azimuth_frame"))
+        assertEquals("phone", JSONObject(text).getString("elevation_frame"))
+        val old = """{"v":1,"seq":1,"type":"uwb","device":"d","run":"r","level":"L","utc_ms":1,"mono_us":1,"address":"ab","azimuth_deg":12.0,"elevation_deg":1.0}"""
+        val oldParsed = RecordedLine.parse(old)
+        assertEquals(12.0, oldParsed.uwbResult!!.azimuthDeg!!, 0.0)
+        assertEquals(1.0, oldParsed.uwbResult!!.elevationDeg!!, 0.0)
+        assertNull(oldParsed.uwbResult!!.orientQx)
+        val oldFix = """{"v":1,"seq":1,"type":"position","device":"d","run":"r","level":"L","utc_ms":1,"mono_us":1,"heading":0.2,"gps":{"lat":1.0,"lon":2.0,"bearing_deg":10.0},"arcore":{"tracking":"TRACKING","generation":1,"pose":{"tx":0,"ty":0,"tz":0,"qx":0,"qy":0,"qz":0,"qw":1}}}"""
+        val oldPose = RecordedLine.parse(oldFix)
+        assertEquals(10.0, oldPose.location!!.gps!!.bearingDeg!!, 0.0)
+        assertEquals(0.0, oldPose.location!!.arcore!!.pose.qw, 0.0)
+        assertNull(oldPose.location!!.heading)
+    }
+
+    @Test
+    fun declinationUsesTheCoarseSourceAndOmitsNetworkCoordinates() {
+        val gps = Fix(1.0, 2.0, accuracyM = 5.0)
+        val network = Fix(3.0, 4.0, accuracyM = 50.0)
+        val last = Fix(5.0, 6.0, accuracyM = 100.0)
+        val venue = Fix(7.0, 8.0, accuracyM = 8.0, timeMs = 9L)
+        assertEquals("gps", chooseDeclinationPlace(gps, network, last, venue)!!.source)
+        assertEquals("network", chooseDeclinationPlace(null, network, last, venue)!!.source)
+        assertEquals(50.0, chooseDeclinationPlace(null, network, last, venue)!!.accuracyM!!, 0.0)
+        assertEquals("last_known", chooseDeclinationPlace(null, null, last, venue)!!.source)
+        assertEquals("venue", chooseDeclinationPlace(null, null, null, venue)!!.source)
+        assertEquals(9L, chooseDeclinationPlace(null, null, null, venue)!!.timeMs)
+        assertNull(chooseDeclinationPlace(null, null, null, null))
+        assertEquals("venue", chooseDeclinationPlace(Fix(Double.NaN, 1.0), null, null, venue)!!.source)
+        assertNull(chooseDeclinationPlace(null, Fix(1.0, 2.0, accuracyM = Double.NaN), null, null)!!.accuracyM)
+        val indoors = LocationSnapshot(
+            heading = 0.4,
+            headingFrame = "magnetic",
+            declinationDeg = 11.0,
+            declinationLat = 3.0,
+            declinationLon = 4.0,
+            declinationAltM = 0.0,
+            declinationTimeMs = 5L,
+            declinationSource = "network",
+            declinationAccuracyM = 50.0,
+        )
+        val indoorsJson = JSONObject(
+            RecordedLine(1, "position", "d", "r", "L", Clocks(1L, 1L), location = indoors).text(),
+        )
+        assertEquals("network", indoorsJson.getString("declination_source"))
+        assertEquals(11.0, indoorsJson.getDouble("declination_deg"), 0.0)
+        assertFalse(indoorsJson.has("network"))
+        assertFalse(indoorsJson.has("declination"))
+        val unknown = LocationSnapshot(declinationUnknown = true)
+        val unknownJson = JSONObject(
+            RecordedLine(2, "position", "d", "r", "L", Clocks(1L, 1L), location = unknown).text(),
+        )
+        assertEquals("unknown", unknownJson.getString("declination"))
+        assertFalse(unknownJson.has("declination_deg"))
+        assertFalse(unknownJson.has("declination_source"))
+        assertTrue(RecordedLine.parse(unknownJson.toString()).location!!.declinationUnknown)
     }
 
     @Test
@@ -1693,6 +1754,7 @@ class WalkCodecTest {
                     ArPose(1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0),
                     trackingFailure = "INSUFFICIENT_LIGHT",
                 ),
+                declinationUnknown = true,
             ),
         )
         h.recorder.addScan(
@@ -1722,7 +1784,18 @@ class WalkCodecTest {
         h.recorder.addBleState(clocks(), error = 1)
         h.recorder.addUwb(
             clocks(),
-            UwbSighting(address = "uwb-peer", distanceM = 1.2, azimuthDeg = 12.0, elevationDeg = -3.0, heading = 0.4),
+            UwbSighting(
+                address = "uwb-peer",
+                distanceM = 1.2,
+                azimuthDeg = 12.0,
+                elevationDeg = -3.0,
+                heading = 0.4,
+                orientQx = 0.0,
+                orientQy = 0.0,
+                orientQz = 0.0,
+                orientQw = 1.0,
+                orientFrame = "magnetic",
+            ),
         )
         h.recorder.addUwbState(clocks(), true)
         val markSeq = h.recorder.addMark(
@@ -1821,13 +1894,28 @@ class WalkCodecTest {
                 heading = 0.0,
             ),
         )
+        val turned = RecordedLine(
+            seq = 3,
+            type = "scan",
+            device = "d",
+            run = "move",
+            level = "L",
+            clocks = clocks(),
+            location = LocationSnapshot(
+                arcore = ArFix("TRACKING", 2, ArPose(1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)),
+                goodSource = "arcore",
+            ),
+        )
         val text = combineWalkText(
             listOf(
                 CombinePart(base.text() + "\n", FrameRole.FIRST),
                 CombinePart(
-                    moving.text() + "\n",
+                    moving.text() + "\n" + turned.text() + "\n",
                     FrameRole.MOVING,
-                    mapOf(StretchKey("L", "steps") to Similarity.IDENTITY),
+                    mapOf(
+                        StretchKey("L", "steps") to Similarity.IDENTITY,
+                        StretchKey("L", "ar:2") to Similarity(radians = 0.4),
+                    ),
                 ),
             ),
             "new-run",
@@ -1836,6 +1924,7 @@ class WalkCodecTest {
         val rows = text!!.split('\n').filter { it.isNotBlank() }.map { JSONObject(it) }
         assertTrue(rows.any { it.has("map_x") && it.has("map_y") && it.has("source_run") })
         assertTrue(rows.any { it.optString("type") == "uwb" && it.has("map_azimuth_deg") })
+        assertTrue(rows.any { it.optJSONObject("arcore")?.optJSONObject("pose")?.has("map_qx") == true })
         return rows
     }
 
@@ -1847,6 +1936,8 @@ class WalkCodecTest {
         wifi6ghz = true,
         rtt = true,
         uwb = true,
+        uwbAzimuth = true,
+        uwbElevation = false,
         bleScan = true,
         gnssMeasurements = true,
         barometer = true,
@@ -1971,6 +2062,8 @@ class WalkCodecTest {
             declinationLon = 2.0,
             declinationAltM = 0.0,
             declinationTimeMs = 5L,
+            declinationSource = "gps",
+            declinationAccuracyM = 3.0,
         )
     }
 
@@ -2045,6 +2138,8 @@ class WalkCodecTest {
             declinationLon = 2.0,
             declinationAltM = 4.0,
             declinationTimeMs = 5L,
+            declinationSource = "gps",
+            declinationAccuracyM = 3.0,
         )
     }
 

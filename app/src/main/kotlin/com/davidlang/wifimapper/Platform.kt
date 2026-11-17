@@ -185,6 +185,47 @@ fun granted(context: Context, permission: String): Boolean {
     return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 }
 
+internal data class DeclinationPlace(
+    val source: String,
+    val lat: Double,
+    val lon: Double,
+    val altitudeM: Double?,
+    val timeMs: Long?,
+    val accuracyM: Double?,
+)
+
+/** Fresh GPS, then fresh network, then last known, then the venue row. A non-finite lat/lon is skipped. */
+internal fun chooseDeclinationPlace(freshGps: Fix?, freshNetwork: Fix?, lastKnown: Fix?, venue: Fix?): DeclinationPlace? {
+    val chosen = when {
+        finiteLatLon(freshGps) -> "gps" to freshGps!!
+        finiteLatLon(freshNetwork) -> "network" to freshNetwork!!
+        finiteLatLon(lastKnown) -> "last_known" to lastKnown!!
+        finiteLatLon(venue) -> "venue" to venue!!
+        else -> return null
+    }
+    val fix = chosen.second
+    return DeclinationPlace(
+        source = chosen.first,
+        lat = fix.lat,
+        lon = fix.lon,
+        altitudeM = fix.altitudeM,
+        timeMs = fix.timeMs,
+        accuracyM = fix.accuracyM?.takeIf { it.isFinite() },
+    )
+}
+
+private fun finiteLatLon(fix: Fix?): Boolean {
+    if (fix == null) return false
+    return fix.lat.isFinite() && fix.lon.isFinite()
+}
+
+/** Newest fix. Equal times keep the GPS reading, which is passed first. */
+internal fun newerLocation(gps: Location?, network: Location?): Location? {
+    if (gps == null) return network
+    if (network == null) return gps
+    return if (gps.time >= network.time) gps else network
+}
+
 fun stepsPermissionGranted(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < 29) return true
     return granted(context, Manifest.permission.ACTIVITY_RECOGNITION)
@@ -582,6 +623,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     @Volatile private var lastSubmittedSeq = -1
     @Volatile private var gps: Fix? = null
     @Volatile private var gpsElapsed: Long = 0L
+    @Volatile private var networkFix: Fix? = null
+    @Volatile private var networkElapsed: Long = 0L
     @Volatile private var gnss: GnssFix? = null
     @Volatile private var gpsUtcOffsetS: Int? = null
     @Volatile private var baro: Double? = null
@@ -592,6 +635,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var lastStepRaw: Long? = null
     @Volatile private var lastHeading: Double? = null
     @Volatile private var lastHeadingAccuracy: Double? = null
+    @Volatile private var lastOrient: PhoneQuaternion? = null
     private val nan = mutableListOf<NanSighting>()
     @Volatile private var arFix: ArFix? = null
     @Volatile private var arElapsed: Long = 0L
@@ -671,6 +715,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     val heading = uprightHeadingRadians(r)
                     lastHeading = heading
                     lastHeadingAccuracy = rotationHeadingAccuracy(event.values)
+                    lastOrient = rotationVectorQuaternion(event.values)
                     recorder.noteHeading(heading)
                     if (stepsOn) publishSteps()
                 }
@@ -691,9 +736,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
-            if (location.provider == LocationManager.GPS_PROVIDER) {
-                gps = fixOf(location)
-                gpsElapsed = location.elapsedRealtimeNanos
+            when (location.provider) {
+                LocationManager.GPS_PROVIDER -> {
+                    gps = fixOf(location)
+                    gpsElapsed = location.elapsedRealtimeNanos
+                }
+                LocationManager.NETWORK_PROVIDER -> {
+                    networkFix = fixOf(location)
+                    networkElapsed = location.elapsedRealtimeNanos
+                }
             }
         }
 
@@ -741,7 +792,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             context.registerReceiver(scanReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION))
         }
         startSensors()
-        if (gpsOn) startLocation()
+        startLocation()
         ensureGnss()
         registerScreen()
         ensureBleWorker()
@@ -774,7 +825,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     fun setGpsEnabled(on: Boolean) {
         gpsOn = on
         if (!running) return
-        if (on) startLocation() else location?.removeUpdates(locationListener)
+        if (on) {
+            startLocation()
+            return
+        }
+        location?.removeUpdates(locationListener)
+        requestNetwork()
     }
 
     fun setStepsEnabled(on: Boolean) {
@@ -924,7 +980,18 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             },
             onResult = { sighting ->
                 try {
-                    recorder.addUwb(clocks(), sighting.copy(heading = lastHeading))
+                    val orient = lastOrient
+                    recorder.addUwb(
+                        clocks(),
+                        sighting.copy(
+                            heading = lastHeading,
+                            orientQx = orient?.x,
+                            orientQy = orient?.y,
+                            orientQz = orient?.z,
+                            orientQw = orient?.w,
+                            orientFrame = if (orient != null) "magnetic" else null,
+                        ),
+                    )
                 } catch (_: IllegalStateException) {
                 }
                 onLine?.let { main.post(it) }
@@ -976,11 +1043,11 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         )
     }
 
-    /** Magnetic heading, and declination from the fresh fix. Heading is not heading plus declination. */
+    /** Magnetic heading. Declination is beside it and is not added into heading or step x/y. */
     private fun withPose(base: LocationSnapshot): LocationSnapshot {
         val heading = lastHeading
-        val fix = base.gps
-        val declination = if (fix != null) geomagneticDeclination(fix) else null
+        val place = chooseDeclinationPlace(base.gps, freshNetworkFix(), lastKnownFix(), venueFix())
+        val declination = if (place != null) geomagneticDeclination(place) else null
         return base.copy(
             heading = heading,
             headingFrame = if (heading != null) "magnetic" else null,
@@ -990,6 +1057,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             declinationLon = declination?.second?.lon,
             declinationAltM = declination?.second?.alt,
             declinationTimeMs = declination?.second?.timeMs,
+            declinationSource = place?.source,
+            declinationAccuracyM = place?.accuracyM,
+            declinationUnknown = place == null,
         )
     }
 
@@ -1005,11 +1075,42 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private data class DeclinationInputs(val lat: Double, val lon: Double, val alt: Double, val timeMs: Long)
 
-    private fun geomagneticDeclination(fix: Fix): Pair<Double, DeclinationInputs> {
-        val alt = fix.altitudeM ?: 0.0
-        val time = fix.timeMs ?: System.currentTimeMillis()
-        val field = GeomagneticField(fix.lat.toFloat(), fix.lon.toFloat(), alt.toFloat(), time)
-        return field.declination.toDouble() to DeclinationInputs(fix.lat, fix.lon, alt, time)
+    private fun geomagneticDeclination(place: DeclinationPlace): Pair<Double, DeclinationInputs> {
+        val alt = place.altitudeM?.takeIf { it.isFinite() } ?: 0.0
+        val time = place.timeMs ?: System.currentTimeMillis()
+        val field = GeomagneticField(place.lat.toFloat(), place.lon.toFloat(), alt.toFloat(), time)
+        return field.declination.toDouble() to DeclinationInputs(place.lat, place.lon, alt, time)
+    }
+
+    /** A network callback older than the GPS age window is not the fresh network source. */
+    private fun freshNetworkFix(): Fix? {
+        val fix = networkFix ?: return null
+        val now = SystemClock.elapsedRealtimeNanos()
+        if (!sourceSampleFresh(true, networkElapsed, now)) return null
+        return fix
+    }
+
+    private fun lastKnownFix(): Fix? {
+        val lm = location ?: return null
+        if (!granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return null
+        val gpsKnown = lastKnown(lm, LocationManager.GPS_PROVIDER)
+        val networkKnown = lastKnown(lm, LocationManager.NETWORK_PROVIDER)
+        val newer = newerLocation(gpsKnown, networkKnown) ?: return null
+        return fixOf(newer)
+    }
+
+    private fun lastKnown(lm: LocationManager, provider: String): Location? {
+        return try {
+            lm.getLastKnownLocation(provider)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun venueFix(): Fix? {
+        val level = recorder.levelId ?: return null
+        val row = recorder.venueForLevel(level).gps.firstOrNull() ?: return null
+        return Fix(lat = row.lat, lon = row.lon, accuracyM = row.accuracyM, timeMs = row.timeMs)
     }
 
     private fun writePositionNow() {
@@ -1534,9 +1635,16 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun startLocation() {
         val lm = location ?: return
-        if (!gpsOn) return
         if (!granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return
-        request(lm, LocationManager.GPS_PROVIDER)
+        if (gpsOn) request(lm, LocationManager.GPS_PROVIDER)
+        requestNetwork()
+    }
+
+    /** Fine location denied writes no network request. The GPS box does not gate this. Fused is never requested. */
+    private fun requestNetwork() {
+        val lm = location ?: return
+        if (!granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return
+        request(lm, LocationManager.NETWORK_PROVIDER)
     }
 
     private fun request(lm: LocationManager, provider: String) {
