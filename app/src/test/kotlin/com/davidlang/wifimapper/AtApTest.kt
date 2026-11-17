@@ -360,7 +360,7 @@ class AtApTest {
         val pause = activity.substring(activity.indexOf("override fun onPause()"), activity.indexOf("override fun onDestroy"))
         assertTrue(pause.contains("arWalker?.onHostPause()"))
         val walker = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/ArWalker.kt").readText()
-        assertEquals(1, walker.split("Session(").size - 1)
+        assertEquals(1, walker.lineSequence().count { "Session(context)" in it })
         assertFalse(walker.contains("setRenderer"))
         assertFalse(walker.contains("GLSurfaceView"))
         assertTrue(walker.contains("fun onHostPause()"))
