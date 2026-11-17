@@ -1584,6 +1584,113 @@ class LevelMapTest {
         assertEquals(Math.PI / 2.0, both.similarity!!.radians, 1e-5)
     }
 
+    @Test
+    fun northAnchoredSsidAnchorsUseTheDrawnNorthFrame() {
+        val query = MapQuery(ShowMode.STRONGEST)
+        val heading = Math.PI / 2.0
+        val anchors = listOf(northAnchor(20, 1, heading), northAnchor(21, 2, heading))
+        val moving = anchors +
+            heardAr(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby", 1) +
+            heardAr(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby", 1) +
+            heardAr(5, 0.0, 10.0, "cc:cc:cc:cc:cc:03", "lobby", 2)
+        val reference = heardPin(1, 3.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+            heardPin(3, 13.0, 0.0, "bb:bb:bb:bb:bb:02", "lobby") +
+            heardPin(5, 10.0, 0.0, "cc:cc:cc:cc:cc:03", "lobby")
+        val fitted = ssidGroupFit(
+            reference,
+            moving,
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            Similarity.IDENTITY,
+            lockScale = true,
+            frameFits = mapOf(FrameFit("r", "ar:1") to Similarity(tx = 3.0)),
+            anchorFrame = "ar:1",
+        )
+        val report = fitted.reports.single()
+        assertEquals(3, report.agree)
+        assertEquals(0, report.moved)
+        assertFalse(report.anythingMoved)
+        assertNotNull(fitted.similarity)
+        assertEquals(3.0, fitted.similarity!!.tx, 0.05)
+        assertEquals(0.0, fitted.similarity!!.ty, 0.05)
+        assertEquals(0.0, fitted.similarity!!.radians, 1e-6)
+        val refDrawn = ssidGroupFit(
+            anchors +
+                heardAr(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby", 1) +
+                heardAr(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby", 1) +
+                heardAr(5, 0.0, 10.0, "cc:cc:cc:cc:cc:03", "side", 2),
+            heardPin(1, 3.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
+                heardPin(3, 13.0, 0.0, "bb:bb:bb:bb:bb:02", "lobby") +
+                heardPin(5, 10.0, 0.0, "cc:cc:cc:cc:cc:03", "side"),
+            "L",
+            "L",
+            query,
+            query,
+            emptyMap(),
+            Similarity.IDENTITY,
+            lockScale = true,
+            referenceFits = mapOf(FrameFit("r", "ar:1") to Similarity(tx = 3.0)),
+        )
+        val lobby = refDrawn.reports.single { it.ssid == "lobby" }
+        val side = refDrawn.reports.single { it.ssid == "side" }
+        assertEquals(2, lobby.agree)
+        assertEquals(0, lobby.moved)
+        assertEquals(1, side.agree)
+        assertEquals(0, side.moved)
+    }
+
+    @Test
+    fun venueScreenPointUsesTheNorthFrameOnce() {
+        val heading = Math.PI / 2.0
+        val scan = heardAr(1, 0.0, 10.0, "aa:aa:aa:aa:aa:01", "lobby", 1).first()
+        val lines = listOf(northAnchor(9, 1, heading), scan)
+        val venue = posedScreenPoint(scan, lines, Similarity(tx = 3.0), emptyMap(), 99.0 to 99.0)
+        assertNotNull(venue)
+        assertEquals(13.0, venue!!.first, 1e-6)
+        assertEquals(0.0, venue.second, 1e-6)
+        val hand = posedScreenPoint(
+            scan,
+            lines,
+            null,
+            mapOf(FrameFit("r", "ar:1") to Similarity(tx = 3.0)),
+            99.0 to 99.0,
+        )
+        assertNotNull(hand)
+        assertEquals(13.0, hand!!.first, 1e-6)
+        assertEquals(0.0, hand.second, 1e-6)
+        val missing = posedScreenPoint(
+            scan,
+            lines,
+            null,
+            mapOf(FrameFit("r", "ar:2") to Similarity(tx = 3.0)),
+            99.0 to 99.0,
+        )
+        assertNotNull(missing)
+        assertEquals(10.0, missing!!.first, 1e-6)
+        assertEquals(0.0, missing.second, 1e-6)
+        val stored = posedScreenPoint(scan, lines, null, emptyMap(), 99.0 to 99.0)
+        assertNotNull(stored)
+        assertEquals(99.0, stored!!.first, 0.0)
+        assertEquals(99.0, stored.second, 0.0)
+        val steps = line(4, steps = step(4, 0.0, 10.0))
+        val stepped = posedScreenPoint(steps, listOf(steps), Similarity(tx = 3.0), emptyMap(), 99.0 to 99.0)
+        assertNotNull(stepped)
+        assertEquals(3.0, stepped!!.first, 1e-6)
+        assertEquals(10.0, stepped.second, 1e-6)
+    }
+
+    private fun northAnchor(seq: Int, generation: Int, heading: Double): RecordedLine {
+        return line(seq).copy(
+            type = "anchor",
+            bssids = null,
+            location = null,
+            anchor = NorthAnchor(generation, heading, "magnetic", "magnetic", null),
+        )
+    }
+
     private fun step(seq: Int, x: Double, y: Double) = StepSample(seq.toLong(), null, 0.7, x, y)
 
     private fun pinLine(seq: Int, x: Double, y: Double, bssid: String): RecordedLine {

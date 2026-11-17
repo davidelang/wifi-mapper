@@ -410,7 +410,12 @@ fun ssidGroupFit(
 ): SsidGroupFit {
     val ref = referenceRadios(reference, referenceLevel, referenceQuery, referenceFits)
     val movStored = anchorFrame == null && frameFits.isEmpty() && !current.isApplied()
-    val mov = placedRadios(moving, movingLevel, movingQuery, useStoredMap = movStored)
+    val mov = northFrameRadios(
+        moving,
+        movingLevel,
+        placedRadios(moving, movingLevel, movingQuery, useStoredMap = movStored),
+        rawPose = !movStored,
+    )
     val used = HashSet<Int>()
     data class PairRow(
         val ref: PlacedRadio,
@@ -621,8 +626,9 @@ private data class PlacedRadio(
 )
 
 /**
- * Drawn position of one radio. An empty [fits] map uses [fallback] only for [fallbackFrame],
- * or for every frame when [fallbackFrame] is null. One similarity is not applied to another frame key.
+ * Drawn position of one radio. [radio] is already in the north frame when it came from a raw pose.
+ * An empty [fits] map uses [fallback] only for [fallbackFrame], or for every frame when [fallbackFrame] is null.
+ * A frame with no entry keeps that north frame. One similarity is not applied to another frame key.
  */
 private fun drawnPoint(
     radio: PlacedRadio,
@@ -640,7 +646,11 @@ private fun drawnPoint(
     return sim.apply(x, y)
 }
 
-/** Stored map points, except a frame in [fits], which is that fit applied to the raw pose. */
+/**
+ * Stored map points when [fits] is empty.
+ * A frame in [fits] is the north frame, then that similarity.
+ * A frame with no entry keeps the north frame.
+ */
 private fun referenceRadios(
     lines: List<RecordedLine>,
     levelId: String,
@@ -651,14 +661,35 @@ private fun referenceRadios(
     if (fits.isEmpty()) return stored
     val raw = placedRadios(lines, levelId, query, useStoredMap = false)
     return stored.map { radio ->
-        val sim = radio.frameKey?.let { fits[FrameFit(radio.sourceRun, it)] } ?: return@map radio
+        val frame = radio.frameKey
         val pose = raw.firstOrNull {
-            it.bssid == radio.bssid && it.frameKey == radio.frameKey && it.sourceRun == radio.sourceRun
-        } ?: return@map radio
-        val x = pose.x ?: return@map radio
-        val y = pose.y ?: return@map radio
-        val (sx, sy) = sim.apply(x, y)
+            it.bssid == radio.bssid && it.frameKey == frame && it.sourceRun == radio.sourceRun
+        }
+        val x = pose?.x
+        val y = pose?.y
+        if (frame == null || x == null || y == null) return@map radio
+        val (nx, ny) = northFrameXY(lines, radio.sourceRun, levelId, frame, x, y)
+        val sim = fits[FrameFit(radio.sourceRun, frame)] ?: return@map radio.copy(x = nx, y = ny)
+        val (sx, sy) = sim.apply(nx, ny)
         radio.copy(x = sx, y = sy)
+    }
+}
+
+/** Raw poses move into the north frame. Stored map points are already drawn. */
+private fun northFrameRadios(
+    lines: List<RecordedLine>,
+    levelId: String,
+    radios: List<PlacedRadio>,
+    rawPose: Boolean,
+): List<PlacedRadio> {
+    if (!rawPose) return radios
+    return radios.map { radio ->
+        val x = radio.x
+        val y = radio.y
+        val frame = radio.frameKey
+        if (x == null || y == null || frame == null) return@map radio
+        val (nx, ny) = northFrameXY(lines, radio.sourceRun, levelId, frame, x, y)
+        if (nx == x && ny == y) radio else radio.copy(x = nx, y = ny)
     }
 }
 

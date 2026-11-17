@@ -579,10 +579,23 @@ fun anchorYawRadians(
 
 /** Steps and GPS as recorded. A north-anchored ARCore point after the compass yaw. Otherwise the raw pose. */
 internal fun northFramePoint(lines: List<RecordedLine>, line: RecordedLine, raw: Placed): Placed {
-    val yaw = anchorYawRadians(lines, sourceRunOf(line), line.level, raw.key) ?: return raw
-    if (yaw == 0.0) return raw
-    val (x, y) = Similarity(radians = yaw).apply(raw.x, raw.y)
+    val (x, y) = northFrameXY(lines, sourceRunOf(line), line.level, raw.key, raw.x, raw.y)
+    if (x == raw.x && y == raw.y) return raw
     return raw.copy(x = x, y = y)
+}
+
+/** One compass yaw. Steps, GPS, and a stretch that is not north-anchored stay put. */
+internal fun northFrameXY(
+    lines: List<RecordedLine>,
+    sourceRun: String,
+    levelId: String,
+    frameKey: String,
+    x: Double,
+    y: Double,
+): Pair<Double, Double> {
+    val yaw = anchorYawRadians(lines, sourceRun, levelId, frameKey) ?: return x to y
+    if (yaw == 0.0 || frameKey == "steps" || frameKey == "gps") return x to y
+    return Similarity(radians = yaw).apply(x, y)
 }
 
 /** Tag and GPS anchors for one stretch. A north-anchored stretch solves translation and scale only. */

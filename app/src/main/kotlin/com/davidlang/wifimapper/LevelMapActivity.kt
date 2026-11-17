@@ -1404,16 +1404,16 @@ class LevelMapActivity : Activity() {
 
     private fun screenPoint(line: RecordedLine): Pair<Double, Double>? {
         val venue = venueByLevel[line.level]
-        val sim = venueSimByLevel[line.level]
-        if (sim != null && venue != null && venue.hasPlaces()) {
-            val raw = placeSample(line) ?: return null
-            return sim.apply(raw.x, raw.y)
-        }
-        val raw = placeSample(line)
-        val fit = if (raw == null) null else fitsOnLevel(openFits, line.level)[FrameFit(sourceRunOf(line), raw.key)]
-        if (fit != null && raw != null) return fit.apply(raw.x, raw.y)
-        val drawn = drawPlace(line, if (openedReady) openedIndex else placementIndexOf(lines)) ?: return null
-        return drawn.x to drawn.y
+        val venueSim = venueSimByLevel[line.level]
+        val showingVenue = venueSim != null && venue != null && venue.hasPlaces()
+        val drawn = drawPlace(line, if (openedReady) openedIndex else placementIndexOf(lines))
+        return posedScreenPoint(
+            line,
+            lines,
+            if (showingVenue) venueSim else null,
+            fitsOnLevel(openFits, line.level),
+            drawn?.let { it.x to it.y },
+        )
     }
 
     private fun displayedSimilarity(): Similarity {

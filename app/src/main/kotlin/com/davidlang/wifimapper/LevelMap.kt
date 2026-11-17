@@ -241,9 +241,7 @@ internal fun passingRadioCounts(lines: List<RecordedLine>, levelId: String, quer
 /** North-anchored ARCore points, in the same frame a hand fit solves. Steps and GPS stay as recorded. */
 internal fun LevelDrawing.inNorthFrame(lines: List<RecordedLine>, levelId: String): LevelDrawing {
     fun adjust(source: String, frame: String, x: Double, y: Double): Pair<Double, Double> {
-        val yaw = anchorYawRadians(lines, source, levelId, frame) ?: return x to y
-        if (yaw == 0.0 || frame == "steps" || frame == "gps") return x to y
-        return Similarity(radians = yaw).apply(x, y)
+        return northFrameXY(lines, source, levelId, frame, x, y)
     }
     val movedSamples = samples.map { sample ->
         val (x, y) = adjust(sample.sourceRun, sample.frameKey, sample.x, sample.y)
@@ -270,6 +268,33 @@ internal fun LevelDrawing.inNorthFrame(lines: List<RecordedLine>, levelId: Strin
         }
     }
     return copy(samples = movedSamples, pins = movedPins, estimates = movedEstimates)
+}
+
+/**
+ * Venue GPS tie and a hand fit, in the frame the map draws.
+ * Compass yaw once, then [venueSim] or the stored similarity.
+ * A stretch with no fit keeps that north frame while any other fit is present.
+ * No fit and no venue similarity keeps [stored].
+ */
+internal fun posedScreenPoint(
+    line: RecordedLine,
+    lines: List<RecordedLine>,
+    venueSim: Similarity?,
+    fits: Map<FrameFit, Similarity>,
+    stored: Pair<Double, Double>?,
+): Pair<Double, Double>? {
+    val raw = placeSample(line)
+    val north = if (raw == null) null else northFramePoint(lines, line, raw)
+    if (venueSim != null) {
+        if (north == null) return null
+        return venueSim.apply(north.x, north.y)
+    }
+    if (north != null && raw != null) {
+        val fit = fits[FrameFit(sourceRunOf(line), raw.key)]
+        if (fit != null) return fit.apply(north.x, north.y)
+        if (fits.isNotEmpty()) return north.x to north.y
+    }
+    return stored
 }
 
 internal fun filterPinsBySamples(
