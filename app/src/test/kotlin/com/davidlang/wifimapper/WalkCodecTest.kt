@@ -124,6 +124,8 @@ class WalkCodecTest {
             locationPermission = false,
             cameraPermission = true,
             bluetoothPermission = false,
+            nearbyWifiPermission = false,
+            activityRecognition = true,
             locationServices = true,
             wifiOn = false,
             bluetoothOn = true,
@@ -142,6 +144,8 @@ class WalkCodecTest {
         assertFalse(body.getBoolean("location_permission"))
         assertTrue(body.getBoolean("camera_permission"))
         assertFalse(body.getBoolean("bluetooth_permission"))
+        assertFalse(body.getBoolean("nearby_wifi_permission"))
+        assertTrue(body.getBoolean("activity_recognition"))
         assertTrue(body.getBoolean("location_services"))
         assertFalse(body.getBoolean("wifi_on"))
         assertTrue(body.getBoolean("bluetooth_on"))
@@ -167,6 +171,8 @@ class WalkCodecTest {
             "location_permission",
             "camera_permission",
             "bluetooth_permission",
+            "nearby_wifi_permission",
+            "activity_recognition",
             "location_services",
             "wifi_on",
             "bluetooth_on",
@@ -1906,6 +1912,8 @@ class WalkCodecTest {
             locationPermission = true,
             cameraPermission = false,
             bluetoothPermission = true,
+            nearbyWifiPermission = true,
+            activityRecognition = false,
             locationServices = false,
             wifiOn = true,
             bluetoothOn = false,

@@ -968,6 +968,8 @@ class RecordingActivity : Activity() {
             StartupRowKind.LOCATION_PERMISSION -> S("Fine location is not allowed.")
             StartupRowKind.CAMERA_PERMISSION -> S("The camera is not allowed.")
             StartupRowKind.BLUETOOTH_PERMISSION -> S("Bluetooth scanning is not allowed.")
+            StartupRowKind.NEARBY_WIFI -> S("Nearby Wi-Fi devices are not allowed.")
+            StartupRowKind.ACTIVITY_RECOGNITION -> S("Activity recognition is not allowed.")
             StartupRowKind.LOCATION_SERVICES -> S("Location services are off.")
             StartupRowKind.WIFI -> S("Wi-Fi is off.")
             StartupRowKind.BLUETOOTH -> S("Bluetooth is off.")
@@ -983,6 +985,8 @@ class RecordingActivity : Activity() {
             StartupRowKind.LOCATION_PERMISSION,
             StartupRowKind.CAMERA_PERMISSION,
             StartupRowKind.BLUETOOTH_PERMISSION,
+            StartupRowKind.NEARBY_WIFI,
+            StartupRowKind.ACTIVITY_RECOGNITION,
             -> openAppDetails()
             StartupRowKind.LOCATION_SERVICES -> openSettings(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
             StartupRowKind.WIFI -> openSettings(Intent(Settings.ACTION_WIFI_SETTINGS))

@@ -293,3 +293,8 @@
 
 - Implementing sandbox/plans/ap-reverse-dns-20261116-2026-plan.md on master at b01ac48e.
 - After beacon and LLDP miss, reverse-lookup the AP address only when the current association can already see that BSSID. Record rdns on the mark. No extra join.
+
+## 2026-11-16 - startup nearby and activity permissions
+
+- Implementing sandbox/plans/startup-more-permissions-20261116-2049-plan.md on master at 96b060a2.
+- Add check-screen rows and checks keys for NEARBY_WIFI_DEVICES (API 33+) and ACTIVITY_RECOGNITION (API 29+). Rows open app details. Manual and format sample name both.

@@ -18,6 +18,8 @@ data class StartupCheckInput(
     val cameraUnset: Boolean,
     val arcore: ArcoreAvailability,
     val bluetoothScanGranted: Boolean,
+    val nearbyWifiGranted: Boolean,
+    val activityRecognitionGranted: Boolean,
     val locationServicesOn: Boolean,
     val wifiOn: Boolean,
     val bluetoothOn: Boolean,
@@ -38,6 +40,8 @@ enum class StartupRowKind {
     LOCATION_PERMISSION,
     CAMERA_PERMISSION,
     BLUETOOTH_PERMISSION,
+    NEARBY_WIFI,
+    ACTIVITY_RECOGNITION,
     LOCATION_SERVICES,
     WIFI,
     BLUETOOTH,
@@ -52,6 +56,8 @@ data class StartupChecks(
     val locationPermission: Boolean,
     val cameraPermission: Boolean,
     val bluetoothPermission: Boolean,
+    val nearbyWifiPermission: Boolean,
+    val activityRecognition: Boolean,
     val locationServices: Boolean,
     val wifiOn: Boolean,
     val bluetoothOn: Boolean,
@@ -63,6 +69,8 @@ data class StartupChecks(
         checks.put("location_permission", locationPermission)
         checks.put("camera_permission", cameraPermission)
         checks.put("bluetooth_permission", bluetoothPermission)
+        checks.put("nearby_wifi_permission", nearbyWifiPermission)
+        checks.put("activity_recognition", activityRecognition)
         checks.put("location_services", locationServices)
         checks.put("wifi_on", wifiOn)
         checks.put("bluetooth_on", bluetoothOn)
@@ -76,6 +84,8 @@ data class StartupChecks(
             locationPermission = o.optBoolOrNull("location_permission") ?: false,
             cameraPermission = o.optBoolOrNull("camera_permission") ?: false,
             bluetoothPermission = o.optBoolOrNull("bluetooth_permission") ?: false,
+            nearbyWifiPermission = o.optBoolOrNull("nearby_wifi_permission") ?: false,
+            activityRecognition = o.optBoolOrNull("activity_recognition") ?: false,
             locationServices = o.optBoolOrNull("location_services") ?: false,
             wifiOn = o.optBoolOrNull("wifi_on") ?: false,
             bluetoothOn = o.optBoolOrNull("bluetooth_on") ?: false,
@@ -111,6 +121,8 @@ fun startupRows(input: StartupCheckInput): List<StartupRowKind> {
     if (input.bluetoothRecordOn && input.sdk >= 31 && !input.bluetoothScanGranted) {
         rows += StartupRowKind.BLUETOOTH_PERMISSION
     }
+    if (input.sdk >= 33 && !input.nearbyWifiGranted) rows += StartupRowKind.NEARBY_WIFI
+    if (input.sdk >= 29 && !input.activityRecognitionGranted) rows += StartupRowKind.ACTIVITY_RECOGNITION
     if (!input.locationServicesOn) rows += StartupRowKind.LOCATION_SERVICES
     if (!input.wifiOn) rows += StartupRowKind.WIFI
     if (!input.bluetoothOn && input.bluetoothRecordOn) rows += StartupRowKind.BLUETOOTH
@@ -125,6 +137,8 @@ fun startupChecksOf(input: StartupCheckInput): StartupChecks = StartupChecks(
     locationPermission = input.fineLocationGranted,
     cameraPermission = input.cameraGranted,
     bluetoothPermission = input.sdk < 31 || input.bluetoothScanGranted,
+    nearbyWifiPermission = input.sdk < 33 || input.nearbyWifiGranted,
+    activityRecognition = input.sdk < 29 || input.activityRecognitionGranted,
     locationServices = input.locationServicesOn,
     wifiOn = input.wifiOn,
     bluetoothOn = input.bluetoothOn,
@@ -169,6 +183,8 @@ fun readStartupCheckInput(
         cameraUnset = cameraUnset,
         arcore = readArcoreAvailability(context),
         bluetoothScanGranted = granted(context, Manifest.permission.BLUETOOTH_SCAN),
+        nearbyWifiGranted = granted(context, Manifest.permission.NEARBY_WIFI_DEVICES),
+        activityRecognitionGranted = granted(context, Manifest.permission.ACTIVITY_RECOGNITION),
         locationServicesOn = locationServicesOn(context, context.getSystemService(LocationManager::class.java)),
         wifiOn = wifiRadioOn(wifi),
         bluetoothOn = bluetoothRadioOn(context),

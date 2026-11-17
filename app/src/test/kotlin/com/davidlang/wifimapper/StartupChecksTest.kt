@@ -70,6 +70,23 @@ class StartupChecksTest {
         assertEquals(false, startupChecksOf(passing().copy(sdk = 31, bluetoothScanGranted = false)).bluetoothPermission)
     }
 
+    @Test
+    fun nearbyWifiAndActivityRecognitionFollowTheSdk() {
+        val nearbyDenied = passing().copy(sdk = 33, nearbyWifiGranted = false)
+        assertTrue(startupRows(nearbyDenied).contains(StartupRowKind.NEARBY_WIFI))
+        assertEquals(false, startupChecksOf(nearbyDenied).nearbyWifiPermission)
+        val nearbyOld = passing().copy(sdk = 32, nearbyWifiGranted = false)
+        assertFalse(startupRows(nearbyOld).contains(StartupRowKind.NEARBY_WIFI))
+        assertEquals(true, startupChecksOf(nearbyOld).nearbyWifiPermission)
+        val stepsDenied = passing().copy(sdk = 29, activityRecognitionGranted = false)
+        assertTrue(startupRows(stepsDenied).contains(StartupRowKind.ACTIVITY_RECOGNITION))
+        assertEquals(false, startupChecksOf(stepsDenied).activityRecognition)
+        val stepsOld = passing().copy(sdk = 28, activityRecognitionGranted = false)
+        assertFalse(startupRows(stepsOld).contains(StartupRowKind.ACTIVITY_RECOGNITION))
+        assertEquals(true, startupChecksOf(stepsOld).activityRecognition)
+        assertTrue(startupRows(passing()).isEmpty())
+    }
+
     private fun passing() = StartupCheckInput(
         sdk = 31,
         fineLocationGranted = true,
@@ -78,6 +95,8 @@ class StartupChecksTest {
         cameraUnset = false,
         arcore = ArcoreAvailability.INSTALLED,
         bluetoothScanGranted = true,
+        nearbyWifiGranted = true,
+        activityRecognitionGranted = true,
         locationServicesOn = true,
         wifiOn = true,
         bluetoothOn = true,

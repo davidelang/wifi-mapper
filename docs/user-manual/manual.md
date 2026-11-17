@@ -42,7 +42,7 @@ The path is the camera while it is tracking, otherwise steps, otherwise a fresh 
 
 Before Start, a notice says when neither camera tracking nor steps will produce a path. Start still starts.
 
-The check screen appears only when a check fails. The checks are fine location, the camera when the camera is wanted, Bluetooth scan permission on Android 12 and newer and Bluetooth being off, both only when Record Bluetooth devices we hear is on and this venue file has a Bluetooth address, location services, Wi-Fi, battery optimization, Wi-Fi scan throttling on Android 10 and newer, and ARCore missing or too old. Each row opens its fix. Continue does not start the walk. Start still needs fine location and a level.
+The check screen appears only when a check fails. The checks are fine location, nearby Wi-Fi devices on Android 13 and newer, activity recognition on Android 10 and newer, the camera when the camera is wanted, Bluetooth scan permission on Android 12 and newer and Bluetooth being off, both only when Record Bluetooth devices we hear is on and this venue file has a Bluetooth address, location services, Wi-Fi, battery optimization, Wi-Fi scan throttling on Android 10 and newer, and ARCore missing or too old. Each row opens its fix. Continue does not start the walk. Start still needs fine location and a level.
 
 The screen turns red when none of those position sources is good. It tells you to go back to a good position and continue. The app does not fill the gap. Going back to a place already on the path, or tagging a known access point, is how the walk recovers.
 
