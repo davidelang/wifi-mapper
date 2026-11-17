@@ -1049,7 +1049,7 @@ class WalkCodecTest {
         val oldFix = """{"v":1,"seq":1,"type":"position","device":"d","run":"r","level":"L","utc_ms":1,"mono_us":1,"heading":0.2,"gps":{"lat":1.0,"lon":2.0,"bearing_deg":10.0},"arcore":{"tracking":"TRACKING","generation":1,"pose":{"tx":0,"ty":0,"tz":0,"qx":0,"qy":0,"qz":0,"qw":1}}}"""
         val oldPose = RecordedLine.parse(oldFix)
         assertEquals(10.0, oldPose.location!!.gps!!.bearingDeg!!, 0.0)
-        assertEquals(0.0, oldPose.location!!.arcore!!.pose.qw, 0.0)
+        assertEquals(1.0, oldPose.location!!.arcore!!.pose.qw, 0.0)
         assertNull(oldPose.location!!.heading)
     }
 
