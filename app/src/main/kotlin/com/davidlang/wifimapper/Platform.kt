@@ -440,6 +440,54 @@ fun readWifiIdentity(context: Context): WifiMacRead {
 }
 
 /**
+ * IPv4 for [bssid] from the neighbor table of the current Wi-Fi association.
+ * Reads what that interface already has. Does not join and opens no packet socket.
+ * Null when the phone cannot see that BSSID, including when `su` is missing and the proc table has no match.
+ */
+internal fun seenApIpv4(context: Context, bssid: String, ownIpv4: String?): String? {
+    val iface = wifiLinkIface(context, ownIpv4) ?: return null
+    if (!iface.matches(Regex("^[A-Za-z0-9._-]+$"))) return null
+    val proc = try {
+        val file = java.io.File("/proc/net/arp")
+        if (file.isFile) file.readText() else null
+    } catch (_: Throwable) {
+        null
+    }
+    val fromProc = ipv4ForBssid(bssid, iface, proc)
+    if (fromProc != null) return fromProc
+    return ipv4ForBssid(bssid, iface, neighShow(iface), ifaceAlreadySelected = true)
+}
+
+private fun neighShow(iface: String): String? {
+    val su = suBinary()
+    if (su == "su" || !java.io.File(su).isFile) return null
+    val proc = try {
+        ProcessBuilder(su, "-c", "ip neigh show dev $iface").redirectErrorStream(true).start()
+    } catch (_: Throwable) {
+        return null
+    }
+    val finished = try {
+        proc.waitFor(2, TimeUnit.SECONDS)
+    } catch (_: Throwable) {
+        false
+    }
+    if (!finished) {
+        try {
+            proc.destroyForcibly()
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+    val text = try {
+        proc.inputStream.bufferedReader().readText()
+    } catch (_: Throwable) {
+        null
+    }
+    if (text.isNullOrBlank() || proc.exitValue() != 0) return null
+    return text
+}
+
+/**
  * This compile SDK's WifiInfo and LinkProperties expose no LLDP neighbor.
  * There is no chassis id, port id, or system name to store.
  * The on-air MAC is a separate root read. The user is never asked to type it.
@@ -1175,6 +1223,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     outcome = resolved.outcome,
                     candidates = ranked,
                     posStart = startSnap,
+                    rdns = resolved.rdns,
+                    rdnsOutcome = resolved.rdnsOutcome,
+                    rdnsReason = resolved.rdnsReason,
                 )
             }
             return "wrote"
@@ -1186,7 +1237,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
     }
 
-    private data class Resolved(val method: String, val outcome: String?, val mismatch: Boolean?)
+    private data class Resolved(
+        val method: String,
+        val outcome: String?,
+        val mismatch: Boolean?,
+        val rdns: String? = null,
+        val rdnsOutcome: String? = null,
+        val rdnsReason: String? = null,
+    )
 
     private fun resolveCandidate(candidate: AtApCandidate, listenOn: Boolean, timeoutMs: Long): Resolved {
         val assoc = try {
@@ -1196,7 +1254,11 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         val up = synchronized(lldpLock) { lldpProcess != null }
         val plan = atApListen(candidate, listenOn, assoc.bssid, up, Build.VERSION.SDK_INT >= 29)
+        if (!candidate.apName.isNullOrBlank()) {
+            return Resolved(atApIdentity(candidate.apName, false), atApLldpOutcome(plan, false), null)
+        }
         var joined = false
+        var joinFailed = false
         if (plan == AtApListen.JOIN) {
             val target = atApJoinTarget(candidate, assoc.bssid)
             if (target != null) {
@@ -1208,11 +1270,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 }
                 if (!joined) {
                     joinHeld = false
-                    return Resolved(atApIdentity(candidate.apName, false), "not_available", null)
+                    joinFailed = true
                 }
             }
         }
-        val frame = if (plan == AtApListen.JOIN || plan == AtApListen.WAIT_EXISTING) waitLldp(timeoutMs) else null
+        val frame = if (!joinFailed && (plan == AtApListen.JOIN || plan == AtApListen.WAIT_EXISTING)) {
+            waitLldp(timeoutMs)
+        } else {
+            null
+        }
         val mismatch = if (frame != null) {
             val now = try {
                 sampleAssociation(context)
@@ -1224,7 +1290,41 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             null
         }
         if (joined) recordJoinedNames()
-        return Resolved(atApIdentity(candidate.apName, frame != null), atApLldpOutcome(plan, frame != null), mismatch)
+        val lldpOutcome = if (joinFailed) "not_available" else atApLldpOutcome(plan, frame != null)
+        if (!apReverseApplies(candidate.apName, frame != null)) {
+            return Resolved(atApIdentity(candidate.apName, frame != null), lldpOutcome, mismatch)
+        }
+        val now = try {
+            sampleAssociation(context)
+        } catch (_: Throwable) {
+            assoc
+        }
+        val facts = apReverseOn(now, candidate.bssid)
+        return Resolved(
+            atApIdentity(null, false, facts.name),
+            lldpOutcome,
+            mismatch,
+            rdns = facts.name,
+            rdnsOutcome = facts.outcome,
+            rdnsReason = facts.reason,
+        )
+    }
+
+    /** After beacon and LLDP missed. Does not start a join. */
+    private fun apReverseOn(association: Association, bssid: String): RdnsFacts {
+        if (!association.associated) return RdnsFacts(outcome = "not_available")
+        val own = ownIpv4(association.addresses.orEmpty())
+        val ipv4 = try {
+            seenApIpv4(context, bssid, own)
+        } catch (_: Throwable) {
+            null
+        }
+        if (ipv4 == null) return RdnsFacts(outcome = "not_available")
+        return try {
+            apReverseFacts(context, association, ipv4)
+        } catch (_: Throwable) {
+            RdnsFacts(outcome = "not_available")
+        }
     }
 
     /** After an at-AP join that was already going to happen. Does not start another join. */

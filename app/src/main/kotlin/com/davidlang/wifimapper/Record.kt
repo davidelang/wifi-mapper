@@ -373,6 +373,9 @@ data class RecordedLine(
     val gpsOriginLat: Double? = null,
     val gpsOriginLon: Double? = null,
     val levelBleRecord: Boolean? = null,
+    val rdns: String? = null,
+    val rdnsOutcome: String? = null,
+    val rdnsReason: String? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -450,6 +453,9 @@ data class RecordedLine(
         o.putValue("chosen_bssid", chosenBssid)
         if (markOverride != null) o.put("override", markOverride)
         o.putValue("identity_method", identityMethod)
+        o.putValue("rdns", rdns)
+        o.putValue("rdns_outcome", rdnsOutcome)
+        o.putValue("rdns_reason", rdnsReason)
         if (moved != null) o.put("moved", moved)
         if (bssidMismatch != null) o.put("bssid_mismatch", bssidMismatch)
         if (candidates != null) {
@@ -533,6 +539,9 @@ data class RecordedLine(
                 chosenBssid = o.optStringOrNull("chosen_bssid"),
                 markOverride = o.optBoolOrNull("override"),
                 identityMethod = o.optStringOrNull("identity_method"),
+                rdns = o.optStringOrNull("rdns"),
+                rdnsOutcome = o.optStringOrNull("rdns_outcome"),
+                rdnsReason = o.optStringOrNull("rdns_reason"),
                 moved = o.optBoolOrNull("moved"),
                 bssidMismatch = o.optBoolOrNull("bssid_mismatch"),
                 candidates = if (o.has("candidates")) {

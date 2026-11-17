@@ -606,6 +606,9 @@ class WalkRecorder(
         candidates: List<AtApCandidate>? = null,
         posStart: LocationSnapshot? = null,
         rank: String? = null,
+        rdns: String? = null,
+        rdnsOutcome: String? = null,
+        rdnsReason: String? = null,
     ): Int {
         check(sink != null) { "no open run" }
         val clean = label?.takeIf { it.isNotBlank() }
@@ -635,6 +638,9 @@ class WalkRecorder(
             candidates = candidates,
             posStart = posStart,
             rank = rank,
+            rdns = rdns,
+            rdnsOutcome = rdnsOutcome,
+            rdnsReason = rdnsReason,
         )
     }
 
@@ -815,6 +821,9 @@ class WalkRecorder(
         candidates: List<AtApCandidate>? = null,
         posStart: LocationSnapshot? = null,
         rank: String? = null,
+        rdns: String? = null,
+        rdnsOutcome: String? = null,
+        rdnsReason: String? = null,
         rtcmReceivedMs: Long? = null,
         rtcmAgeMs: Long? = null,
         payloadHex: String? = null,
@@ -887,6 +896,9 @@ class WalkRecorder(
             bssidMismatch = bssidMismatch,
             candidates = candidates,
             posStart = posStart,
+            rdns = rdns,
+            rdnsOutcome = rdnsOutcome,
+            rdnsReason = rdnsReason,
             rtcmReceivedMs = rtcmReceivedMs,
             rtcmAgeMs = rtcmAgeMs,
             payloadHex = payloadHex,

@@ -288,3 +288,8 @@
 
 - Implementing sandbox/plans/dhcp-hostname-20261116-0942-plan.md on master at 33c6718e.
 - Stop copying device_label into dhcp_hostname. Record PTR and DHCP request/ACK on the association line. Update the format doc and the format-key sample.
+
+## 2026-11-16 - access-point reverse DNS
+
+- Implementing sandbox/plans/ap-reverse-dns-20261116-2026-plan.md on master at b01ac48e.
+- After beacon and LLDP miss, reverse-lookup the AP address only when the current association can already see that BSSID. Record rdns on the mark. No extra join.

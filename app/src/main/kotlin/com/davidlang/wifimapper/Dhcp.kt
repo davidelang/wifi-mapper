@@ -31,6 +31,13 @@ data class PtrFacts(
     val domains: String? = null,
 )
 
+/** Access-point reverse lookup. Not the phone's association `ptr` fields. */
+data class RdnsFacts(
+    val name: String? = null,
+    val outcome: String,
+    val reason: String? = null,
+)
+
 /** Client discover, request, and inform are `request`. Only a DHCPACK is `ack`. */
 internal const val DHCP_DISCOVER = 1
 internal const val DHCP_REQUEST = 3
@@ -107,6 +114,28 @@ internal fun decidePtr(
     val matched = forwardAddresses.any { it.substringBefore('%') == want }
     if (!matched) return PtrFacts(outcome = "failed", reason = "forward_mismatch", domains = suffix)
     return PtrFacts(ptr = name, outcome = "got", domains = suffix)
+}
+
+/**
+ * A kept name forward-resolves to [ipv4]. A mismatch does not become the name.
+ * Not associated, no address, or no lookup is `not_available`.
+ */
+internal fun decideApRdns(
+    associated: Boolean,
+    ipv4: String?,
+    sdk: Int,
+    answeredName: String?,
+    forwardAddresses: List<String>?,
+    queried: Boolean,
+): RdnsFacts {
+    if (!associated || ipv4.isNullOrBlank()) return RdnsFacts(outcome = "not_available")
+    if (sdk < 29 || !queried) return RdnsFacts(outcome = "not_available")
+    val name = answeredName?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() }
+    if (name == null || forwardAddresses == null) return RdnsFacts(outcome = "failed", reason = "no_answer")
+    val want = ipv4.substringBefore('%')
+    val matched = forwardAddresses.any { it.substringBefore('%') == want }
+    if (!matched) return RdnsFacts(outcome = "failed", reason = "forward_mismatch")
+    return RdnsFacts(name = name, outcome = "got")
 }
 
 /** Rooted UDP listen only. Never starts a join. A missing su or helper starts nothing. */
@@ -352,7 +381,7 @@ private fun readDnsName(packet: ByteArray, offset: Int): Pair<String, Int>? {
     return null
 }
 
-private data class WifiLink(val network: Network?, val domains: String?)
+private data class WifiLink(val network: Network?, val domains: String?, val iface: String? = null)
 
 /**
  * PTR and DHCP for an association the phone already has. Does not join a network.
@@ -448,6 +477,32 @@ private fun queryPtr(link: WifiLink, ipv4: String?): PtrFacts {
     return decidePtr(true, sdk, ipv4, link.domains, name, forward, queried = true)
 }
 
+/** Reverse lookup of an access-point address on the Wi-Fi network. Does not join and does not write `ptr`. */
+internal fun apReverseFacts(context: Context, association: Association, apIpv4: String?): RdnsFacts {
+    val sdk = Build.VERSION.SDK_INT
+    if (!association.associated || apIpv4.isNullOrBlank()) {
+        return decideApRdns(association.associated, apIpv4, sdk, null, null, queried = false)
+    }
+    val own = ownIpv4(association.addresses.orEmpty())
+    val link = readWifiLink(context, own)
+    return queryApReverse(link, apIpv4, sdk)
+}
+
+internal fun wifiLinkIface(context: Context, ipv4: String?): String? = readWifiLink(context, ipv4).iface
+
+private fun queryApReverse(link: WifiLink, ipv4: String, sdk: Int): RdnsFacts {
+    if (sdk < 29 || link.network == null) {
+        return decideApRdns(true, ipv4, sdk, null, null, queried = false)
+    }
+    val signal = CancellationSignal()
+    val name = PtrDns.ptr(link.network, ipv4, signal)
+    if (name == null) {
+        return decideApRdns(true, ipv4, sdk, null, null, queried = !signal.isCanceled)
+    }
+    val forward = if (signal.isCanceled) null else PtrDns.forward(link.network, name, signal)
+    return decideApRdns(true, ipv4, sdk, name, forward, queried = true)
+}
+
 private fun queryDhcp(context: Context): DhcpFacts {
     val su = suBinary()
     val helper = dhcpHelperPath(context.applicationInfo.nativeLibraryDir)
@@ -480,7 +535,12 @@ private fun readWifiLink(context: Context, ipv4: String?): WifiLink {
             null
         }
         val domains = linkDomains(props)
-        val link = WifiLink(network, domains)
+        val iface = try {
+            props?.interfaceName?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        }
+        val link = WifiLink(network, domains, iface)
         if (fallback == null) fallback = link
         if (ipv4 != null && props != null && linkHasIpv4(props, ipv4)) return link
     }

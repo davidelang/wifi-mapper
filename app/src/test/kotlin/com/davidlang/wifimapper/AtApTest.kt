@@ -123,9 +123,70 @@ class AtApTest {
         assertEquals(AtApListen.SKIP, atApListen(named, true, null, true, true))
         assertNull(atApJoinTarget(named, null))
         assertEquals("beacon", atApIdentity(named.apName, false))
+        assertEquals("beacon", atApIdentity(named.apName, true, "ap.lan"))
+        assertFalse(apReverseApplies(named.apName, false))
         val open = named.copy(apName = null)
         assertEquals(AtApListen.JOIN, atApListen(open, true, null, true, true))
+        assertEquals(AtApListen.WAIT_EXISTING, atApListen(open, true, open.bssid, true, true))
         assertEquals("aa:aa:aa:aa:aa:01", atApJoinTarget(open, null)!!.bssid)
+        assertEquals("lldp", atApIdentity(null, true, "ap.lan"))
+        assertFalse(apReverseApplies(null, true))
+    }
+
+    @Test
+    fun reverseDnsKeepsANameThatMatchesAndDoesNotJoin() {
+        assertTrue(apReverseApplies(null, false))
+        assertTrue(apReverseApplies("  ", false))
+        val got = decideApRdns(true, "10.0.0.1", 29, "ap.lan", listOf("10.0.0.1"), queried = true)
+        assertEquals("got", got.outcome)
+        assertEquals("ap.lan", got.name)
+        assertNull(got.reason)
+        assertEquals("rdns", atApIdentity(null, false, got.name))
+        val mismatch = decideApRdns(true, "10.0.0.1", 29, "ap.lan", listOf("10.9.9.9"), queried = true)
+        assertEquals("failed", mismatch.outcome)
+        assertEquals("forward_mismatch", mismatch.reason)
+        assertNull(mismatch.name)
+        assertEquals("none", atApIdentity(null, false, mismatch.name))
+        val quiet = decideApRdns(true, "10.0.0.1", 29, null, null, queried = true)
+        assertEquals("failed", quiet.outcome)
+        assertEquals("no_answer", quiet.reason)
+        assertNull(quiet.name)
+        assertEquals("not_available", decideApRdns(false, "10.0.0.1", 34, "ap.lan", listOf("10.0.0.1"), queried = true).outcome)
+        assertEquals("not_available", decideApRdns(true, null, 34, null, null, queried = false).outcome)
+        assertEquals("not_available", decideApRdns(true, "10.0.0.1", 28, "ap.lan", listOf("10.0.0.1"), queried = true).outcome)
+        val table = """
+            IP address       HW type     Flags       HW address            Mask     Device
+            10.0.0.1         0x1         0x2         aa:aa:aa:aa:aa:01     *        wlan0
+            10.0.0.3         0x1         0x0         aa:aa:aa:aa:aa:01     *        wlan0
+            10.8.8.8         0x1         0x2         aa:aa:aa:aa:aa:01     *        wlan1
+            169.254.1.1      0x1         0x2         aa:aa:aa:aa:aa:09     *        wlan0
+            10.7.7.7         0x1         0x2         aa:aa:aa:aa:aa:09     *        wlan0
+        """.trimIndent()
+        assertEquals("10.0.0.1", ipv4ForBssid("AA:AA:AA:AA:AA:01", "wlan0", table))
+        assertEquals("10.7.7.7", ipv4ForBssid("aa:aa:aa:aa:aa:09", "wlan0", table))
+        assertNull(ipv4ForBssid("aa:aa:aa:aa:aa:03", "wlan0", table))
+        assertNull(ipv4ForBssid("aa:aa:aa:aa:aa:01", "wlan0", null))
+        val other = "10.9.9.9 dev rmnet0 lladdr aa:aa:aa:aa:aa:01 REACHABLE"
+        assertNull(ipv4ForBssid("aa:aa:aa:aa:aa:01", "wlan0", other))
+        val filtered = "10.1.1.1 lladdr aa:aa:aa:aa:aa:01 REACHABLE\n10.2.2.2 dev wlan0 FAILED"
+        assertEquals("10.1.1.1", ipv4ForBssid("aa:aa:aa:aa:aa:01", "wlan0", filtered, ifaceAlreadySelected = true))
+        assertNull(ipv4ForBssid("aa:aa:aa:aa:aa:01", "wlan0", filtered))
+        val platform = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
+        val calls = platform.lineSequence().count { "requestOpenJoin(" in it && !it.contains("fun requestOpenJoin") }
+        assertEquals(1, calls)
+        assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/AtAp.kt").readText().contains("requestOpenJoin"))
+        assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Dhcp.kt").readText().contains("requestOpenJoin"))
+        assertFalse(platform.contains("AF_PACKET"))
+        assertFalse(platform.contains("SOCK_RAW"))
+        val format = repoFile("docs/wifi-mapper-file-format.md").readText()
+        assertTrue(format.contains("`beacon`, `lldp`, `rdns`, or `none`"))
+        assertTrue(format.contains("`rdns_outcome`"))
+        assertTrue(format.contains("`rdns_reason`"))
+        assertTrue(format.contains("`forward_mismatch`"))
+        val design = repoFile("docs/wifi-mapper-design.md").readText()
+        assertTrue(design.contains("beacon, then LLDP, then reverse DNS"))
+        assertTrue(design.contains("The reverse lookup does not join."))
+        assertTrue(design.contains("`dhcp_hostname` comes from `device_label` when that is set."))
     }
 
     @Test
@@ -242,6 +303,15 @@ class AtApTest {
         assertEquals(true, redacted.wifiMacUnavailable)
         assertEquals(true, classifyWifiMac("wlan0", null, suMissing = true).wifiMacUnavailable)
         assertNull(classifyWifiMac("wlan0", null, suMissing = true).wifiMac)
+    }
+
+    private fun repoFile(name: String): File {
+        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (true) {
+            val candidate = File(dir, name)
+            if (candidate.isFile) return candidate
+            dir = dir.parentFile ?: return File(name)
+        }
     }
 
     private fun obs(bssid: String, rssi: Int, freq: Int, ssid: String, rssi2: Int? = null): BssidObs {

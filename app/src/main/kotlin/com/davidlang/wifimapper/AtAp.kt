@@ -178,10 +178,80 @@ fun atApJoinTarget(candidate: AtApCandidate, associatedBssid: String?): JoinTarg
     return JoinTarget(ssid, bssid, owe)
 }
 
-fun atApIdentity(apName: String?, lldpFrame: Boolean): String {
+fun atApIdentity(apName: String?, lldpFrame: Boolean, rdnsName: String? = null): String {
     if (!apName.isNullOrBlank()) return "beacon"
     if (lldpFrame) return "lldp"
+    if (!rdnsName.isNullOrBlank()) return "rdns"
     return "none"
+}
+
+/** Reverse lookup only when beacon and LLDP produced no name. It does not join. */
+fun apReverseApplies(apName: String?, lldpFrame: Boolean): Boolean {
+    return apName.isNullOrBlank() && !lldpFrame
+}
+
+data class SeenAddress(val mac: String, val ipv4: String)
+
+/**
+ * IPv4 already in [table] on [iface] whose MAC is [bssid].
+ * Another interface does not count. An incomplete entry does not count.
+ * [ifaceAlreadySelected] accepts `ip neigh` lines that omit `dev` because the command named the interface.
+ */
+fun ipv4ForBssid(
+    bssid: String,
+    iface: String?,
+    table: String?,
+    ifaceAlreadySelected: Boolean = false,
+): String? {
+    if (iface.isNullOrBlank() || table == null) return null
+    val want = realMac(bssid) ?: return null
+    val hits = parseSeenIpv4(table, iface, ifaceAlreadySelected).filter { realMac(it.mac) == want }
+    return hits.firstOrNull { !it.ipv4.startsWith("169.254.") }?.ipv4 ?: hits.firstOrNull()?.ipv4
+}
+
+internal fun parseSeenIpv4(table: String, iface: String, ifaceAlreadySelected: Boolean): List<SeenAddress> {
+    val out = ArrayList<SeenAddress>()
+    for (raw in table.lineSequence()) {
+        val line = raw.trim()
+        if (line.isEmpty() || line.startsWith("IP address")) continue
+        val seen = parseProcArp(line, iface) ?: parseIpNeigh(line, iface, ifaceAlreadySelected) ?: continue
+        out.add(seen)
+    }
+    return out
+}
+
+private fun parseProcArp(line: String, iface: String): SeenAddress? {
+    val parts = line.split(Regex("\\s+"))
+    if (parts.size < 6 || !parts[1].startsWith("0x")) return null
+    if (parts.last() != iface || parts[2] == "0x0") return null
+    return seenIpv4(parts[0], parts[3])
+}
+
+private fun parseIpNeigh(line: String, iface: String, ifaceAlreadySelected: Boolean): SeenAddress? {
+    val parts = line.split(Regex("\\s+"))
+    val dev = parts.indexOf("dev")
+    if (dev >= 0) {
+        if (dev + 1 >= parts.size || parts[dev + 1] != iface) return null
+    } else if (!ifaceAlreadySelected) {
+        return null
+    }
+    val ll = parts.indexOf("lladdr")
+    if (ll < 0 || ll + 1 >= parts.size) return null
+    return seenIpv4(parts[0], parts[ll + 1])
+}
+
+private fun seenIpv4(address: String, mac: String): SeenAddress? {
+    val host = ipv4Literal(address) ?: return null
+    val hw = realMac(mac) ?: return null
+    if (hw == "00:00:00:00:00:00") return null
+    return SeenAddress(hw, host)
+}
+
+private fun ipv4Literal(text: String): String? {
+    val host = text.substringBefore('%')
+    val parts = host.split('.')
+    if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) return null
+    return host
 }
 
 fun atApLldpOutcome(listen: AtApListen, lldpFrame: Boolean): String? = when (listen) {
