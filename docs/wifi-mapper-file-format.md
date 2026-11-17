@@ -102,7 +102,7 @@ The result is flat on the line: `address`, `distance_m`, `azimuth_deg`, `elevati
 
 ### `lldp`
 
-`mark_bssid`, a location snapshot, `lldp_chassis`, `lldp_port`, and `lldp_system`. The line omits `mark_seq`. An empty LLDP value writes no line. A reader still loads `mark_seq` when an older line has it. LLDP already known at the press stays on the mark. A later result for that mark copies the mark's place and `mark_bssid`. A listen can write an `lldp` line without a mark. That line sets `mark_bssid` to the associated BSSID and stores a trail snapshot. A phone that is not associated writes no listen line.
+`mark_bssid`, a location snapshot, `lldp_chassis`, `lldp_port`, `lldp_system`, `lldp_iface`, `lldp_src`, and `lldp_ssid`. The line omits `mark_seq`. An empty LLDP value writes no line. A reader still loads `mark_seq` when an older line has it. An old `lldp` line without `lldp_iface`, `lldp_src`, and `lldp_ssid` still parses. LLDP already known at the press stays on the mark. A later result for that mark copies the mark's place and `mark_bssid`. A listen can write an `lldp` line without a mark. That line sets `mark_bssid` to the BSSID of the network the frame was heard on and stores a trail snapshot. During an at-AP join that BSSID is the pinned network, and `lldp_ssid` is that network's SSID with the surrounding quotes removed. `<unknown ssid>` omits `lldp_ssid`. With no join, `mark_bssid` is the associated BSSID and `lldp_ssid` is that association's SSID. `lldp_iface` is the interface name, or the decimal index when the name cannot be looked up. `lldp_src` is the sender MAC, lowercase, with colons. The sender MAC is not stored as the BSSID. A phone that is not associated writes no listen line. A redacted BSSID writes no listen line.
 
 ### `ble`
 

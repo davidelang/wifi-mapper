@@ -1361,6 +1361,56 @@ class WalkCodecTest {
         assertEquals("aa:bb:cc:dd:ee:ff", lldp.lldpChassis)
         assertEquals("Gi1", lldp.lldpPort)
         assertEquals("core", lldp.lldpSystem)
+        assertFalse(lldp.toJson().has("lldp_iface"))
+        assertFalse(lldp.toJson().has("lldp_src"))
+        assertFalse(lldp.toJson().has("lldp_ssid"))
+        val heardLine = parseLldpListenLine("wlan0 AA:BB:CC:DD:EE:FF " + hexBytes(pdu))
+        assertEquals("wlan0", heardLine!!.iface)
+        assertEquals("aa:bb:cc:dd:ee:ff", heardLine.src)
+        assertArrayEquals(pdu, heardLine.payload)
+        assertNull(parseLldpListenLine(hexBytes(pdu)))
+        assertNull(parseLldpListenLine("12"))
+        val indexed = parseLldpListenLine("12 aa:bb:cc:dd:ee:ff " + hexBytes(pdu))
+        assertEquals("12", indexed!!.iface)
+        val pinned = listenNet(
+            ListenNet("AA:AA:AA:AA:AA:01", "\"sun\""),
+            Association(associated = true, bssid = "bb:bb:bb:bb:bb:02", ssid = "moon"),
+        )
+        assertEquals("aa:aa:aa:aa:aa:01", pinned.bssid)
+        assertEquals("sun", pinned.ssid)
+        val unknownPin = listenNet(
+            ListenNet("aa:aa:aa:aa:aa:01", "\"<unknown ssid>\""),
+            Association(associated = true, bssid = "bb:bb:bb:bb:bb:02", ssid = "moon"),
+        )
+        assertNull(unknownPin.ssid)
+        assertNull(listenNet(ListenNet(REDACTED_BSSID, "sun"), Association(associated = true, bssid = "bb:bb:bb:bb:bb:02", ssid = "moon")).bssid)
+        val plain = listenNet(null, Association(associated = true, bssid = "BB:BB:BB:BB:BB:02", ssid = "moon"))
+        assertEquals("bb:bb:bb:bb:bb:02", plain.bssid)
+        assertEquals("moon", plain.ssid)
+        assertNull(listenNet(null, Association(associated = false, bssid = "bb:bb:bb:bb:bb:02", ssid = "moon")).bssid)
+        val named = h.recorder.addHeardLldp(
+            clocks(),
+            "aa:aa:aa:aa:aa:09",
+            id,
+            null,
+            heardLine.iface,
+            heardLine.src,
+            "\"sun\"",
+        )
+        val stored = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.first { it.seq == named }
+        assertEquals("wlan0", stored.lldpIface)
+        assertEquals("aa:bb:cc:dd:ee:ff", stored.lldpSrc)
+        assertEquals("sun", stored.lldpSsid)
+        assertEquals("aa:aa:aa:aa:aa:09", stored.markBssid)
+        assertEquals("aa:bb:cc:dd:ee:ff", stored.lldpChassis)
+        val oldLldp = RecordedLine.parse(
+            """{"v":1,"seq":1,"type":"lldp","device":"d","run":"r","level":"L","utc_ms":1,"mono_us":2,"mark_bssid":"aa:aa:aa:aa:aa:01","lldp_chassis":"c"}""",
+        )
+        assertEquals(1, oldLldp.toJson().getInt("v"))
+        assertNull(oldLldp.lldpIface)
+        assertNull(oldLldp.lldpSrc)
+        assertNull(oldLldp.lldpSsid)
+        assertFalse(oldLldp.toJson().has("lldp_iface"))
         assertEquals(4.0, lldp.location!!.steps!!.y, 0.0)
         val ble = lines.first { it.seq == bleSeq }
         assertEquals("ble", ble.type)
@@ -1833,7 +1883,15 @@ class WalkCodecTest {
             posStart = trailLocation(),
         )
         h.recorder.addLldp(clocks(), markSeq, LldpId("chassis-2", "Gi1/0/2", "core"))
-        h.recorder.addHeardLldp(clocks(), "aa:bb:cc:dd:ee:02", LldpId("chassis-3", "Te1/0/1", "edge"), trailLocation())
+        h.recorder.addHeardLldp(
+            clocks(),
+            "aa:bb:cc:dd:ee:02",
+            LldpId("chassis-3", "Te1/0/1", "edge"),
+            trailLocation(),
+            iface = "wlan0",
+            src = "aa:bb:cc:dd:ee:ff",
+            ssid = "lobby",
+        )
         val written = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }
         val rich = RecordedLine(
             seq = 90,

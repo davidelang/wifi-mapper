@@ -261,6 +261,20 @@ fun atApLldpOutcome(listen: AtApListen, lldpFrame: Boolean): String? = when (lis
 }
 
 /**
+ * BSSID compared with the candidate. A registered join supplies its own BSSID.
+ * The association sample is not that network.
+ */
+fun lldpComparedBssid(
+    joinRegistered: Boolean,
+    joinBssid: String?,
+    associationBssid: String?,
+    lineBssid: String?,
+): String? {
+    if (joinRegistered) return realMac(joinBssid) ?: realMac(lineBssid)
+    return associationBssid ?: lineBssid
+}
+
+/**
  * Null when no LLDP frame was received.
  * A port text with no MAC does not by itself set a mismatch.
  * Another BSSID of the same radio is still a mismatch.

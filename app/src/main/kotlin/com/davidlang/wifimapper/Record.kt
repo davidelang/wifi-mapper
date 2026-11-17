@@ -377,6 +377,9 @@ data class RecordedLine(
     val lldpChassis: String? = null,
     val lldpPort: String? = null,
     val lldpSystem: String? = null,
+    val lldpIface: String? = null,
+    val lldpSrc: String? = null,
+    val lldpSsid: String? = null,
     val markSeq: Int? = null,
     val requestedUs: Long? = null,
     val bleSighting: BleSighting? = null,
@@ -449,6 +452,9 @@ data class RecordedLine(
         o.putValue("lldp_chassis", lldpChassis)
         o.putValue("lldp_port", lldpPort)
         o.putValue("lldp_system", lldpSystem)
+        o.putValue("lldp_iface", lldpIface)
+        o.putValue("lldp_src", lldpSrc)
+        o.putValue("lldp_ssid", lldpSsid)
         o.putValue("mark_seq", markSeq)
         o.putValue("requested_us", requestedUs)
         if (type == "ble" && bleSighting != null) {
@@ -556,6 +562,9 @@ data class RecordedLine(
                 lldpChassis = o.optStringOrNull("lldp_chassis"),
                 lldpPort = o.optStringOrNull("lldp_port"),
                 lldpSystem = o.optStringOrNull("lldp_system"),
+                lldpIface = o.optStringOrNull("lldp_iface"),
+                lldpSrc = o.optStringOrNull("lldp_src"),
+                lldpSsid = o.optStringOrNull("lldp_ssid"),
                 markSeq = o.optIntOrNull("mark_seq"),
                 requestedUs = o.optLongOrNull("requested_us"),
                 bleSighting = if (type == "ble" && o.has("address") && !o.has("ads")) BleSighting.parse(o) else null,
@@ -1652,6 +1661,16 @@ fun retryWaitMs(refused: Boolean, throttled: Boolean, pauseMs: Long): Long {
 const val REDACTED_BSSID = "02:00:00:00:00:00"
 const val UNKNOWN_SSID = "<unknown ssid>"
 
+/** Drops surrounding quotes. `<unknown ssid>` and a blank name are omitted. */
+fun unquotedSsid(raw: String?): String? {
+    var text = raw?.trim() ?: return null
+    if (text.length >= 2 && text.first() == '"' && text.last() == '"') {
+        text = text.substring(1, text.length - 1)
+    }
+    if (text.isEmpty() || text == UNKNOWN_SSID) return null
+    return text
+}
+
 fun addressScope(host: String): String {
     val address = java.net.InetAddress.getByName(host)
     if (address.isLinkLocalAddress) return "link-local"
@@ -1679,11 +1698,7 @@ fun associationFacts(
     addresses: List<IpAddress>,
 ): Association {
     if (!connected) return Association(associated = false)
-    var cleanSsid = ssid?.trim()
-    if (cleanSsid != null && cleanSsid.length >= 2 && cleanSsid.first() == '"' && cleanSsid.last() == '"') {
-        cleanSsid = cleanSsid.substring(1, cleanSsid.length - 1)
-    }
-    if (cleanSsid.isNullOrEmpty() || cleanSsid == UNKNOWN_SSID) cleanSsid = null
+    val cleanSsid = unquotedSsid(ssid)
     var cleanBssid = bssid?.trim()?.lowercase()
     if (cleanBssid.isNullOrEmpty() || cleanBssid == REDACTED_BSSID) cleanBssid = null
     return Association(

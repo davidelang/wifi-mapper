@@ -658,11 +658,19 @@ class WalkRecorder(
     }
 
     /**
-     * A listen result, not a mark. [bssid] is the associated BSSID.
-     * [location] is the trail snapshot. Omits mark_seq.
+     * A listen result, not a mark. [bssid] is the network the frame was heard on.
+     * [src] is the sender and is not stored as the BSSID. Omits mark_seq.
      */
     @Synchronized
-    fun addHeardLldp(clocks: Clocks, bssid: String, lldp: LldpId, location: LocationSnapshot?): Int? {
+    fun addHeardLldp(
+        clocks: Clocks,
+        bssid: String,
+        lldp: LldpId,
+        location: LocationSnapshot?,
+        iface: String? = null,
+        src: String? = null,
+        ssid: String? = null,
+    ): Int? {
         val id = lldp.stored() ?: return null
         val mac = realMac(bssid) ?: return null
         check(sink != null) { "no open run" }
@@ -674,6 +682,9 @@ class WalkRecorder(
             lldpChassis = id.chassis,
             lldpPort = id.port,
             lldpSystem = id.system,
+            lldpIface = iface?.trim()?.takeIf { it.isNotEmpty() },
+            lldpSrc = src?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+            lldpSsid = unquotedSsid(ssid),
         )
     }
 
@@ -837,6 +848,9 @@ class WalkRecorder(
         lldpChassis: String? = null,
         lldpPort: String? = null,
         lldpSystem: String? = null,
+        lldpIface: String? = null,
+        lldpSrc: String? = null,
+        lldpSsid: String? = null,
         markSeq: Int? = null,
         requestedUs: Long? = null,
         bleSighting: BleSighting? = null,
@@ -912,6 +926,9 @@ class WalkRecorder(
             lldpChassis = lldpChassis,
             lldpPort = lldpPort,
             lldpSystem = lldpSystem,
+            lldpIface = lldpIface,
+            lldpSrc = lldpSrc,
+            lldpSsid = lldpSsid,
             markSeq = markSeq,
             requestedUs = requestedUs,
             bleSighting = bleSighting,

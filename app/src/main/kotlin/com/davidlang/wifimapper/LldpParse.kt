@@ -32,6 +32,31 @@ fun associatedListenBssid(association: Association): String? {
     return realMac(association.bssid)
 }
 
+/**
+ * [pinned] is set only while a join callback is registered.
+ * Those fields then come from that network's WifiInfo, not from [association].
+ */
+fun listenNet(pinned: ListenNet?, association: Association): ListenNet {
+    if (pinned != null) return ListenNet(realMac(pinned.bssid), unquotedSsid(pinned.ssid))
+    return ListenNet(associatedListenBssid(association), unquotedSsid(association.ssid))
+}
+
+/** Interface, sender MAC, and PDU from one helper line. The prefix is not part of the PDU. */
+fun parseLldpListenLine(line: String): LldpListen? {
+    val parts = line.trim().split(' ')
+    if (parts.size != 3) return null
+    val iface = parts[0]
+    if (iface.isEmpty()) return null
+    val src = parts[1].lowercase()
+    if (!LISTEN_MAC.matches(src)) return null
+    val payload = hexToBytes(parts[2]) ?: return null
+    return LldpListen(iface, src, payload)
+}
+
+data class ListenNet(val bssid: String?, val ssid: String?)
+
+class LldpListen(val iface: String, val src: String, val payload: ByteArray)
+
 /** True when this chassis, port, system name, and BSSID were already kept. */
 fun lldpListenSeen(seen: Set<String>, id: LldpId, bssid: String): Boolean {
     val key = lldpListenKey(id, bssid) ?: return false
@@ -72,6 +97,7 @@ internal fun suBinary(): String {
     return "su"
 }
 
+private val LISTEN_MAC = Regex("[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
 private val CHASSIS_TEXT = setOf(1, 2, 3, 6, 7)
 private val PORT_TEXT = setOf(1, 2, 5, 7)
 

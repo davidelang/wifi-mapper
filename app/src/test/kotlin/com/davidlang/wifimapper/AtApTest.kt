@@ -231,6 +231,13 @@ class AtApTest {
         assertEquals(false, bssidMismatch("aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:01", "Gi1/0/1", true))
         assertEquals(true, bssidMismatch("aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:09", "uplink", true))
         assertNull(bssidMismatch("aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:09", "aa:aa:aa:aa:aa:09", false))
+        val pinned = lldpComparedBssid(true, "AA:AA:AA:AA:AA:01", "bb:bb:bb:bb:bb:02", "aa:aa:aa:aa:aa:01")
+        assertEquals("aa:aa:aa:aa:aa:01", pinned)
+        assertEquals(false, bssidMismatch("aa:aa:aa:aa:aa:01", pinned, "Gi1/0/1", true))
+        assertEquals(true, bssidMismatch("aa:aa:aa:aa:aa:01", pinned, "Gi1/0/1 bb:bb:bb:bb:bb:02", true))
+        assertEquals("bb:bb:bb:bb:bb:02", lldpComparedBssid(false, "aa:aa:aa:aa:aa:01", "bb:bb:bb:bb:bb:02", "aa:aa:aa:aa:aa:01"))
+        val design = repoFile("docs/wifi-mapper-design.md").readText()
+        assertTrue(design.contains("A listen line during a join names that pinned network."))
     }
 
     @Test

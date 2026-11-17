@@ -336,3 +336,10 @@
 - Work: decode vendor element 221 OUI 57:4d:01 type 227 into BSSID name and position; judge the position at scan store; use an accepted position as a mark anchor
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
 - Started from builds 03e44e8e45c8e950f80fbed17b5a581259513c9e
+
+## 2026-11-17 - LLDP listen execution start
+
+- Approved plan: sandbox/plans/lldp-listen-20261117-0136-plan.md
+- Work: join LLDP multicast in the helper, record sender and interface, hold a multicast lock, attribute a listen line to the pinned join network's WifiInfo
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+- Started from builds 8043bff354d58be7e46fe745f9f8bd8532afeca4

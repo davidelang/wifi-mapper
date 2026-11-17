@@ -29,6 +29,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.ScanResult
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiNetworkSpecifier
 import android.net.wifi.SupplicantState
 import android.net.wifi.WifiManager
@@ -680,7 +681,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val joinLock = Any()
     private var joinCallback: ConnectivityManager.NetworkCallback? = null
+    private var joinNetwork: Network? = null
     private val lldpWritten = HashSet<Int>()
+    private var lldpMulticast: WifiManager.MulticastLock? = null
 
     private val scanReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
@@ -876,14 +879,25 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             .setNetworkSpecifier(specifier)
             .build()
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = noteArrived(markSeq)
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = noteArrived(markSeq)
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = noteArrived(markSeq)
+            override fun onAvailable(network: Network) {
+                noteJoinNetwork(this, network)
+                noteArrived(markSeq)
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                noteJoinNetwork(this, network)
+                noteArrived(markSeq)
+            }
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                noteJoinNetwork(this, network)
+                noteArrived(markSeq)
+            }
+            override fun onLost(network: Network) = clearJoinNetwork(this, network)
         }
         val cm = connectivity ?: return false
         return synchronized(joinLock) {
             val previous = joinCallback
             joinCallback = callback
+            joinNetwork = null
             if (previous != null) {
                 try {
                     cm.unregisterNetworkCallback(previous)
@@ -896,11 +910,17 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 true
             } catch (denied: SecurityException) {
                 // Missing CHANGE_NETWORK_STATE. The callback was never registered.
-                if (joinCallback === callback) joinCallback = null
+                if (joinCallback === callback) {
+                    joinCallback = null
+                    joinNetwork = null
+                }
                 RecordingService.noteConnectedDevice(RecordingService.REASON_AT_AP, false)
                 throw denied
             } catch (_: Throwable) {
-                if (joinCallback === callback) joinCallback = null
+                if (joinCallback === callback) {
+                    joinCallback = null
+                    joinNetwork = null
+                }
                 RecordingService.noteConnectedDevice(RecordingService.REASON_AT_AP, false)
                 false
             }
@@ -912,6 +932,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val callback = synchronized(joinLock) {
             val current = joinCallback
             joinCallback = null
+            joinNetwork = null
             RecordingService.noteConnectedDevice(RecordingService.REASON_AT_AP, false)
             current
         }
@@ -1386,12 +1407,23 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             null
         }
         val mismatch = if (frame != null) {
-            val now = try {
-                sampleAssociation(context)
+            val pinned = try {
+                pinnedListen()
             } catch (_: Throwable) {
-                assoc
+                null
             }
-            bssidMismatch(candidate.bssid, now.bssid ?: frame.markBssid, frame.lldpPort, true)
+            val associationBssid = if (pinned != null) {
+                null
+            } else {
+                val now = try {
+                    sampleAssociation(context)
+                } catch (_: Throwable) {
+                    assoc
+                }
+                now.bssid
+            }
+            val compared = lldpComparedBssid(pinned != null, pinned?.bssid, associationBssid, frame.markBssid)
+            bssidMismatch(candidate.bssid, compared, frame.lldpPort, true)
         } else {
             null
         }
@@ -2239,32 +2271,37 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         synchronized(lldpLock) { heardLldp.clear() }
         val thread = Thread({
             if (!running) return@Thread
-            val proc = try {
-                openLldpProcess()
-            } catch (_: Throwable) {
-                null
-            } ?: return@Thread
-            synchronized(lldpLock) {
-                if (!running) {
-                    endLldp(proc)
-                    return@Thread
-                }
-                lldpProcess = proc
-            }
+            holdLldpMulticast()
             try {
-                proc.inputStream.bufferedReader(Charsets.US_ASCII).use { reader ->
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (!running) break
-                        onLldpLine(line)
+                val proc = try {
+                    openLldpProcess()
+                } catch (_: Throwable) {
+                    null
+                } ?: return@Thread
+                synchronized(lldpLock) {
+                    if (!running) {
+                        endLldp(proc)
+                        return@Thread
+                    }
+                    lldpProcess = proc
+                }
+                try {
+                    proc.inputStream.bufferedReader(Charsets.US_ASCII).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (!running) break
+                            onLldpLine(line)
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    endLldp(proc)
+                    synchronized(lldpLock) {
+                        if (lldpProcess === proc) lldpProcess = null
                     }
                 }
-            } catch (_: Throwable) {
             } finally {
-                endLldp(proc)
-                synchronized(lldpLock) {
-                    if (lldpProcess === proc) lldpProcess = null
-                }
+                releaseLldpMulticast()
             }
         }, "lldp-listen")
         thread.isDaemon = true
@@ -2289,21 +2326,91 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun onLldpLine(line: String) {
         if (!running) return
-        val bytes = hexToBytes(line) ?: return
-        val id = parseLldpPdu(bytes) ?: return
-        val assoc = try {
-            sampleAssociation(context)
+        val heard = parseLldpListenLine(line) ?: return
+        val id = parseLldpPdu(heard.payload) ?: return
+        val pinned = try {
+            pinnedListen()
         } catch (_: Throwable) {
-            return
+            null
         }
-        val bssid = associatedListenBssid(assoc) ?: return
+        val assoc = if (pinned == null) {
+            try {
+                sampleAssociation(context)
+            } catch (_: Throwable) {
+                return
+            }
+        } else {
+            Association(associated = false)
+        }
+        val net = listenNet(pinned, assoc)
+        val bssid = net.bssid ?: return
         synchronized(lldpLock) {
             if (lldpListenSeen(heardLldp, id, bssid)) return
         }
         if (!running) return
         val snap = trailSnapshot()
-        val seq = writeSeq { recorder.addHeardLldp(clocks(), bssid, id, snap) ?: error("empty lldp") }
+        val seq = writeSeq {
+            recorder.addHeardLldp(clocks(), bssid, id, snap, heard.iface, heard.src, net.ssid) ?: error("empty lldp")
+        }
         if (seq != null) synchronized(lldpLock) { rememberLldpListen(heardLldp, id, bssid) }
+    }
+
+    /** Non-null while the join callback is registered, even when WifiInfo is not ready yet. */
+    private fun pinnedListen(): ListenNet? {
+        val registered: Boolean
+        val network: Network?
+        synchronized(joinLock) {
+            registered = joinCallback != null
+            network = joinNetwork
+        }
+        if (!registered) return null
+        val info = try {
+            transportWifiInfo(network)
+        } catch (_: Throwable) {
+            null
+        }
+        return ListenNet(info?.bssid, info?.ssid)
+    }
+
+    private fun transportWifiInfo(network: Network?): WifiInfo? {
+        if (network == null || Build.VERSION.SDK_INT < 29) return null
+        val caps = connectivity?.getNetworkCapabilities(network) ?: return null
+        return caps.transportInfo as? WifiInfo
+    }
+
+    private fun noteJoinNetwork(callback: ConnectivityManager.NetworkCallback, network: Network) {
+        synchronized(joinLock) {
+            if (joinCallback === callback) joinNetwork = network
+        }
+    }
+
+    private fun clearJoinNetwork(callback: ConnectivityManager.NetworkCallback, network: Network) {
+        synchronized(joinLock) {
+            if (joinCallback === callback && joinNetwork == network) joinNetwork = null
+        }
+    }
+
+    private fun holdLldpMulticast() {
+        val manager = wifi ?: return
+        try {
+            val lock = manager.createMulticastLock("lldp-listen")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            synchronized(lldpLock) { lldpMulticast = lock }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releaseLldpMulticast() {
+        val lock = synchronized(lldpLock) {
+            val current = lldpMulticast
+            lldpMulticast = null
+            current
+        } ?: return
+        try {
+            if (lock.isHeld) lock.release()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun stopLldp() {
