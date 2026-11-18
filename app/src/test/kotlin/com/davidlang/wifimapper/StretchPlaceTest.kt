@@ -2221,6 +2221,70 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun aSharedGpsTimeUsesTheBracketedPose() {
+        val root = java.nio.file.Files.createTempDirectory("stretch-shared-time").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
+        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        val radius = 6_378_137.0
+        val lat = 37.0
+        fun place(east: Double, utc: Long, mono: Long, timeMs: Long?, elapsed: Long?) {
+            val lon = -122.0 + Math.toDegrees(east / (radius * cos(Math.toRadians(lat))))
+            val gps = if (timeMs != null) Fix(lat, lon, accuracyM = 3.0, timeMs = timeMs, elapsedRealtimeMs = elapsed) else null
+            recorder.addPosition(
+                Clocks(utc, mono),
+                LocationSnapshot(
+                    arcore = ArFix("TRACKING", 1, ArPose(east, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                    gps = gps,
+                    heading = 0.0,
+                ),
+            )
+        }
+        place(0.0, 10_000L, 10_000L, 10_000L, null)
+        place(20.0, 20_000L, 20_000L, 20_000L, null)
+        recorder.joinPlacement()
+        val run = recorder.openRunId!!
+        assertEquals(GRADE_SOLID, recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1")).grade)
+        val shared = 90_000L
+        val elapsed = 10_500L
+        val fixEast = 100.5
+        val fixLon = -122.0 + Math.toDegrees(fixEast / (radius * cos(Math.toRadians(lat))))
+        var injected = false
+        recorder.placementPassHook = { batch ->
+            if (injected || batch.any { it.location?.gps?.timeMs == shared }) return@placementPassHook
+            injected = true
+            val poses = listOf(100.0 to 10_000_000L, 101.0 to 11_000_000L, 103.0 to 12_000_000L)
+            for ((index, pose) in poses.withIndex()) {
+                recorder.addPosition(
+                    Clocks(shared + index, pose.second),
+                    LocationSnapshot(
+                        arcore = ArFix("TRACKING", 1, ArPose(pose.first, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                        gps = Fix(lat, fixLon, accuracyM = 3.0, timeMs = shared, elapsedRealtimeMs = elapsed),
+                        heading = 0.0,
+                    ),
+                )
+            }
+        }
+        place(30.0, 30_000L, 30_000L, null, null)
+        recorder.joinPlacement()
+        recorder.placementPassHook = null
+        val lines = recorder.recordedLines()
+        assertEquals(3, lines.count { it.location?.gps?.timeMs == shared })
+        val solved = solvePlacements(lines, mapOf(level to VenueMap.empty()), recorder.placeSettings())
+        val got = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
+        val item = solved.single { it.placement.frame == "ar:1" }.placement
+        assertEquals(item.grade, got.grade)
+        assertTrue(hypot(item.tx - got.tx, item.ty - got.ty) <= PLACE_WRITE_M)
+        assertTrue(angDiff(item.yawRad ?: 0.0, got.yawRad ?: 0.0) <= Math.toRadians(PLACE_WRITE_YAW_DEG))
+        val scale = maxOf(abs(item.scale), 1e-9)
+        assertTrue(abs(item.scale - got.scale) <= PLACE_WRITE_SCALE * scale + 1e-9)
+        assertEquals(item.headingDriftRadPerM, got.headingDriftRadPerM)
+        assertEquals(item.into ?: INTO_WALK, got.into ?: INTO_WALK)
+        recorder.close()
+    }
+
+    @Test
     fun aLongWalkStaysFastAndAgreesWithOneFullSolve() {
         val root = java.nio.file.Files.createTempDirectory("stretch-long").toFile()
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")

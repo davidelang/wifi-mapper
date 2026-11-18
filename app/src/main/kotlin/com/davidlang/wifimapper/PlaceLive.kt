@@ -24,6 +24,7 @@ internal class PlaceBook {
     val rejectAtUtc = HashMap<StretchRef, Long>()
     private val sums = HashMap<StretchRef, StretchSums>()
     private val lastPosition = HashMap<StretchRef, RecordedLine>()
+    private val poses = HashMap<StretchRef, ArrayList<PoseStamp>>()
     private var opening = emptySet<StretchRef>()
     private val levels = LinkedHashSet<String>()
     private var ranges = false
@@ -40,6 +41,7 @@ internal class PlaceBook {
         rejectAtUtc.clear()
         sums.clear()
         lastPosition.clear()
+        poses.clear()
         opening = emptySet()
         levels.clear()
         ranges = false
@@ -54,6 +56,7 @@ internal class PlaceBook {
             if (line.type == "rtt" && line.rtt?.status == "success" && line.rtt?.distanceM != null) ranges = true
             val key = memberStretch(line) ?: continue
             val local = placeSample(line) ?: continue
+            rememberPose(key, line, local.x, local.y)
             lastLocal[key] = local.x to local.y
             if (opening.isEmpty() && line.type !in NON_MEMBER) opening = setOf(key)
             if (line.type == "position") lastPosition[key] = line
@@ -86,7 +89,7 @@ internal class PlaceBook {
                 val prev = lastPosition[key]
                 if (prev != null && prev.seq != line.seq && stillPair(prev, line)) return false
             }
-            if (gps != null && simpleFix(line, state.settings) != null) {
+            if (gps != null && fixMeters(line, state.settings) != null) {
                 val time = gps.timeMs ?: return false
                 if (time in state.times) return false
             }
@@ -99,14 +102,25 @@ internal class PlaceBook {
         val touched = LinkedHashSet<StretchRef>()
         val nextSums = HashMap<StretchRef, StretchSums>()
         for ((key, state) in sums) nextSums[key] = state
+        val grouped = LinkedHashMap<StretchRef, LinkedHashMap<Long, MutableList<RecordedLine>>>()
         for (line in batch) {
             val key = placeKey(line) ?: continue
             touched.add(key)
-            val current = nextSums[key] ?: return failFast(batch, settings)
-            val point = simpleFix(line, settings) ?: continue
-            val time = line.location?.gps?.timeMs ?: return failFast(batch, settings)
-            if (!fastPointOk(key, current, point, settings)) return failFast(batch, settings)
-            nextSums[key] = current.add(point, time)
+            if (nextSums[key] == null) return failFast(batch, settings)
+            val gps = line.location?.gps ?: continue
+            if (fixMeters(line, settings) == null) continue
+            val time = gps.timeMs ?: return failFast(batch, settings)
+            grouped.getOrPut(key) { LinkedHashMap() }.getOrPut(time) { ArrayList() }.add(line)
+        }
+        for ((key, byTime) in grouped) {
+            var current = nextSums[key] ?: return failFast(batch, settings)
+            for ((time, group) in byTime) {
+                if (time in current.times) return failFast(batch, settings)
+                val point = oneFix(key, time, group, settings) ?: continue
+                if (!fastPointOk(key, current, point, settings)) return failFast(batch, settings)
+                current = current.add(point, time)
+            }
+            nextSums[key] = current
         }
         if (touched.isEmpty()) return TouchedPlacements(HashMap(closed), HashMap(drawn))
         val closedOut = HashMap(closed)
@@ -175,14 +189,18 @@ internal class PlaceBook {
         for (i in 0 until positions.size - 1) {
             if (stillPair(positions[i], positions[i + 1])) return null
         }
-        var state = StretchSums(settings)
+        val grouped = LinkedHashMap<Long, MutableList<RecordedLine>>()
         for (line in snapshot) {
             if (memberStretch(line) != key) continue
             val gps = line.location?.gps ?: continue
             if (gps.source == "differential") return null
             val time = gps.timeMs ?: return null
-            if (time in state.times) return null
-            val point = simpleFix(line, settings) ?: continue
+            if (fixMeters(line, settings) == null) continue
+            grouped.getOrPut(time) { ArrayList() }.add(line)
+        }
+        var state = StretchSums(settings)
+        for ((time, group) in grouped) {
+            val point = oneFix(key, time, group, settings) ?: continue
             state = state.add(point, time)
         }
         if (state.n < 2) return null
@@ -273,17 +291,115 @@ internal class PlaceBook {
         return placeKey(line)
     }
 
-    private fun simpleFix(line: RecordedLine, settings: PlaceSettings): FitPoint? {
-        val gps = line.location?.gps ?: return null
-        val acc = gps.accuracyM ?: return null
-        if (!acc.isFinite() || acc < 0.0 || acc > settings.gpsAnchorM) return null
-        val east = line.location?.gpsEastM ?: return null
-        val north = line.location?.gpsNorthM ?: return null
-        if (!east.isFinite() || !north.isFinite()) return null
-        val local = placeSample(line) ?: return null
-        val time = gps.timeMs ?: return null
-        return FitPoint(local.x, local.y, east, north, acc, line.seq, time)
+    private fun rememberPose(key: StretchRef, line: RecordedLine, x: Double, y: Double) {
+        val list = poses.getOrPut(key) { ArrayList() }
+        val stamp = PoseStamp(line.clocks.monoUs, line.clocks.utcMs, x, y)
+        if (list.isEmpty() || stamp.monoUs >= list.last().monoUs) {
+            list.add(stamp)
+            return
+        }
+        var lo = 0
+        var hi = list.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (list[mid].monoUs < stamp.monoUs) lo = mid + 1 else hi = mid
+        }
+        list.add(lo, stamp)
     }
+
+    /** One `time_ms` is one fix. The local pose is the bracket around `elapsedRealtimeMs`. */
+    private fun oneFix(
+        key: StretchRef,
+        time: Long,
+        group: List<RecordedLine>,
+        settings: PlaceSettings,
+    ): FitPoint? {
+        if (group.isEmpty()) return null
+        val chosen = group.minWith(compareBy({ abs(it.clocks.utcMs - time) }, { it.seq }))
+        val meters = fixMeters(chosen, settings) ?: return null
+        val local = bracketedPose(key, chosen) ?: return null
+        return FitPoint(local.first, local.second, meters.first, meters.second, meters.third, chosen.seq, time)
+    }
+
+    /**
+     * Same bracket as [pairedLocal]. A fix with no elapsed realtime uses the nearest pose by utc.
+     * A gap wider than two seconds keeps the carrying line.
+     */
+    private fun bracketedPose(key: StretchRef, line: RecordedLine): Pair<Double, Double>? {
+        val own = placeSample(line) ?: return null
+        if (own.key != key.frame) return null
+        val list = poses[key]
+        if (list.isNullOrEmpty()) return own.x to own.y
+        val elapsed = line.location?.gps?.elapsedRealtimeMs
+        if (elapsed == null) {
+            val target = line.location?.gps?.timeMs ?: line.clocks.utcMs
+            var best = list[0]
+            var bestD = abs(best.utcMs - target)
+            for (i in 1 until list.size) {
+                val d = abs(list[i].utcMs - target)
+                if (d < bestD) {
+                    best = list[i]
+                    bestD = d
+                }
+            }
+            return best.x to best.y
+        }
+        val target = elapsed * 1000L
+        val before = lastMonoAtMost(list, target)
+        val after = firstMonoAtLeast(list, target)
+        if (before < 0 || after < 0) return own.x to own.y
+        val lo = list[before]
+        val hi = list[after]
+        val span = hi.monoUs - lo.monoUs
+        if (span > WalkConstants.SOURCE_MAX_AGE_NS / 1000L) return own.x to own.y
+        if (span <= 0L) return lo.x to lo.y
+        val t = (target - lo.monoUs).toDouble() / span.toDouble()
+        return (lo.x + (hi.x - lo.x) * t) to (lo.y + (hi.y - lo.y) * t)
+    }
+}
+
+private fun fixMeters(line: RecordedLine, settings: PlaceSettings): Triple<Double, Double, Double>? {
+    val gps = line.location?.gps ?: return null
+    val acc = gps.accuracyM ?: return null
+    if (!acc.isFinite() || acc < 0.0 || acc > settings.gpsAnchorM) return null
+    val east = line.location?.gpsEastM ?: return null
+    val north = line.location?.gpsNorthM ?: return null
+    if (!east.isFinite() || !north.isFinite()) return null
+    return Triple(east, north, acc)
+}
+
+private data class PoseStamp(val monoUs: Long, val utcMs: Long, val x: Double, val y: Double)
+
+private fun lastMonoAtMost(list: List<PoseStamp>, target: Long): Int {
+    var lo = 0
+    var hi = list.size - 1
+    var ans = -1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (list[mid].monoUs <= target) {
+            ans = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return ans
+}
+
+private fun firstMonoAtLeast(list: List<PoseStamp>, target: Long): Int {
+    var lo = 0
+    var hi = list.size - 1
+    var ans = -1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (list[mid].monoUs >= target) {
+            ans = mid
+            hi = mid - 1
+        } else {
+            lo = mid + 1
+        }
+    }
+    return ans
 }
 
 private val NON_MEMBER = setOf("rtt", "uwb", "ble", "scan", "placement", "placement_save", "placement_error")
