@@ -909,24 +909,32 @@ class StretchPlaceTest {
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
         recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
         val radius = 6_378_137.0
-        fun at(clock: Long, east: Double, accuracy: Double) {
+        val time = 10_000L
+        fun at(clock: Long, east: Double, accuracy: Double, differential: Boolean) {
             val lat = 37.0
             val lon = -122.0 + Math.toDegrees(east / (radius * cos(Math.toRadians(lat))))
             recorder.addPosition(
                 Clocks(clock, clock),
                 LocationSnapshot(
                     arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
-                    gps = Fix(lat, lon, accuracyM = accuracy, timeMs = clock),
+                    gps = Fix(
+                        lat,
+                        lon,
+                        accuracyM = accuracy,
+                        timeMs = time,
+                        source = if (differential) "differential" else null,
+                    ),
                     heading = 0.0,
                 ),
             )
         }
-        at(3, 0.0, 5.0)
+        at(3, 0.0, 5.0, false)
+        at(4, 0.0, 5.0, true)
         recorder.joinPlacement()
         val rows = recorder.recordedLines()
         val written = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
         val count = rows.count { it.type == "placement" }
-        at(4, 0.1, 1.0)
+        at(5, 0.1, 1.0, true)
         recorder.joinPlacement()
         val held = recorder.recordedLines()
         assertEquals(count, held.count { it.type == "placement" })
@@ -961,7 +969,7 @@ class StretchPlaceTest {
         } finally {
             countFullWalkSolves = false
         }
-        at(5, 1.0, 0.5)
+        at(6, 1.0, 0.5, true)
         recorder.joinPlacement()
         val moved = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
         assertTrue(hypot(moved.tx - written.tx, moved.ty - written.ty) > PLACE_WRITE_M)

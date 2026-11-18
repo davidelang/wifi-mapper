@@ -446,8 +446,23 @@ private data class StepAlong(
     val sAt: Double,
 )
 
-/** One constant heading rate between the fixes. A straight walk with no bias returns null. */
+/**
+ * One constant heading rate that fits the step track onto the fixes.
+ * Two fixes keep the heading residual. Three or more use the rate whose undone track meets the fixes.
+ * A straight walk with no bias returns null.
+ */
 private fun stepHeadingDrift(members: List<RecordedLine>, constraints: List<Constraint>): Double? {
+    if (constraints.size < 2) return null
+    val slope = headingResidualSlope(members, constraints)
+    if (constraints.size < 3) return slope
+    val fitted = leastSquaresDrift(constraints)
+    if (!fitted.isFinite() || abs(fitted) < 1e-4) return null
+    if (driftCost(constraints, fitted) + 1e-3 < driftCost(constraints, 0.0)) return fitted
+    return null
+}
+
+/** Heading residual against distance. Null when the points do not show a slope. */
+private fun headingResidualSlope(members: List<RecordedLine>, constraints: List<Constraint>): Double? {
     if (constraints.size < 2) return null
     val points = ArrayList<StepAlong>()
     var prevX = 0.0
@@ -504,6 +519,53 @@ private fun stepHeadingDrift(members: List<RecordedLine>, constraints: List<Cons
     val slope = cov / varS
     if (!slope.isFinite() || abs(slope) < 1e-4) return null
     return slope
+}
+
+/** Metres of residual after undoing [rate] and fitting one similarity. */
+private fun driftCost(rows: List<Constraint>, rate: Double): Double {
+    val undone = if (abs(rate) < 1e-12) rows else rows.map { it.withoutDrift(rate) }
+    val pair = farthestPair(undone) { it.localX to it.localY }
+    val yaw = if (pair == null) {
+        0.0
+    } else {
+        val lx = pair.second.localX - pair.first.localX
+        val ly = pair.second.localY - pair.first.localY
+        val wx = pair.second.worldX - pair.first.worldX
+        val wy = pair.second.worldY - pair.first.worldY
+        if (hypot(lx, ly) < 1e-9 || hypot(wx, wy) < 1e-9) 0.0 else wrapPi(atan2(wy, wx) - atan2(ly, lx))
+    }
+    val scale = if (pair == null) {
+        1.0
+    } else {
+        val local = hypot(pair.second.localX - pair.first.localX, pair.second.localY - pair.first.localY)
+        val world = hypot(pair.second.worldX - pair.first.worldX, pair.second.worldY - pair.first.worldY)
+        if (local < 1e-9) 1.0 else world / local
+    }
+    val (tx, ty) = weightedConstraintTranslation(yaw, scale, undone)
+    return residual(tx, ty, yaw, scale, undone)
+}
+
+/** Rate in rad/m that least-squares fits the undone step points onto the fixes. */
+private fun leastSquaresDrift(rows: List<Constraint>): Double {
+    var bestRate = 0.0
+    var bestCost = driftCost(rows, 0.0)
+    var rate = -0.2
+    while (rate <= 0.2 + 1e-12) {
+        val cost = driftCost(rows, rate)
+        if (cost < bestCost) {
+            bestCost = cost
+            bestRate = rate
+        }
+        rate += 0.002
+    }
+    var left = bestRate - 0.004
+    var right = bestRate + 0.004
+    repeat(12) {
+        val m1 = left + (right - left) / 3.0
+        val m2 = right - (right - left) / 3.0
+        if (driftCost(rows, m1) < driftCost(rows, m2)) right = m2 else left = m1
+    }
+    return (left + right) / 2.0
 }
 
 private fun fitConstraints(
