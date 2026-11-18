@@ -1392,9 +1392,11 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         var joined = false
         var joinFailed = false
+        var joinedListen: JoinedDhcp? = null
         if (plan == AtApListen.JOIN) {
             val target = atApJoinTarget(candidate, assoc.bssid)
             if (target != null) {
+                joinedListen = beginJoinedDhcp(context)
                 joinHeld = true
                 joined = try {
                     requestOpenJoin(target.ssid, target.bssid, target.owe, 0)
@@ -1404,6 +1406,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 if (!joined) {
                     joinHeld = false
                     joinFailed = true
+                    joinedListen.cancel()
+                    joinedListen = null
                 }
             }
         }
@@ -1433,7 +1437,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } else {
             null
         }
-        if (joined) recordJoinedNames()
+        if (joined) recordJoinedNames(joinedListen)
         val lldpOutcome = if (joinFailed) "not_available" else atApLldpOutcome(plan, frame != null)
         if (!apReverseApplies(candidate.apName, frame != null)) {
             return Resolved(atApIdentity(candidate.apName, frame != null), lldpOutcome, mismatch)
@@ -1471,15 +1475,22 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
     }
 
-    /** After an at-AP join that was already going to happen. Does not start another join. */
-    private fun recordJoinedNames() {
+    /** After an at-AP join that was already going to happen. The listen was started before the join. */
+    private fun recordJoinedNames(listen: JoinedDhcp?) {
         val now = try {
             sampleAssociation(context)
         } catch (_: Throwable) {
             Association(associated = false)
         }
         val named = try {
-            attachLinkNames(context, now)
+            val withPtr = attachLinkNames(context, now)
+            val dhcp = listen?.await() ?: DhcpFacts(outcome = "not_available", unavailable = true)
+            withPtr.copy(
+                dhcpOutcome = dhcp.outcome,
+                dhcp = dhcp.entries.takeIf { it.isNotEmpty() },
+                dhcpHostname = dhcp.hostname,
+                dhcpHostnameUnavailable = dhcp.unavailable,
+            )
         } catch (_: Throwable) {
             now.copy(ptrOutcome = "not_available", dhcpOutcome = "not_available", dhcpHostnameUnavailable = true)
         }
@@ -1836,38 +1847,78 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun ntripLoop(cfg: NtripConfig) {
         val schedule = NtripSchedule(cfg.intervalMs, cfg.minIntervalMs)
+        val choice = NtripGgaChoice()
         ntripIntervalMs = schedule.waitMs
         while (running) {
             if (!networkUp()) {
                 if (!waitMs(WalkConstants.NTRIP_OFFLINE_POLL_MS)) return
                 continue
             }
-            val sentence = ntripGga(gps)
-            val gga = ntripGgaSource(sentence)
-            val fetch = fetchNtripSet(cfg.host, cfg.port, cfg.mount, cfg.username, cfg.password, sentence) { socket ->
-                synchronized(ntripLock) { ntripSocket = socket }
-            }
-            synchronized(ntripLock) { ntripSocket = null }
-            if (!running) return
-            val now = System.currentTimeMillis()
-            val leap = gpsUtcOffsetS
-            val error = fetch.error
-            if (error != null) {
-                writeRtcm(now, null, null, error, gga)
-                ntripIntervalMs = schedule.onError()
-            } else {
-                for (message in fetch.messages) {
-                    val hex = hexBytes(message)
-                    writeRtcm(now, rtcmStoredAgeMs(message, now, leap), hex, null, gga)
+            val rounded = ntripGga(gps)
+            if (!choice.known) {
+                val table = fetchNtripSourcetable(cfg.host, cfg.port, cfg.username, cfg.password) { socket ->
+                    synchronized(ntripLock) { ntripSocket = socket }
                 }
-                ntripIntervalMs = schedule.onSet(ntripContent(fetch.messages))
-                val parsed = parseBaseCorrection(fetch.messages)
-                rememberCorrection(parsed, now)
-                val epoch = latestEpoch
-                if (epoch != null) writeDifferential(epoch, clocks())
+                synchronized(ntripLock) { ntripSocket = null }
+                if (!running) return
+                choice.noteSourcetable(if (table.error == null) table.body else null, cfg.mount)
+            }
+            if (!running) return
+            if (!choice.known) {
+                val probe = fetchNtripBound(cfg, null)
+                if (!running) return
+                if (probe.error != null) {
+                    takeNtrip(probe, "none", schedule)
+                } else if (ntripSawFrame(probe.messages)) {
+                    choice.noteProbe(refused = false, sawFrame = true, sentGga = false)
+                    takeNtrip(probe, "none", schedule)
+                } else if (rounded != null) {
+                    val retry = fetchNtripBound(cfg, rounded)
+                    if (!running) return
+                    if (retry.error == null) {
+                        choice.noteProbe(refused = false, sawFrame = ntripSawFrame(retry.messages), sentGga = true)
+                    }
+                    takeNtrip(retry, "rounded", schedule)
+                } else {
+                    takeNtrip(probe, "none", schedule)
+                }
+            } else {
+                val sentence = if (choice.send == true) rounded else null
+                val fetch = fetchNtripBound(cfg, sentence)
+                if (!running) return
+                val gga = if (sentence.isNullOrBlank()) "none" else "rounded"
+                takeNtrip(fetch, gga, schedule)
             }
             if (!waitMs(schedule.waitMs)) return
         }
+    }
+
+    private fun fetchNtripBound(cfg: NtripConfig, gga: String?): NtripFetch {
+        val fetch = fetchNtripSet(cfg.host, cfg.port, cfg.mount, cfg.username, cfg.password, gga) { socket ->
+            synchronized(ntripLock) { ntripSocket = socket }
+        }
+        synchronized(ntripLock) { ntripSocket = null }
+        return fetch
+    }
+
+    private fun takeNtrip(fetch: NtripFetch, gga: String, schedule: NtripSchedule) {
+        val now = System.currentTimeMillis()
+        val leap = gpsUtcOffsetS
+        val error = fetch.error
+        if (error != null) {
+            writeRtcm(now, null, null, error, gga)
+            ntripIntervalMs = schedule.onError()
+            return
+        }
+        for (message in fetch.messages) {
+            val hex = hexBytes(message)
+            writeRtcm(now, rtcmStoredAgeMs(message, now, leap), hex, null, gga)
+        }
+        ntripIntervalMs = schedule.onSet(ntripContent(fetch.messages, schedule.ephemeris))
+        val parsed = parseBaseCorrection(fetch.messages)
+        rememberCorrection(parsed, now)
+        val epoch = latestEpoch
+        if (epoch != null) writeDifferential(epoch, clocks())
     }
 
     private fun writeRtcm(receivedMs: Long, ageMs: Long?, payloadHex: String?, error: String?, gga: String) {

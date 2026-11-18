@@ -68,21 +68,113 @@ internal fun ntripRequest(mount: String, username: String, password: String, gga
     return sb.toString().toByteArray(Charsets.US_ASCII)
 }
 
-/** One GGA from the current fix, or null when there is no fix. No position is invented. */
+/** One GGA from the fix rounded to 0.01 degree. Altitude is omitted. No position is invented. */
 internal fun ntripGga(fix: Fix?): String? {
     if (fix == null) return null
     if (!fix.lat.isFinite() || !fix.lon.isFinite()) return null
     if (abs(fix.lat) > 90.0 || abs(fix.lon) > 180.0) return null
+    val latDeg = ntripRoundDeg(fix.lat)
+    val lonDeg = ntripRoundDeg(fix.lon)
+    if (abs(latDeg) > 90.0 || abs(lonDeg) > 180.0) return null
     val time = fix.timeMs?.let { nmeaUtc(it) }.orEmpty()
-    val (lat, ns) = nmeaAngle(fix.lat, longitude = false)
-    val (lon, ew) = nmeaAngle(fix.lon, longitude = true)
-    val alt = fix.altitudeM?.takeIf { it.isFinite() }?.let { java.lang.String.format(Locale.US, "%.1f", it) }.orEmpty()
-    val body = "GPGGA,$time,$lat,$ns,$lon,$ew,1,,,$alt,M,,M,,"
+    val (lat, ns) = nmeaAngle(latDeg, longitude = false)
+    val (lon, ew) = nmeaAngle(lonDeg, longitude = true)
+    val body = "GPGGA,$time,$lat,$ns,$lon,$ew,1,,,,,,,,"
     return "\$${body}*${nmeaChecksum(body)}"
 }
 
-/** `gps` when the request carried a sentence, otherwise `none`. */
-internal fun ntripGgaSource(sentence: String?): String = if (sentence.isNullOrBlank()) "none" else "gps"
+/** Nearest 0.01 degree. About 1 km. */
+internal fun ntripRoundDeg(deg: Double): Double = kotlin.math.round(deg * 100.0) / 100.0
+
+/** `rounded` when the request carried a sentence, otherwise `none`. */
+internal fun ntripGgaSource(sentence: String?): String = if (sentence.isNullOrBlank()) "none" else "rounded"
+
+/**
+ * Whether this loop sends a rounded GGA. Null until the sourcetable or one probe decides.
+ * A refusal does not decide and does not count as the empty-response probe.
+ */
+internal class NtripGgaChoice {
+    var send: Boolean? = null
+        private set
+
+    val known: Boolean get() = send != null
+
+    fun noteSourcetable(body: String?, mount: String) {
+        if (send != null || body == null) return
+        val flag = mountNmeaFlag(body, mount) ?: return
+        send = flag == 1
+    }
+
+    /** [sentGga] is false for the no-sentence probe and true for the one retry. */
+    fun noteProbe(refused: Boolean, sawFrame: Boolean, sentGga: Boolean) {
+        if (send != null || refused) return
+        if (!sentGga && !sawFrame) return
+        send = sentGga && sawFrame
+    }
+}
+
+/** NMEA field of the mount's STR row, or null when that mount has no row. 1 asks for a sentence. */
+internal fun mountNmeaFlag(body: String, mount: String): Int? {
+    val want = mount.trim()
+    for (raw in body.split('\n')) {
+        val line = raw.trim().trimEnd('\r')
+        if (!line.startsWith("STR;")) continue
+        val fields = line.split(';')
+        if (fields.size < 12) continue
+        if (fields[1] != want) continue
+        return if (fields[11].trim() == "1") 1 else 0
+    }
+    return null
+}
+
+/** True when [messages] contain one RTCM frame. An empty or non-RTCM body does not. */
+internal fun ntripSawFrame(messages: List<ByteArray>): Boolean {
+    for (message in messages) {
+        if (splitRtcm(message).isNotEmpty()) return true
+    }
+    return false
+}
+
+internal data class NtripText(val body: String?, val error: String?)
+
+/** One connection, the caster sourcetable, then the socket is closed. */
+internal fun fetchNtripSourcetable(
+    host: String,
+    port: Int,
+    username: String,
+    password: String,
+    bind: (Socket) -> Unit = {},
+): NtripText {
+    val socket = Socket()
+    try {
+        bind(socket)
+        socket.connect(InetSocketAddress(host, port), 10_000)
+        socket.soTimeout = 8_000
+        socket.getOutputStream().apply {
+            write(ntripRequest("", username, password, null))
+            flush()
+        }
+        val input = socket.getInputStream()
+        val raw = readUntilClose(input, 256 * 1024).toString(Charsets.ISO_8859_1)
+        return NtripText(sourcetableBody(raw), null)
+    } catch (e: Exception) {
+        val name = e.javaClass.simpleName.ifBlank { "Exception" }
+        return NtripText(null, publicNtripError(name, password))
+    } finally {
+        try {
+            socket.close()
+        } catch (_: Throwable) {
+        }
+    }
+}
+
+/** The table text, or null when the response is an error and has no STR row. */
+internal fun sourcetableBody(raw: String): String? {
+    if (raw.contains("STR;")) return raw
+    val status = raw.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+    if (ntripErrorStatus(status) != null) return null
+    return raw
+}
 
 private fun nmeaUtc(timeMs: Long): String {
     val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
@@ -141,6 +233,22 @@ private fun readNtripHeader(input: InputStream): Pair<String, ByteArray> {
     val marker = text.indexOf("\r\n")
     val rest = if (marker >= 0) all.copyOfRange((marker + 2).coerceAtMost(all.size), all.size) else ByteArray(0)
     return status to rest
+}
+
+private fun readUntilClose(input: InputStream, max: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(2048)
+    val deadline = System.currentTimeMillis() + 8_000L
+    while (out.size() < max && System.currentTimeMillis() < deadline) {
+        val n = try {
+            input.read(buf)
+        } catch (_: SocketTimeoutException) {
+            break
+        }
+        if (n < 0) break
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
 }
 
 private fun readOneSet(input: InputStream, pending: ByteArray): ByteArray {

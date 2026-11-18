@@ -26,7 +26,7 @@ Tip offers a small, medium, or large tip through Google Play. A build that is no
 
 # Privacy
 
-Backup is your own copy of your walk files and your venue files. The caster password and other credentials are not backed up. The app uses the internet to connect to the caster you configured. The billing permission is for tips.
+Backup is your own copy of your walk files and your venue files. The caster password and other credentials are not backed up. The app uses the internet to reach the correction service you configured. A position rounded to about 1 km is sent only to that service, and only when the service asks for it or returns nothing without it. Record Bluetooth devices we hear records only addresses on this venue file's list. Tips go through Google Play. The billing permission is for tips.
 
 # Levels and runs
 

@@ -400,42 +400,93 @@ fun attachLinkNames(context: Context, association: Association): Association {
     val ipv4 = ownIpv4(association.addresses.orEmpty())
     val link = readWifiLink(context, ipv4)
     val ptrRef = AtomicReference<PtrFacts>()
-    val dhcpRef = AtomicReference<DhcpFacts>()
     val ptrThread = Thread({
         ptrRef.set(queryPtr(link, ipv4))
     }, "ptr-lookup")
-    val dhcpThread = Thread({
-        dhcpRef.set(queryDhcp(context))
-    }, "dhcp-listen")
     ptrThread.isDaemon = true
-    dhcpThread.isDaemon = true
     ptrThread.start()
-    dhcpThread.start()
     try {
-        ptrThread.join(DHCP_WAIT_MS + PTR_WAIT_MS)
-        dhcpThread.join(DHCP_WAIT_MS + 1_000L)
+        ptrThread.join(PTR_WAIT_MS + 500L)
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
     }
     LinkNames.stop()
     try {
         ptrThread.join(500)
-        dhcpThread.join(500)
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
     }
     val ptr = ptrRef.get() ?: decidePtr(true, Build.VERSION.SDK_INT, ipv4, link.domains, null, null, queried = false)
-    val dhcp = dhcpRef.get() ?: dhcpHostnameFields(null, null)
     return association.copy(
         ptr = ptr.ptr,
         ptrOutcome = ptr.outcome,
         ptrReason = ptr.reason,
         domains = ptr.domains,
-        dhcpOutcome = dhcp.outcome,
-        dhcp = dhcp.entries.takeIf { it.isNotEmpty() },
-        dhcpHostname = dhcp.hostname,
-        dhcpHostnameUnavailable = dhcp.unavailable,
+        dhcpOutcome = "not_observed",
+        dhcpHostname = null,
+        dhcpHostnameUnavailable = true,
     )
+}
+
+/** Local Wi-Fi facts plus the start DHCP outcome. Starts no listen and does not join. */
+internal fun associationAtStart(association: Association): Association {
+    val outcome = if (association.associated) "not_observed" else "not_available"
+    return association.copy(
+        dhcpOutcome = outcome,
+        dhcp = null,
+        dhcpHostname = null,
+        dhcpHostnameUnavailable = true,
+    )
+}
+
+/**
+ * Starts the UDP 67/68 listen now, before the caller joins.
+ * A missing su or helper starts nothing and records `not_available`.
+ */
+internal fun beginJoinedDhcp(context: Context): JoinedDhcp {
+    val su = suBinary()
+    val helper = dhcpHelperPath(context.applicationInfo.nativeLibraryDir)
+    val suFile = su != "su" && File(su).isFile
+    if (!dhcpShouldStart(associated = true, suIsFile = suFile, helper = helper)) {
+        return JoinedDhcp(null, AtomicReference(DhcpFacts(outcome = "not_available", unavailable = true)))
+    }
+    val box = AtomicReference<DhcpFacts?>(null)
+    val thread = Thread({
+        box.set(queryDhcp(context))
+    }, "dhcp-listen")
+    thread.isDaemon = true
+    thread.start()
+    return JoinedDhcp(thread, box)
+}
+
+internal class JoinedDhcp(
+    private val worker: Thread?,
+    private val facts: AtomicReference<DhcpFacts?>,
+) {
+    fun await(): DhcpFacts {
+        val thread = worker ?: return facts.get() ?: DhcpFacts(outcome = "not_available", unavailable = true)
+        try {
+            thread.join(DHCP_WAIT_MS + 1_000L)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        return facts.get() ?: DhcpFacts(outcome = "timed_out", unavailable = true)
+    }
+
+    fun cancel() {
+        DhcpListen.stop()
+        try {
+            worker?.join(500)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        DhcpListen.stop()
+        try {
+            worker?.join(500)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
 }
 
 internal object LinkNames {
@@ -447,7 +498,6 @@ internal object LinkNames {
             signal?.cancel()
         } catch (_: Throwable) {
         }
-        DhcpListen.stop()
     }
 
     fun replacePtr(signal: CancellationSignal) {

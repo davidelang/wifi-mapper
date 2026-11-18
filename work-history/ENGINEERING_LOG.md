@@ -361,3 +361,10 @@
 - Work: incremental live placement from kept per-stretch state, published draw state without copying the walk, LLDP signal instead of polling, open/re-solve/save as separate actions, write thresholds on the run line
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
 - Started from builds 01d67049ae35c8ec584169d9cfb86ee570b1f75d
+
+## 2026-11-17 - NTRIP match, DHCP capture, and privacy text
+
+- Approved plan: sandbox/plans/ntrip-dhcp-privacy-20261117-1931-plan.md
+- Work: clock-removed NTRIP match with cached GPS ephemeris, rounded GGA only when the mount needs it, DHCP listen before an at-AP join and Start without waiting on PTR or DHCP, privacy text
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+- Started from builds 0aa33bc20a18a4cf0101307edd342749a1b73ab6

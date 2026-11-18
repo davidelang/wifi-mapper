@@ -36,6 +36,19 @@ class DhcpHostnameTest {
         assertFalse(json.has("dhcp_hostname"))
         assertEquals(true, json.getBoolean("dhcp_hostname_unavailable"))
         assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText().contains("dhcpHostname = base.deviceLabel"))
+        val associated = associationAtStart(Association(associated = true, ssid = "lan"))
+        assertEquals("not_observed", associated.dhcpOutcome)
+        assertNull(associated.dhcpHostname)
+        assertEquals(true, associated.dhcpHostnameUnavailable)
+        val away = associationAtStart(Association(associated = false))
+        assertEquals("not_available", away.dhcpOutcome)
+        assertNull(away.dhcpHostname)
+        val activity = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText()
+        val begin = activity.substring(activity.indexOf("private fun beginRecording"), activity.indexOf("private fun useLevel"))
+        val startAt = begin.indexOf("recorder.start")
+        assertTrue(startAt > 0)
+        assertFalse(begin.substring(0, startAt).contains("attachLinkNames"))
+        assertFalse(begin.substring(0, startAt).contains(".join("))
     }
 
     @Test
@@ -173,6 +186,8 @@ class DhcpHostnameTest {
         assertTrue(doc.contains("`forward_mismatch`"))
         assertTrue(doc.contains("`domains`"))
         assertTrue(doc.contains("`dhcp_outcome`"))
+        assertTrue(doc.contains("`not_observed`"))
+        assertTrue(doc.contains("before the join"))
         assertTrue(doc.contains("`dhcp`"))
         assertTrue(doc.contains("`side`"))
         assertTrue(doc.contains("`text`"))

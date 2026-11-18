@@ -44,19 +44,23 @@ internal class GnssSecondGate {
     }
 }
 
-/** Decoded station and ranges. The 30-bit MSM epoch is not compared. */
+/**
+ * Station and clock-removed corrections. Raw pseudorange is not a match term.
+ * The 30-bit MSM epoch is not itself a difference. An empty satellite set does not match.
+ */
 internal data class NtripContent(
     val x: Double?,
     val y: Double?,
     val z: Double?,
-    val ranges: Map<Int, Double>,
+    val corrections: Map<Int, Double>,
 ) {
     fun matches(other: NtripContent): Boolean {
         if (!ntripStationNear(x, y, z, other.x, other.y, other.z)) return false
-        if (ranges.size != other.ranges.size) return false
-        for ((id, range) in ranges) {
-            val otherRange = other.ranges[id] ?: return false
-            if (abs(range - otherRange) > NTRIP_MATCH_M) return false
+        if (corrections.isEmpty() || other.corrections.isEmpty()) return false
+        if (corrections.size != other.corrections.size) return false
+        for ((id, value) in corrections) {
+            val otherValue = other.corrections[id] ?: return false
+            if (abs(value - otherValue) > NTRIP_MATCH_M) return false
         }
         return true
     }
@@ -83,6 +87,8 @@ internal class NtripSchedule(intervalMs: Long, minMs: Long) {
     private val minMs = if (minMs > 0L) minMs else WalkConstants.NTRIP_MIN_INTERVAL_MS
     var waitMs: Long = ntripStartWait(intervalMs, this.minMs)
         private set
+    /** GPS 1019 cache for this ntrip loop. Not written to the walk. */
+    val ephemeris = GpsEphCache()
     private var previous: NtripContent? = null
 
     fun onSet(content: NtripContent): Long {
@@ -109,12 +115,17 @@ internal fun ntripWaitAfter(currentMs: Long, matched: Boolean, minMs: Long): Lon
     return next.coerceIn(minMs, WalkConstants.NTRIP_MAX_INTERVAL_MS)
 }
 
-/** Station position and ranges from one correction set. The MSM epoch is ignored. */
-internal fun ntripContent(messages: List<ByteArray>): NtripContent {
+/**
+ * Station and clock-removed corrections from one set.
+ * A 1019 in the set is remembered on [cache] for later sets in this loop.
+ */
+internal fun ntripContent(messages: List<ByteArray>, cache: GpsEphCache = GpsEphCache()): NtripContent {
     var x: Double? = null
     var y: Double? = null
     var z: Double? = null
     val ranges = linkedMapOf<Int, Double>()
+    var towMs: Long? = null
+    val inSet = linkedMapOf<Int, GpsEphemeris>()
     for (chunk in messages) {
         for (frame in splitRtcm(chunk)) {
             if (frame.size < 6) continue
@@ -125,12 +136,155 @@ internal fun ntripContent(messages: List<ByteArray>): NtripContent {
                     y = part.y
                     z = part.z
                 }
-                is RangePart -> for ((id, range) in part.ranges) ranges[id] = range
+                is RangePart -> {
+                    towMs = part.towMs
+                    for ((id, range) in part.ranges) ranges[id] = range
+                }
+                is EphPart -> inSet[part.eph.svid] = part.eph
                 null -> Unit
             }
         }
     }
-    return NtripContent(x, y, z, ranges)
+    for (eph in inSet.values) cache.remember(eph)
+    val corrections = clockRemoved(x, y, z, ranges, towMs, inSet, cache)
+    return NtripContent(x, y, z, corrections)
+}
+
+/** Newest GPS 1019 for each satellite. Lives for one ntrip loop. */
+internal class GpsEphCache {
+    private val latest = HashMap<Int, GpsEphemeris>()
+
+    fun remember(eph: GpsEphemeris) {
+        latest[eph.svid] = eph
+    }
+
+    fun latest(svid: Int): GpsEphemeris? = latest[svid]
+}
+
+/** Broadcast GPS ephemeris. Angles are radians. [toe] and [toc] are seconds of week. */
+internal data class GpsEphemeris(
+    val svid: Int,
+    val toe: Double,
+    val toc: Double,
+    val sqrtA: Double,
+    val ecc: Double,
+    val i0: Double,
+    val omega0: Double,
+    val omega: Double,
+    val m0: Double,
+    val deltaN: Double,
+    val idot: Double,
+    val omegaDot: Double,
+    val cuc: Double,
+    val cus: Double,
+    val crc: Double,
+    val crs: Double,
+    val cic: Double,
+    val cis: Double,
+    val af0: Double,
+    val af1: Double,
+    val af2: Double,
+    val tgd: Double,
+    val health: Int,
+)
+
+private const val GPS_PI = 3.1415926535898
+private const val GPS_MU = 3.986005e14
+private const val GPS_OMEGA_E = 7.2921151467e-5
+private const val GPS_F = -4.442807633e-10
+private const val GPS_WEEK_S = 604800.0
+private const val GPS_EPH_WINDOW_S = 7200.0
+
+private fun pow2(n: Int): Double = Math.pow(2.0, -n.toDouble())
+
+private fun wrapGps(seconds: Double): Double {
+    var d = seconds
+    if (d > GPS_WEEK_S / 2.0) d -= GPS_WEEK_S
+    else if (d < -GPS_WEEK_S / 2.0) d += GPS_WEEK_S
+    return d
+}
+
+/** True when [towMs] is within two hours of toe and the satellite is healthy. */
+internal fun gpsEphemerisUsable(eph: GpsEphemeris, towMs: Long): Boolean {
+    if (eph.health != 0) return false
+    if (!(eph.sqrtA > 0.0) || !eph.sqrtA.isFinite()) return false
+    val dt = abs(wrapGps(towMs.toDouble() / 1000.0 - eph.toe))
+    return dt <= GPS_EPH_WINDOW_S
+}
+
+/**
+ * Geometric range from the base to the satellite, minus c times the 1019 clock.
+ * One light-time iteration. No other constellation.
+ */
+internal fun gpsClockedRangeM(eph: GpsEphemeris, x: Double, y: Double, z: Double, towMs: Long): Double {
+    val tow = towMs.toDouble() / 1000.0
+    val c = GnssMath.SPEED_OF_LIGHT_MPS
+    val first = gpsSatAt(eph, tow) ?: return Double.NaN
+    val rough = hypot(first.x - x, hypot(first.y - y, first.z - z))
+    val second = gpsSatAt(eph, tow - rough / c) ?: return Double.NaN
+    val dist = hypot(second.x - x, hypot(second.y - y, second.z - z))
+    return dist - c * second.clockS
+}
+
+private data class SatAt(val x: Double, val y: Double, val z: Double, val clockS: Double)
+
+private fun gpsSatAt(eph: GpsEphemeris, tSec: Double): SatAt? {
+    val tk = wrapGps(tSec - eph.toe)
+    val a = eph.sqrtA * eph.sqrtA
+    if (!(a > 0.0) || !a.isFinite()) return null
+    val n0 = sqrt(GPS_MU / (a * a * a))
+    val n = n0 + eph.deltaN
+    val mk = eph.m0 + n * tk
+    var ek = mk
+    val ecc = eph.ecc
+    repeat(10) {
+        ek = mk + ecc * sin(ek)
+    }
+    val sinE = sin(ek)
+    val cosE = cos(ek)
+    val vk = atan2(sqrt((1.0 - ecc) * (1.0 + ecc)) * sinE, cosE - ecc)
+    val phi = vk + eph.omega
+    val s2 = sin(2.0 * phi)
+    val c2 = cos(2.0 * phi)
+    val uk = phi + eph.cus * s2 + eph.cuc * c2
+    val rk = a * (1.0 - ecc * cosE) + eph.crs * s2 + eph.crc * c2
+    val ik = eph.i0 + eph.cis * s2 + eph.cic * c2 + eph.idot * tk
+    val xp = rk * cos(uk)
+    val yp = rk * sin(uk)
+    val omk = eph.omega0 + (eph.omegaDot - GPS_OMEGA_E) * tk - GPS_OMEGA_E * eph.toe
+    val sx = xp * cos(omk) - yp * cos(ik) * sin(omk)
+    val sy = xp * sin(omk) + yp * cos(ik) * cos(omk)
+    val sz = yp * sin(ik)
+    val tc = wrapGps(tSec - eph.toc)
+    val rel = GPS_F * ecc * eph.sqrtA * sinE
+    val clock = eph.af0 + eph.af1 * tc + eph.af2 * tc * tc + rel - eph.tgd
+    if (!sx.isFinite() || !sy.isFinite() || !sz.isFinite() || !clock.isFinite()) return null
+    return SatAt(sx, sy, sz, clock)
+}
+
+private fun clockRemoved(
+    x: Double?,
+    y: Double?,
+    z: Double?,
+    ranges: Map<Int, Double>,
+    towMs: Long?,
+    inSet: Map<Int, GpsEphemeris>,
+    cache: GpsEphCache,
+): Map<Int, Double> {
+    if (x == null || y == null || z == null || towMs == null) return emptyMap()
+    val diffs = linkedMapOf<Int, Double>()
+    for ((id, range) in ranges) {
+        val eph = inSet[id] ?: cache.latest(id) ?: continue
+        if (!gpsEphemerisUsable(eph, towMs)) continue
+        val geom = gpsClockedRangeM(eph, x, y, z, towMs)
+        if (!geom.isFinite() || !range.isFinite()) continue
+        diffs[id] = range - geom
+    }
+    if (diffs.isEmpty()) return emptyMap()
+    var sum = 0.0
+    for (value in diffs.values) sum += value
+    val mean = sum / diffs.size
+    return diffs.mapValues { it.value - mean }
 }
 
 /** Milliseconds of GPS week from a GPS MSM frame, or null when the message has no epoch. */
@@ -245,6 +399,7 @@ internal fun parseBaseCorrection(chunks: List<ByteArray>): BaseCorrection? {
                     z = part.z
                 }
                 is RangePart -> for ((id, range) in part.ranges) ranges[id] = range
+                is EphPart -> Unit
                 null -> Unit
             }
         }
@@ -537,7 +692,8 @@ private class Bits(private val data: ByteArray) {
 
 private sealed class RtcmPart
 private class StationPart(val x: Double, val y: Double, val z: Double) : RtcmPart()
-private class RangePart(val ranges: Map<Int, Double>) : RtcmPart()
+private class RangePart(val ranges: Map<Int, Double>, val towMs: Long) : RtcmPart()
+private class EphPart(val eph: GpsEphemeris) : RtcmPart()
 
 private fun decodeRtcmPayload(payload: ByteArray): RtcmPart? {
     if (payload.size < 2) return null
@@ -546,10 +702,72 @@ private fun decodeRtcmPayload(payload: ByteArray): RtcmPart? {
     if (!bits.ok) return null
     return when (number) {
         1005, 1006 -> decodeStation(bits, number == 1006)
+        1019 -> decode1019(bits)
         1074 -> decodeMsm(bits, fineBits = 15, fineScale = 24, extended = false)
         1077 -> decodeMsm(bits, fineBits = 20, fineScale = 29, extended = true)
         else -> null
     }
+}
+
+private fun decode1019(bits: Bits): EphPart? {
+    val svid = bits.u(6).toInt()
+    bits.u(10)
+    bits.u(4)
+    bits.u(2)
+    val idot = bits.s(14) * pow2(43) * GPS_PI
+    bits.u(8)
+    val toc = bits.u(16) * 16.0
+    val af2 = bits.s(8) * pow2(55)
+    val af1 = bits.s(16) * pow2(43)
+    val af0 = bits.s(22) * pow2(31)
+    bits.u(10)
+    val crs = bits.s(16) * pow2(5)
+    val deltaN = bits.s(16) * pow2(43) * GPS_PI
+    val m0 = bits.s(32) * pow2(31) * GPS_PI
+    val cuc = bits.s(16) * pow2(29)
+    val ecc = bits.u(32) * pow2(33)
+    val cus = bits.s(16) * pow2(29)
+    val sqrtA = bits.u(32) * pow2(19)
+    val toe = bits.u(16) * 16.0
+    val cic = bits.s(16) * pow2(29)
+    val omega0 = bits.s(32) * pow2(31) * GPS_PI
+    val cis = bits.s(16) * pow2(29)
+    val i0 = bits.s(32) * pow2(31) * GPS_PI
+    val crc = bits.s(16) * pow2(5)
+    val omega = bits.s(32) * pow2(31) * GPS_PI
+    val omegaDot = bits.s(24) * pow2(43) * GPS_PI
+    val tgd = bits.s(8) * pow2(31)
+    val health = bits.u(6).toInt()
+    bits.u(1)
+    bits.u(1)
+    if (!bits.ok || svid !in 1..32 || !sqrtA.isFinite() || !ecc.isFinite()) return null
+    return EphPart(
+        GpsEphemeris(
+            svid = svid,
+            toe = toe,
+            toc = toc,
+            sqrtA = sqrtA,
+            ecc = ecc,
+            i0 = i0,
+            omega0 = omega0,
+            omega = omega,
+            m0 = m0,
+            deltaN = deltaN,
+            idot = idot,
+            omegaDot = omegaDot,
+            cuc = cuc,
+            cus = cus,
+            crc = crc,
+            crs = crs,
+            cic = cic,
+            cis = cis,
+            af0 = af0,
+            af1 = af1,
+            af2 = af2,
+            tgd = tgd,
+            health = health,
+        ),
+    )
 }
 
 private fun decodeStation(bits: Bits, height: Boolean): StationPart? {
@@ -569,7 +787,7 @@ private fun decodeStation(bits: Bits, height: Boolean): StationPart? {
 
 private fun decodeMsm(bits: Bits, fineBits: Int, fineScale: Int, extended: Boolean): RangePart? {
     bits.u(12)
-    bits.u(30)
+    val towMs = bits.u(30)
     bits.u(1)
     bits.u(3)
     bits.u(7)
@@ -612,7 +830,7 @@ private fun decodeMsm(bits: Bits, fineBits: Int, fineScale: Int, extended: Boole
         if (!range.isFinite()) continue
         if (cells[cell].first !in ranges) ranges[cells[cell].first] = range
     }
-    return RangePart(ranges)
+    return RangePart(ranges, towMs)
 }
 
 private fun maskIds(mask: Long, width: Int): List<Int> {

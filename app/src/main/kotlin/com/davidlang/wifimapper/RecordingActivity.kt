@@ -414,16 +414,9 @@ class RecordingActivity : Activity() {
         val (bleOnNow, bleAllow) = currentBle(id)
         app.recorder.setBleLive(bleOnNow, bleAllow)
         val association = try {
-            attachLinkNames(this, sampleAssociation(this))
+            associationAtStart(sampleAssociation(this))
         } catch (_: Throwable) {
-            val none = dhcpHostnameFields("present", null)
-            Association(
-                associated = false,
-                ptrOutcome = "not_available",
-                dhcpOutcome = none.outcome,
-                dhcpHostname = none.hostname,
-                dhcpHostnameUnavailable = none.unavailable,
-            )
+            associationAtStart(Association(associated = false))
         }
         val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
         val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
@@ -537,6 +530,24 @@ class RecordingActivity : Activity() {
             ),
         )
         if (arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
+        if (association.associated) {
+            val appContext = applicationContext
+            val sampled = association
+            io.execute {
+                val named = try {
+                    attachLinkNames(appContext, sampled)
+                } catch (_: Throwable) {
+                    sampled.copy(ptrOutcome = "not_available", dhcpOutcome = "not_observed", dhcpHostnameUnavailable = true)
+                }
+                try {
+                    if (app.recorder.openRunId != null) {
+                        app.recorder.addAssociation(app.hub?.clocks() ?: nowClocks(null), named)
+                    }
+                } catch (_: IllegalStateException) {
+                }
+                runOnUiThread { if (!isDestroyed) refresh() }
+            }
+        }
         reloadLevels(id)
         refresh()
         refreshWalks()

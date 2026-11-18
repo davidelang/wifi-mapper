@@ -31,7 +31,7 @@ class GnssCorrectionTest {
     fun aMatchingCorrectionLengthensTheIntervalAndStaysAboveTheMinimum() {
         val schedule = NtripSchedule(180_000L, 60_000L)
         val same = NtripContent(1.0, 2.0, 3.0, mapOf(1 to 10.0))
-        val other = same.copy(ranges = mapOf(2 to 10.0))
+        val other = same.copy(corrections = mapOf(2 to 10.0))
         assertEquals(180_000L, schedule.onSet(same))
         assertEquals(360_000L, schedule.onSet(same))
         assertEquals(180_000L, schedule.onSet(other))
@@ -47,40 +47,77 @@ class GnssCorrectionTest {
     @Test
     fun anEpochOnlyChangeLengthensTheWaitAndARealChangeShortensIt() {
         val station = frameOf("D300133ED02A03B9B6ACAD2E8A0300042E08F6C76101F632B5")
-        val first = listOf(station, rtcmFrame(msm4(svid = 1, roughMs = 100, epochMs = 10)))
-        val laterEpoch = listOf(station, rtcmFrame(msm4(svid = 1, roughMs = 100, epochMs = 400_000)))
-        val finer = listOf(station, rtcmFrame(msm4(svid = 1, roughMs = 100, epochMs = 400_000, fine = 1)))
-        val otherSat = listOf(station, rtcmFrame(msm4(svid = 2, roughMs = 100, epochMs = 400_000)))
-        assertFalse(first[1].contentEquals(laterEpoch[1]))
-        assertTrue(ntripContent(first).matches(ntripContent(laterEpoch)))
-        val movedRange = abs(ntripContent(first).ranges.getValue(1) - ntripContent(finer).ranges.getValue(1))
-        assertTrue(movedRange > 0.01)
-        assertFalse(ntripContent(first).matches(ntripContent(finer)))
-        assertFalse(ntripContent(first).matches(ntripContent(otherSat)))
+        val baseX = -2_700_000.1234
+        val baseY = 4_300_000.5678
+        val baseZ = 3_850_000.0001
+        val toeS = 14_400
+        val eph1 = rtcmFrame(gps1019(svid = 1, toeS = toeS, m0Semi = 0.2))
+        val eph2 = rtcmFrame(gps1019(svid = 2, toeS = toeS, m0Semi = 0.55))
+        val epochA = toeS * 1000
+        val epochB = epochA + 180_000
+        val decoded1 = gpsEphemerisOf(eph1)
+        val decoded2 = gpsEphemerisOf(eph2)
+        val rangeA1 = gpsClockedRangeM(decoded1, baseX, baseY, baseZ, epochA.toLong())
+        val rangeB1 = gpsClockedRangeM(decoded1, baseX, baseY, baseZ, epochB.toLong())
+        val rangeA2 = gpsClockedRangeM(decoded2, baseX, baseY, baseZ, epochA.toLong())
+        val rangeB2 = gpsClockedRangeM(decoded2, baseX, baseY, baseZ, epochB.toLong())
+        assertTrue(abs(rangeA1 - rangeB1) > 100.0)
+        assertTrue(abs(rangeA2 - rangeB2) > 100.0)
+        val bias1 = 4.0
+        val bias2 = -2.5
+        val common = 80.0
+        val firstMsm = msm7Ranges(epochA, listOf(1 to rangeA1 + common + bias1, 2 to rangeA2 + common + bias2))
+        val laterMsm = msm7Ranges(epochB, listOf(1 to rangeB1 + common + bias1, 2 to rangeB2 + common + bias2))
+        val sameNumbers = msm7Ranges(epochB, listOf(1 to rangeA1 + common + bias1, 2 to rangeA2 + common + bias2))
+        val extraClock = msm7Ranges(epochB, listOf(1 to rangeB1 + common + bias1 + 1_000.0, 2 to rangeB2 + common + bias2 + 1_000.0))
+        val moved = msm7Ranges(epochB, listOf(1 to rangeB1 + common + bias1 + 0.05, 2 to rangeB2 + common + bias2))
+        val first = listOf(station, eph1, eph2, rtcmFrame(firstMsm))
+        val later = listOf(station, eph1, eph2, rtcmFrame(laterMsm))
+        val unchangedRange = listOf(station, eph1, eph2, rtcmFrame(sameNumbers))
+        val clocked = listOf(station, eph1, eph2, rtcmFrame(extraClock))
+        val shifted = listOf(station, eph1, eph2, rtcmFrame(moved))
+        val bare = listOf(station, rtcmFrame(firstMsm))
+        assertFalse(bare[1].contentEquals(later[3]))
+        assertTrue(ntripContent(first).matches(ntripContent(later)))
+        assertTrue(ntripContent(first).matches(ntripContent(clocked)))
+        assertFalse(ntripContent(first).matches(ntripContent(unchangedRange)))
+        assertFalse(ntripContent(first).matches(ntripContent(shifted)))
+        assertFalse(ntripContent(bare).matches(ntripContent(bare)))
+        assertFalse(NtripContent(baseX, baseY, baseZ, emptyMap()).matches(NtripContent(baseX, baseY, baseZ, emptyMap())))
+        val cache = GpsEphCache()
+        val cachedFirst = ntripContent(first, cache)
+        val fromCache = ntripContent(listOf(station, rtcmFrame(laterMsm)), cache)
+        assertTrue(cachedFirst.matches(fromCache))
+        val lateEpoch = epochA + 3 * 3_600_000
+        val lateMsm = msm7Ranges(lateEpoch, listOf(1 to rangeA1, 2 to rangeA2))
+        assertFalse(cachedFirst.matches(ntripContent(listOf(station, eph1, eph2, rtcmFrame(lateMsm)))))
         val schedule = NtripSchedule(180_000L, 60_000L)
         assertEquals(180_000L, schedule.onSet(ntripContent(first)))
-        assertEquals(360_000L, schedule.onSet(ntripContent(laterEpoch)))
-        assertEquals(180_000L, schedule.onSet(ntripContent(finer)))
-        assertEquals(90_000L, schedule.onSet(ntripContent(otherSat)))
+        assertEquals(360_000L, schedule.onSet(ntripContent(later)))
+        assertEquals(180_000L, schedule.onSet(ntripContent(shifted)))
+        assertEquals(90_000L, schedule.onSet(ntripContent(unchangedRange)))
         val held = ntripContent(first)
         val near = held.copy(x = held.x!! + 0.005)
         val far = held.copy(x = held.x!! + 0.02)
         assertTrue(held.matches(near))
         assertFalse(held.matches(far))
-        assertTrue(held.matches(held.copy(ranges = mapOf(1 to held.ranges.getValue(1) + 0.005))))
-        assertFalse(held.matches(held.copy(ranges = mapOf(1 to held.ranges.getValue(1) + 0.02))))
+        val id = held.corrections.keys.first()
+        assertTrue(held.matches(held.copy(corrections = held.corrections + (id to held.corrections.getValue(id) + 0.005))))
+        assertFalse(held.matches(held.copy(corrections = held.corrections + (id to held.corrections.getValue(id) + 0.02))))
         val stationSchedule = NtripSchedule(180_000L, 60_000L)
         assertEquals(180_000L, stationSchedule.onSet(held))
         assertEquals(360_000L, stationSchedule.onSet(near))
         assertEquals(180_000L, stationSchedule.onSet(far))
         val floored = NtripSchedule(60_000L, 60_000L)
         assertEquals(60_000L, floored.onSet(ntripContent(first)))
-        assertEquals(120_000L, floored.onSet(ntripContent(laterEpoch)))
-        assertEquals(60_000L, floored.onSet(ntripContent(finer)))
+        assertEquals(120_000L, floored.onSet(ntripContent(later)))
+        assertEquals(60_000L, floored.onSet(ntripContent(shifted)))
         val refused = NtripSchedule(180_000L, 60_000L)
         assertEquals(180_000L, refused.onSet(held))
         assertEquals(360_000L, refused.onSet(held))
         assertEquals(720_000L, refused.onError())
+        assertEquals(60_000L, ntripWaitAfter(60_000L, matched = false, minMs = 60_000L))
+        assertEquals(30L * 60L * 1000L, ntripWaitAfter(20L * 60L * 1000L, matched = true, minMs = 60_000L))
     }
 
     @Test
@@ -135,7 +172,11 @@ class GnssCorrectionTest {
         val fix = Fix(lat = 37.5, lon = -122.25, altitudeM = 12.5, timeMs = utc.timeInMillis)
         val sentence = ntripGga(fix)
         assertTrue(sentence != null)
-        assertTrue(sentence!!.startsWith("\$GPGGA,123456.78,3730.0000,N,12215.0000,W,1,,,12.5,M,,M,,"))
+        assertTrue(sentence!!.startsWith("\$GPGGA,123456.78,3730.0000,N,12215.0000,W,1,,,,,,,,"))
+        assertFalse(sentence.contains("12.5"))
+        val rounded = ntripGga(Fix(lat = 37.506, lon = -122.256, altitudeM = 40.0, timeMs = utc.timeInMillis))
+        assertTrue(rounded!!.contains("3730.6000,N,12215.6000,W,1"))
+        assertFalse(rounded.contains("40.0"))
         val star = sentence.lastIndexOf('*')
         val body = sentence.substring(1, star)
         var xor = 0
@@ -143,7 +184,7 @@ class GnssCorrectionTest {
         assertEquals(java.lang.String.format(java.util.Locale.US, "%02X", xor), sentence.substring(star + 1))
         assertNull(ntripGga(null))
         assertNull(ntripGga(Fix(Double.NaN, 0.0, timeMs = utc.timeInMillis)))
-        assertEquals("gps", ntripGgaSource(sentence))
+        assertEquals("rounded", ntripGgaSource(sentence))
         assertEquals("none", ntripGgaSource(null))
         val password = "caster-secret"
         val sent = String(ntripRequest("MOUNT", "user", password, sentence), Charsets.US_ASCII)
@@ -175,6 +216,42 @@ class GnssCorrectionTest {
         assertFalse(line.contains(password))
         assertEquals("error", publicNtripError(password, password))
         assertFalse(String(ntripRequest("MOUNT", "user", password), Charsets.US_ASCII).contains(password))
+    }
+
+    @Test
+    fun roundedGgaFollowsTheMountAndARefusalDoesNotSendOne() {
+        val ask = "STR;MOUNT;Name;RTCM 3;;2;GPS;net;US;37.00;-122.00;1;0;gen;none;N;N;9600;"
+        val quiet = ask.replace(";1;0;gen", ";0;0;gen")
+        assertEquals(1, mountNmeaFlag(ask, "MOUNT"))
+        assertEquals(0, mountNmeaFlag(quiet, "MOUNT"))
+        assertNull(mountNmeaFlag(ask, "OTHER"))
+        val choice = NtripGgaChoice()
+        choice.noteSourcetable(ask, "MOUNT")
+        assertEquals(true, choice.send)
+        val off = NtripGgaChoice()
+        off.noteSourcetable(quiet, "MOUNT")
+        assertEquals(false, off.send)
+        val missing = NtripGgaChoice()
+        missing.noteSourcetable(null, "MOUNT")
+        missing.noteSourcetable("STR;OTHER;Name;RTCM 3;;2;GPS;net;US;0;0;1;0;gen;none;N;N;1;", "MOUNT")
+        assertNull(missing.send)
+        missing.noteProbe(refused = true, sawFrame = false, sentGga = false)
+        assertNull(missing.send)
+        missing.noteProbe(refused = false, sawFrame = true, sentGga = false)
+        assertEquals(false, missing.send)
+        val retry = NtripGgaChoice()
+        retry.noteProbe(refused = false, sawFrame = false, sentGga = false)
+        assertNull(retry.send)
+        retry.noteProbe(refused = true, sawFrame = false, sentGga = true)
+        assertNull(retry.send)
+        retry.noteProbe(refused = false, sawFrame = true, sentGga = true)
+        assertEquals(true, retry.send)
+        val emptyRetry = NtripGgaChoice()
+        emptyRetry.noteProbe(refused = false, sawFrame = false, sentGga = false)
+        emptyRetry.noteProbe(refused = false, sawFrame = false, sentGga = true)
+        assertEquals(false, emptyRetry.send)
+        assertNull(sourcetableBody("HTTP/1.0 401 Unauthorized\r\n\r\n"))
+        assertTrue(sourcetableBody("SOURCETABLE 200 OK\r\n\r\n$ask\r\nENDSOURCETABLE\r\n")!!.contains("STR;MOUNT;"))
     }
 
     @Test
@@ -347,6 +424,98 @@ class GnssCorrectionTest {
         )
     }
 
+    private fun gpsEphemerisOf(frame: ByteArray): GpsEphemeris {
+        val cache = GpsEphCache()
+        ntripContent(listOf(frame), cache)
+        val payload = frame.copyOfRange(3, frame.size - 3)
+        val bits = TestBits(payload)
+        val number = bits.u(12)
+        check(number == 1019L)
+        val svid = bits.u(6).toInt()
+        return checkNotNull(cache.latest(svid))
+    }
+
+    private fun gps1019(svid: Int, toeS: Int, m0Semi: Double): ByteArray {
+        val bits = BitWriter()
+        bits.u(12, 1019)
+        bits.u(6, svid.toLong())
+        bits.u(10, 0)
+        bits.u(4, 0)
+        bits.u(2, 0)
+        bits.s(14, 0)
+        bits.u(8, 0)
+        bits.u(16, (toeS / 16).toLong())
+        bits.s(8, 0)
+        bits.s(16, 0)
+        bits.s(22, 0)
+        bits.u(10, 0)
+        bits.s(16, 0)
+        bits.s(16, 0)
+        bits.s(32, scaleSigned(m0Semi, 31))
+        bits.s(16, 0)
+        bits.u(32, scaleUnsigned(0.012, 33))
+        bits.s(16, 0)
+        bits.u(32, scaleUnsigned(5153.655, 19))
+        bits.u(16, (toeS / 16).toLong())
+        bits.s(16, 0)
+        bits.s(32, 0)
+        bits.s(16, 0)
+        bits.s(32, scaleSigned(55.0 / 180.0, 31))
+        bits.s(16, 0)
+        bits.s(32, 0)
+        bits.s(24, 0)
+        bits.s(8, 0)
+        bits.u(6, 0)
+        bits.u(1, 0)
+        bits.u(1, 0)
+        return bits.bytes()
+    }
+
+    private fun scaleSigned(semicircles: Double, bits: Int): Long {
+        val raw = kotlin.math.round(semicircles * Math.pow(2.0, bits.toDouble()))
+        return raw.toLong()
+    }
+
+    private fun scaleUnsigned(value: Double, bits: Int): Long {
+        return kotlin.math.round(value * Math.pow(2.0, bits.toDouble())).toLong()
+    }
+
+    private fun msm7Ranges(epochMs: Int, ranges: List<Pair<Int, Double>>): ByteArray {
+        val lightMs = GnssMath.SPEED_OF_LIGHT_MPS * 0.001
+        val rows = ranges.map { (svid, range) ->
+            val msFloat = range / lightMs
+            var ms = kotlin.math.floor(msFloat).toInt()
+            var frac = msFloat - ms
+            var mod = kotlin.math.floor(frac * 1024.0).toInt()
+            frac -= mod / 1024.0
+            var fine = kotlin.math.round(frac / Math.pow(2.0, -29.0)).toInt()
+            if (fine > 524287) {
+                mod += 1
+                fine = 0
+            }
+            if (mod > 1023) {
+                mod = 0
+                ms += 1
+            }
+            Msm7Sat(svid, ms, 0, mod, 0, fine)
+        }
+        return msm7(rows, epochMs)
+    }
+
+    private class TestBits(private val data: ByteArray) {
+        private var at = 0
+
+        fun u(n: Int): Long {
+            var v = 0L
+            repeat(n) {
+                val bit = 7 - (at % 8)
+                v = (v shl 1) or ((data[at / 8].toInt() shr bit) and 1).toLong()
+                at += 1
+            }
+            return v
+        }
+    }
+
     private data class Msm7Sat(
         val svid: Int,
         val roughMs: Int,
@@ -356,12 +525,12 @@ class GnssCorrectionTest {
         val fine: Int,
     )
 
-    private fun msm7(rows: List<Msm7Sat>): ByteArray {
+    private fun msm7(rows: List<Msm7Sat>, epochMs: Int = 0): ByteArray {
         val ordered = rows.sortedBy { it.svid }
         val bits = BitWriter()
         bits.u(12, 1077)
         bits.u(12, 9)
-        bits.u(30, 0)
+        bits.u(30, epochMs.toLong())
         bits.u(1, 0)
         bits.u(3, 0)
         bits.u(7, 0)

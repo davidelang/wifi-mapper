@@ -174,6 +174,12 @@ class AtApTest {
         val platform = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
         val calls = platform.lineSequence().count { "requestOpenJoin(" in it && !it.contains("fun requestOpenJoin") }
         assertEquals(1, calls)
+        val resolveStart = platform.indexOf("private fun resolveCandidate")
+        val resolveEnd = platform.indexOf("private fun apReverseOn")
+        val resolve = platform.substring(resolveStart, resolveEnd)
+        val listenAt = resolve.indexOf("beginJoinedDhcp(")
+        val joinAt = resolve.indexOf("requestOpenJoin(")
+        assertTrue(listenAt >= 0 && joinAt > listenAt)
         assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/AtAp.kt").readText().contains("requestOpenJoin"))
         assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Dhcp.kt").readText().contains("requestOpenJoin"))
         assertFalse(platform.contains("AF_PACKET"))
@@ -186,7 +192,9 @@ class AtApTest {
         val design = repoFile("docs/wifi-mapper-design.md").readText()
         assertTrue(design.contains("beacon, then LLDP, then reverse DNS"))
         assertTrue(design.contains("The reverse lookup does not join."))
-        assertTrue(design.contains("`dhcp_hostname` comes from `device_label` when that is set."))
+        assertFalse(design.contains("`dhcp_hostname` comes from `device_label` when that is set."))
+        assertFalse(design.contains("No hostname is read from a DHCP ACK."))
+        assertTrue(design.contains("clock-removed"))
     }
 
     @Test
