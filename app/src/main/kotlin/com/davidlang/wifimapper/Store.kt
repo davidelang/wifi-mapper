@@ -1098,7 +1098,14 @@ class WalkRecorder(
         if (type == "anchor" && anchor != null) anchorByGeneration[anchor.generation] = anchor
         if (type == "scan") {
             for (obs in graded.bssids.orEmpty()) {
-                summaryByBssid[obs.bssid.lowercase()] = graded.copy(bssids = listOf(obs))
+                val key = obs.bssid.lowercase()
+                val prior = if (scanSeq != null) summaryByBssid[key] else null
+                val priorObs = prior?.bssids?.firstOrNull()
+                summaryByBssid[key] = if (prior != null && priorObs != null) {
+                    prior.copy(bssids = listOf(priorObs.copy(rtt = obs.rtt ?: priorObs.rtt)))
+                } else {
+                    graded.copy(bssids = listOf(obs))
+                }
             }
         }
         if (type == "ble" && graded.bleAds.orEmpty().any { it.duringPause == true }) pauseBle += graded

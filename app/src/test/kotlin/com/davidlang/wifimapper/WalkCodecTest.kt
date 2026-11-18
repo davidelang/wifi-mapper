@@ -742,6 +742,42 @@ class WalkCodecTest {
     }
 
     @Test
+    fun finishRttKeepsThePublishedScanOnTheLiveSummary() {
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        val published = BssidObs(
+            bssid = "AA:AA:AA:AA:AA:01",
+            rssi = -42,
+            freqMhz = 5180,
+            heardUs = 100L,
+            ssid = "lobby",
+        )
+        h.recorder.addScan(clocks(), listOf(published), null)
+        h.recorder.noteRtt(
+            clocks(mono = 6_000_000L),
+            "aa:aa:aa:aa:aa:01",
+            RttFix(status = "success", distanceM = 3.5),
+            null,
+        )
+        h.recorder.finishRtt()
+        val live = h.recorder.drawSnapshot()
+            .filter { it.type == "scan" }
+            .flatMap { it.bssids.orEmpty() }
+            .single { it.bssid.equals("aa:aa:aa:aa:aa:01", ignoreCase = true) }
+        assertEquals(-42, live.rssi)
+        assertEquals(5180, live.freqMhz)
+        assertEquals("lobby", live.ssid)
+        val stored = h.recorder.recordedLines()
+            .filter { it.type == "scan" }
+            .flatMap { it.bssids.orEmpty() }
+            .single { it.bssid.equals("aa:aa:aa:aa:aa:01", ignoreCase = true) }
+        assertEquals(3.5, stored.rtt!!.distanceM!!, 0.0)
+        assertEquals(-42, stored.rssi)
+        assertEquals("lobby", stored.ssid)
+    }
+
+    @Test
     fun positionTrailBracketsAtTheRangingTime() {
         assertEquals(500L, WalkConstants.POSITION_INTERVAL_MS)
         assertEquals(2_000_000_000L, WalkConstants.SOURCE_MAX_AGE_NS)
