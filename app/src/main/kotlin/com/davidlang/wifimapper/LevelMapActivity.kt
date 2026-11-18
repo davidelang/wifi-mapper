@@ -1310,16 +1310,17 @@ class LevelMapActivity : Activity() {
 
     private fun loadMoving(item: WalkItem) {
         io.execute {
-            val bytes = try {
-                WalkLibrary(this).readBytes(item)
+            val parsed = try {
+                val library = WalkLibrary(this)
+                val bytes = library.readBytes(item)
+                if (bytes == null) null else readWalkBytes(bytes, library.readTrack(item))
             } catch (_: Exception) {
                 null
             }
-            val text = bytes?.toString(Charsets.UTF_8)
-            val parsed = if (text == null) null else parseWalkText(text)
+            val text = if (parsed.isNullOrEmpty()) null else parsed.joinToString("\n") { it.text() }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                if (text == null || parsed.isNullOrEmpty()) {
+                if (parsed.isNullOrEmpty() || text == null) {
                     detail.text = S("Could not read that file.")
                     return@runOnUiThread
                 }

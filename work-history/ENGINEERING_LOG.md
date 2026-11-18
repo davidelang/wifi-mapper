@@ -388,3 +388,9 @@
 - Approved plan: sandbox/plans/binary-walk-20261118-0541-plan.md
 - Work: replace the JSONL walk with an append-only paged binary file, a sibling track, and a command-line JSONL converter
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-18 - align walk read execution start
+
+- Approved plan: sandbox/plans/align-walk-read-20261118-0849-plan.md
+- Work: load the walk being aligned with readWalkBytes and its track, same records as an opened walk
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
