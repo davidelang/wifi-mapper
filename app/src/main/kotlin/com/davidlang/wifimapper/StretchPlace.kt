@@ -1196,9 +1196,9 @@ private fun assembleGps(
     val consumed = HashSet<Int>()
     val stops = ArrayList<Constraint>()
     for (span in stillSpans(members.filter { it.type == "position" }.sortedBy { it.seq })) {
+        val spanSeqs = span.seqs.toSet()
         val inStop = fixes.filter { fix ->
-            fix.timeMs != null && !fix.differential &&
-                (fix.monoUs in span.startMono..span.endMono || fix.seq in span.seqs)
+            fix.timeMs != null && fix.seqs.any { it in spanSeqs }
         }
         if (inStop.size < 2) continue
         inStop.forEach { fix -> consumed.addAll(fix.seqs) }

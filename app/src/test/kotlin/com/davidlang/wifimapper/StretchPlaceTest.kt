@@ -85,6 +85,39 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun aStopKeepsTheDifferentialWorldAndLeavesAMovingFixOut() {
+        fun phone(seq: Int, clock: Long): RecordedLine {
+            return pose(seq, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 8.0, utc = clock, mono = clock)
+        }
+        fun diffAt(seq: Int, time: Long, east: Double, north: Double, utc: Long = time): RecordedLine {
+            val row = pose(seq, 1, 0.0, 0.0, east = east, north = north, accuracy = 1.0, utc = utc, mono = utc, type = "gps")
+            val gps = row.location!!.gps!!.copy(source = "differential", timeMs = time)
+            return row.copy(location = row.location!!.copy(gps = gps))
+        }
+        val paired = (0 until 3).flatMap { i ->
+            val clock = 10_000L + i * 1_000L
+            listOf(phone(2 + i * 2, clock), diffAt(3 + i * 2, clock, 4.0, 1.0, utc = clock + 10))
+        }
+        val base = listOf(anchor(1, 1, 0.0)) + paired
+        val placed = solve(base).single().placement
+        assertEquals(3, placed.fixCount)
+        assertEquals(4.0, placed.tx, 1e-6)
+        assertEquals(1.0, placed.ty, 1e-6)
+        assertNull(placed.movingCount)
+        assertTrue(placed.seqs.containsAll(listOf(2, 3, 4, 5, 6, 7)))
+        val inside = solve(base + diffAt(30, 10_500L, 20.0, 0.0)).single().placement
+        assertEquals(3, inside.fixCount)
+        assertEquals(1, inside.movingCount)
+        val near = solve(base + diffAt(31, 20_000L, 5.0, 1.0)).single().placement
+        assertEquals(3, near.fixCount)
+        assertNull(near.movingCount)
+        assertTrue(near.seqs.contains(31))
+        val far = solve(base + diffAt(32, 20_000L, 40.0, 0.0)).single().placement
+        assertEquals(3, far.fixCount)
+        assertEquals(1, far.movingCount)
+    }
+
+    @Test
     fun wildScaleStaysUndrawn() {
         val lines = listOf(
             anchor(1, 1, 0.0),
