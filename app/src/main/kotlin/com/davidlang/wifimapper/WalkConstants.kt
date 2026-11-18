@@ -21,6 +21,7 @@ object WalkConstants {
     const val ARCORE_SCALE_MIN = 0.9
     const val ARCORE_SCALE_MAX = 1.1
     const val GPS_PAIR_FACTOR = 3.0
+    const val GPS_RESIDUAL_RMS = 1.5
     const val DIRECTION_DISAGREE_DEG = 20.0
     const val OUTLIER_SIGMA = 3.0
     const val VENUE_MAX_M = 100.0

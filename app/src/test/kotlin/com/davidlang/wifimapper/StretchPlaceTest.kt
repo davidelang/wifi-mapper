@@ -97,9 +97,7 @@ class StretchPlaceTest {
         assertEquals(2.0, placement.rejectedScale!!, 1e-6)
         assertNull(placement.yawRad)
         assertTrue(placement.residualM != null && placement.residualM!! > 1.0)
-        val worse = placement.rejected.single { it.reason == REJECT_RESIDUAL }
-        assertEquals(2.0, worse.residualM, 1e-6)
-        assertTrue(worse.seq == 2 || worse.seq == 3)
+        assertTrue(placement.rejected.none { it.reason == REJECT_RESIDUAL })
         val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
         assertEquals(6.0, drawn.samples.first { it.seq == 3 }.x, 1e-6)
         assertFalse(drawn.samples.first { it.seq == 3 }.dashed)
@@ -131,8 +129,8 @@ class StretchPlaceTest {
         assertEquals(GRADE_SOLID, placement.grade)
         assertFalse(placement.seqs.contains(4))
         assertTrue(placement.residualM != null && placement.residualM!! <= 1.0)
-        val rejected = placement.rejected.single { it.reason == REJECT_RESIDUAL }
-        assertEquals(4, rejected.seq)
+        val rejected = placement.rejected.single { it.seq == 4 }
+        assertNull(rejected.reason)
         assertTrue(rejected.residualM > WalkConstants.RESIDUAL_WEAK_M)
         val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
         assertEquals(10.0, drawn.samples.first { it.seq == 3 }.x, 1e-6)
@@ -154,7 +152,7 @@ class StretchPlaceTest {
         assertEquals(listOf(2, 3), placement.seqs)
         assertEquals(0.0, placement.tx, 1e-6)
         assertEquals(0.0, placement.ty, 1e-6)
-        val rejected = placement.rejected.filter { it.reason == REJECT_RESIDUAL }
+        val rejected = placement.rejected.filter { it.reason == null }
         assertEquals(bundled, rejected.map { it.seq }.sorted())
         assertTrue(rejected.all { it.residualM > WalkConstants.RESIDUAL_WEAK_M })
         val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
@@ -192,11 +190,7 @@ class StretchPlaceTest {
         recorder.joinPlacement()
         val held = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         assertEquals(GRADE_STRONG, held.grade)
-        assertEquals(first.tx, held.tx, 1e-6)
-        assertEquals(first.ty, held.ty, 1e-6)
-        assertEquals(first.seqs, held.seqs)
-        val unused = recorder.takeUnusedFixM()
-        assertTrue(unused != null && abs(unused - 8.0) < 1e-6)
+        assertNull(recorder.takeUnusedFixM())
         val kept = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
         assertEquals(GRADE_STRONG, kept.grade)
         for (i in 0 until 260) {
@@ -206,7 +200,7 @@ class StretchPlaceTest {
         recorder.joinPlacement()
         val raised = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         assertEquals(GRADE_SOLID, raised.grade)
-        assertTrue(raised.seqs.size > held.seqs.size)
+        assertTrue((raised.movingCount ?: 0) > 2)
         recorder.close()
     }
 
@@ -403,11 +397,12 @@ class StretchPlaceTest {
         val lines = listOf(anchor(1, 1, 0.0), mark)
         val untied = solve(lines, VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, false)), emptyList()))
             .single().placement
-        assertEquals(GRADE_WEAK, untied.grade)
-        assertEquals(INTO_WALK, untied.into)
+        assertEquals(GRADE_STRONG, untied.grade)
+        assertEquals(INTO_VENUE, untied.into)
         assertTrue(untied.rejected.isEmpty())
-        assertEquals(-1.0, untied.tx, 1e-6)
-        assertEquals(-2.0, untied.ty, 1e-6)
+        assertEquals(7.0, untied.tx, 1e-6)
+        assertEquals(7.0, untied.ty, 1e-6)
+        assertTrue(untied.seqs.contains(2))
         val estimate = solve(lines, VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, true)), emptyList()))
             .single().placement
         assertEquals(GRADE_WEAK, estimate.grade)
@@ -1367,7 +1362,7 @@ class StretchPlaceTest {
             withGpsTime(pose(3, 1, 1.0, 0.0, east = 1.0, north = 0.0, accuracy = 5.0, utc = 2_000L, mono = 2_000L), null),
         )
         val placement = solve(lines).single().placement
-        assertEquals(GRADE_SOLID, placement.grade)
+        assertEquals(GRADE_STRONG, placement.grade)
         assertEquals(listOf(2, 3), placement.seqs)
     }
 
@@ -1391,10 +1386,12 @@ class StretchPlaceTest {
     fun anUndirectedArcoreStretchNeedsTwoSeparatedFixes() {
         val one = listOf(pose(1, 1, 1.0, 2.0, east = 10.0, north = 4.0, accuracy = 3.0))
         val missing = solve(one).single().placement
-        assertEquals(GRADE_UNPLACED, missing.grade)
+        assertEquals(GRADE_WEAK, missing.grade)
         val hidden = attach(one)
-        assertNull(drawPlace(one[0], placementIndexOf(hidden)))
-        assertTrue(drawLevel(hidden, "L", MapQuery(ShowMode.NONE)).samples.none { it.seq == 1 })
+        val drawnOne = drawPlace(one[0], placementIndexOf(hidden))
+        assertTrue(drawnOne != null)
+        assertFalse(drawnOne!!.dashed)
+        assertTrue(drawLevel(hidden, "L", MapQuery(ShowMode.NONE)).samples.any { it.seq == 1 })
         val two = listOf(
             pose(1, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0, utc = 1_000L, mono = 1_000L),
             pose(2, 1, 20.0, 0.0, east = 20.0, north = 0.0, accuracy = 3.0, utc = 2_000L, mono = 2_000L),
@@ -1459,11 +1456,12 @@ class StretchPlaceTest {
             lines,
             VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 1000.0, 2000.0, 1.0, false)), emptyList()),
         ).single { it.placement.frame == "ar:1" }.placement
-        assertEquals(INTO_WALK, untied.into)
+        assertEquals(INTO_VENUE, untied.into)
         assertTrue(untied.rejected.isEmpty())
-        assertFalse(untied.seqs.contains(2))
-        assertTrue(abs(untied.tx) < 1.0)
-        assertTrue(abs(untied.ty) < 1.0)
+        assertTrue(untied.seqs.contains(2))
+        assertFalse(untied.seqs.contains(3))
+        assertEquals(1000.0, untied.tx, 1e-6)
+        assertEquals(2000.0, untied.ty, 1e-6)
     }
 
     @Test
@@ -1762,6 +1760,196 @@ class StretchPlaceTest {
         assertEquals(80.0, uwbAt(23, 2, 10.0, 10.0, 1.0, 80.0, 0.0).uwbResult!!.azimuthDeg!!, 0.0)
     }
 
+    @Test
+    fun aHundredFixesAlongNinetyNineMetersAreSolidAndRejectTheCompass() {
+        val lines = listOf(anchor(1, 1, 0.0)) + (0 until 100).map { i ->
+            gpsAlong(2 + i, i.toDouble(), accuracy = 3.0)
+        }
+        val placement = solve(lines).single().placement
+        assertEquals(GRADE_SOLID, placement.grade)
+        assertEquals(true, placement.compassRejected)
+        assertEquals("two_directions", placement.rejectReason)
+        assertEquals(100, placement.movingCount)
+        assertEquals(listOf(2, 101), placement.seqs)
+        val index = placementIndexFrom(lines, mapOf(StretchRef("r", "L", "ar:1") to placement))
+        for (i in 0 until 100) {
+            val row = lines[i + 1]
+            val drawn = drawPlace(row, index)!!
+            val east = i * cos(PI / 6.0)
+            val north = i * sin(PI / 6.0)
+            assertTrue(hypot(drawn.x - east, drawn.y - north) <= 6.0)
+        }
+    }
+
+    @Test
+    fun aStopOfOneHundredTwentyFixesKeepsThatCount() {
+        val still = (0 until 120).map { i ->
+            val clock = 10_000L + i * 1_000L
+            pose(2 + i, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 5.0, utc = clock, mono = clock)
+        }
+        val placement = solve(listOf(anchor(1, 1, 0.0)) + still).single().placement
+        assertEquals(120, placement.fixCount)
+    }
+
+    @Test
+    fun anUnbiasedLStoresNoDriftAndASteadyBiasMeetsTheFixes() {
+        val bend = listOf(
+            stepAt(1, 0.0, 0.0, PI / 2.0, 0L, east = 0.0, north = 0.0),
+            stepAt(2, 10.0, 0.0, PI / 2.0, 14L, east = 10.0, north = 0.0),
+            stepAt(3, 10.0, 10.0, 0.0, 28L, east = 10.0, north = 10.0),
+        )
+        assertNull(solve(bend).single().placement.headingDriftRadPerM)
+        val rate = Math.toRadians(2.0) / 10.0
+        val ds = 0.75
+        val n = 40
+        val h0 = PI / 2.0
+        val lines = ArrayList<RecordedLine>()
+        var x = 0.0
+        var y = 0.0
+        var along = 0.0
+        lines += stepAt(1, 0.0, 0.0, h0, 0L, east = 0.0, north = 0.0)
+        for (i in 1..n) {
+            val heading = h0 + rate * along
+            x += ds * sin(heading)
+            y += ds * cos(heading)
+            along += ds
+            val sample = i % 10 == 0 || i == n
+            lines += stepAt(
+                i + 1,
+                x,
+                y,
+                heading,
+                i.toLong(),
+                east = if (sample) along else null,
+                north = if (sample) 0.0 else null,
+            )
+        }
+        val solved = solve(lines).single().placement
+        assertEquals(rate, solved.headingDriftRadPerM!!, 1e-3)
+        val index = placementIndexFrom(lines, mapOf(StretchRef("r", "L", "steps") to solved))
+        val drawnEnd = drawPlace(lines.last(), index)!!
+        assertEquals(along, drawnEnd.x, 0.5)
+        assertEquals(0.0, drawnEnd.y, 0.5)
+    }
+
+    @Test
+    fun elapsedRealtimeInterpolatesInsideTwoSecondsAndNotBeyond() {
+        val early = pose(2, 1, 0.0, 0.0, utc = 1_000L, mono = 0L)
+        val late = pose(3, 1, 10.0, 0.0, east = 5.0, north = 0.0, accuracy = 3.0, utc = 2_000L, mono = 1_000_000L)
+        val gps = late.location!!.gps!!.copy(elapsedRealtimeMs = 500L)
+        val inside = solve(listOf(anchor(1, 1, 0.0), early, late.copy(location = late.location!!.copy(gps = gps)))).single().placement
+        assertEquals(0.0, inside.tx, 0.05)
+        val wide = late.copy(
+            clocks = Clocks(2_000L, 3_000_000L),
+            location = late.location!!.copy(gps = gps),
+        )
+        val outside = solve(listOf(anchor(1, 1, 0.0), early, wide)).single().placement
+        assertEquals(-5.0, outside.tx, 0.05)
+        val bare = pose(4, 1, 8.0, 0.0, east = 1.0, north = 0.0, accuracy = 3.0, utc = 9_000L, mono = 9_000L)
+        val other = pose(5, 1, 0.0, 0.0, utc = 1_000L, mono = 1_000L)
+        val snapped = withGpsTime(bare, 1_000L)
+        val nearest = solve(listOf(anchor(1, 1, 0.0), other, snapped)).single().placement
+        assertEquals(1.0, nearest.tx, 0.05)
+    }
+
+    @Test
+    fun aLaterLevelsFirstStretchIsWeakAndDashed() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0),
+            line(3, "anchor", level = "A", anchor = NorthAnchor(1, 0.0, "magnetic", "magnetic", null)),
+            pose(4, 1, 1.0, 2.0).copy(level = "A"),
+        )
+        val solved = solve(lines)
+        val later = solved.single { it.level == "A" }.placement
+        assertEquals(GRADE_WEAK, later.grade)
+        val drawn = drawLevel(attach(lines), "A", MapQuery(ShowMode.NONE))
+        assertTrue(drawn.samples.first { it.seq == 4 }.dashed)
+        val opening = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
+        assertFalse(opening.samples.first { it.seq == 2 }.dashed)
+    }
+
+    @Test
+    fun aStopStoresVerticalAccuracyFromTheStillFixes() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 4.0, utc = 1_000L, mono = 1_000L, raw = 5L).let { row ->
+                val gps = row.location!!.gps!!.copy(verticalAccuracyM = 2.0, altitudeM = 10.0)
+                row.copy(location = row.location!!.copy(gps = gps))
+            },
+            pose(3, 1, 0.1, 0.0, east = 1.0, north = 0.0, accuracy = 6.0, utc = 2_000L, mono = 2_000L, raw = 5L).let { row ->
+                val gps = row.location!!.gps!!.copy(verticalAccuracyM = 4.0, altitudeM = 11.0)
+                row.copy(location = row.location!!.copy(gps = gps))
+            },
+        )
+        val placement = solve(lines).single().placement
+        assertEquals(2, placement.fixCount)
+        assertEquals(3.0, placement.verticalAccuracyM!!, 1e-6)
+    }
+
+    @Test
+    fun onePlacementErrorLinePerClassAndTheNextPassStillRuns() {
+        val root = java.nio.file.Files.createTempDirectory("placement-error").toFile()
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
+        var pass = 0
+        recorder.placementPassHook = {
+            pass += 1
+            if (pass == 1) throw IllegalStateException("boom")
+            if (pass == 2) throw IllegalStateException("again")
+            if (pass == 3) throw IllegalArgumentException("other")
+        }
+        recorder.addPosition(
+            Clocks(2, 2),
+            LocationSnapshot(arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)), heading = 0.0),
+        )
+        recorder.joinPlacement()
+        recorder.addPosition(
+            Clocks(3, 3),
+            LocationSnapshot(arcore = ArFix("TRACKING", 1, ArPose(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)), heading = 0.0),
+        )
+        recorder.joinPlacement()
+        recorder.addPosition(
+            Clocks(4, 4),
+            LocationSnapshot(arcore = ArFix("TRACKING", 1, ArPose(2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)), heading = 0.0),
+        )
+        recorder.joinPlacement()
+        recorder.addPosition(
+            Clocks(5, 5),
+            LocationSnapshot(arcore = ArFix("TRACKING", 1, ArPose(3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)), heading = 0.0),
+        )
+        recorder.joinPlacement()
+        val errors = recorder.recordedLines().filter { it.type == "placement_error" }
+        assertEquals(2, errors.size)
+        assertTrue(errors[0].text().contains("IllegalStateException"))
+        assertTrue(errors[0].text().contains("boom"))
+        assertTrue(errors[1].text().contains("IllegalArgumentException"))
+        assertFalse(errors[0].text().contains("\"outcome\""))
+        assertTrue(recorder.recordedLines().any { it.type == "placement" })
+        recorder.placementPassHook = null
+        recorder.close()
+    }
+
+    @Test
+    fun aRunLineFreezesGpsResidualRms() {
+        val wide = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0),
+            pose(3, 1, 4.0, 0.0, east = 8.0, north = 0.0, accuracy = 1.0),
+        )
+        assertEquals(GRADE_STRONG, solve(wide).single().placement.grade)
+        assertEquals(GRADE_SOLID, solve(wide, settings = PlaceSettings(gpsResidualRms = 3.0)).single().placement.grade)
+        val frozen = freezePlace(PlaceSettings(gpsResidualRms = 9.0), RunInfo(gpsResidualRms = 2.5), 10.0)
+        assertEquals(2.5, frozen.gpsResidualRms, 0.0)
+        val missing = freezePlace(PlaceSettings(gpsResidualRms = 9.0), RunInfo(), 10.0)
+        assertEquals(1.5, missing.gpsResidualRms, 0.0)
+        val run = line(1, "run").copy(runInfo = RunInfo())
+        val opened = placeSettingsFromRun(listOf(run), PlaceSettings(gpsResidualRms = 4.0))
+        assertEquals(1.5, opened.gpsResidualRms, 0.0)
+        assertEquals(4.0, placeSettingsFromRun(emptyList(), PlaceSettings(gpsResidualRms = 4.0)).gpsResidualRms, 0.0)
+    }
+
     private fun stepAt(
         seq: Int,
         x: Double,
@@ -1886,8 +2074,11 @@ class StretchPlaceTest {
         assertTrue(dropped.rejected.none { it.reason == REJECT_FAR_FROM_WALK })
 
         val untied = solve(lines, VenueMap.empty()).single { it.placement.frame == "ar:1" }.placement
-        assertEquals(INTO_WALK, untied.into)
-        assertFalse(untied.seqs.contains(3))
+        assertEquals(INTO_VENUE, untied.into)
+        assertTrue(untied.seqs.contains(3))
+        assertFalse(untied.seqs.contains(4))
+        assertEquals(2.0, untied.tx, 1e-6)
+        assertEquals(0.0, untied.ty, 1e-6)
         assertTrue(untied.rejected.isEmpty())
 
         val pinned = VenueGps(1L, 37.0, -122.0, 3.0, 8.0, 9.0)

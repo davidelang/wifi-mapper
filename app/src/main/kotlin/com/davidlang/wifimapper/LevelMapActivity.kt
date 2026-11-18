@@ -1439,7 +1439,7 @@ class LevelMapActivity : Activity() {
             val files = VenueFiles.list(venueDir(), choice.id)
             venues[choice.id] = openVenue(lines, choice.id, files).doc?.map ?: VenueMap.empty()
         }
-        openedIndex = openWalkPlacements(lines, venues, WalkSettings.placeSettings(this))
+        openedIndex = openWalkPlacements(lines, venues, placeSettingsFromRun(lines, WalkSettings.placeSettings(this)))
         openedReady = true
     }
 

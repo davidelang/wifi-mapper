@@ -1787,7 +1787,7 @@ class WalkCodecTest {
         h.recorder.addRtcm(clocks(), 1_700_000_000_000L, null, null, "SocketTimeoutException", "none")
         h.recorder.addDifferential(
             clocks(),
-            Fix(lat = 1.0, lon = 2.0, accuracyM = 4.0, source = "differential"),
+            Fix(lat = 1.0, lon = 2.0, accuracyM = 4.0, source = "differential", elapsedRealtimeMs = 1_500L),
             trailLocation(),
         )
         h.recorder.noteFieldUt(48.0)
@@ -2050,6 +2050,7 @@ class WalkCodecTest {
         residualSolidM = 1.0,
         residualStrongM = 5.0,
         residualWeakM = 15.0,
+        gpsResidualRms = 1.5,
         uwbMaxErrorM = 1.0,
         uwbMinCount = 3,
         uwbOffAxisDeg = 60.0,

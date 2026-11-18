@@ -323,7 +323,7 @@ class AtApTest {
         assertTrue(stepped!!.y > origin!!.y)
         val held = h.recorder.recordedLines().count { it.type == "position" }
         h.recorder.addPosition(clocks(), still)
-        assertEquals(held, h.recorder.recordedLines().count { it.type == "position" })
+        assertEquals(held + 1, h.recorder.recordedLines().count { it.type == "position" })
         h.recorder.suppressTrail = false
         generation.onTracking(true)
         h.recorder.addPosition(clocks(), still)
@@ -360,6 +360,8 @@ class AtApTest {
         assertFalse(run.contains("onHostPause"))
         assertFalse(run.contains(".pause("))
         val activity = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText()
+        val refresh = activity.substring(activity.indexOf("private fun refreshMap()"), activity.indexOf("private fun liveQuery"))
+        assertTrue(refresh.contains("suppressTrail"))
         val card = activity.substring(activity.indexOf("private fun atAp("), activity.indexOf("private fun shareSelected"))
         assertFalse(card.contains("onHostPause"))
         assertFalse(card.contains("Session"))

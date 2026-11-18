@@ -161,6 +161,10 @@ object WalkSettings {
 
     fun gpsPairFactor(context: Context): Double = positive(context, GPS_PAIR_FACTOR, WalkConstants.GPS_PAIR_FACTOR)
 
+    fun gpsResidualRms(context: Context): Double = positive(context, GPS_RESIDUAL_RMS, WalkConstants.GPS_RESIDUAL_RMS)
+
+    fun setGpsResidualRms(context: Context, rms: Double) = putPositive(context, GPS_RESIDUAL_RMS, rms)
+
     fun setGpsPairFactor(context: Context, factor: Double) = putPositive(context, GPS_PAIR_FACTOR, factor)
 
     fun directionDisagreeDeg(context: Context): Double = positive(context, DIRECTION_DISAGREE_DEG, WalkConstants.DIRECTION_DISAGREE_DEG)
@@ -296,6 +300,7 @@ object WalkSettings {
         rssiAgreeDb = rssiAgreeDb(context),
         fieldUtMin = fieldUtMin(context),
         fieldUtMax = fieldUtMax(context),
+        gpsResidualRms = gpsResidualRms(context),
     )
 
     fun thresholds(context: Context): RssiThresholds {
@@ -449,6 +454,7 @@ object WalkSettings {
     private const val ARCORE_SCALE_MIN = "arcore_scale_min"
     private const val ARCORE_SCALE_MAX = "arcore_scale_max"
     private const val GPS_PAIR_FACTOR = "gps_pair_factor"
+    private const val GPS_RESIDUAL_RMS = "gps_residual_rms"
     private const val DIRECTION_DISAGREE_DEG = "direction_disagree_deg"
     private const val OUTLIER_SIGMA = "outlier_sigma"
     private const val VENUE_MAX_M = "venue_max_m"

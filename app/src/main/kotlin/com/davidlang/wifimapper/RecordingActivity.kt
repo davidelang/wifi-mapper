@@ -465,6 +465,7 @@ class RecordingActivity : Activity() {
             residualSolidM = WalkSettings.residualSolidM(this),
             residualStrongM = WalkSettings.residualStrongM(this),
             residualWeakM = WalkSettings.residualWeakM(this),
+            gpsResidualRms = WalkSettings.gpsResidualRms(this),
             uwbMaxErrorM = WalkSettings.uwbMaxErrorM(this),
             uwbMinCount = WalkSettings.uwbMinCount(this),
             uwbOffAxisDeg = WalkSettings.uwbOffAxisDeg(this),
@@ -1419,6 +1420,7 @@ class RecordingActivity : Activity() {
     }
 
     private fun refreshMap() {
+        if (app.recorder.suppressTrail) return
         val runId = app.recorder.openRunId
         val levelId = app.recorder.levelId
         if (runId != null) {

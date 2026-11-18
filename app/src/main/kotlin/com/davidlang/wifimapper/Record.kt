@@ -89,6 +89,7 @@ data class RunInfo(
     val venueNone: Boolean? = null,
     val uwbAzimuth: Boolean? = null,
     val uwbElevation: Boolean? = null,
+    val gpsResidualRms: Double? = null,
 ) {
     companion object
 }
@@ -213,6 +214,7 @@ data class Fix(
     val bearingAccuracyDeg: Double? = null,
     val mock: Boolean? = null,
     val source: String? = null,
+    val elapsedRealtimeMs: Long? = null,
 ) {
     companion object
 }
@@ -416,6 +418,8 @@ data class RecordedLine(
     val rdns: String? = null,
     val rdnsOutcome: String? = null,
     val rdnsReason: String? = null,
+    val errorClass: String? = null,
+    val errorText: String? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -438,7 +442,12 @@ data class RecordedLine(
         association?.write(o)
         if (cached == true) o.put("cached", true)
         if (resultsUpdated != null) o.put("results_updated", resultsUpdated)
-        o.putValue("outcome", outcome)
+        if (type == "placement_error") {
+            o.putValue("error_class", errorClass)
+            o.putValue("error", errorText)
+        } else {
+            o.putValue("outcome", outcome)
+        }
         if (throttled != null) o.put("throttled", throttled)
         o.putValue("scan_timeout_ms", scanTimeoutMs)
         o.putValue("scan_seq", scanSeq)
@@ -610,6 +619,8 @@ data class RecordedLine(
                 gpsOriginLat = if (type == "level") o.optDoubleOrNull("gps_origin_lat") else null,
                 gpsOriginLon = if (type == "level") o.optDoubleOrNull("gps_origin_lon") else null,
                 levelBleRecord = if (type == "level") o.optBoolOrNull("ble_record") else null,
+                errorClass = if (type == "placement_error") o.optStringOrNull("error_class") else null,
+                errorText = if (type == "placement_error") o.optStringOrNull("error") else null,
             )
         }
     }
@@ -688,6 +699,7 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("residual_solid_m", residualSolidM)
     o.putValue("residual_strong_m", residualStrongM)
     o.putValue("residual_weak_m", residualWeakM)
+    o.putValue("gps_residual_rms", gpsResidualRms)
     o.putValue("uwb_max_error_m", uwbMaxErrorM)
     o.putValue("uwb_min_count", uwbMinCount)
     o.putValue("uwb_off_axis_deg", uwbOffAxisDeg)
@@ -774,6 +786,7 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     residualSolidM = o.optDoubleOrNull("residual_solid_m"),
     residualStrongM = o.optDoubleOrNull("residual_strong_m"),
     residualWeakM = o.optDoubleOrNull("residual_weak_m"),
+    gpsResidualRms = o.optDoubleOrNull("gps_residual_rms"),
     uwbMaxErrorM = o.optDoubleOrNull("uwb_max_error_m"),
     uwbMinCount = o.optIntOrNull("uwb_min_count"),
     uwbOffAxisDeg = o.optDoubleOrNull("uwb_off_axis_deg"),
@@ -994,6 +1007,7 @@ private fun Fix.toJson(): JSONObject {
     o.putValue("bearing_accuracy_deg", bearingAccuracyDeg)
     if (mock != null) o.put("mock", mock)
     o.putValue("source", source)
+    o.putValue("elapsed_realtime_ms", elapsedRealtimeMs)
     return o
 }
 
@@ -1010,6 +1024,7 @@ private fun Fix.Companion.parse(o: JSONObject) = Fix(
     bearingAccuracyDeg = o.optDoubleOrNull("bearing_accuracy_deg"),
     mock = o.optBoolOrNull("mock"),
     source = o.optStringOrNull("source"),
+    elapsedRealtimeMs = o.optLongOrNull("elapsed_realtime_ms"),
 )
 
 private fun GnssFix.toJson(): JSONObject {
@@ -1155,6 +1170,8 @@ private fun StretchPlacement.write(o: JSONObject) {
     o.putValue("into", into)
     o.putValue("geometry", geometry)
     o.putValue("heading_drift_rad_per_m", headingDriftRadPerM)
+    o.putValue("moving_count", movingCount)
+    o.putValue("vertical_accuracy_m", verticalAccuracyM)
 }
 
 private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
@@ -1213,6 +1230,8 @@ private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
         into = o.optStringOrNull("into"),
         geometry = o.optStringOrNull("geometry"),
         headingDriftRadPerM = o.optDoubleOrNull("heading_drift_rad_per_m"),
+        movingCount = o.optIntOrNull("moving_count"),
+        verticalAccuracyM = o.optDoubleOrNull("vertical_accuracy_m"),
     )
 }
 

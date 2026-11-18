@@ -348,3 +348,9 @@
 
 - Implementing sandbox/plans/map-combine-20261117-0208-plan.md on master at 2efffd1a0612756bbc151be872510ac76d7a7ea8.
 - Stretch identity becomes source run plus level plus frame. Record joins use source run plus seq. North-anchored hand fits store rotation 0. Estimates group by the map frame. SSID report counts untested radios. Floor meta names its stretch. Map query gains a minimum-sample field.
+
+## 2026-11-17 - solver results and drawing execution start
+
+- Approved plan: sandbox/plans/solver-results-20261117-1643-plan.md
+- Work: keep moving GPS fixes separate, average only a stop, grade GPS with gps_residual_rms and horizontal accuracy, dash every weak placement except the walk's opening stretch, and place surveyed radios with no lat/lon tie
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

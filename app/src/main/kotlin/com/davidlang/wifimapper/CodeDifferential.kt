@@ -339,12 +339,21 @@ internal fun solveCodeDifferential(
     }
     val dof = (rows.size - 4).coerceAtLeast(1)
     val sigma0 = sqrt(ss / dof)
-    val posVar = positionVariance(designNow) ?: return null
-    val sigma = hypot(sigma0 * sqrt(posVar), 0.05)
+    val split = enuVariance(designNow) ?: return null
+    val sigmaH = max(sigma0 * sqrt(split.first), 0.05)
+    val sigmaU = max(sigma0 * sqrt(split.second), 0.05)
     val ageTerm = ageMs / 1000.0 * WalkConstants.CORRECTION_AGE_M_PER_S
-    val accuracy = max(sigma, ageTerm)
-    if (!accuracy.isFinite() || accuracy < 0.0) return null
-    return Fix(lat = lat, lon = lon, accuracyM = accuracy, altitudeM = h, timeMs = approx?.timeMs, source = "differential")
+    val accuracy = max(sigmaH, ageTerm)
+    if (!accuracy.isFinite() || accuracy < 0.0 || !sigmaU.isFinite()) return null
+    return Fix(
+        lat = lat,
+        lon = lon,
+        accuracyM = accuracy,
+        altitudeM = h,
+        timeMs = approx?.timeMs,
+        verticalAccuracyM = sigmaU,
+        source = "differential",
+    )
 }
 
 private data class DiffRow(val deltaM: Double, val azimuthDeg: Double, val elevationDeg: Double) {
@@ -456,16 +465,18 @@ private fun solveNormal(h: Array<DoubleArray>, y: DoubleArray): DoubleArray? {
     return DoubleArray(4) { a[it][4] }
 }
 
-private fun positionVariance(h: Array<DoubleArray>): Double? {
+/** East/north variance sum, then the up variance. Age is not part of either figure. */
+private fun enuVariance(h: Array<DoubleArray>): Pair<Double, Double>? {
     val m = Array(4) { r -> DoubleArray(4) { c ->
         var sum = 0.0
         for (i in h.indices) sum += h[i][r] * h[i][c]
         sum
     } }
     val inv = invert4(m) ?: return null
-    val trace = inv[0][0] + inv[1][1] + inv[2][2]
-    if (!trace.isFinite() || trace < 0.0) return null
-    return trace
+    val horiz = inv[0][0] + inv[1][1]
+    val up = inv[2][2]
+    if (!horiz.isFinite() || horiz < 0.0 || !up.isFinite() || up < 0.0) return null
+    return horiz to up
 }
 
 private fun invert4(m: Array<DoubleArray>): Array<DoubleArray>? {

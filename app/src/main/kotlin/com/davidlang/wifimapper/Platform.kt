@@ -368,6 +368,7 @@ fun fixOf(location: Location): Fix {
         speedAccuracyMps = if (location.hasSpeedAccuracy()) location.speedAccuracyMetersPerSecond.toDouble() else null,
         bearingAccuracyDeg = if (location.hasBearingAccuracy()) location.bearingAccuracyDegrees.toDouble() else null,
         mock = mock,
+        elapsedRealtimeMs = location.elapsedRealtimeNanos / 1_000_000L,
     )
 }
 
@@ -776,9 +777,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         stepsOn = options.steps
         arcoreOn = options.arcore
         recorder.gpsAnchorLimit = { WalkSettings.gpsAnchorAccuracyM(context) }
-        recorder.placeSettings = {
-            WalkSettings.placeSettings(context).copy(stepDriftM = recorder.stepDriftLimitM)
-        }
+        val frozen = freezePlace(
+            WalkSettings.placeSettings(context),
+            recorder.runInfo,
+            recorder.stepDriftLimitM,
+        )
+        recorder.placeSettings = { frozen }
         scanTimeoutMs = options.scanTimeoutMs
         pauseMs = options.pauseMs
         bleWindowMs = options.bleWindowMs.coerceAtLeast(1L)
@@ -1277,7 +1281,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     /**
      * Fresh scan, rank, optional confirm, and a join only when the beacon has no name.
-     * The position trail stays held until this returns.
+     * Position lines keep being written. The live map does not rebuild the trail until this returns.
      */
     fun runAtAp(label: String?, ask: (String, List<Pair<Int, String>>) -> AtApAsk): String {
         if (!running || recorder.openRunId == null) return "idle"

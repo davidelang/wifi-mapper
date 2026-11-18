@@ -216,6 +216,7 @@ class WalkRecorder(
     private var solvingNow = false
     /** Runs on the worker, outside the recorder lock, after the pass has copied its lines. */
     @Volatile var placementPassHook: ((List<RecordedLine>) -> Unit)? = null
+    private val placementErrors = HashSet<String>()
     /** Fired after a pass publishes. The caller is not the recorder lock. */
     @Volatile var onPlaced: (() -> Unit)? = null
     private var anchoredGeneration: Int? = null
@@ -355,6 +356,7 @@ class WalkRecorder(
         scanLog.clear()
         runInfo = info
         suppressTrail = false
+        placementErrors.clear()
         blePauseSnap = null
         trail.clear()
         held.clear()
@@ -469,7 +471,6 @@ class WalkRecorder(
     @Synchronized
     fun addPosition(clocks: Clocks, location: LocationSnapshot?): Int {
         check(sink != null) { "no open run" }
-        if (suppressTrail) return seq
         return append("position", clocks, location = location)
     }
 
@@ -882,6 +883,8 @@ class WalkRecorder(
         gpsOriginLat: Double? = null,
         gpsOriginLon: Double? = null,
         levelBleRecord: Boolean? = null,
+        errorClass: String? = null,
+        errorText: String? = null,
     ): Int {
         val sink = checkNotNull(this.sink)
         val level = levelOverride ?: checkNotNull(levelId)
@@ -965,6 +968,8 @@ class WalkRecorder(
             gpsOriginLat = if (type == "level") gpsOriginLat else null,
             gpsOriginLon = if (type == "level") gpsOriginLon else null,
             levelBleRecord = if (type == "level") levelBleRecord else null,
+            errorClass = if (type == "placement_error") errorClass else null,
+            errorText = if (type == "placement_error") errorText else null,
         )
         if (type == "position") trail += line
         if (type == "mark") marksBySeq[seq] = OpenMark(level, stamped, markBssid)
@@ -1053,8 +1058,18 @@ class WalkRecorder(
                     (this as Object).notifyAll()
                     notify = onPlaced
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
                 synchronized(this) {
+                    val name = t.javaClass.name
+                    if (placementErrors.add(name)) {
+                        val clocks = job.lines.lastOrNull()?.clocks ?: Clocks(0L, 0L)
+                        append(
+                            "placement_error",
+                            clocks,
+                            errorClass = name,
+                            errorText = t.message,
+                        )
+                    }
                     solvingNow = false
                     (this as Object).notifyAll()
                 }
