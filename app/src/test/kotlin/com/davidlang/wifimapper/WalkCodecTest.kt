@@ -476,17 +476,27 @@ class WalkCodecTest {
     @Test
     fun flushBeforeTheNextLineAndImportKeepsBytes() {
         val dir = Files.createTempDirectory("wifi-flush").toFile()
-        val file = File(dir, "run.jsonl")
-        val sink = FileLineSink(file)
-        sink.appendLine("{\"seq\":1}")
-        assertEquals("", file.readText(Charsets.UTF_8))
-        sink.sync()
-        assertEquals("{\"seq\":1}\n", file.readText(Charsets.UTF_8))
-        sink.appendLine("{\"seq\":2}")
-        assertEquals("{\"seq\":1}\n", file.readText(Charsets.UTF_8))
-        sink.close()
-        sink.close()
-        assertEquals("{\"seq\":1}\n{\"seq\":2}\n", file.readText(Charsets.UTF_8))
+        val file = File(dir, "run.wm")
+        val writer = com.davidlang.walkformat.WalkWriter(file, com.davidlang.walkformat.Schema.official())
+        val one = mapOf(
+            "v" to 1,
+            "seq" to 1,
+            "device" to "d",
+            "run" to "r",
+            "level" to "L",
+            "utc_ms" to 1L,
+            "mono_us" to 1L,
+        )
+        writer.append("scan_attempt", one + mapOf("outcome" to "timeout"))
+        assertEquals(0L, file.length())
+        writer.sync()
+        val synced = file.length()
+        assertTrue(file.readBytes().decodeToString(0, 4) == "WMAP")
+        writer.append("scan_attempt", one + mapOf("seq" to 2, "outcome" to "refused"))
+        assertEquals(synced, file.length())
+        writer.close()
+        writer.close()
+        assertTrue(file.length() >= synced)
 
         val h = harness("phone-device")
         val level = h.recorder.createLevel("Imported")
@@ -502,12 +512,12 @@ class WalkCodecTest {
         assertNull(h.recorder.openRunId)
         val bytes = h.runs.readBytes(run)
         val other = harness("other-phone")
-        val dest = File(other.root, "imports/copy.jsonl")
+        val dest = File(other.root, "imports/copy.wm")
         other.recorder.importFile(bytes, dest)
         assertArrayEquals(bytes, dest.readBytes())
         assertEquals("other-phone", other.recorder.deviceId)
         assertNull(other.recorder.openRunId)
-        val imported = dest.readText(Charsets.UTF_8).trim().split('\n').map { RecordedLine.parse(it) }
+        val imported = readWalk(dest, null)
         assertEquals(listOf(1, 2, 3), imported.map { it.seq })
         assertTrue(imported.all { it.device == "phone-device" && it.run == run && it.level == level })
         assertEquals(level, other.catalog.all().single().id)
@@ -718,19 +728,15 @@ class WalkCodecTest {
         h.recorder.addRtt(clocks(), "aa:aa:aa:aa:aa:07", RttFix(status = "success", distanceM = 3.5, mc = true), place)
         h.recorder.addRtt(clocks(), "aa:aa:aa:aa:aa:08", RttFix(status = "fail"), null)
         val lines = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }
-        val ranges = lines.filter { it.type == "rtt" }
-        assertEquals("aa:aa:aa:aa:aa:07", ranges[0].rttBssid)
-        assertEquals(3.5, ranges[0].rtt!!.distanceM!!, 0.0)
-        assertEquals(4.0, ranges[0].location!!.steps!!.x, 0.0)
-        assertEquals("fail", ranges[1].rtt!!.status)
-        assertNull(ranges[1].location)
-        val json = JSONObject(ranges[0].text())
+        val scan = lines.first { it.type == "scan" && it.bssids.orEmpty().any { b -> b.bssid == "aa:aa:aa:aa:aa:07" } }
+        val hit = scan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:07" }
+        assertEquals(3.5, hit.rtt!!.distanceM!!, 0.0)
+        assertEquals(4.0, scan.location!!.steps!!.x, 0.0)
+        val fail = scan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:08" }
+        assertEquals("fail", fail.rtt!!.status)
+        val json = JSONObject(scan.text())
         assertFalse(json.has("scan_seq"))
-        assertNull(ranges[0].scanSeq)
-        assertEquals("aa:aa:aa:aa:aa:07", json.getString("bssid"))
-        assertFalse(json.has("rssi"))
-        val scan = lines.first { it.type == "scan" }
-        assertNull(scan.bssids!![0].rtt)
+        assertNull(scan.scanSeq)
         val old = RecordedLine.parse(json.put("scan_seq", 3).toString())
         assertEquals(3, old.scanSeq)
     }
@@ -952,11 +958,13 @@ class WalkCodecTest {
         val mark = h.recorder.addMark(clocks(), "door", null, null, null)
         val range = h.recorder.addRtt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "fail"), null)
         val rows = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }
-        assertEquals(true, rows.first { it.seq == scan }.unplaced)
+        val scanLine = rows.first { it.seq == scan }
+        assertEquals(true, scanLine.unplaced)
         assertEquals(true, rows.first { it.seq == mark }.unplaced)
-        assertEquals(true, rows.first { it.seq == range }.unplaced)
-        assertNull(placeSample(rows.first { it.seq == scan }))
-        assertNull(rows.first { it.seq == range }.location)
+        assertNull(placeSample(scanLine))
+        assertNull(scanLine.location)
+        assertEquals("fail", scanLine.bssids.orEmpty().first { it.bssid == "aa:aa:aa:aa:aa:01" }.rtt!!.status)
+        assertTrue(range > scan)
     }
 
     @Test
@@ -1151,20 +1159,43 @@ class WalkCodecTest {
         assertEquals(1, kept.size)
         assertEquals("scan", kept[0].type)
         val plain = good.toByteArray(Charsets.UTF_8)
-        assertEquals(listOf("walk.jsonl"), listWalkNames("walk.jsonl", plain))
+        val walk = File(Files.createTempDirectory("wifi-names").toFile(), "walk.wm")
+        val writer = com.davidlang.walkformat.WalkWriter(walk, com.davidlang.walkformat.Schema.official())
+        writer.append(
+            "scan",
+            mapOf(
+                "v" to 1,
+                "seq" to 1,
+                "device" to "d",
+                "run" to "r",
+                "level" to "L",
+                "utc_ms" to 1L,
+                "mono_us" to 1L,
+                "bssids" to listOf(mapOf("bssid" to "aa:aa:aa:aa:aa:01", "rssi" to -40, "freq_mhz" to 2412, "heard_us" to 1L)),
+            ),
+        )
+        writer.close()
+        val wm = walk.readBytes()
+        assertEquals(listOf("walk.wm"), listWalkNames("walk.wm", wm))
+        val tornBytes = wm.copyOf()
+        val opened = com.davidlang.walkformat.WalkFile.open(walk)
+        val pageStart = opened.header.pagesBegin + (opened.pages().size - 1) * opened.header.pageSize
+        val at = pageStart + 4 + opened.pages().last().used - 1
+        tornBytes[at] = (tornBytes[at] + 1).toByte()
+        assertEquals(listOf("torn.wm"), listWalkNames("torn.wm", tornBytes))
         val zip = ByteArrayOutputStream()
         ZipOutputStream(zip).use { out ->
-            out.putNextEntry(ZipEntry("one.jsonl"))
-            out.write(plain)
+            out.putNextEntry(ZipEntry("one.wm"))
+            out.write(wm)
             out.closeEntry()
-            out.putNextEntry(ZipEntry("notes/two.json"))
-            out.write(plain)
+            out.putNextEntry(ZipEntry("notes/two.wm"))
+            out.write(wm)
             out.closeEntry()
             out.putNextEntry(ZipEntry("readme.txt"))
             out.write("not a walk".toByteArray(Charsets.UTF_8))
             out.closeEntry()
         }
-        assertEquals(listOf("one.jsonl", "notes/two.json"), listWalkNames("bundle.zip", zip.toByteArray()))
+        assertEquals(listOf("one.wm", "notes/two.wm"), listWalkNames("bundle.zip", zip.toByteArray()))
     }
 
     @Test
@@ -1720,8 +1751,6 @@ class WalkCodecTest {
                 "scan",
                 "scan_attempt",
                 "association",
-                "rtt",
-                "uwb",
                 "uwb_state",
                 "mark",
                 "lldp",
@@ -1729,6 +1758,7 @@ class WalkCodecTest {
                 "ble_state",
                 "anchor",
                 "placement",
+                "uwb",
             ),
             lines.map { it.getString("type") }.toSet(),
         )
@@ -1883,6 +1913,7 @@ class WalkCodecTest {
             posStart = trailLocation(),
         )
         h.recorder.addLldp(clocks(), markSeq, LldpId("chassis-2", "Gi1/0/2", "core"))
+        h.recorder.flushUwb()
         h.recorder.addHeardLldp(
             clocks(),
             "aa:bb:cc:dd:ee:02",

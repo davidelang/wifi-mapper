@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -714,6 +715,7 @@ class StretchPlaceTest {
         }
         fun range(mono: Long, distance: Double?) {
             recorder.addUwb(Clocks(mono, mono), UwbSighting(address = "uwb-1", distanceM = distance))
+            recorder.addScan(Clocks(mono, mono), emptyList(), null)
         }
         at(1_000_000L, 0.0, 0.0, 0.0, 0.0)
         range(2_000_000L, hypot(5.0, 15.0))
@@ -727,9 +729,8 @@ class StretchPlaceTest {
         at(7_000_000L, 0.0, 0.0, 0.0, 0.0)
         recorder.joinPlacement()
         val rows = recorder.recordedLines()
-        val early = rows.filter { it.type == "uwb" && it.uwbResult!!.distanceM != null }
+        val early = rows.filter { it.type == "scan" && it.location?.uwb.orEmpty().any { sight -> sight.distanceM != null } }
         assertEquals(3, early.size)
-        assertTrue(early.all { it.location == null })
         val run = recorder.openRunId!!
         val placed = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         val node = placed.nodes.single { it.address == "uwb-1" }
@@ -744,7 +745,7 @@ class StretchPlaceTest {
         assertEquals(placed.grade, latest.grade)
         assertEquals(placed.tx, latest.tx, 1e-6)
         assertEquals(placed.ty, latest.ty, 1e-6)
-        val stored = after.last { it.type == "uwb" && it.uwbResult!!.distanceM == null }
+        val stored = after.last { it.location?.uwb.orEmpty().any { sight -> sight.distanceM == null } }
         assertEquals("arcore", stored.location!!.goodSource)
     }
 
@@ -2176,16 +2177,14 @@ class StretchPlaceTest {
         )
         recorder.joinPlacement()
         val runId = recorder.openRunId!!
-        val file = runs.file(runId)
-        val runLine = runs.readBytes(runId).toString(Charsets.UTF_8).lineSequence().first { it.isNotBlank() }
+        val runLine = recorder.recordedLines().first { it.type == "run" }.text()
         val live = recorder.liveWalk()
         val extra = placementSaveRecords(live.lines, live.drawn, fromRun, Clocks(9, 9))
         assertEquals("placement_save", extra.last().type)
         assertEquals(1.25, extra.last().placeSave!!.gpsResidualRms, 0.0)
-        file.appendText(extra.joinToString("\n") { it.text() } + "\n")
-        val after = file.readLines()
-        assertEquals(runLine, after.first())
-        val parsed = parseWalkText(after.joinToString("\n"))
+        recorder.appendSaved(extra)
+        val parsed = recorder.recordedLines()
+        assertEquals(runLine, parsed.first { it.type == "run" }.text())
         assertTrue(hasPlacementSave(parsed))
         assertEquals(1.25, parsed.last().placeSave!!.gpsResidualRms, 0.0)
         countFullWalkSolves = true
@@ -2291,6 +2290,7 @@ class StretchPlaceTest {
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
         val linesBefore = recorder.liveWalk().lines
+        val beforeCount = linesBefore.size
         recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
         val pose = { east: Double ->
             ArFix("TRACKING", 1, ArPose(east, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
@@ -2365,7 +2365,10 @@ class StretchPlaceTest {
         recorder.joinPlacement()
         val late = recorder.lastPassNanos
         assertTrue("early=$early late=$late", late <= maxOf(early * 2, 5_000_000L))
-        assertSame(linesBefore, recorder.liveWalk().lines)
+        val linesAfter = recorder.liveWalk().lines
+        assertNotSame(linesBefore, linesAfter)
+        assertEquals(beforeCount, linesBefore.size)
+        assertTrue(linesAfter.size > linesBefore.size)
         val scans = recorder.recordedLines().count { it.type == "scan" }
         assertTrue(scans >= 1)
         assertEquals(scans, recorder.liveWalk().lines.count { it.type == "scan" })

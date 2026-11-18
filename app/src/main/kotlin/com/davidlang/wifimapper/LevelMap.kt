@@ -214,7 +214,7 @@ fun drawLevel(
         }
     }
     val samples = if (hasTrail) path + blobs else legacy
-    val paths = if (hasTrail) pathsOf(path) else pathsOf(samples)
+    val paths = if (hasTrail) pathsOf(path) else emptyList()
     return LevelDrawing(samples, paths, filterPinsBySamples(apPins(lines, levelId, query, index), lines, levelId, query))
 }
 

@@ -20,3 +20,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "wifi-mapper"
 include(":app")
+include(":walkformat")

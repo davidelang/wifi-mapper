@@ -183,15 +183,15 @@ class LevelMapActivity : Activity() {
             return
         }
         io.execute {
-            val bytes = try {
+            val parsed = try {
                 val library = WalkLibrary(this)
                 val item = library.list().firstOrNull { it.key == key }
-                if (item == null) null else library.readBytes(item)
+                val bytes = if (item == null) null else library.readBytes(item)
+                if (bytes == null) null else readWalkBytes(bytes, if (item == null) null else library.readTrack(item))
             } catch (_: Exception) {
                 null
             }
-            val text = bytes?.toString(Charsets.UTF_8)
-            val parsed = if (text == null) null else parseWalkText(text)
+            val text = parsed?.joinToString("\n") { it.text() }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 if (parsed == null || text == null) {
@@ -1534,17 +1534,13 @@ class LevelMapActivity : Activity() {
                 null
             }
             if (file != null && file.isFile) {
-                val len = file.length()
-                val needsBreak = if (len <= 0L) {
-                    false
-                } else {
-                    file.inputStream().use { input ->
-                        input.skip(len - 1)
-                        input.read() != '\n'.code
-                    }
+                val session = WalkSession(file, trackFileFor(file))
+                try {
+                    for (line in extra) session.append(line)
+                    session.sync()
+                } finally {
+                    session.close()
                 }
-                val body = extra.joinToString("\n") { it.text() }
-                file.appendText((if (needsBreak) "\n" else "") + body + "\n")
             }
             runOnUiThread {
                 if (isDestroyed || generation != openGeneration) return@runOnUiThread
@@ -2028,7 +2024,12 @@ class LevelMapActivity : Activity() {
                     movingBody
                 } else {
                     try {
-                        library.readBytes(item)?.toString(Charsets.UTF_8)
+                        val bytes = library.readBytes(item) ?: null
+                        if (bytes == null) {
+                            null
+                        } else {
+                            readWalkBytes(bytes, library.readTrack(item)).joinToString("\n") { it.text() }
+                        }
                     } catch (_: Exception) {
                         null
                     }
@@ -2059,9 +2060,8 @@ class LevelMapActivity : Activity() {
                 return@execute
             }
             val wrote = try {
-                library.import(S("Combined walk"), combined.toByteArray(Charsets.UTF_8)) { dest, data ->
-                    (application as WifiMapperApp).recorder.importFile(data, dest)
-                }
+                val stored = library.storeLines(S("Combined walk"), parseWalkText(combined))
+                (application as WifiMapperApp).recorder.importFile(stored.readBytes(), stored)
                 if (replace) {
                     for (item in sources) library.delete(item, null)
                 }

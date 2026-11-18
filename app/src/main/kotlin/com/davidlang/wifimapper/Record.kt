@@ -424,6 +424,8 @@ data class RecordedLine(
     val errorClass: String? = null,
     val errorText: String? = null,
     val placeSave: PlaceSettings? = null,
+    val stretchGrade: String? = null,
+    val stretchYaw: Double? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -484,6 +486,10 @@ data class RecordedLine(
         if (type == "ble_state") {
             o.putValue("reason", bleReason)
             o.putValue("error", bleError)
+        }
+        if (type == "scan") {
+            o.putValue("grade", stretchGrade)
+            o.putValue("yaw_rad", stretchYaw)
         }
         if (type == "level" && levelBleRecord != null) o.put("ble_record", levelBleRecord)
         if (type == "level" && bleAllow != null) o.put("ble_allow", jsonStrings(bleAllow))
@@ -630,6 +636,8 @@ data class RecordedLine(
                 errorClass = if (type == "placement_error") o.optStringOrNull("error_class") else null,
                 errorText = if (type == "placement_error") o.optStringOrNull("error") else null,
                 placeSave = if (type == "placement_save") placeSettingsFromSave(o) else null,
+                stretchGrade = if (type == "scan") o.optStringOrNull("grade") else null,
+                stretchYaw = if (type == "scan") o.optDoubleOrNull("yaw_rad") else null,
             )
         }
     }
@@ -1439,7 +1447,7 @@ private fun LocationSnapshot.write(o: JSONObject) {
     if (ble != null) o.put("ble", JSONArray().apply { ble.forEach { put(it.toJson()) } })
     if (nan != null) o.put("nan", JSONArray().apply { nan.forEach { put(it.toJson()) } })
     o.putValue("heading", heading)
-    o.putValue("heading_frame", headingFrame)
+    o.putValue("heading_frame", headingFrame ?: if (heading != null) "magnetic" else null)
     o.putValue("heading_accuracy_rad", headingAccuracyRad)
     o.putValue("declination_deg", declinationDeg)
     o.putValue("declination_lat", declinationLat)
@@ -1456,8 +1464,8 @@ private fun LocationSnapshot.write(o: JSONObject) {
 }
 
 private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true): LocationSnapshot? {
-    val gnss = if (o.has("gnss")) GnssFix.parse(o.getJSONObject("gnss")) else null
-    val uwb = if (o.has("uwb")) {
+    val gnss = if (o.opt("gnss") is JSONObject) GnssFix.parse(o.getJSONObject("gnss")) else null
+    val uwb = if (o.opt("uwb") is JSONArray) {
         val arr = o.getJSONArray("uwb")
         (0 until arr.length()).map {
             val u = arr.getJSONObject(it)
@@ -1479,13 +1487,13 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
     } else {
         null
     }
-    val ble = if (o.has("ble")) {
+    val ble = if (o.opt("ble") is JSONArray) {
         val arr = o.getJSONArray("ble")
         (0 until arr.length()).mapNotNull { BleSighting.parse(arr.getJSONObject(it)) }.takeIf { it.isNotEmpty() }
     } else {
         null
     }
-    val nan = if (o.has("nan")) {
+    val nan = if (o.opt("nan") is JSONArray) {
         val arr = o.getJSONArray("nan")
         (0 until arr.length()).map {
             val n = arr.getJSONObject(it)
@@ -1496,12 +1504,12 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
     }
     val headingFrame = if (pose) o.optStringOrNull("heading_frame") else null
     val snap = LocationSnapshot(
-        gps = if (o.has("gps")) Fix.parse(o.getJSONObject("gps")) else null,
-        network = if (o.has("network")) Fix.parse(o.getJSONObject("network")) else null,
-        fused = if (o.has("fused")) Fix.parse(o.getJSONObject("fused")) else null,
+        gps = if (o.opt("gps") is JSONObject) Fix.parse(o.getJSONObject("gps")) else null,
+        network = if (o.opt("network") is JSONObject) Fix.parse(o.getJSONObject("network")) else null,
+        fused = if (o.opt("fused") is JSONObject) Fix.parse(o.getJSONObject("fused")) else null,
         gnss = gnss,
-        arcore = if (o.has("arcore")) ArFix.parse(o.getJSONObject("arcore")) else null,
-        steps = if (o.has("steps")) StepSample.parse(o.getJSONObject("steps")) else null,
+        arcore = if (o.opt("arcore") is JSONObject) ArFix.parse(o.getJSONObject("arcore")) else null,
+        steps = if (o.opt("steps") is JSONObject) StepSample.parse(o.getJSONObject("steps")) else null,
         baroHpa = o.optDoubleOrNull("baro"),
         uwb = uwb,
         ble = ble,

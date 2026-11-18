@@ -1,0 +1,200 @@
+package com.davidlang.wifimapper
+
+import com.davidlang.walkformat.Field
+import com.davidlang.walkformat.Header
+import com.davidlang.walkformat.Schema
+import com.davidlang.walkformat.WalkFile
+import com.davidlang.walkformat.WalkWriter
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+private val TRACK_TYPES = setOf("position", "gps", "gnss")
+
+/** Official `.wm` plus the sibling track. Pending frames stay off disk until [sync]. */
+class WalkSession(val file: File, val trackFile: File) {
+    private val officialHeader: Header = Schema.official()
+    private val trackHeader: Header = Schema.track()
+    private val official: WalkWriter = WalkWriter(file, officialHeader)
+    private val track: WalkWriter = WalkWriter(trackFile, trackHeader)
+
+    fun pendingCount(): Int = official.pendingCount() + track.pendingCount()
+
+    fun append(line: RecordedLine, extras: Map<String, Any?> = emptyMap()) {
+        val values = LinkedHashMap(jsonToMap(line.toJson()))
+        for ((key, value) in extras) {
+            if (value != null) values[key] = value
+        }
+        write(line.type, values)
+    }
+
+    fun sync() {
+        official.sync()
+        if (track.pendingCount() > 0 || trackFile.isFile) track.sync()
+    }
+
+    fun close() {
+        official.close()
+        if (track.pendingCount() > 0 || trackFile.isFile) track.close()
+    }
+
+    /** Assembled records, including bytes not yet synced. A new list each call. */
+    fun readRecords(): List<RecordedLine> {
+        val rows = ArrayList<RecordedLine>()
+        rows.addAll(framesToLines(official.readMaps()))
+        if (track.pendingCount() > 0 || trackFile.isFile || track.snapshot().pages.isNotEmpty()) {
+            rows.addAll(framesToLines(track.readMaps()))
+        }
+        rows.sortWith(compareBy({ it.clocks.monoUs }, { it.seq }))
+        return rows
+    }
+
+    private fun write(type: String, values: Map<String, Any?>) {
+        if (type in TRACK_TYPES) {
+            track.append(type, fitFields(trackHeader.byName.getValue(type).fields, values))
+        } else {
+            val rec = officialHeader.byName[type] ?: return
+            official.append(type, fitFields(rec.fields, values))
+        }
+    }
+}
+
+fun readWalk(official: File, track: File?): List<RecordedLine> {
+    val rows = ArrayList<RecordedLine>()
+    if (official.isFile && WalkFile.isWalk(official.readBytes())) {
+        rows.addAll(framesToLines(WalkFile.open(official).frames()))
+    }
+    if (track != null && track.isFile && WalkFile.isWalk(track.readBytes())) {
+        rows.addAll(framesToLines(WalkFile.open(track).frames()))
+    }
+    rows.sortWith(compareBy({ it.clocks.monoUs }, { it.seq }))
+    return rows
+}
+
+fun readWalkBytes(official: ByteArray?, track: ByteArray?): List<RecordedLine> {
+    val rows = ArrayList<RecordedLine>()
+    if (official != null && WalkFile.isWalk(official)) rows.addAll(framesToLines(WalkFile.open(official).frames()))
+    if (track != null && WalkFile.isWalk(track)) rows.addAll(framesToLines(WalkFile.open(track).frames()))
+    rows.sortWith(compareBy({ it.clocks.monoUs }, { it.seq }))
+    return rows
+}
+
+/** Writes official records and, when any track type is present, the sibling track. */
+fun writeWalk(official: File, track: File, lines: List<RecordedLine>) {
+    val session = WalkSession(official, track)
+    try {
+        for (line in lines) session.append(line)
+        session.sync()
+    } finally {
+        session.close()
+    }
+}
+
+fun trackFileFor(official: File): File {
+    val name = official.name
+    val base = if (name.lowercase().endsWith(".wm")) name.dropLast(3) else name.substringBeforeLast('.', name)
+    return File(official.parentFile, base + ".track")
+}
+
+private fun framesToLines(rows: List<com.davidlang.walkformat.RawFrame>): List<RecordedLine> {
+    val out = ArrayList<RecordedLine>(rows.size)
+    for (row in rows) {
+        try {
+            out += RecordedLine.parse(mapToJson(row.map).toString())
+        } catch (_: Exception) {
+        }
+    }
+    return out
+}
+
+private fun fitFields(fields: List<Field>, values: Map<String, Any?>): Map<String, Any?> {
+    val known = HashMap<String, Field>(fields.size)
+    for (field in fields) known[field.name] = field
+    val out = LinkedHashMap<String, Any?>()
+    for ((key, value) in values) {
+        if (value == null || key == "type") continue
+        val field = known[key]
+        if (field == null) continue
+        out[key] = fitValue(field, value)
+    }
+    return out
+}
+
+private fun fitValue(field: Field, value: Any): Any {
+    return when (field.type) {
+        "object" -> fitFields(field.kids, asStringMap(value))
+        "list" -> {
+            val list = value as? List<*> ?: emptyList<Any>()
+            if (field.unit == "object") {
+                list.mapNotNull { item ->
+                    if (item == null) null else fitFields(field.kids, asStringMap(item))
+                }
+            } else {
+                list.filterNotNull()
+            }
+        }
+        else -> value
+    }
+}
+
+private fun asStringMap(value: Any): Map<String, Any?> {
+    if (value is Map<*, *>) {
+        val out = LinkedHashMap<String, Any?>()
+        for ((key, item) in value) {
+            if (key != null && item != null) out[key.toString()] = item
+        }
+        return out
+    }
+    return emptyMap()
+}
+
+internal fun jsonToMap(o: JSONObject): LinkedHashMap<String, Any?> {
+    val map = LinkedHashMap<String, Any?>()
+    val keys = o.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        if (o.isNull(key)) continue
+        map[key] = jsonAny(o.get(key))
+    }
+    return map
+}
+
+private fun jsonAny(value: Any): Any {
+    return when (value) {
+        is JSONObject -> jsonToMap(value)
+        is JSONArray -> {
+            val out = ArrayList<Any>(value.length())
+            for (i in 0 until value.length()) {
+                if (!value.isNull(i)) out += jsonAny(value.get(i))
+            }
+            out
+        }
+        else -> value
+    }
+}
+
+private fun mapToJson(map: Map<String, Any?>): JSONObject {
+    val o = JSONObject()
+    for ((key, value) in map) {
+        if (value != null) o.put(key, jsonOut(value))
+    }
+    return o
+}
+
+private fun jsonOut(value: Any): Any {
+    return when (value) {
+        is Map<*, *> -> {
+            val o = JSONObject()
+            for ((key, item) in value) {
+                if (key != null && item != null) o.put(key.toString(), jsonOut(item))
+            }
+            o
+        }
+        is List<*> -> {
+            val arr = JSONArray()
+            for (item in value) if (item != null) arr.put(jsonOut(item))
+            arr
+        }
+        else -> value
+    }
+}

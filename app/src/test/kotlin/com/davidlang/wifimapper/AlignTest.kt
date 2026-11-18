@@ -94,7 +94,7 @@ class AlignTest {
         assertNull(fitSimilarity(emptyList(), lockScale = true))
         val drawing = drawLevel(listOf(scan), "L", MapQuery(ShowMode.NONE))
         assertEquals(1, drawing.samples.size)
-        assertEquals(listOf(listOf(0)), drawing.paths)
+        assertEquals(emptyList<List<Int>>(), drawing.paths)
     }
 
     @Test
@@ -102,7 +102,7 @@ class AlignTest {
         val tracked = camera(1, 1.0, 2.0)
         val stepped = steps(2, 4.0, 5.0)
         val drawing = drawLevel(listOf(tracked, stepped), "L", MapQuery(ShowMode.NONE))
-        assertEquals(listOf(listOf(0), listOf(1)), drawing.paths)
+        assertEquals(emptyList<List<Int>>(), drawing.paths)
         assertEquals("ar:1", drawing.samples[0].frameKey)
         assertEquals("steps", drawing.samples[1].frameKey)
         val sim = Similarity(tx = 9.0, ty = -2.0, radians = 0.4, scale = 1.3)

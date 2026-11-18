@@ -677,10 +677,25 @@ class RecordingActivity : Activity() {
                 dir.mkdirs()
                 val payload = if (chosen.size == 1) {
                     val bytes = library.readBytes(chosen[0]) ?: throw IllegalStateException("empty")
-                    val name = shareName(chosen[0].label, zip = false)
-                    val file = File(dir, name)
-                    file.writeBytes(bytes)
-                    file to "application/octet-stream"
+                    val track = library.readTrack(chosen[0])
+                    if (track == null) {
+                        val name = shareName(chosen[0].label, zip = false)
+                        val file = File(dir, name)
+                        file.writeBytes(bytes)
+                        file to "application/octet-stream"
+                    } else {
+                        val file = File(dir, "walk.zip")
+                        ZipOutputStream(file.outputStream()).use { zip ->
+                            val name = shareName(chosen[0].label, zip = false)
+                            zip.putNextEntry(ZipEntry(name))
+                            zip.write(bytes)
+                            zip.closeEntry()
+                            zip.putNextEntry(ZipEntry(name.removeSuffix(".wm") + ".track"))
+                            zip.write(track)
+                            zip.closeEntry()
+                        }
+                        file to "application/zip"
+                    }
                 } else {
                     val file = File(dir, "walks.zip")
                     ZipOutputStream(file.outputStream()).use { zip ->
@@ -690,12 +705,18 @@ class RecordingActivity : Activity() {
                             var name = shareName(item.label, zip = false)
                             var n = 2
                             while (!used.add(name)) {
-                                name = shareName(item.label, zip = false).removeSuffix(".jsonl") + "-$n.jsonl"
+                                name = shareName(item.label, zip = false).removeSuffix(".wm") + "-$n.wm"
                                 n += 1
                             }
                             zip.putNextEntry(ZipEntry(name))
                             zip.write(bytes)
                             zip.closeEntry()
+                            val track = library.readTrack(item)
+                            if (track != null) {
+                                zip.putNextEntry(ZipEntry(name.removeSuffix(".wm") + ".track"))
+                                zip.write(track)
+                                zip.closeEntry()
+                            }
                         }
                     }
                     file to "application/zip"
@@ -1475,29 +1496,38 @@ class RecordingActivity : Activity() {
             updateChoices(HeardLists(emptyList(), emptyList()))
             return
         }
-        val live = app.recorder.liveWalk()
-        val parsed = live.lines
+        val parsed = try {
+            app.recorder.drawSnapshot()
+        } catch (error: Throwable) {
+            app.recorder.noteDrawFailure(error)
+            return
+        }
+        val index = app.recorder.liveIndex()
         io.execute {
-            val drawn = drawLevel(parsed, levelId, query, stored = live.index)
-            val drawing = if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
-                highlightContention(
-                    drawn,
-                    parsed,
-                    floorDbm,
-                    marginDb,
-                    query.ssid,
-                    query.hiddenSsids,
-                    query.hiddenBssids,
-                )
-            } else {
-                drawn
-            }
-            val names = heardChoices(parsed, query.hiddenSsids, query.hiddenBssids)
-            runOnUiThread {
-                if (gen != mapGen || isDestroyed) return@runOnUiThread
-                mapView.follow = following
-                mapView.show(drawing, thresholds)
-                updateChoices(names)
+            try {
+                val drawn = drawLevel(parsed, levelId, query, stored = index)
+                val drawing = if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
+                    highlightContention(
+                        drawn,
+                        parsed,
+                        floorDbm,
+                        marginDb,
+                        query.ssid,
+                        query.hiddenSsids,
+                        query.hiddenBssids,
+                    )
+                } else {
+                    drawn
+                }
+                val names = heardChoices(parsed, query.hiddenSsids, query.hiddenBssids)
+                runOnUiThread {
+                    if (gen != mapGen || isDestroyed) return@runOnUiThread
+                    mapView.follow = following
+                    mapView.show(drawing, thresholds)
+                    updateChoices(names)
+                }
+            } catch (error: Throwable) {
+                app.recorder.noteDrawFailure(error)
             }
         }
     }
@@ -1632,7 +1662,7 @@ class RecordingActivity : Activity() {
                 if (!name.isNullOrBlank()) return name
             }
         }
-        return uri.lastPathSegment ?: "walk.jsonl"
+        return uri.lastPathSegment ?: "walk.wm"
     }
 
     private fun streamUri(intent: Intent): Uri? {
@@ -1649,8 +1679,8 @@ class RecordingActivity : Activity() {
         val cleaned = label.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifEmpty { "walk" }
         if (zip) return "walks.zip"
         val lower = cleaned.lowercase()
-        if (lower.endsWith(".json") || lower.endsWith(".jsonl") || lower.endsWith(".zip")) return cleaned
-        return "$cleaned.jsonl"
+        if (lower.endsWith(".wm") || lower.endsWith(".zip") || lower.endsWith(".track")) return cleaned
+        return "$cleaned.wm"
     }
 
     companion object {

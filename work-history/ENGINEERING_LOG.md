@@ -382,3 +382,9 @@
 - Work: replace build_app and android-build-info with the canon copies and drop the local unit-test Gradle hook and WIFI_MAPPER_TMP override
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
 - Started from builds 2889a652ca56974dc267f0f943906fe4b14f0a91
+
+## 2026-11-18 - binary walk file execution start
+
+- Approved plan: sandbox/plans/binary-walk-20261118-0541-plan.md
+- Work: replace the JSONL walk with an append-only paged binary file, a sibling track, and a command-line JSONL converter
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

@@ -120,7 +120,7 @@ class LevelMapTest {
         assertEquals(5.0, drawing.samples[1].y, 0.0)
         assertEquals(PlaceFrame.STEPS, drawing.samples[1].frame)
         assertEquals(PlaceFrame.CAMERA, drawing.samples[2].frame)
-        assertEquals(listOf(listOf(0), listOf(1), listOf(2)), drawing.paths)
+        assertEquals(emptyList<List<Int>>(), drawing.paths)
     }
 
     @Test
@@ -132,7 +132,7 @@ class LevelMapTest {
         val later = line(5, steps = StepSample(2L, null, 0.7, 3.0, 4.0))
         val drawing = drawLevel(listOf(placed, gpsOnly, stopped, absent, later), "L", MapQuery(ShowMode.NONE))
         assertEquals(listOf(1, 5), drawing.samples.map { it.seq })
-        assertEquals(listOf(listOf(0, 1)), drawing.paths)
+        assertEquals(emptyList<List<Int>>(), drawing.paths)
     }
 
     @Test
@@ -242,7 +242,7 @@ class LevelMapTest {
             MapQuery(ShowMode.NONE),
         )
         assertEquals(listOf(1, 2, 3), drawing.samples.map { it.seq })
-        assertEquals(listOf(listOf(0, 1, 2)), drawing.paths)
+        assertEquals(emptyList<List<Int>>(), drawing.paths)
         assertEquals(1, drawing.pins.size)
         assertEquals(1.0, drawing.pins[0].x, 0.0)
         assertEquals(2.0, drawing.pins[0].y, 0.0)
@@ -631,7 +631,7 @@ class LevelMapTest {
         assertEquals("ar:1", blob.frameKey)
         val bare = drawLevel(listOf(scan), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
         assertEquals(listOf(3), bare.samples.map { it.seq })
-        assertEquals(listOf(listOf(0)), bare.paths)
+        assertEquals(emptyList<List<Int>>(), bare.paths)
         assertEquals(99.0, bare.samples[0].x, 0.0)
     }
 

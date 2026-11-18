@@ -313,11 +313,50 @@ fun sourceSeqOf(line: RecordedLine): SourceSeq = SourceSeq(sourceRunOf(line), li
  * The closed-form pass does not use RTT, UWB, or RSSI. A scan line is read only for a beacon position.
  * A second pass refits GPS and may place a weaker stretch from RTT or UWB.
  */
+/** RTT and UWB stored on a scan become the lines the solver already understands. */
+internal fun withCarriedRanges(lines: List<RecordedLine>): List<RecordedLine> {
+    if (lines.any { it.type == "rtt" || it.type == "uwb" }) return lines
+    val extra = ArrayList<RecordedLine>()
+    var n = 0
+    for (line in lines) {
+        if (line.type != "scan") continue
+        for (obs in line.bssids.orEmpty()) {
+            val fix = obs.rtt ?: continue
+            n += 1
+            extra += line.copy(
+                seq = 1_000_000_000 + n,
+                type = "rtt",
+                bssids = null,
+                rtt = fix,
+                rttBssid = obs.bssid,
+                association = null,
+                stretchGrade = null,
+                stretchYaw = null,
+            )
+        }
+        val sightings = line.location?.uwb.orEmpty()
+        for (sight in sightings) {
+            n += 1
+            extra += line.copy(
+                seq = 1_000_000_000 + n,
+                type = "uwb",
+                bssids = null,
+                uwbResult = sight,
+                location = line.location?.copy(uwb = null),
+                association = null,
+            )
+        }
+    }
+    return if (extra.isEmpty()) lines else lines + extra
+}
+
 fun solvePlacements(
     lines: List<RecordedLine>,
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
 ): List<SolvedStretch> {
+    val expanded = withCarriedRanges(lines)
+    if (expanded !== lines) return solvePlacements(expanded, venues, settings)
     if (countFullWalkSolves) fullWalkSolveCount.incrementAndGet()
     val groups = groupStretches(lines)
     val order = groups.keys.sortedBy { key -> groups.getValue(key).minOf { it.seq } }

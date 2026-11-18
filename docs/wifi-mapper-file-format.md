@@ -6,7 +6,11 @@ A missing value is an omitted key. The file has no JSON null. A real zero is sto
 
 ## App files
 
-A recorded walk is `filesDir/runs/<run id>.jsonl`. Each line is one JSON object. `filesDir/imports/` holds imported walks under a new file name, `.jsonl` or `.json`, in the same line format. `filesDir/imports/names.json` is one object whose keys are those stored file names and whose values are display names.
+A recorded walk is `filesDir/runs/<run id>.wm`. A sibling track, the same base name with `.track`, holds `position`, `gps`, and `gnss`. The official file does not point at the track and is valid without it. `filesDir/imports/` holds imported walks under a new file name ending in `.wm`, plus that sibling track when the import had one. `filesDir/imports/names.json` is one object whose keys are those stored file names and whose values are display names.
+
+The official file and the track start with a text header. The first line is `WMAP 1`. The header states little-endian byte order, the page size, the offset of the page used-length field, where pages begin, and the record frame: length, type code, and CRC32. One line per record type lists each field's name, type, and units. Field types are `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32`, `f64`, `bytes`, and a list count. `END-HEADER` follows, then zero padding to the next multiple of the page size. A new file uses page size 65536. The reader and the writer take sizes and offsets from that header. Each page is that page size. The first bytes are the used length of the record bytes that follow. A record does not cross a page. The used length is updated only after that record's bytes and CRC32 are written. On open, every complete record is kept. A torn last record is dropped. There is no end line. A torn last line is skipped when a tool writes JSONL.
+
+`ies`, `vendor` `hex`, BLE `adv`, and RTCM `payload_hex` are raw bytes in the file and lowercase hex on a JSONL line. A BSSID `rssi` is `i8` dBm and `freq_mhz` is `u16` MHz. Clocks that must stay exact integers are `bytes` with unit `i64`. The `walkformat` tool reads an official file, a track file, or both, and writes one JSONL stream ordered by `mono_us`. Each JSONL line has schema `v` 1 and the key names in this document. The app does not read or write that JSONL.
 
 `filesDir/levels.json` is an array. Each object has `id` and, when the level was given a name, `label`.
 
@@ -26,7 +30,7 @@ Sharing writes a temporary copy of the same walk bytes, or a zip of those files,
 
 ## Walk lines
 
-`Store` appends `run`, `level`, `position`, `gnss`, `rtcm`, `gps`, `anchor`, `placement`, `placement_save`, `placement_error`, `scan`, `scan_attempt`, `association`, `rtt`, `uwb`, `uwb_state`, `mark`, `lldp`, `ble`, and `ble_state`. There is no end line. A torn last line is skipped. Earlier lines still load. A `placement` line is derived. Raw samples are unchanged: `tx`, `tz`, step `x` and `y`, and `heading` stay as recorded.
+The official file stores `run`, `level`, `anchor`, `rtcm`, `scan`, `scan_attempt`, `association`, `uwb_state`, `mark`, `lldp`, `ble`, `ble_state`, `placement`, `placement_save`, and `placement_error`. The track stores `position`, `gps`, and `gnss`. `rtt` and `uwb` are not their own records: ranging is the last part of that scan, and UWB sightings are that scan's set. There is no end line. A torn last line is skipped. Earlier lines still load. A `placement` line is derived. Raw samples are unchanged: `tx`, `tz`, step `x` and `y`, and `heading` stay as recorded. The path between scans is the track.
 
 `RecordedLine.toJson` writes `v`, `seq`, `type`, `device`, `run`, `level`, `utc_ms`, and `mono_us` on every line. Schema `v` stays 1. `gps_utc_offset_s` is written when the clocks have a GPS-UTC offset.
 

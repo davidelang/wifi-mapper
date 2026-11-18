@@ -28,8 +28,15 @@ internal class PlaceBook {
     private var opening = emptySet<StretchRef>()
     private val levels = LinkedHashSet<String>()
     private var ranges = false
+    var snapshotLines: () -> List<RecordedLine> = { emptyList() }
 
     fun levels(): Set<String> = levels
+
+    fun gradeOf(line: RecordedLine): Pair<String, Double?>? {
+        val key = memberStretch(line) ?: return null
+        val placed = drawn[key] ?: return null
+        return placed.grade to placed.yawRad
+    }
 
     fun clear() {
         lines.clear()
@@ -49,11 +56,14 @@ internal class PlaceBook {
 
     fun note(batch: List<RecordedLine>) {
         for (line in batch) {
-            lines.add(line)
             levels.add(line.level)
             noteCompass(line)
             if (line.type == "uwb" && line.uwbResult?.distanceM != null) ranges = true
             if (line.type == "rtt" && line.rtt?.status == "success" && line.rtt?.distanceM != null) ranges = true
+            if (line.type == "scan" && line.bssids.orEmpty().any { it.rtt?.status == "success" && it.rtt?.distanceM != null }) {
+                ranges = true
+            }
+            if (line.type == "scan" && line.location?.uwb.orEmpty().any { it.distanceM != null }) ranges = true
             val key = memberStretch(line) ?: continue
             val local = placeSample(line) ?: continue
             rememberPose(key, line, local.x, local.y)
@@ -163,7 +173,7 @@ internal class PlaceBook {
         sums.clear()
         val venues = HashMap<String, VenueMap>()
         for (level in levels) venues[level] = VenueMap.empty()
-        return full(ArrayList(lines), batch, venues, settings)
+        return full(snapshotLines(), batch, venues, settings)
     }
 
     private fun reseed(snapshot: List<RecordedLine>, venues: Map<String, VenueMap>, settings: PlaceSettings) {

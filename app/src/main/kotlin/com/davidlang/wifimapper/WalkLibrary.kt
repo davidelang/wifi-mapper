@@ -52,28 +52,48 @@ class WalkLibrary(private val context: Context) {
         imports.mkdirs()
         val lower = displayName.lowercase()
         if (lower.endsWith(".zip")) {
-            ZipInputStream(bytes.inputStream()).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    val name = entry.name
-                    if (!entry.isDirectory && isWalkName(name) && !name.startsWith("__MACOSX")) {
-                        val body = zip.readBytes()
-                        if (parseWalkText(body.toString(Charsets.UTF_8)).isNotEmpty()) {
-                            val dest = File(imports, UUID.randomUUID().toString() + ".jsonl")
-                            store(dest, body)
-                            remember(dest.name, displayName + " / " + name.substringAfterLast('/'))
-                        }
-                    }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
-                }
-            }
+            storeZip(bytes, displayName, store)
             return
         }
-        val ext = if (lower.endsWith(".json")) ".json" else ".jsonl"
-        val dest = File(imports, UUID.randomUUID().toString() + ext)
+        if (!com.davidlang.walkformat.WalkFile.isWalk(bytes)) return
+        val dest = File(imports, UUID.randomUUID().toString() + ".wm")
         store(dest, bytes)
         remember(dest.name, displayName)
+    }
+
+    /** One combined walk. Official records and any track types become `.wm` and `.track`. */
+    fun storeLines(displayName: String, lines: List<RecordedLine>): File {
+        imports.mkdirs()
+        val id = UUID.randomUUID().toString()
+        val dest = File(imports, "$id.wm")
+        val track = File(imports, "$id.track")
+        writeWalk(dest, track, lines)
+        remember(dest.name, displayName)
+        return dest
+    }
+
+    private fun storeZip(bytes: ByteArray, displayName: String, store: (File, ByteArray) -> Unit) {
+        val entries = LinkedHashMap<String, ByteArray>()
+        ZipInputStream(bytes.inputStream()).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory && !entry.name.startsWith("__MACOSX")) entries[entry.name] = zip.readBytes()
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+        }
+        for ((name, body) in entries) {
+            if (!isWalkName(name) || !com.davidlang.walkformat.WalkFile.isWalk(body)) continue
+            val id = UUID.randomUUID().toString()
+            val dest = File(imports, "$id.wm")
+            store(dest, body)
+            remember(dest.name, displayName + " / " + name.substringAfterLast('/'))
+            val sibling = name.removeSuffix(".wm") + ".track"
+            val trackBody = entries[sibling]
+            if (trackBody != null && com.davidlang.walkformat.WalkFile.isWalk(trackBody)) {
+                store(File(imports, "$id.track"), trackBody)
+            }
+        }
     }
 
     /** Deletes an app copy. A file that only lives outside the app is removed from the list only. */
@@ -84,12 +104,19 @@ class WalkLibrary(private val context: Context) {
             val root = context.filesDir.absolutePath
             if (!file.absolutePath.startsWith(root)) return "unlisted"
             file.delete()
+            trackFileFor(file).delete()
             return "deleted"
         }
         val hidden = hidden().toMutableSet()
         hidden.add(item.key)
         prefs.edit().putStringSet(HIDDEN, hidden).apply()
         return "unlisted"
+    }
+
+    fun readTrack(item: WalkItem): ByteArray? {
+        val file = item.appFile ?: return null
+        val track = trackFileFor(file)
+        return if (track.isFile) track.readBytes() else null
     }
 
     fun readBytes(item: WalkItem): ByteArray? {
