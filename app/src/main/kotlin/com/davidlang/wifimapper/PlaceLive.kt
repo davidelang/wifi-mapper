@@ -26,6 +26,7 @@ internal class PlaceBook {
     private val lastPosition = HashMap<StretchRef, RecordedLine>()
     private var opening = emptySet<StretchRef>()
     private val levels = LinkedHashSet<String>()
+    private var ranges = false
 
     fun levels(): Set<String> = levels
 
@@ -41,6 +42,7 @@ internal class PlaceBook {
         lastPosition.clear()
         opening = emptySet()
         levels.clear()
+        ranges = false
     }
 
     fun note(batch: List<RecordedLine>) {
@@ -48,6 +50,8 @@ internal class PlaceBook {
             lines.add(line)
             levels.add(line.level)
             noteCompass(line)
+            if (line.type == "uwb" && line.uwbResult?.distanceM != null) ranges = true
+            if (line.type == "rtt" && line.rtt?.status == "success" && line.rtt?.distanceM != null) ranges = true
             val key = memberStretch(line) ?: continue
             val local = placeSample(line) ?: continue
             lastLocal[key] = local.x to local.y
@@ -61,6 +65,7 @@ internal class PlaceBook {
     }
 
     fun canFast(batch: List<RecordedLine>, venues: Map<String, VenueMap>): Boolean {
+        if (ranges) return false
         if (batch.isEmpty()) return true
         for (line in batch) {
             if (line.type !in FAST_TYPES) return false

@@ -2175,8 +2175,9 @@ class StretchPlaceTest {
             ),
         )
         recorder.joinPlacement()
-        val file = runs.file(recorder.openRunId!!)
-        val runLine = file.readLines().first()
+        val runId = recorder.openRunId!!
+        val file = runs.file(runId)
+        val runLine = runs.readBytes(runId).toString(Charsets.UTF_8).lineSequence().first { it.isNotBlank() }
         val live = recorder.liveWalk()
         val extra = placementSaveRecords(live.lines, live.drawn, fromRun, Clocks(9, 9))
         assertEquals("placement_save", extra.last().type)
