@@ -375,3 +375,10 @@
 - Work: name testDebugUnitTest as the unit-test task in project-facts.md; leave the Gradle hook and the local build scripts
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
 - Started from builds ec6284265b9aa9f7e6f6e53f301dd0665a700832
+
+## 2026-11-17 - canon build_app execution start
+
+- Approved plan: sandbox/plans/canon-build-app-20261117-2013-plan.md
+- Work: replace build_app and android-build-info with the canon copies and drop the local unit-test Gradle hook and WIFI_MAPPER_TMP override
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+- Started from builds 2889a652ca56974dc267f0f943906fe4b14f0a91

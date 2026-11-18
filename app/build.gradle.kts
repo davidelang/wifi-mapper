@@ -109,14 +109,6 @@ dependencies {
     testImplementation("org.json:json:20240303")
 }
 
-// assembleDebug and assembleQa fail when the codec unit tests fail.
-// AGP creates the unit-test task for the debug variant only.
-tasks.configureEach {
-    if (name == "assembleDebug" || name == "assembleQa") {
-        dependsOn("testDebugUnitTest")
-    }
-}
-
 // Catalog -> build-output strings and the S() resource map. Does not translate.
 abstract class GenerateI18nStrings : DefaultTask() {
     @get:InputFiles
@@ -192,27 +184,5 @@ androidComponents {
             copyBundledManual,
             CopyBundledManual::outDir,
         )
-    }
-}
-
-// Java on Linux ignores TMPDIR for java.io.tmpdir. build_app exports WIFI_MAPPER_TMP for this
-// run's sandbox directory. Without it, workers use sandbox/tmp/unscoped.
-afterEvaluate {
-    tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
-        val fromEnv = System.getenv("WIFI_MAPPER_TMP")
-        val tmpDir = if (!fromEnv.isNullOrBlank()) {
-            fromEnv
-        } else {
-            rootProject.layout.projectDirectory.dir("sandbox/tmp/unscoped").asFile.absolutePath
-        }
-        systemProperty("java.io.tmpdir", tmpDir)
-        environment("TMPDIR", tmpDir)
-        environment("WIFI_MAPPER_TMP", tmpDir)
-        doFirst {
-            val dir = File(tmpDir)
-            if (!dir.isDirectory && !dir.mkdirs()) {
-                error("cannot create $tmpDir")
-            }
-        }
     }
 }
