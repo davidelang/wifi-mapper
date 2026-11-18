@@ -368,3 +368,10 @@
 - Work: clock-removed NTRIP match with cached GPS ephemeris, rounded GGA only when the mount needs it, DHCP listen before an at-AP join and Start without waiting on PTR or DHCP, privacy text
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
 - Started from builds 0aa33bc20a18a4cf0101307edd342749a1b73ab6
+
+## 2026-11-17 - unit test facts execution start
+
+- Approved plan: sandbox/plans/unit-test-facts-20261117-2010-plan.md
+- Work: name testDebugUnitTest as the unit-test task in project-facts.md; leave the Gradle hook and the local build scripts
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+- Started from builds ec6284265b9aa9f7e6f6e53f301dd0665a700832
