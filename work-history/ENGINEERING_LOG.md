@@ -354,3 +354,10 @@
 - Approved plan: sandbox/plans/solver-results-20261117-1643-plan.md
 - Work: keep moving GPS fixes separate, average only a stop, grade GPS with gps_residual_rms and horizontal accuracy, dash every weak placement except the walk's opening stretch, and place surveyed radios with no lat/lon tie
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-17 - incremental placement and opening a walk
+
+- Approved plan: sandbox/plans/incremental-open-20261117-1752-plan.md
+- Work: incremental live placement from kept per-stretch state, published draw state without copying the walk, LLDP signal instead of polling, open/re-solve/save as separate actions, write thresholds on the run line
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+- Started from builds 01d67049ae35c8ec584169d9cfb86ee570b1f75d

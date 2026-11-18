@@ -90,6 +90,9 @@ data class RunInfo(
     val uwbAzimuth: Boolean? = null,
     val uwbElevation: Boolean? = null,
     val gpsResidualRms: Double? = null,
+    val placeWriteM: Double? = null,
+    val placeWriteYawDeg: Double? = null,
+    val placeWriteScale: Double? = null,
 ) {
     companion object
 }
@@ -420,6 +423,7 @@ data class RecordedLine(
     val rdnsReason: String? = null,
     val errorClass: String? = null,
     val errorText: String? = null,
+    val placeSave: PlaceSettings? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -499,6 +503,7 @@ data class RecordedLine(
         if (unplaced == true) o.put("unplaced", true)
         if (type == "anchor" && anchor != null) anchor.write(o)
         if (type == "placement" && placement != null) placement.write(o)
+        if (type == "placement_save" && placeSave != null) placeSave.writeOnto(o)
         o.putValue("scan_age_ms", scanAgeMs)
         o.putValue("proposed_bssid", proposedBssid)
         o.putValue("rank", rank)
@@ -553,7 +558,10 @@ data class RecordedLine(
                 markLabel = o.optStringOrNull("mark_label"),
                 markBssid = o.optStringOrNull("mark_bssid"),
                 bssids = bssids,
-                location = LocationSnapshot.parse(o, type != "anchor" && type != "run" && type != "placement"),
+                location = LocationSnapshot.parse(
+                    o,
+                    type != "anchor" && type != "run" && type != "placement" && type != "placement_save",
+                ),
                 association = if (o.has("association")) Association.parse(o.getJSONObject("association")) else null,
                 cached = if (o.optBoolOrNull("cached") == true) true else null,
                 resultsUpdated = o.optBoolOrNull("results_updated"),
@@ -621,6 +629,7 @@ data class RecordedLine(
                 levelBleRecord = if (type == "level") o.optBoolOrNull("ble_record") else null,
                 errorClass = if (type == "placement_error") o.optStringOrNull("error_class") else null,
                 errorText = if (type == "placement_error") o.optStringOrNull("error") else null,
+                placeSave = if (type == "placement_save") placeSettingsFromSave(o) else null,
             )
         }
     }
@@ -700,6 +709,9 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("residual_strong_m", residualStrongM)
     o.putValue("residual_weak_m", residualWeakM)
     o.putValue("gps_residual_rms", gpsResidualRms)
+    o.putValue("place_write_m", placeWriteM)
+    o.putValue("place_write_yaw_deg", placeWriteYawDeg)
+    o.putValue("place_write_scale", placeWriteScale)
     o.putValue("uwb_max_error_m", uwbMaxErrorM)
     o.putValue("uwb_min_count", uwbMinCount)
     o.putValue("uwb_off_axis_deg", uwbOffAxisDeg)
@@ -787,6 +799,9 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     residualStrongM = o.optDoubleOrNull("residual_strong_m"),
     residualWeakM = o.optDoubleOrNull("residual_weak_m"),
     gpsResidualRms = o.optDoubleOrNull("gps_residual_rms"),
+    placeWriteM = o.optDoubleOrNull("place_write_m"),
+    placeWriteYawDeg = o.optDoubleOrNull("place_write_yaw_deg"),
+    placeWriteScale = o.optDoubleOrNull("place_write_scale"),
     uwbMaxErrorM = o.optDoubleOrNull("uwb_max_error_m"),
     uwbMinCount = o.optIntOrNull("uwb_min_count"),
     uwbOffAxisDeg = o.optDoubleOrNull("uwb_off_axis_deg"),

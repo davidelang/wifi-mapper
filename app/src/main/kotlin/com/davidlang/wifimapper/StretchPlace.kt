@@ -26,6 +26,11 @@ internal const val PLACE_WRITE_M = 0.25
 internal const val PLACE_WRITE_YAW_DEG = 1.0
 internal const val PLACE_WRITE_SCALE = 0.005
 
+/** A reject-only change for one stretch waits this long before another reject-only line. */
+internal const val PLACE_REJECT_WRITE_MS = 30_000L
+
+internal enum class PlacementWrite { NONE, REJECT, OTHER }
+
 /** The frame a placement maps into. An omitted file key is read as [INTO_WALK]. */
 const val INTO_WALK = "walk"
 const val INTO_VENUE = "venue"
@@ -204,6 +209,11 @@ fun placementIndexFrom(lines: List<RecordedLine>, solved: Map<StretchRef, Stretc
     return PlacementIndex(HashMap(solved), yaw, openingRefs(lines))
 }
 
+data class OpenedWalk(
+    val index: PlacementIndex,
+    val drawn: Map<StretchRef, StretchPlacement>,
+)
+
 /**
  * One full solve for an opened walk. The result is drawn and not written back.
  * Returns null when the file has no stretch to place.
@@ -212,14 +222,36 @@ fun openWalkPlacements(
     lines: List<RecordedLine>,
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
-): PlacementIndex? {
+): PlacementIndex? = openWalkResult(lines, venues, settings)?.index
+
+/** The solve and the placements that produced [OpenedWalk.index]. Not written. */
+fun openWalkResult(
+    lines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+): OpenedWalk? {
     val solved = solvePlacements(lines, venues, settings)
     if (solved.isEmpty()) return null
     val map = LinkedHashMap<StretchRef, StretchPlacement>()
     for (item in solved) {
         map[StretchRef(item.run, item.level, item.placement.frame)] = item.placement
     }
-    return placementIndexFrom(lines, map)
+    return OpenedWalk(placementIndexFrom(lines, map), map)
+}
+
+/** True when an explicit save has already recorded placements for this file. */
+fun hasPlacementSave(lines: List<RecordedLine>): Boolean = lines.any { it.type == "placement_save" }
+
+/** Latest placement per stretch already in the file. */
+fun filePlacements(lines: List<RecordedLine>): Map<StretchRef, StretchPlacement> {
+    val by = LinkedHashMap<StretchRef, StretchPlacement>()
+    for (line in lines) {
+        val placement = line.placement ?: continue
+        val key = StretchRef(sourceRunOf(line), line.level, placement.frame)
+        val prev = by[key]
+        if (prev == null || placement.version >= prev.version) by[key] = placement
+    }
+    return by
 }
 
 /** Null when the file has no placement line. Drawing then keeps the recorded pose. */
@@ -320,28 +352,46 @@ fun solvePlacements(
 
 /**
  * A live line is written for a grade, bridge, near-label, frame, or rejection change, or when the
- * drawn transform moves by more than 0.25 m, 1 degree, or 0.5% of scale.
+ * drawn transform moves past the run line's write thresholds. An old run line uses 0.25 m, 1 degree,
+ * and 0.5% of scale. [PlacementWrite.REJECT] is only a rejection change.
  */
 fun placementLineDue(
     prev: StretchPlacement?,
     next: StretchPlacement,
     prevDrawnYaw: Double,
     nextDrawnYaw: Double,
-): Boolean {
-    if (prev == null) return true
-    if (prev.grade != next.grade) return true
-    if ((prev.bridge == true) != (next.bridge == true)) return true
-    if (prev.nearLabel != next.nearLabel) return true
-    if ((prev.into ?: INTO_WALK) != (next.into ?: INTO_WALK)) return true
-    if (prev.geometry != next.geometry) return true
-    if (optChanged(prev.headingDriftRadPerM, next.headingDriftRadPerM, 1e-6)) return true
-    if (prev.movingCount != next.movingCount) return true
-    if (prev.rejected != next.rejected) return true
-    if (hypot(prev.tx - next.tx, prev.ty - next.ty) > PLACE_WRITE_M) return true
-    if (angDiff(prevDrawnYaw, nextDrawnYaw) > Math.toRadians(PLACE_WRITE_YAW_DEG)) return true
-    val scale = max(abs(prev.scale), 1e-9)
-    if (abs(prev.scale - next.scale) > PLACE_WRITE_SCALE * scale) return true
-    return false
+    writeM: Double = PLACE_WRITE_M,
+    writeYawDeg: Double = PLACE_WRITE_YAW_DEG,
+    writeScale: Double = PLACE_WRITE_SCALE,
+): Boolean = placementWrite(prev, next, prevDrawnYaw, nextDrawnYaw, writeM, writeYawDeg, writeScale) != PlacementWrite.NONE
+
+internal fun placementWrite(
+    prev: StretchPlacement?,
+    next: StretchPlacement,
+    prevDrawnYaw: Double,
+    nextDrawnYaw: Double,
+    writeM: Double = PLACE_WRITE_M,
+    writeYawDeg: Double = PLACE_WRITE_YAW_DEG,
+    writeScale: Double = PLACE_WRITE_SCALE,
+): PlacementWrite {
+    if (prev == null) return PlacementWrite.OTHER
+    val other = prev.grade != next.grade ||
+        (prev.bridge == true) != (next.bridge == true) ||
+        prev.nearLabel != next.nearLabel ||
+        (prev.into ?: INTO_WALK) != (next.into ?: INTO_WALK) ||
+        prev.geometry != next.geometry ||
+        optChanged(prev.headingDriftRadPerM, next.headingDriftRadPerM, 1e-6) ||
+        hypot(prev.tx - next.tx, prev.ty - next.ty) > writeM ||
+        angDiff(prevDrawnYaw, nextDrawnYaw) > Math.toRadians(writeYawDeg) ||
+        abs(prev.scale - next.scale) > writeScale * max(abs(prev.scale), 1e-9)
+    if (other) return PlacementWrite.OTHER
+    if (prev.rejected != next.rejected) return PlacementWrite.REJECT
+    return PlacementWrite.NONE
+}
+
+/** True when a reject-only line for this stretch was written less than 30 seconds ago. */
+internal fun rejectWriteBlocked(lastUtcMs: Long?, nowUtcMs: Long): Boolean {
+    return lastUtcMs != null && nowUtcMs - lastUtcMs < PLACE_REJECT_WRITE_MS
 }
 
 fun placementChanged(prev: StretchPlacement?, next: StretchPlacement): Boolean {
@@ -1302,7 +1352,7 @@ private fun stillSpans(positions: List<RecordedLine>): List<StillSpan> {
     return spans
 }
 
-private fun stillPair(a: RecordedLine, b: RecordedLine): Boolean {
+internal fun stillPair(a: RecordedLine, b: RecordedLine): Boolean {
     var evidence = false
     val arA = a.location?.arcore
     val arB = b.location?.arcore

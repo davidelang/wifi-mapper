@@ -964,12 +964,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         synchronized(sleepLock) {
             if (!running) {
                 ranging.abandonAll()
+                recorder.wakeLldp()
                 return
             }
             running = false
             generation += 1
             sleepLock.notifyAll()
         }
+        recorder.wakeLldp()
         main.removeCallbacks(positionTick)
         gate.cancel()
         ranging.abandonAll()
@@ -1515,18 +1517,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     private fun waitLldp(timeoutMs: Long): RecordedLine? {
-        val start = recorder.recordedLines().lastOrNull()?.seq ?: 0
-        val end = SystemClock.elapsedRealtime() + timeoutMs
-        while (running && SystemClock.elapsedRealtime() < end) {
-            val hit = recorder.recordedLines().lastOrNull { it.type == "lldp" && it.seq > start }
-            if (hit != null) return hit
-            try {
-                Thread.sleep(100)
-            } catch (_: InterruptedException) {
-                return null
-            }
-        }
-        return null
+        if (!running) return null
+        return recorder.awaitNextLldp(timeoutMs)
     }
 
     private fun writeLine(block: () -> Int): Boolean = writeSeq(block) != null

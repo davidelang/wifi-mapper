@@ -63,7 +63,11 @@ class LevelMapActivity : Activity() {
     private var lines: List<RecordedLine> = emptyList()
     private var linesText: String = ""
     private var openedIndex: PlacementIndex? = null
+    private var openedDrawn: Map<StretchRef, StretchPlacement> = emptyMap()
+    private var openSettings: PlaceSettings? = null
     private var openedReady = false
+    private var openJob = false
+    private var openGeneration = 0
     private var movingText: String = ""
     private var levels: List<LevelChoice> = emptyList()
     private var radios: List<HeardRadio> = emptyList()
@@ -248,7 +252,11 @@ class LevelMapActivity : Activity() {
         lines = parsed
         linesText = text
         openedIndex = null
+        openedDrawn = emptyMap()
+        openSettings = null
         openedReady = false
+        openJob = false
+        openGeneration += 1
         levels = levelsOf(parsed)
         val labels = levels.map { levelCaption(it) }
         ready = false
@@ -287,7 +295,14 @@ class LevelMapActivity : Activity() {
 
     private fun render() {
         if (!ready) return
-        solveOpenedOnce()
+        if (lines.isNotEmpty() && !openedReady) {
+            startOpenSolve()
+            if (!openedReady) {
+                legend.text = S("Placing…")
+                levelTitle.text = S("Placing…")
+                return
+            }
+        }
         syncStretches()
         val level = selectedLevel()
         val thresholds = WalkSettings.thresholds(this)
@@ -898,6 +913,8 @@ class LevelMapActivity : Activity() {
         }
         parent.addView(buildingBox)
         parent.addView(button(S("Save building radios")) { saveBuilding() })
+        parent.addView(button(S("Re-solve with current settings")) { resolveWithCurrentSettings() })
+        parent.addView(button(S("Save placement")) { saveOpenedPlacement() })
     }
 
     private enum class CompareMode { TOGETHER, BASE, OTHER, BESIDE, DIFFERENCE }
@@ -1431,16 +1448,114 @@ class LevelMapActivity : Activity() {
 
     private fun venueDir(): File = File(filesDir, "venue")
 
-    /** One full solve for this opened file. Later renders reuse it and do not write the file. */
-    private fun solveOpenedOnce() {
-        if (openedReady || lines.isEmpty()) return
-        val venues = HashMap<String, VenueMap>()
-        for (choice in levels) {
-            val files = VenueFiles.list(venueDir(), choice.id)
-            venues[choice.id] = openVenue(lines, choice.id, files).doc?.map ?: VenueMap.empty()
+    /** One full solve for this opened file, off the main thread. Later renders reuse it and do not write the file. */
+    private fun startOpenSolve() {
+        if (openedReady || openJob || lines.isEmpty()) return
+        if (hasPlacementSave(lines)) {
+            openedIndex = placementIndexOf(lines)
+            openedDrawn = filePlacements(lines)
+            openSettings = lines.lastOrNull { it.placeSave != null }?.placeSave
+            openedReady = true
+            return
         }
-        openedIndex = openWalkPlacements(lines, venues, placeSettingsFromRun(lines, WalkSettings.placeSettings(this)))
-        openedReady = true
+        openJob = true
+        val snapshot = lines
+        val generation = openGeneration
+        val settings = placeSettingsFromRun(snapshot, WalkSettings.placeSettings(this))
+        io.execute {
+            val result = try {
+                openWalkResult(snapshot, venuesFor(snapshot), settings)
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isDestroyed || generation != openGeneration) return@runOnUiThread
+                openedIndex = result?.index
+                openedDrawn = result?.drawn ?: emptyMap()
+                openSettings = settings
+                openedReady = true
+                openJob = false
+                render()
+            }
+        }
+    }
+
+    private fun venuesFor(snapshot: List<RecordedLine>): Map<String, VenueMap> {
+        val venues = HashMap<String, VenueMap>()
+        for (choice in levelsOf(snapshot)) {
+            val files = VenueFiles.list(venueDir(), choice.id)
+            venues[choice.id] = openVenue(snapshot, choice.id, files).doc?.map ?: VenueMap.empty()
+        }
+        return venues
+    }
+
+    /** Today's settings, drawn only. The file stays as it is. */
+    private fun resolveWithCurrentSettings() {
+        if (lines.isEmpty() || openJob) return
+        openJob = true
+        openedReady = false
+        legend.text = S("Placing…")
+        levelTitle.text = S("Placing…")
+        val snapshot = lines
+        val generation = openGeneration
+        val settings = WalkSettings.placeSettings(this)
+        io.execute {
+            val result = try {
+                openWalkResult(snapshot, venuesFor(snapshot), settings)
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isDestroyed || generation != openGeneration) return@runOnUiThread
+                openedIndex = result?.index
+                openedDrawn = result?.drawn ?: emptyMap()
+                openSettings = settings
+                openedReady = true
+                openJob = false
+                render()
+            }
+        }
+    }
+
+    /** Appends the drawn placements and one placement_save line. Does not rewrite the run line. */
+    private fun saveOpenedPlacement() {
+        if (!openedReady || openJob || lines.isEmpty()) return
+        val settings = openSettings ?: placeSettingsFromRun(lines, WalkSettings.placeSettings(this))
+        val drawn = if (openedDrawn.isNotEmpty()) openedDrawn else filePlacements(lines)
+        val clocks = Clocks(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtimeNanos() / 1000L)
+        val extra = placementSaveRecords(lines, drawn, settings, clocks)
+        if (extra.isEmpty()) return
+        val key = intent.getStringExtra(EXTRA_KEY)
+        val generation = openGeneration
+        io.execute {
+            val file = try {
+                if (key == null) null else WalkLibrary(this).list().firstOrNull { it.key == key }?.appFile
+            } catch (_: Exception) {
+                null
+            }
+            if (file != null && file.isFile) {
+                val len = file.length()
+                val needsBreak = if (len <= 0L) {
+                    false
+                } else {
+                    file.inputStream().use { input ->
+                        input.skip(len - 1)
+                        input.read() != '\n'.code
+                    }
+                }
+                val body = extra.joinToString("\n") { it.text() }
+                file.appendText((if (needsBreak) "\n" else "") + body + "\n")
+            }
+            runOnUiThread {
+                if (isDestroyed || generation != openGeneration) return@runOnUiThread
+                lines = lines + extra
+                linesText = linesText.trimEnd() + "\n" + extra.joinToString("\n") { it.text() } + "\n"
+                openedIndex = placementIndexOf(lines)
+                openedDrawn = filePlacements(lines)
+                openedReady = true
+                render()
+            }
+        }
     }
 
     private fun ensureVenue(level: String) {
