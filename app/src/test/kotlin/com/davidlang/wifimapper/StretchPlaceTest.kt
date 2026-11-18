@@ -2251,8 +2251,8 @@ class StretchPlaceTest {
         val fixEast = 100.5
         val fixLon = -122.0 + Math.toDegrees(fixEast / (radius * cos(Math.toRadians(lat))))
         var injected = false
-        recorder.placementPassHook = { batch ->
-            if (injected || batch.any { it.location?.gps?.timeMs == shared }) return@placementPassHook
+        recorder.placementPassHook = hook@{ batch ->
+            if (injected || batch.any { it.location?.gps?.timeMs == shared }) return@hook
             injected = true
             val poses = listOf(100.0 to 10_000_000L, 101.0 to 11_000_000L, 103.0 to 12_000_000L)
             for ((index, pose) in poses.withIndex()) {
