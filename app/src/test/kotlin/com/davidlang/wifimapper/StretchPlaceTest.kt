@@ -527,15 +527,13 @@ class StretchPlaceTest {
             "move",
             placement = StretchPlacement(1, "ar:1", GRADE_UNPLACED, 0.0, 0.0, 1.0),
         )
-        val text = combineWalkText(
+        val rows = checkNotNull(combineRecords(
             listOf(
-                CombinePart(base.text() + "\n", FrameRole.FIRST),
-                CombinePart(listOf(movingSteps, weak, blocked, unplaced).joinToString("\n") { it.text() } + "\n", FrameRole.MOVING),
+                CombinePart("", FrameRole.FIRST, records = listOf(base)),
+                CombinePart("", FrameRole.MOVING, records = listOf(movingSteps, weak, blocked, unplaced)),
             ),
             "new",
-        )
-        assertTrue(text != null)
-        val rows = parseWalkText(text!!)
+        ))
         assertTrue(rows.none { it.level == "B" })
         assertTrue(rows.any { it.level == "A" && it.type == "position" && it.sourceRun == "move" })
         val grade = rows.first { it.type == "placement" }.placement!!
@@ -1602,15 +1600,13 @@ class StretchPlaceTest {
                 placement = StretchPlacement(1, "gps", GRADE_WEAK, 50.0, 50.0, 1.0, listOf(3), into = INTO_WALK),
             ),
         )
-        val text = combineWalkText(
+        val rows = checkNotNull(combineRecords(
             listOf(
-                CombinePart(base.joinToString("\n") { it.text() } + "\n", FrameRole.FIRST),
-                CombinePart(moving.joinToString("\n") { it.text() } + "\n", FrameRole.MOVING),
+                CombinePart("", FrameRole.FIRST, records = base),
+                CombinePart("", FrameRole.MOVING, records = moving),
             ),
             "new-run",
-        )
-        assertTrue(text != null)
-        val rows = parseWalkText(text!!)
+        ))
         val shared = rows.filter { it.location?.gps?.lat == lat && it.location?.gps?.lon == lon }
         assertEquals(2, shared.size)
         for (row in shared) {

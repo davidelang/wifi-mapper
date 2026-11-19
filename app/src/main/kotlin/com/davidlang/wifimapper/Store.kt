@@ -197,6 +197,8 @@ class WalkRecorder(
     private val stopRun = ArrayList<RecordedLine>()
     private val sinceMove = ArrayList<HeldDiff>()
     private val uwbBuf = ArrayList<UwbNote>()
+    private val uwbExpected = HashSet<String>()
+    private val uwbSeen = HashSet<String>()
     private var uwbAccept = false
     private val rttNotes = ArrayList<RttNote>()
     private var staged: StagedScan? = null
@@ -445,6 +447,8 @@ class WalkRecorder(
         staged = StagedScan(clocks, judged, location, association, cached, resultsUpdated, requestedUs)
         uwbAccept = true
         uwbBuf.clear()
+        uwbExpected.clear()
+        uwbSeen.clear()
         return scanLines
     }
 
@@ -661,12 +665,29 @@ class WalkRecorder(
         check(session != null) { "no open run" }
         if (staged == null || !uwbAccept) return scanLog.lastOrNull()?.seq ?: 0
         uwbBuf += UwbNote(clocks, sighting)
+        uwbSeen += sighting.address
         return scanLog.lastOrNull()?.seq ?: 0
     }
 
-    /** True while this cycle is still waiting for its first UWB result. */
+    /** Peers ranging in this cycle. Each one stays outstanding until a result or a failure. */
     @Synchronized
-    fun uwbWaiting(): Boolean = staged != null && uwbAccept && uwbBuf.isEmpty()
+    fun armUwbProbes(addresses: Set<String>) {
+        check(session != null) { "no open run" }
+        uwbExpected.clear()
+        uwbExpected.addAll(addresses)
+        for (note in uwbBuf) uwbSeen += note.sighting.address
+    }
+
+    /** A probe that failed or disconnected. It does not add a range. */
+    @Synchronized
+    fun noteUwbProbe(address: String) {
+        if (staged == null || !uwbAccept) return
+        uwbSeen += address
+    }
+
+    /** True while a probe from this cycle has not succeeded, failed, or disconnected. */
+    @Synchronized
+    fun uwbWaiting(): Boolean = staged != null && uwbAccept && uwbExpected.any { it !in uwbSeen }
 
     /** Further UWB results belong to a later cycle. Results already taken stay on this scan. */
     @Synchronized
@@ -1594,23 +1615,7 @@ fun importRecording(bytes: ByteArray, catalog: LevelCatalog, dest: File) {
     }
 }
 
-/** Reads a walk. A torn last line is skipped. Earlier lines still load. */
-fun parseWalkText(text: String): List<RecordedLine> {
-    val rows = text.split('\n').toMutableList()
-    while (rows.lastOrNull()?.isBlank() == true) rows.removeAt(rows.lastIndex)
-    if (rows.isEmpty()) return emptyList()
-    val out = ArrayList<RecordedLine>(rows.size)
-    for (i in rows.indices) {
-        val row = rows[i]
-        if (row.isBlank()) continue
-        try {
-            out.add(RecordedLine.parse(row))
-        } catch (_: Exception) {
-            if (i != rows.lastIndex) continue
-        }
-    }
-    return out
-}
+
 
 data class MarkNote(val label: String, val bssid: String?)
 

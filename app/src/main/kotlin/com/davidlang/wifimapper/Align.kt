@@ -515,7 +515,7 @@ data class CombinePart(
     val records: List<RecordedLine>? = null,
 )
 
-private fun CombinePart.decoded(): List<RecordedLine> = records ?: parseWalkText(text)
+private fun CombinePart.decoded(): List<RecordedLine> = records.orEmpty()
 
 /** Positioned stretches in file order. A record with no placeable pose is not a stretch. */
 fun positionedStretches(lines: List<RecordedLine>): List<StretchKey> {
@@ -755,48 +755,7 @@ fun combineRecords(parts: List<CombinePart>, newRunId: String): List<RecordedLin
     return if (out.isEmpty()) null else out
 }
 
-fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
-    if (parts.size < 2 || parts.first().role != FrameRole.FIRST) return null
-    val blocked = unplacedStretches(parts).map { it.levelId }.toSet()
-    val baseLines = parts.first().decoded()
-    val out = ArrayList<String>()
-    for (part in parts) {
-        val partLines = part.decoded()
-        val index = placementIndexOf(partLines)
-        val latestFrame = HashMap<String, String>()
-        for (row in part.text.split('\n')) {
-            if (row.isBlank()) {
-                out += row
-                continue
-            }
-            val line = try {
-                RecordedLine.parse(row)
-            } catch (_: Exception) {
-                out += row
-                continue
-            }
-            if (line.level in blocked) continue
-            val placed = placeSample(line)
-            if (placed != null) latestFrame[line.level] = placed.key
-            val azimuth = if (line.type == "uwb") {
-                uwbMapAzimuth(line, latestFrame[line.level], part, baseLines, index, partLines)
-            } else {
-                null
-            }
-            val mapQ = combinedPoseQuaternion(line, part, baseLines, index)
-            out += rewriteCombinedRow(
-                row,
-                newRunId,
-                sharedPoint(line, part, baseLines, index, partLines),
-                azimuth,
-                line.type == "uwb",
-                mapQ,
-            )
-        }
-    }
-    if (out.none { it.isNotBlank() }) return null
-    return out.joinToString("\n").trimEnd('\n') + "\n"
-}
+
 
 /** The similarity that places [frameKey], or null when that stretch is not in the shared frame. */
 private fun frameSimilarity(
@@ -980,49 +939,6 @@ private fun sharedPoint(
         return drawn.x to drawn.y
     }
     return null
-}
-
-private fun rewriteCombinedRow(
-    row: String,
-    newRunId: String,
-    point: Pair<Double, Double>?,
-    mapAzimuthDeg: Double? = null,
-    uwb: Boolean = false,
-    mapQuaternion: DoubleArray? = null,
-): String {
-    val obj = try {
-        JSONObject(row)
-    } catch (_: Exception) {
-        return row
-    }
-    if (!obj.has("run") || obj.isNull("run")) return row
-    val existing = obj.optStringOrNull("source_run")
-    val source = if (existing.isNullOrEmpty()) obj.getString("run") else existing
-    obj.put("source_run", source)
-    obj.put("run", newRunId)
-    if (point != null) {
-        obj.put("map_x", point.first)
-        obj.put("map_y", point.second)
-    }
-    if (uwb) {
-        obj.remove("map_azimuth_deg")
-        if (mapAzimuthDeg != null) obj.put("map_azimuth_deg", mapAzimuthDeg)
-    }
-    val pose = obj.optJSONObject("arcore")?.optJSONObject("pose")
-    if (pose != null) {
-        if (mapQuaternion == null) {
-            pose.remove("map_qx")
-            pose.remove("map_qy")
-            pose.remove("map_qz")
-            pose.remove("map_qw")
-        } else {
-            pose.put("map_qx", mapQuaternion[0])
-            pose.put("map_qy", mapQuaternion[1])
-            pose.put("map_qz", mapQuaternion[2])
-            pose.put("map_qw", mapQuaternion[3])
-        }
-    }
-    return obj.toString()
 }
 
 private fun rewriteCombinedLine(

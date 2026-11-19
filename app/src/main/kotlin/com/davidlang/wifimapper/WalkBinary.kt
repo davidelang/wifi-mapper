@@ -260,7 +260,7 @@ private fun framesToLines(rows: List<com.davidlang.walkformat.RawFrame>): List<R
     val out = ArrayList<RecordedLine>(rows.size)
     for (row in rows) {
         try {
-            out += RecordedLine.parse(mapToJson(row.map).toString())
+            out += RecordedLine.parse(mapToJson(row.map))
         } catch (_: Exception) {
         }
     }
@@ -333,7 +333,7 @@ private fun jsonAny(value: Any): Any {
     }
 }
 
-private fun mapToJson(map: Map<String, Any?>): JSONObject {
+internal fun mapToJson(map: Map<String, Any?>): JSONObject {
     val o = JSONObject()
     for ((key, value) in map) {
         if (value != null) o.put(key, jsonOut(value))

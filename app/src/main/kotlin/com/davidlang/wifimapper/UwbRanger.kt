@@ -65,6 +65,7 @@ class UwbRanger(
     private val deviceId: String,
     private val onState: (Boolean) -> Unit,
     private val onResult: (UwbSighting) -> Unit,
+    private val onProbeDone: (String) -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val random = SecureRandom()
@@ -85,6 +86,9 @@ class UwbRanger(
     private var sessionKey = ByteArray(8)
     private var rangingJob: Job? = null
     private val peers = LinkedHashSet<String>()
+
+    /** Addresses of peers in this session, in the same form as a ranging result. */
+    fun peerAddresses(): Set<String> = synchronized(peers) { peers.toSet() }
 
     fun start() {
         scope.launch { run() }
@@ -187,8 +191,9 @@ class UwbRanger(
     private var controllerChannel: UwbComplexChannel? = null
 
     private suspend fun addPeer(address: ByteArray) {
-        val hex = address.joinToString(":") { "%02x".format(it) }
-        if (!peers.add(hex)) return
+        val hex = androidx.core.uwb.UwbAddress(address).toString()
+        val added = synchronized(peers) { peers.add(hex) }
+        if (!added) return
         val session = controllerSession ?: return
         val channel = controllerChannel ?: return
         if (rangingJob == null) {
@@ -233,16 +238,23 @@ class UwbRanger(
         rangingJob = scope.launch {
             try {
                 session.prepareSession(params).collect { result ->
-                    if (result is RangingResult.RangingResultPosition) {
-                        val position = result.position
-                        onResult(
-                            UwbSighting(
-                                address = result.device.address.toString(),
-                                distanceM = position.distance?.value?.toDouble(),
-                                azimuthDeg = position.azimuth?.value?.let(::uwbAzimuthToDegrees),
-                                elevationDeg = position.elevation?.value?.toDouble(),
-                            ),
-                        )
+                    when (result) {
+                        is RangingResult.RangingResultPosition -> {
+                            val position = result.position
+                            val address = result.device.address.toString()
+                            onResult(
+                                UwbSighting(
+                                    address = address,
+                                    distanceM = position.distance?.value?.toDouble(),
+                                    azimuthDeg = position.azimuth?.value?.let(::uwbAzimuthToDegrees),
+                                    elevationDeg = position.elevation?.value?.toDouble(),
+                                ),
+                            )
+                            onProbeDone(address)
+                        }
+                        is RangingResult.RangingResultFailure -> onProbeDone(result.device.address.toString())
+                        is RangingResult.RangingResultPeerDisconnected -> onProbeDone(result.device.address.toString())
+                        is RangingResult.RangingResultInitialized -> Unit
                     }
                 }
             } catch (_: Throwable) {

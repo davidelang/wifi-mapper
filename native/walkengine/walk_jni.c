@@ -236,21 +236,40 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_stopMean(
     return WALK_OK;
 }
 
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_rtcmHasBase(JNIEnv *env, jclass cls, jbyteArray rtcm) {
+    jbyte *raw;
+    int len;
+    int rc;
+    (void)cls;
+    if (rtcm == NULL) return 0;
+    len = (*env)->GetArrayLength(env, rtcm);
+    raw = (*env)->GetByteArrayElements(env, rtcm, NULL);
+    rc = walk_rtcm_has_base((const uint8_t *)raw, len);
+    (*env)->ReleaseByteArrayElements(env, rtcm, raw, JNI_ABORT);
+    return rc;
+}
+
 JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_solveDiff(
-    JNIEnv *env, jclass cls, jdoubleArray packed, jint n, jdouble age_ms, jdoubleArray out) {
+    JNIEnv *env, jclass cls, jbyteArray rtcm, jdoubleArray packed, jint n, jdouble age_ms, jdoubleArray out) {
+    jbyte *bytes;
     jdouble *raw;
     double result[5];
     int has_seed;
     int has_h;
+    int len;
     int rc;
     (void)cls;
-    if (packed == NULL || out == NULL || n < 0) return WALK_ENCODE;
-    if ((*env)->GetArrayLength(env, packed) < 8 + n * 3 || (*env)->GetArrayLength(env, out) < 5) return WALK_ENCODE;
+    if (rtcm == NULL || packed == NULL || out == NULL || n < 0) return WALK_ENCODE;
+    if ((*env)->GetArrayLength(env, packed) < 4 + n * 4 || (*env)->GetArrayLength(env, out) < 5) return WALK_ENCODE;
+    len = (*env)->GetArrayLength(env, rtcm);
+    bytes = (*env)->GetByteArrayElements(env, rtcm, NULL);
     raw = (*env)->GetDoubleArrayElements(env, packed, NULL);
-    has_seed = ((int)raw[6] & 1) != 0;
-    has_h = ((int)raw[6] & 2) != 0;
-    rc = walk_solve_diff(raw[0], raw[1], raw[2], raw + 8, n, has_seed, raw[3], raw[4], has_h, raw[5], age_ms, result);
+    has_seed = ((int)raw[3] & 1) != 0;
+    has_h = ((int)raw[3] & 2) != 0;
+    rc = walk_solve_diff_bytes(
+        (const uint8_t *)bytes, len, raw + 4, n, has_seed, raw[0], raw[1], has_h, raw[2], age_ms, result);
     (*env)->ReleaseDoubleArrayElements(env, packed, raw, JNI_ABORT);
+    (*env)->ReleaseByteArrayElements(env, rtcm, bytes, JNI_ABORT);
     if (rc != 0) return WALK_ENCODE;
     (*env)->SetDoubleArrayRegion(env, out, 0, 5, result);
     return WALK_OK;

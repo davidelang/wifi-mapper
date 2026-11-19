@@ -13,6 +13,7 @@ add_library(walkengine SHARED
     ${WALK_SRC}/walk_pos.c
     ${WALK_SRC}/walk_stop.c
     ${WALK_SRC}/walk_diff.c
+    ${WALK_SRC}/walk_rtcm.c
     ${WALK_SRC}/walk_filter.c
     ${WALK_SRC}/walk_fast.c
     ${WALK_SRC}/walk_place.cpp

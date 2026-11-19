@@ -36,7 +36,8 @@ object Engine {
         out: DoubleArray,
     ): Int
 
-    @JvmStatic external fun solveDiff(packed: DoubleArray, n: Int, ageMs: Double, out: DoubleArray): Int
+    @JvmStatic external fun rtcmHasBase(rtcm: ByteArray): Int
+    @JvmStatic external fun solveDiff(rtcm: ByteArray, packed: DoubleArray, n: Int, ageMs: Double, out: DoubleArray): Int
 
     @JvmStatic external fun anchorMove(
         oldRank: Int,

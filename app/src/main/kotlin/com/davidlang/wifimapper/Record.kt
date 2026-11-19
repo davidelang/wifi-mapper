@@ -457,7 +457,8 @@ data class RecordedLine(
     val stopSource: String? = null,
     val stopSpanS: Double? = null,
 ) {
-    fun toJson(): JSONObject {
+    /** Field values for the native writer. This does not go through [toJson]. */
+    fun toWalkMap(): LinkedHashMap<String, Any?> {
         val o = JSONObject()
         o.put("v", WalkConstants.VERSION)
         o.put("seq", seq)
@@ -571,17 +572,17 @@ data class RecordedLine(
             o.putValue("error", rtcmError)
             o.putValue("gga", rtcmGga)
         }
-        return o
+        return jsonToMap(o)
     }
 
-    /** Field values for the native writer. The walk path does not store this JSON object. */
-    fun toWalkMap(): LinkedHashMap<String, Any?> = jsonToMap(toJson())
+    fun toJson(): JSONObject = mapToJson(toWalkMap())
 
     fun text(): String = toJson().toString()
 
     companion object {
-        fun parse(text: String): RecordedLine {
-            val o = JSONObject(text)
+        fun parse(text: String): RecordedLine = parse(JSONObject(text))
+
+        fun parse(o: JSONObject): RecordedLine {
             val type = o.getString("type")
             val bssids = if (o.has("bssids")) {
                 val arr = o.getJSONArray("bssids")

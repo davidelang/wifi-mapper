@@ -332,8 +332,12 @@ class GnssCorrectionTest {
                 elevationDeg = sights[index].second,
             )
         }
+        val frames = listOf(
+            frameOf("D300133ED02A03B9B6ACAD2E8A0300042E08F6C76101F632B5"),
+            rtcmFrame(msm7(rows)),
+        )
         val fix = solveCodeDifferential(
-            parsed,
+            frames.fold(ByteArray(0)) { acc, frame -> acc + frame },
             GnssFix(1L, null, null, mapOf("gps" to sats)),
             null,
             0L,
@@ -385,18 +389,19 @@ class GnssCorrectionTest {
             )
         }
         val epoch = GnssFix(1L, null, null, mapOf("gps" to sats))
-        val correction = BaseCorrection(base[0], base[1], base[2], ranges)
-        val fresh = solveCodeDifferential(correction, epoch, null, 0L, 180_000L)
+        val rtcm = rtcmFrame(station1005(base[0], base[1], base[2])) +
+            rtcmFrame(msm7Ranges(0, ranges.map { it.key to it.value }))
+        val fresh = solveCodeDifferential(rtcm, epoch, null, 0L, 180_000L)
         assertTrue(fresh != null)
         val north = (fresh!!.lat - userLat) * 111_320.0
         val east = (fresh.lon - baseLon) * 111_320.0 * cos(Math.toRadians(baseLat))
         assertTrue(kotlin.math.hypot(north, east) < 5.0)
         assertEquals("differential", fresh.source)
-        val aged = solveCodeDifferential(correction, epoch, null, 200_000L, 200_000L)
+        val aged = solveCodeDifferential(rtcm, epoch, null, 200_000L, 200_000L)
         assertTrue(aged!!.accuracyM!! - fresh.accuracyM!! >= 1.0)
-        assertNull(solveCodeDifferential(correction, epoch, null, 200_001L, 200_000L))
+        assertNull(solveCodeDifferential(rtcm, epoch, null, 200_001L, 200_000L))
         val short = epoch.copy(byConstellation = mapOf("gps" to sats.take(3)))
-        assertNull(solveCodeDifferential(correction, short, null, 0L, 180_000L))
+        assertNull(solveCodeDifferential(rtcm, short, null, 0L, 180_000L))
     }
 
     private fun epoch(id: Long): GnssFix {
@@ -548,6 +553,21 @@ class GnssCorrectionTest {
         for (row in ordered) bits.u(10, row.roughMod.toLong())
         for (row in ordered) bits.u(14, row.roughRate.toLong())
         for (row in ordered) bits.s(20, row.fine.toLong())
+        return bits.bytes()
+    }
+
+    private fun station1005(x: Double, y: Double, z: Double): ByteArray {
+        val bits = BitWriter()
+        bits.u(12, 1005)
+        bits.u(12, 1)
+        bits.u(6, 0)
+        bits.u(4, 0)
+        bits.s(38, kotlin.math.round(x / 0.0001).toLong())
+        bits.u(1, 0)
+        bits.u(1, 0)
+        bits.s(38, kotlin.math.round(y / 0.0001).toLong())
+        bits.u(2, 0)
+        bits.s(38, kotlin.math.round(z / 0.0001).toLong())
         return bits.bytes()
     }
 

@@ -81,6 +81,17 @@ int walk_solve_diff(
     double age_ms,
     double out[5]);
 
+/* 1 when the received RTCM bytes contain a station and at least one GPS range. */
+int walk_rtcm_has_base(const uint8_t *bytes, int len);
+
+/* sats are n quadruples: svid, pseudorange metres, azimuth degrees, elevation degrees. */
+int walk_solve_diff_bytes(
+    const uint8_t *rtcm, int rtcm_len,
+    const double *sats, int n,
+    int has_seed, double seed_lat, double seed_lon, int has_h, double seed_h,
+    double age_ms,
+    double out[5]);
+
 /* 1 when the new anchor may replace the segment. A tie never drops a grade. */
 int walk_anchor_move(int old_rank, int new_rank, double old_accuracy, double new_accuracy, int venue_tie, int new_grade, int old_grade);
 

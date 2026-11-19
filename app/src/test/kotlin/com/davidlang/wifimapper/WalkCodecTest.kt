@@ -1196,7 +1196,7 @@ class WalkCodecTest {
     fun listWalksInsideAZipAndAPlainFileAndSkipATornTail() {
         val good = scanLine(ap("aa:aa:aa:aa:aa:01", -40, 1L)).text()
         val torn = good.dropLast(8)
-        val kept = parseWalkText("$good\n$torn")
+        val kept = jsonlLines("$good\n$torn")
         assertEquals(1, kept.size)
         assertEquals("scan", kept[0].type)
         val plain = good.toByteArray(Charsets.UTF_8)
@@ -2034,22 +2034,22 @@ class WalkCodecTest {
                 goodSource = "arcore",
             ),
         )
-        val text = combineWalkText(
+        val lines = checkNotNull(combineRecords(
             listOf(
-                CombinePart(base.text() + "\n", FrameRole.FIRST),
+                CombinePart("", FrameRole.FIRST, records = listOf(base)),
                 CombinePart(
-                    moving.text() + "\n" + turned.text() + "\n",
+                    "",
                     FrameRole.MOVING,
                     mapOf(
                         StretchKey("move", "L", "steps") to Similarity.IDENTITY,
                         StretchKey("move", "L", "ar:2") to Similarity(radians = 0.4),
                     ),
+                    listOf(moving, turned),
                 ),
             ),
             "new-run",
-        )
-        assertNotNull(text)
-        val rows = text!!.split('\n').filter { it.isNotBlank() }.map { JSONObject(it) }
+        ))
+        val rows = lines.map { JSONObject(it.text()) }
         assertTrue(rows.any { it.has("map_x") && it.has("map_y") && it.has("source_run") })
         assertTrue(rows.any { it.optString("type") == "uwb" && it.has("map_azimuth_deg") })
         assertTrue(rows.any { it.optJSONObject("arcore")?.optJSONObject("pose")?.has("map_qx") == true })
@@ -2322,6 +2322,23 @@ class WalkCodecTest {
             capabilities = capabilities,
             mld = mld,
         )
+    }
+
+    /** JSONL export. A torn last line is skipped. This is not how a walk file is loaded. */
+    private fun jsonlLines(text: String): List<RecordedLine> {
+        val rows = text.split('\n').toMutableList()
+        while (rows.lastOrNull()?.isBlank() == true) rows.removeAt(rows.lastIndex)
+        val out = ArrayList<RecordedLine>()
+        for (i in rows.indices) {
+            val row = rows[i]
+            if (row.isBlank()) continue
+            try {
+                out.add(RecordedLine.parse(row))
+            } catch (_: Exception) {
+                if (i != rows.lastIndex) continue
+            }
+        }
+        return out
     }
 
     private fun scanLine(obs: BssidObs, location: LocationSnapshot? = null): RecordedLine {

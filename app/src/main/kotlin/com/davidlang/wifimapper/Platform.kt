@@ -1017,11 +1017,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             context = context,
             deviceId = recorder.deviceId,
             onState = { rangingNow ->
-                try {
-                    recorder.addUwbState(clocks(), rangingNow)
-                } catch (_: IllegalStateException) {
+                if (guardSensor { recorder.addUwbState(clocks(), rangingNow) }) {
+                    onLine?.let { main.post(it) }
                 }
-                onLine?.let { main.post(it) }
             },
             onResult = { sighting ->
                 try {
@@ -1038,8 +1036,19 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                         ),
                     )
                 } catch (_: IllegalStateException) {
+                } catch (_: com.davidlang.walkformat.WalkFullException) {
+                    recorder.noteWalkFull()
+                    main.post { stop() }
+                } catch (error: com.davidlang.walkformat.WalkEncodeException) {
+                    recorder.noteEncodeFailure(error.message)
                 }
                 onLine?.let { main.post(it) }
+            },
+            onProbeDone = { address ->
+                try {
+                    recorder.noteUwbProbe(address)
+                } catch (_: IllegalStateException) {
+                }
             },
         )
         uwbRanger = ranger
@@ -1110,12 +1119,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun writeAnchor(generation: Int) {
         if (!running) return
-        val wrote = try {
-            recorder.addAnchor(clocks(), generation, lastHeading, lastHeadingAccuracy)
-        } catch (_: IllegalStateException) {
-            null
+        if (guardSensor { recorder.addAnchor(clocks(), generation, lastHeading, lastHeadingAccuracy) }) {
+            onLine?.let { main.post(it) }
         }
-        if (wrote != null) onLine?.let { main.post(it) }
     }
 
     private data class DeclinationInputs(val lat: Double, val lon: Double, val alt: Double, val timeMs: Long)
@@ -1290,8 +1296,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val responders = labelled.filter { it.responder != null && it.obs.outOfPlan != true }
             val waitRtt = canRange() && responders.isNotEmpty()
             if (waitRtt) ranging.submit(cycle, responders, snap)
+            val uwbPeers = uwbRanger?.peerAddresses().orEmpty()
+            if (uwbPeers.isNotEmpty()) recorder.armUwbProbes(uwbPeers)
             lastSubmittedSeq = cycle
-            awaitProbes(gen, cycle, waitRtt, uwbRanger != null)
+            awaitProbes(gen, cycle, waitRtt, uwbPeers.isNotEmpty())
             awaitBleWindow(gen)
             val seq = writeSeq { recorder.commitStaged() }
             if (seq == null) return
@@ -1617,22 +1625,29 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun writeLine(block: () -> Int): Boolean = writeSeq(block) != null
 
-    private fun writeSeq(block: () -> Int): Int? {
-        if (recorder.openRunId == null) return null
+    /** An encode or full-file failure stays on the walk. It does not leave the callback. */
+    private fun guardSensor(block: () -> Unit): Boolean {
+        if (recorder.openRunId == null) return false
         return try {
-            val seq = block()
-            onLine?.let { main.post(it) }
-            seq
+            block()
+            true
         } catch (_: IllegalStateException) {
-            null
+            false
         } catch (_: com.davidlang.walkformat.WalkFullException) {
             recorder.noteWalkFull()
             main.post { stop() }
-            null
+            false
         } catch (error: com.davidlang.walkformat.WalkEncodeException) {
             recorder.noteEncodeFailure(error.message)
-            null
+            false
         }
+    }
+
+    private fun writeSeq(block: () -> Int): Int? {
+        var seq = 0
+        if (!guardSensor { seq = block() }) return null
+        onLine?.let { main.post(it) }
+        return seq
     }
 
     private class Captured(val pending: List<PendingAp>, val pairs: List<Pair<String, Long>>)
@@ -1796,7 +1811,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val gnssGate = GnssSecondGate()
     @Volatile private var gnssMeasurementsOn: Boolean? = null
     private val correctionLock = Any()
-    private var storedBase: BaseCorrection? = null
+    private var storedRtcm: ByteArray? = null
     private var storedReceivedMs: Long = 0L
     @Volatile private var ntripIntervalMs: Long = WalkConstants.NTRIP_INTERVAL_MS
     private var ntripThread: Thread? = null
@@ -1894,34 +1909,26 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun writeGnss(fix: GnssFix) {
         val now = clocks()
-        try {
-            recorder.addGnss(now, fix)
-        } catch (_: IllegalStateException) {
-            return
-        }
+        if (!guardSensor { recorder.addGnss(now, fix) }) return
         onLine?.let { main.post(it) }
         writeDifferential(fix, now)
     }
 
     private fun writeDifferential(epoch: GnssFix, now: Clocks) {
-        val (base, receivedMs) = synchronized(correctionLock) {
-            val stored = storedBase ?: return
+        val (rtcm, receivedMs) = synchronized(correctionLock) {
+            val stored = storedRtcm ?: return
             stored to storedReceivedMs
         }
         val age = now.utcMs - receivedMs
-        val fix = solveCodeDifferential(base, epoch, gps, age, ntripIntervalMs) ?: return
-        try {
-            recorder.addDifferential(now, fix, trailSnapshot())
-        } catch (_: IllegalStateException) {
-            return
-        }
+        val fix = solveCodeDifferential(rtcm, epoch, gps, age, ntripIntervalMs) ?: return
+        if (!guardSensor { recorder.addDifferential(now, fix, trailSnapshot()) }) return
         onLine?.let { main.post(it) }
     }
 
-    private fun rememberCorrection(base: BaseCorrection?, receivedMs: Long) {
-        if (base == null) return
+    private fun rememberCorrection(rtcm: ByteArray, receivedMs: Long) {
+        if (com.davidlang.walkformat.Engine.rtcmHasBase(rtcm) != 1) return
         synchronized(correctionLock) {
-            storedBase = base
+            storedRtcm = rtcm
             storedReceivedMs = receivedMs
         }
     }
@@ -2009,8 +2016,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             writeRtcm(now, rtcmStoredAgeMs(message, now, leap), hex, null, gga)
         }
         ntripIntervalMs = schedule.onSet(ntripContent(fetch.messages, schedule.ephemeris))
-        val parsed = parseBaseCorrection(fetch.messages)
-        rememberCorrection(parsed, now)
+        val rtcm = ByteArray(fetch.messages.sumOf { it.size })
+        var at = 0
+        for (message in fetch.messages) {
+            message.copyInto(rtcm, at)
+            at += message.size
+        }
+        rememberCorrection(rtcm, now)
         val epoch = latestEpoch
         if (epoch != null) writeDifferential(epoch, clocks())
     }

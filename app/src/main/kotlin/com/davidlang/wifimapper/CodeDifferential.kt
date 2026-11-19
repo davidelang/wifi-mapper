@@ -364,7 +364,7 @@ internal data class BaseCorrection(
     val ranges: Map<Int, Double>,
 )
 
-/** Stored RTCM messages, and a code-differential fix only when the payload parses. */
+/** Stored RTCM messages. The fix is solved in native code from these bytes. */
 internal fun correctionResult(
     bytes: ByteArray,
     epoch: GnssFix,
@@ -373,8 +373,7 @@ internal fun correctionResult(
     intervalMs: Long,
 ): CorrectionResult {
     val messages = rtcmMessages(bytes)
-    val parsed = parseBaseCorrection(messages)
-    val fix = if (parsed == null) null else solveCodeDifferential(parsed, epoch, approx, ageMs, intervalMs)
+    val fix = solveCodeDifferential(bytes, epoch, approx, ageMs, intervalMs)
     return CorrectionResult(messages, fix)
 }
 
@@ -412,11 +411,11 @@ internal fun parseBaseCorrection(chunks: List<ByteArray>): BaseCorrection? {
 }
 
 /**
- * Code-only single difference. Satellite directions come from azimuth and elevation.
- * Integer ambiguities are not resolved.
+ * Code-only single difference. The received RTCM bytes go to native code.
+ * Satellite directions come from azimuth and elevation. Integer ambiguities are not resolved.
  */
 internal fun solveCodeDifferential(
-    base: BaseCorrection,
+    rtcm: ByteArray,
     epoch: GnssFix,
     approx: Fix?,
     ageMs: Long,
@@ -426,31 +425,28 @@ internal fun solveCodeDifferential(
     val sats = epoch.byConstellation["gps"].orEmpty()
     val rows = ArrayList<Double>()
     for (sat in sats) {
-        val range = base.ranges[sat.svid] ?: continue
         val az = sat.azimuthDeg ?: continue
         val el = sat.elevationDeg ?: continue
-        if (!sat.pseudorangeM.isFinite() || !range.isFinite() || !az.isFinite() || !el.isFinite()) continue
-        rows += sat.pseudorangeM - range
+        if (!sat.pseudorangeM.isFinite() || !az.isFinite() || !el.isFinite()) continue
+        rows += sat.svid.toDouble()
+        rows += sat.pseudorangeM
         rows += az
         rows += el
     }
-    val n = rows.size / 3
+    val n = rows.size / 4
     if (n < 4) return null
     val seed = approx?.takeIf { it.lat.isFinite() && it.lon.isFinite() }
     var flags = 0
     if (seed != null) flags = flags or 1
     if (approx?.altitudeM != null && approx.altitudeM.isFinite()) flags = flags or 2
-    val packed = DoubleArray(8 + rows.size)
-    packed[0] = base.x
-    packed[1] = base.y
-    packed[2] = base.z
-    packed[3] = seed?.lat ?: 0.0
-    packed[4] = seed?.lon ?: 0.0
-    packed[5] = approx?.altitudeM ?: 0.0
-    packed[6] = flags.toDouble()
-    for (i in rows.indices) packed[8 + i] = rows[i]
+    val packed = DoubleArray(4 + rows.size)
+    packed[0] = seed?.lat ?: 0.0
+    packed[1] = seed?.lon ?: 0.0
+    packed[2] = approx?.altitudeM ?: 0.0
+    packed[3] = flags.toDouble()
+    for (i in rows.indices) packed[4 + i] = rows[i]
     val out = DoubleArray(5)
-    if (com.davidlang.walkformat.Engine.solveDiff(packed, n, ageMs.toDouble(), out) != com.davidlang.walkformat.Engine.OK) {
+    if (com.davidlang.walkformat.Engine.solveDiff(rtcm, packed, n, ageMs.toDouble(), out) != com.davidlang.walkformat.Engine.OK) {
         return null
     }
     return Fix(
