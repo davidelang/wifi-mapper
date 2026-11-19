@@ -463,10 +463,25 @@ static int encode_bssid(const Field *fields, int nfields, const Val *map, Buf *b
     if (code == 255 || (has0 && center0 != mhz) || (has1 && center1 != 0)) escape = 1;
     if (escape) band = 3;
     if (buf_bytes(b, mac, 6) != 0) return -1;
+    ssid = as_str(val_map_get(map, "ssid"));
+    if (ssid == NULL) {
+        if (buf_u8(b, 255) != 0) return -1;
+    } else {
+        int n = (int)strlen(ssid);
+        if (n > 254) return -1;
+        if (buf_u8(b, (unsigned)n) != 0 || buf_bytes(b, ssid, n) != 0) return -1;
+    }
     if (buf_u8(b, (unsigned)(rssi & 0xff)) != 0) return -1;
     if (buf_u8(b, (unsigned)(channel & 0xff)) != 0) return -1;
-    if (buf_u8(b, (unsigned)(band & 3)) != 0) return -1;
-    if (buf_u8(b, (unsigned)(escape ? 255 : code)) != 0) return -1;
+    {
+        /* Band is two flag bits, then the width byte, then pad to the next byte. */
+        unsigned width_bits = (unsigned)(code & 0xff);
+        unsigned band_bits = (unsigned)(band & 3);
+        uint8_t packed[2];
+        packed[0] = (uint8_t)(band_bits | ((width_bits & 0x3fu) << 2));
+        packed[1] = (uint8_t)((width_bits >> 6) & 3u);
+        if (buf_bytes(b, packed, 2) != 0) return -1;
+    }
     if (escape) {
         unsigned raw = code == 255 ? 255u : (unsigned)code;
         if (!has0) center0 = mhz;
@@ -475,14 +490,6 @@ static int encode_bssid(const Field *fields, int nfields, const Val *map, Buf *b
         if (buf_u16(b, (unsigned)(center0 & 0xffff)) != 0) return -1;
         if (buf_u16(b, (unsigned)(center1 & 0xffff)) != 0) return -1;
         if (buf_u8(b, raw) != 0) return -1;
-    }
-    ssid = as_str(val_map_get(map, "ssid"));
-    if (ssid == NULL) {
-        if (buf_u8(b, 255) != 0) return -1;
-    } else {
-        int n = (int)strlen(ssid);
-        if (n > 254) return -1;
-        if (buf_u8(b, (unsigned)n) != 0 || buf_bytes(b, ssid, n) != 0) return -1;
     }
     caps = as_str(val_map_get(map, "capabilities"));
     if (caps == NULL) {
@@ -849,24 +856,10 @@ static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int 
     uint8_t *bits = NULL;
     int ti;
     int bit_i;
-    if (*io + 6 + 4 > n) return -1;
+    if (*io + 7 > n) return -1;
     memcpy(mac, p + *io, 6);
     *io += 6;
-    rssi = (int8_t)p[(*io)++];
-    channel = p[(*io)++];
-    band = p[(*io)++] & 3;
-    width = p[(*io)++];
-    escape = band == 3 || width == 255;
-    if (escape) {
-        if (*io + 7 > n) return -1;
-        mhz = p[*io] | (p[*io + 1] << 8);
-        c0 = p[*io + 2] | (p[*io + 3] << 8);
-        c1 = p[*io + 4] | (p[*io + 5] << 8);
-        raw = p[*io + 6];
-        *io += 7;
-    } else {
-        mhz = freq_of(band, channel);
-    }
+    ssid_len = p[(*io)++];
     map = val_new(BAG_MAP);
     if (map == NULL) return -1;
     macs = mac_text(mac);
@@ -876,6 +869,55 @@ static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int 
         return -1;
     }
     map->kids[map->nkids - 1]->s = macs;
+    if (ssid_len != 255) {
+        uint8_t *ssid_raw = NULL;
+        char *text;
+        if (take_bytes(p, n, io, ssid_len, &ssid_raw) != 0) {
+            val_free(map);
+            return -1;
+        }
+        text = (char *)malloc((size_t)ssid_len + 1);
+        if (text == NULL) {
+            free(ssid_raw);
+            val_free(map);
+            return -1;
+        }
+        memcpy(text, ssid_raw, (size_t)ssid_len);
+        text[ssid_len] = 0;
+        free(ssid_raw);
+        if (map_put(map, "ssid", val_new(BAG_STR)) != 0) {
+            free(text);
+            val_free(map);
+            return -1;
+        }
+        map->kids[map->nkids - 1]->s = text;
+    }
+    if (*io + 4 > n) {
+        val_free(map);
+        return -1;
+    }
+    rssi = (int8_t)p[(*io)++];
+    channel = p[(*io)++];
+    {
+        unsigned b0 = p[(*io)++];
+        unsigned b1 = p[(*io)++];
+        band = (int)(b0 & 3u);
+        width = (int)(((b0 >> 2) & 0x3fu) | ((b1 & 3u) << 6));
+    }
+    escape = band == 3 || width == 255;
+    if (escape) {
+        if (*io + 7 > n) {
+            val_free(map);
+            return -1;
+        }
+        mhz = p[*io] | (p[*io + 1] << 8);
+        c0 = p[*io + 2] | (p[*io + 3] << 8);
+        c1 = p[*io + 4] | (p[*io + 5] << 8);
+        raw = p[*io + 6];
+        *io += 7;
+    } else {
+        mhz = freq_of(band, channel);
+    }
     if (map_put(map, "rssi", val_i32(rssi)) != 0) {
         val_free(map);
         return -1;
@@ -883,34 +925,6 @@ static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int 
     if (map_put(map, "freq_mhz", val_i32(mhz)) != 0) {
         val_free(map);
         return -1;
-    }
-    if (*io >= n) {
-        val_free(map);
-        return -1;
-    }
-    ssid_len = p[(*io)++];
-    if (ssid_len != 255) {
-        uint8_t *raw = NULL;
-        char *text;
-        if (take_bytes(p, n, io, ssid_len, &raw) != 0) {
-            val_free(map);
-            return -1;
-        }
-        text = (char *)malloc((size_t)ssid_len + 1);
-        if (text == NULL) {
-            free(raw);
-            val_free(map);
-            return -1;
-        }
-        memcpy(text, raw, (size_t)ssid_len);
-        text[ssid_len] = 0;
-        free(raw);
-        if (map_put(map, "ssid", val_new(BAG_STR)) != 0) {
-            free(text);
-            val_free(map);
-            return -1;
-        }
-        map->kids[map->nkids - 1]->s = text;
     }
     if (*io + 2 > n) {
         val_free(map);

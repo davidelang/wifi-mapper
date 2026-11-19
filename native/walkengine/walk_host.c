@@ -167,6 +167,15 @@ static void wu64(uint8_t *p, uint64_t v) {
     for (i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i));
 }
 
+static int find_bytes(const uint8_t *p, int n, const uint8_t *pat, int pn) {
+    int i;
+    if (p == NULL || pat == NULL || pn <= 0 || n < pn) return 0;
+    for (i = 0; i + pn <= n; i++) {
+        if (memcmp(p + i, pat, (size_t)pn) == 0) return 1;
+    }
+    return 0;
+}
+
 static int find_i32(const uint8_t *p, int n, int v) {
     int i;
     uint8_t b0 = (uint8_t)v;
@@ -325,6 +334,16 @@ int main(int argc, char **argv) {
     expect(jsonl != NULL && strstr(jsonl, "\"bssid\"") != NULL, "jsonl has a bssid on the radio");
     expect(jsonl != NULL && strstr(jsonl, "5935") != NULL, "escape freq");
     expect(jsonl != NULL && strstr(jsonl, "5960") != NULL, "6 GHz channel 2 is 5960");
+    {
+        const uint8_t lobby[] = {
+            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01, 5, 'l', 'o', 'b', 'b', 'y', 0xd8, 1, 0x00, 0x00,
+        };
+        const uint8_t escape[] = {
+            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x02, 255, 0xc9, 2, 0x03, 0x00, 0x2f, 0x17,
+        };
+        expect(file != NULL && find_bytes(file, (int)file_n, lobby, (int)sizeof(lobby)), "ssid precedes rssi and the band is two bits");
+        expect(file != NULL && find_bytes(file, (int)file_n, escape, (int)sizeof(escape)), "escape follows the packed band");
+    }
     expect(jsonl != NULL && strstr(jsonl, "uwb-peer") != NULL && strstr(strstr(jsonl, "uwb"), "bssid") == NULL, "uwb entry has no bssid");
     expect(walk_parse(file, (int)file_n, &bags, &bags_n) == WALK_OK, "parse");
     expect(bags_n > 4 && ru32(bags) == 2, "two records");
@@ -477,6 +496,16 @@ int main(int argc, char **argv) {
     expect(walk_stop_mean(fixes, 3, 1, 30, 10, &mean) == WALK_OK, "stop");
     expect(mean.ok && mean.n == 2 && mean.differential == 1, "one time and differential wins");
     expect(mean.east > 0.9 && mean.east < 1.1, "weighted mean");
+    memset(fixes, 0, sizeof(fixes));
+    fixes[0].sigma = 1;
+    fixes[0].has_sigma = 1;
+    fixes[0].time_ms = 0;
+    fixes[1].time_ms = 1000;
+    fixes[2].sigma = 1;
+    fixes[2].has_sigma = 1;
+    fixes[2].time_ms = 3000;
+    expect(walk_stop_mean(fixes, 3, 0, 30, 10, &mean) == WALK_OK, "rho stop");
+    expect(mean.ok && mean.n == 2 && mean.rho > 0.90 && mean.rho < 0.91, "rho uses the kept spacing");
     expect(walk_anchor_move(1, 2, 5, 5, 0, 2, 1) == 1, "better rank moves");
     expect(walk_anchor_move(2, 1, 5, 1, 0, 2, 2) == 0, "worse rank stays");
     expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 2, 2) == 1, "same rank tighter accuracy moves");

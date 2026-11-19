@@ -88,6 +88,7 @@ class StretchPlaceTest {
         assertEquals(3, placement.fixCount)
         assertNull(placement.movingCount)
         assertTrue(placement.seqs.contains(3))
+        assertEquals("differential", placement.stopSource)
     }
 
     @Test

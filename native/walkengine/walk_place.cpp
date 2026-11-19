@@ -1130,7 +1130,8 @@ static Constraint stop_constraint(const vector<FixObs> &fixes, const Settings &s
     stats.accuracy = stored;
     stats.n_eff = mean_ok ? mean.n_eff : (double)count;
     stats.rho = mean_ok ? mean.rho : 0;
-    stats.source = settings.stop_est ? "estimated" : "time";
+    if (mean_ok && mean.differential) stats.source = "differential";
+    else stats.source = settings.stop_est ? "estimated" : "time";
     c.stop = stats;
     c.gps = true;
     c.utc = min_utc;

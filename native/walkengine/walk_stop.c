@@ -102,17 +102,24 @@ int walk_stop_mean(const StopFix *fixes, int n, int estimated, double tau_s, int
             if (rows[i].has_sigma && rows[i].sigma > 0) any_sigma = 1;
         }
         weighted = any_sigma;
-        for (i = 0; i < m; i++) {
-            if (weighted && !(rows[i].has_sigma && rows[i].sigma > 0)) continue;
-            east[use] = rows[i].east;
-            north[use] = rows[i].north;
-            if (rows[i].has_sigma && rows[i].sigma > 0) w[use] = 1.0 / (rows[i].sigma * rows[i].sigma);
-            else w[use] = 1;
-            if (i > 0 && rows[i].time_ms > rows[i - 1].time_ms) {
-                dt_sum += (double)(rows[i].time_ms - rows[i - 1].time_ms) / 1000.0;
-                dt_n++;
+        {
+            int prev = -1;
+            int saw_diff = 0;
+            for (i = 0; i < m; i++) {
+                if (weighted && !(rows[i].has_sigma && rows[i].sigma > 0)) continue;
+                east[use] = rows[i].east;
+                north[use] = rows[i].north;
+                if (rows[i].has_sigma && rows[i].sigma > 0) w[use] = 1.0 / (rows[i].sigma * rows[i].sigma);
+                else w[use] = 1;
+                if (rows[i].differential) saw_diff = 1;
+                if (prev >= 0 && rows[i].time_ms > rows[prev].time_ms) {
+                    dt_sum += (double)(rows[i].time_ms - rows[prev].time_ms) / 1000.0;
+                    dt_n++;
+                }
+                prev = i;
+                use++;
             }
-            use++;
+            out->differential = saw_diff;
         }
         if (use == 0) {
             free(east);
@@ -163,7 +170,7 @@ int walk_stop_mean(const StopFix *fixes, int n, int estimated, double tau_s, int
         out->n_eff = n_eff;
         out->rho = rho;
         out->span_s = m >= 2 ? (double)(rows[m - 1].time_ms - rows[0].time_ms) / 1000.0 : 0;
-        out->differential = rows[m - 1].differential;
+        /* differential is set from the fixes that stayed in the mean */
         out->unweighted = weighted ? 0 : 1;
         out->ok = 1;
         {
