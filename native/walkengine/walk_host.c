@@ -103,6 +103,7 @@ static Val *scan_map(void) {
     ies->kids[0] = ie;
     ies->nkids = 1;
     normal = bssid("aa:bb:cc:dd:ee:01", -40, 2412, "lobby");
+    val_put(normal, "channel_width", strv("40"));
     val_put(normal, "capabilities", strv("[ESS]"));
     val_put(normal, "ies", ies);
     val_put(rtt, "status", strv("success"));
@@ -336,13 +337,14 @@ int main(int argc, char **argv) {
     expect(jsonl != NULL && strstr(jsonl, "5960") != NULL, "6 GHz channel 2 is 5960");
     {
         const uint8_t lobby[] = {
-            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01, 5, 'l', 'o', 'b', 'b', 'y', 0xd8, 1, 0x00, 0x00,
+            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01, 5, 'l', 'o', 'b', 'b', 'y', 0xd8, 1, 0x00, 0x01,
         };
         const uint8_t escape[] = {
             0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x02, 255, 0xc9, 2, 0x03, 0x00, 0x2f, 0x17,
         };
         expect(file != NULL && find_bytes(file, (int)file_n, lobby, (int)sizeof(lobby)), "ssid precedes rssi and the band is two bits");
         expect(file != NULL && find_bytes(file, (int)file_n, escape, (int)sizeof(escape)), "escape follows the packed band");
+        expect(jsonl != NULL && strstr(jsonl, "\"40\"") != NULL, "width is the next byte after the band bits");
     }
     expect(jsonl != NULL && strstr(jsonl, "uwb-peer") != NULL && strstr(strstr(jsonl, "uwb"), "bssid") == NULL, "uwb entry has no bssid");
     expect(walk_parse(file, (int)file_n, &bags, &bags_n) == WALK_OK, "parse");

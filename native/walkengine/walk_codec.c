@@ -474,12 +474,10 @@ static int encode_bssid(const Field *fields, int nfields, const Val *map, Buf *b
     if (buf_u8(b, (unsigned)(rssi & 0xff)) != 0) return -1;
     if (buf_u8(b, (unsigned)(channel & 0xff)) != 0) return -1;
     {
-        /* Band is two flag bits, then the width byte, then pad to the next byte. */
-        unsigned width_bits = (unsigned)(code & 0xff);
-        unsigned band_bits = (unsigned)(band & 3);
+        /* Two band flag bits, six pad bits, then the width as the next u8. */
         uint8_t packed[2];
-        packed[0] = (uint8_t)(band_bits | ((width_bits & 0x3fu) << 2));
-        packed[1] = (uint8_t)((width_bits >> 6) & 3u);
+        packed[0] = (uint8_t)(band & 3);
+        packed[1] = (uint8_t)(code & 0xff);
         if (buf_bytes(b, packed, 2) != 0) return -1;
     }
     if (escape) {
@@ -902,7 +900,7 @@ static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int 
         unsigned b0 = p[(*io)++];
         unsigned b1 = p[(*io)++];
         band = (int)(b0 & 3u);
-        width = (int)(((b0 >> 2) & 0x3fu) | ((b1 & 3u) << 6));
+        width = (int)b1;
     }
     escape = band == 3 || width == 255;
     if (escape) {

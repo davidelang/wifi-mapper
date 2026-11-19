@@ -116,18 +116,23 @@ private fun telephonyIso(context: Context, read: (TelephonyManager) -> String?):
 
 private fun allowedFrequencies(context: Context): Set<Int>? {
     if (Build.VERSION.SDK_INT < 34) return null
-    return try {
-        val wifi = context.getSystemService(WifiManager::class.java) ?: return null
-        val out = HashSet<Int>()
-        val bands = intArrayOf(1, 2, 8)
-        for (band in bands) {
-            val rows = wifi.getAllowedChannels(band, WifiAvailableChannel.OP_MODE_STA)
-            for (row in rows) out += row.frequencyMhz
-        }
-        out.takeIf { it.isNotEmpty() }
+    val wifi = try {
+        context.getSystemService(WifiManager::class.java)
     } catch (_: Throwable) {
         null
+    } ?: return null
+    val out = HashSet<Int>()
+    // WifiScanner bands getAllowedChannels accepts. 5 GHz must include DFS (6), not WIFI_BAND_5_GHZ (2).
+    val bands = intArrayOf(1, 6, 8)
+    for (band in bands) {
+        try {
+            val rows = wifi.getAllowedChannels(band, WifiAvailableChannel.OP_MODE_STA)
+            for (row in rows) out += row.frequencyMhz
+        } catch (_: Throwable) {
+            continue
+        }
     }
+    return out.takeIf { it.isNotEmpty() }
 }
 
 private fun countryElementFromLastScan(context: Context): Pair<String, Int>? {
