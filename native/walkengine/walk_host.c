@@ -167,6 +167,16 @@ static void wu64(uint8_t *p, uint64_t v) {
     for (i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i));
 }
 
+static int find_i32(const uint8_t *p, int n, int v) {
+    int i;
+    uint8_t b0 = (uint8_t)v;
+    if (p == NULL || n < 5) return 0;
+    for (i = 0; i + 5 <= n; i++) {
+        if (p[i] == BAG_I32 && p[i + 1] == b0 && p[i + 2] == 0 && p[i + 3] == 0 && p[i + 4] == 0) return 1;
+    }
+    return 0;
+}
+
 static int slot_end(const uint8_t *slot, uint64_t *end, uint32_t *gen) {
     uint64_t value = ru64(slot);
     uint32_t crc = ru32(slot + 8);
@@ -260,7 +270,8 @@ static void expect_known_decode_failure_keeps_the_tail(const char *dir) {
         fclose(fp);
     }
     expect(file != NULL && walk_parse(file, (int)file_n, &bags, &bags_n) == WALK_OK, "parse keep");
-    expect(bags != NULL && ru32(bags) == 2, "decode failure does not drop the tail");
+    expect(bags != NULL && ru32(bags) == 3, "checksum-valid known record stays, and so does the tail");
+    expect(bags != NULL && find_i32(bags, bags_n, 1) && find_i32(bags, bags_n, 3), "notes around the record stay");
     free(bags);
     free(file);
     remove(path);

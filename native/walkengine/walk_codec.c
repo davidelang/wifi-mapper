@@ -1021,11 +1021,8 @@ int walk_encode_record(const Rec *rec, const Val *map, Buf *payload) {
 int walk_decode_record(const Rec *rec, const uint8_t *payload, int len, Val **out) {
     int i = 0;
     if (decode_fields(rec->fields, rec->nfields, payload, len, &i, out) != 0) return -1;
-    if (i != len) {
-        val_free(*out);
-        *out = NULL;
-        return -1;
-    }
+    /* Extra bytes after the fields do not reject a checksum-valid record. */
+    (void)len;
     return 0;
 }
 

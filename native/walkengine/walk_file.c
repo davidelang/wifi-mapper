@@ -379,9 +379,14 @@ static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_
             cursor += frame;
             continue;
         }
-        if (walk_decode_record(rec, payload, payload_len, &val) != 0) {
-            cursor += frame;
-            continue;
+        if (walk_decode_record(rec, payload, payload_len, &val) != 0 || val == NULL) {
+            /* Checksum already matched. Keep the known record and read what follows. */
+            val_free(val);
+            val = val_new(BAG_MAP);
+            if (val == NULL) {
+                if (own) buf_free(&local);
+                return WALK_IO;
+            }
         }
         if (into != NULL) {
             int seq = vint(val_map_get(val, "seq"), 0);
