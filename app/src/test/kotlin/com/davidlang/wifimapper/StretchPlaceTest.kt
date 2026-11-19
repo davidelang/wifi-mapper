@@ -726,8 +726,9 @@ class StretchPlaceTest {
             )
         }
         fun range(mono: Long, distance: Double?) {
+            recorder.stageScan(Clocks(mono, mono), emptyList(), null)
             recorder.addUwb(Clocks(mono, mono), UwbSighting(address = "uwb-1", distanceM = distance))
-            recorder.addScan(Clocks(mono, mono), emptyList(), null)
+            recorder.commitStaged()
         }
         at(1_000_000L, 0.0, 0.0, 0.0, 0.0)
         range(2_000_000L, hypot(5.0, 15.0))

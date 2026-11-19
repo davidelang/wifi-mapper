@@ -329,6 +329,14 @@ JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_mapPoses(JNIEn
     return bytes_of(env, out, n);
 }
 
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_livePoses(JNIEnv *env, jclass cls, jlong handle) {
+    uint8_t *out = NULL;
+    int n = 0;
+    (void)cls;
+    if (walk_live_poses((Walk *)(intptr_t)handle, &out, &n) != WALK_OK) return NULL;
+    return bytes_of(env, out, n);
+}
+
 JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_mapClose(JNIEnv *env, jclass cls, jlong handle) {
     (void)env;
     (void)cls;

@@ -95,6 +95,7 @@ int walk_map_index(WalkRead *r, uint8_t **out, int *out_len);
 int walk_map_scan_count(WalkRead *r);
 int walk_map_max_seq(WalkRead *r);
 int walk_map_poses(WalkRead *r, int limit, uint8_t **out, int *out_len);
+int walk_live_poses(Walk *w, uint8_t **out, int *out_len);
 
 /* Fast fold of one stretch. The numeric fit lives here. out is ok, grade, tx, ty, scale, residual, n, first, last, moving. */
 void walk_fast_clear(void);

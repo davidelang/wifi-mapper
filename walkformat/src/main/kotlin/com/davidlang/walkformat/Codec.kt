@@ -310,6 +310,12 @@ class WalkWriter(val file: File, val header: Header) {
 
     fun snapshot(): Snapshot = Snapshot(emptyList(), emptyList())
 
+    fun livePoses(): ByteArray? {
+        val open = synchronized(lock) { handle }
+        if (open == 0L) return null
+        return Engine.livePoses(open)
+    }
+
     fun readMaps(): List<RawFrame> {
         val blob = synchronized(lock) {
             if (handle == 0L) return emptyList()

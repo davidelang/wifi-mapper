@@ -49,6 +49,9 @@ class WalkSession(val file: File, val trackFile: File) {
         return framesToLines(track.readMaps())
     }
 
+    /** Poses of scans written so far. The caller drops the list. */
+    fun livePoses(): ByteArray? = official.livePoses()
+
     /** Assembled records, including bytes not yet synced. A new list each call. */
     fun readRecords(): List<RecordedLine> {
         val rows = ArrayList<RecordedLine>()
@@ -112,6 +115,65 @@ fun trackFileFor(official: File): File {
     return File(official.parentFile, base + ".track")
 }
 
+/** One scan line per pose group. Built for a draw and not retained. */
+internal fun posesToScanLines(rows: List<MappedPose>): List<RecordedLine> {
+    val out = ArrayList<RecordedLine>()
+    var i = 0
+    while (i < rows.size) {
+        val head = rows[i]
+        val bssids = ArrayList<BssidObs>()
+        var j = i
+        while (j < rows.size && rows[j].seq == head.seq) {
+            val row = rows[j]
+            if (row.bssid.isNotEmpty()) {
+                bssids += BssidObs(
+                    bssid = row.bssid,
+                    rssi = row.rssi,
+                    freqMhz = row.freq,
+                    heardUs = 0L,
+                    ssid = row.ssid.ifEmpty { null },
+                    outOfPlan = if (row.outOfPlan) true else null,
+                )
+            }
+            j++
+        }
+        out += RecordedLine(
+            seq = head.seq,
+            type = "scan",
+            device = "",
+            run = head.run,
+            level = head.level,
+            clocks = Clocks(head.utcMs, 0L),
+            bssids = bssids.ifEmpty { null },
+            location = locationFromPose(head),
+            mapX = if (head.frame == "map") head.x else null,
+            mapY = if (head.frame == "map") head.y else null,
+            sourceRun = head.run.ifEmpty { null },
+            unplaced = if (head.unplaced) true else null,
+        )
+        i = j
+    }
+    return out
+}
+
+private fun locationFromPose(row: MappedPose): LocationSnapshot? {
+    return when {
+        row.frame == "steps" -> LocationSnapshot(
+            steps = StepSample(0L, null, 0.0, row.x, row.y),
+            goodSource = "steps",
+        )
+        row.frame == "gps" -> LocationSnapshot(gpsEastM = row.x, gpsNorthM = row.y, goodSource = "gps")
+        row.frame.startsWith("ar:") -> {
+            val generation = row.frame.removePrefix("ar:").toIntOrNull() ?: 0
+            LocationSnapshot(
+                arcore = ArFix("TRACKING", generation, ArPose(row.x, 0.0, row.y, 0.0, 0.0, 0.0, 1.0)),
+                goodSource = "arcore",
+            )
+        }
+        else -> null
+    }
+}
+
 internal fun linesFromIndex(bytes: ByteArray): List<RecordedLine> {
     return framesToLines(com.davidlang.walkformat.Bags.unpackRecords(bytes))
 }
@@ -125,6 +187,7 @@ internal class MappedPose(
     val rssi: Int,
     val freq: Int,
     val unplaced: Boolean,
+    val outOfPlan: Boolean,
     val frame: String,
     val level: String,
     val run: String,
@@ -147,12 +210,13 @@ internal fun decodeMappedPoses(bytes: ByteArray): List<MappedPose> {
         val rssi = buf.int
         val freq = buf.int
         val unplaced = buf.get().toInt() != 0
+        val outOfPlan = buf.get().toInt() != 0
         val frame = readZ(buf)
         val level = readZ(buf)
         val run = readZ(buf)
         val bssid = readZ(buf)
         val ssid = readZ(buf)
-        rows += MappedPose(seq, scanIndex, utc, x, y, rssi, freq, unplaced, frame, level, run, bssid, ssid)
+        rows += MappedPose(seq, scanIndex, utc, x, y, rssi, freq, unplaced, outOfPlan, frame, level, run, bssid, ssid)
     }
     return rows
 }
@@ -174,7 +238,14 @@ internal fun heardFromPoses(rows: List<MappedPose>, hiddenSsids: Set<String>, hi
     val radios = LinkedHashMap<String, HeardRadio>()
     for (row in rows) {
         if (row.unplaced || row.bssid.isEmpty()) continue
-        val obs = BssidObs(row.bssid, row.rssi, row.freq, 0L, ssid = row.ssid.ifEmpty { null })
+        val obs = BssidObs(
+            row.bssid,
+            row.rssi,
+            row.freq,
+            0L,
+            ssid = row.ssid.ifEmpty { null },
+            outOfPlan = if (row.outOfPlan) true else null,
+        )
         if (hiddenObs(obs, hiddenSsids, hiddenBssids)) continue
         if (!obs.ssid.isNullOrEmpty()) ssids += obs.ssid
         val key = obs.bssid.lowercase()

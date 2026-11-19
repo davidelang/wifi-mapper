@@ -1123,7 +1123,14 @@ class LevelMapActivity : Activity() {
         for ((seq, group) in grouped) {
             val head = group[0]
             val observations = group.filter { it.bssid.isNotEmpty() }.map { row ->
-                BssidObs(row.bssid, row.rssi, row.freq, 0L, ssid = row.ssid.ifEmpty { null })
+                BssidObs(
+                    row.bssid,
+                    row.rssi,
+                    row.freq,
+                    0L,
+                    ssid = row.ssid.ifEmpty { null },
+                    outOfPlan = if (row.outOfPlan) true else null,
+                )
             }
             val blob = loudest(observations, query) ?: continue
             val frame = head.frame

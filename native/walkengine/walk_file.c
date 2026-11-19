@@ -19,6 +19,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+typedef struct MapPose MapPose;
+static void note_live_scan(Walk *w, const Val *val);
+
 static long page_size(void) {
     long p = sysconf(_SC_PAGESIZE);
     return p > 0 ? p : 4096;
@@ -63,9 +66,13 @@ struct Walk {
     int active_slot;
     pthread_mutex_t lock;
     int unsynced;
+    MapPose *poses;
+    int nposes;
+    int cposes;
+    int scan_n;
 };
 
-typedef struct MapPose {
+struct MapPose {
     int seq;
     int scan_i;
     int64_t utc_ms;
@@ -74,12 +81,13 @@ typedef struct MapPose {
     int rssi;
     int freq;
     int unplaced;
+    int out_of_plan;
     char frame[32];
     char level[128];
     char run[128];
     char bssid[32];
     char ssid[128];
-} MapPose;
+};
 
 struct WalkRead {
     int fd;
@@ -316,6 +324,7 @@ static int capture_scan(WalkRead *r, const Val *scan) {
             if (obs == NULL || obs->tag != BAG_MAP) continue;
             one.rssi = vint(val_map_get(obs, "rssi"), 0);
             one.freq = vint(val_map_get(obs, "freq_mhz"), 0);
+            one.out_of_plan = val_truth(val_map_get(obs, "out_of_plan"));
             copy_cap(one.bssid, (int)sizeof(one.bssid), vstr(val_map_get(obs, "bssid")));
             copy_cap(one.ssid, (int)sizeof(one.ssid), vstr(val_map_get(obs, "ssid")));
             if (add_pose(r, &one) != 0) return -1;
@@ -323,6 +332,20 @@ static int capture_scan(WalkRead *r, const Val *scan) {
         return 0;
     }
     return add_pose(r, &row);
+}
+
+static void note_live_scan(Walk *w, const Val *val) {
+    WalkRead scratch;
+    memset(&scratch, 0, sizeof(scratch));
+    scratch.poses = w->poses;
+    scratch.nposes = w->nposes;
+    scratch.cposes = w->cposes;
+    scratch.scan_n = w->scan_n;
+    capture_scan(&scratch, val);
+    w->poses = scratch.poses;
+    w->nposes = scratch.nposes;
+    w->cposes = scratch.cposes;
+    w->scan_n = scratch.scan_n;
 }
 
 static int put_zstr(Buf *b, const char *s) {
@@ -544,15 +567,16 @@ int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len) 
         pthread_mutex_unlock(&w->lock);
         return WALK_ENCODE;
     }
-    val_free(val);
     buf_free(&payload);
     if (w->end > w->reserve || (uint64_t)frame.n > w->reserve - w->end) {
+        val_free(val);
         buf_free(&frame);
         pthread_mutex_unlock(&w->lock);
         return WALK_FULL;
     }
     rc = ensure_mapped(w, w->end + (uint64_t)frame.n);
     if (rc != WALK_OK) {
+        val_free(val);
         buf_free(&frame);
         pthread_mutex_unlock(&w->lock);
         return rc;
@@ -561,6 +585,8 @@ int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len) 
     __sync_synchronize();
     publish(w, w->end + (uint64_t)frame.n);
     buf_free(&frame);
+    if (strcmp(type, "scan") == 0) note_live_scan(w, val);
+    val_free(val);
     pthread_mutex_unlock(&w->lock);
     return WALK_OK;
 }
@@ -613,6 +639,7 @@ void walk_close(Walk *w) {
     if (w->base != NULL && w->reserve != 0) munmap(w->base, (size_t)w->reserve);
     if (w->fd >= 0) close(w->fd);
     schema_free(w->schema);
+    free(w->poses);
     pthread_mutex_destroy(&w->lock);
     free(w);
 }
@@ -755,13 +782,43 @@ int walk_map_poses(WalkRead *r, int limit, uint8_t **out, int *out_len) {
         if (buf_u32(&bags, (uint32_t)row->seq) != 0 || buf_u32(&bags, (uint32_t)row->scan_i) != 0 ||
             buf_i64(&bags, row->utc_ms) != 0 || buf_f64(&bags, row->x) != 0 || buf_f64(&bags, row->y) != 0 ||
             buf_u32(&bags, (uint32_t)row->rssi) != 0 || buf_u32(&bags, (uint32_t)row->freq) != 0 ||
-            buf_u8(&bags, (unsigned)row->unplaced) != 0 || put_zstr(&bags, row->frame) != 0 ||
-            put_zstr(&bags, row->level) != 0 || put_zstr(&bags, row->run) != 0 ||
+            buf_u8(&bags, (unsigned)row->unplaced) != 0 || buf_u8(&bags, (unsigned)row->out_of_plan) != 0 ||
+            put_zstr(&bags, row->frame) != 0 || put_zstr(&bags, row->level) != 0 || put_zstr(&bags, row->run) != 0 ||
             put_zstr(&bags, row->bssid) != 0 || put_zstr(&bags, row->ssid) != 0) {
             buf_free(&bags);
             return WALK_IO;
         }
     }
+    *out = bags.p;
+    *out_len = bags.n;
+    return WALK_OK;
+}
+
+int walk_live_poses(Walk *w, uint8_t **out, int *out_len) {
+    Buf bags;
+    int i;
+    if (w == NULL || out == NULL || out_len == NULL) return WALK_ENCODE;
+    pthread_mutex_lock(&w->lock);
+    buf_init(&bags);
+    if (buf_u32(&bags, (uint32_t)w->nposes) != 0) {
+        buf_free(&bags);
+        pthread_mutex_unlock(&w->lock);
+        return WALK_IO;
+    }
+    for (i = 0; i < w->nposes; i++) {
+        MapPose *row = &w->poses[i];
+        if (buf_u32(&bags, (uint32_t)row->seq) != 0 || buf_u32(&bags, (uint32_t)row->scan_i) != 0 ||
+            buf_i64(&bags, row->utc_ms) != 0 || buf_f64(&bags, row->x) != 0 || buf_f64(&bags, row->y) != 0 ||
+            buf_u32(&bags, (uint32_t)row->rssi) != 0 || buf_u32(&bags, (uint32_t)row->freq) != 0 ||
+            buf_u8(&bags, (unsigned)row->unplaced) != 0 || buf_u8(&bags, (unsigned)row->out_of_plan) != 0 ||
+            put_zstr(&bags, row->frame) != 0 || put_zstr(&bags, row->level) != 0 || put_zstr(&bags, row->run) != 0 ||
+            put_zstr(&bags, row->bssid) != 0 || put_zstr(&bags, row->ssid) != 0) {
+            buf_free(&bags);
+            pthread_mutex_unlock(&w->lock);
+            return WALK_IO;
+        }
+    }
+    pthread_mutex_unlock(&w->lock);
     *out = bags.p;
     *out_len = bags.n;
     return WALK_OK;

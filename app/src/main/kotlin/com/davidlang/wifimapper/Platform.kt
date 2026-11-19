@@ -1288,9 +1288,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
             if (cycle == null) return
             val responders = labelled.filter { it.responder != null && it.obs.outOfPlan != true }
-            if (canRange() && responders.isNotEmpty()) ranging.submit(cycle, responders, snap)
+            val waitRtt = canRange() && responders.isNotEmpty()
+            if (waitRtt) ranging.submit(cycle, responders, snap)
             lastSubmittedSeq = cycle
-            if (canRange() && responders.isNotEmpty()) awaitRanging(cycle, rttWaitMs)
+            awaitProbes(gen, cycle, waitRtt, uwbRanger != null)
             awaitBleWindow(gen)
             val seq = writeSeq { recorder.commitStaged() }
             if (seq == null) return
@@ -1575,6 +1576,25 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             } catch (_: InterruptedException) {
                 return
             }
+        }
+    }
+
+    /** RTT and UWB share one deadline. A result or a finished range ends that half early. */
+    private fun awaitProbes(gen: Int, seq: Int, waitRtt: Boolean, waitUwb: Boolean) {
+        val end = SystemClock.elapsedRealtime() + rttWaitMs
+        while (running && generation == gen && SystemClock.elapsedRealtime() < end) {
+            val rttDone = !waitRtt || (lastSubmittedSeq >= seq && !ranging.busy(seq))
+            val uwbDone = !waitUwb || !recorder.uwbWaiting()
+            if (rttDone && uwbDone) break
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        try {
+            recorder.sealUwbCycle()
+        } catch (_: IllegalStateException) {
         }
     }
 

@@ -58,7 +58,7 @@ internal fun uwbAngleSupport(context: Context): Pair<Boolean, Boolean>? {
  * Ranging session on the public UWB API. BLE advertisements carry the out-of-band
  * parameters: address, complex channel, session id, and the 8-byte static STS key.
  * A peer is another phone running this app, or a FiRa MAC 1.3 device that advertises
- * that same blob. The Wi-Fi scan does not wait for this.
+ * that same blob. The Wi-Fi scan waits for this cycle's results alongside RTT.
  */
 class UwbRanger(
     private val context: Context,

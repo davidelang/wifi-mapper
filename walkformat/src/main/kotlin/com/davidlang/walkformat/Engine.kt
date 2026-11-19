@@ -55,6 +55,7 @@ object Engine {
     @JvmStatic external fun mapScanCount(handle: Long): Int
     @JvmStatic external fun mapMaxSeq(handle: Long): Int
     @JvmStatic external fun mapPoses(handle: Long, limit: Int): ByteArray?
+    @JvmStatic external fun livePoses(handle: Long): ByteArray?
     @JvmStatic external fun mapClose(handle: Long)
     @JvmStatic external fun fastClear()
     @JvmStatic external fun fastHas(key: String): Int

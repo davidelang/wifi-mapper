@@ -192,13 +192,12 @@ class WalkRecorder(
     private val trail = ArrayList<RecordedLine>()
     private val markLines = ArrayList<RecordedLine>()
     private val pauseBle = ArrayList<RecordedLine>()
-    private val summaryByBssid = LinkedHashMap<String, RecordedLine>()
-    private val scanPoses = ArrayList<RecordedLine>()
     private var pendingStop: StopFold? = null
     private val anchorByGeneration = HashMap<Int, NorthAnchor>()
     private val stopRun = ArrayList<RecordedLine>()
-    private val stopDiff = ArrayList<Fix>()
+    private val sinceMove = ArrayList<HeldDiff>()
     private val uwbBuf = ArrayList<UwbNote>()
+    private var uwbAccept = false
     private val rttNotes = ArrayList<RttNote>()
     private var staged: StagedScan? = null
     @Volatile var drawFailure: String? = null
@@ -339,12 +338,11 @@ class WalkRecorder(
         trail.clear()
         markLines.clear()
         pauseBle.clear()
-        summaryByBssid.clear()
-        scanPoses.clear()
         anchorByGeneration.clear()
         stopRun.clear()
-        stopDiff.clear()
+        sinceMove.clear()
         uwbBuf.clear()
+        uwbAccept = false
         rttNotes.clear()
         pendingStop = null
         appendedSinceLog = 0
@@ -445,6 +443,8 @@ class WalkRecorder(
         }
         judged.forEach { distinct += it.bssid }
         staged = StagedScan(clocks, judged, location, association, cached, resultsUpdated, requestedUs)
+        uwbAccept = true
+        uwbBuf.clear()
         return scanLines
     }
 
@@ -453,6 +453,7 @@ class WalkRecorder(
     fun commitStaged(): Int {
         val held = staged ?: return 0
         staged = null
+        uwbAccept = false
         check(session != null) { "no open run" }
         val carried = uwbBuf.toList()
         uwbBuf.clear()
@@ -658,8 +659,19 @@ class WalkRecorder(
     @Synchronized
     fun addUwb(clocks: Clocks, sighting: UwbSighting): Int {
         check(session != null) { "no open run" }
+        if (staged == null || !uwbAccept) return scanLog.lastOrNull()?.seq ?: 0
         uwbBuf += UwbNote(clocks, sighting)
         return scanLog.lastOrNull()?.seq ?: 0
+    }
+
+    /** True while this cycle is still waiting for its first UWB result. */
+    @Synchronized
+    fun uwbWaiting(): Boolean = staged != null && uwbAccept && uwbBuf.isEmpty()
+
+    /** Further UWB results belong to a later cycle. Results already taken stay on this scan. */
+    @Synchronized
+    fun sealUwbCycle() {
+        uwbAccept = false
     }
 
     /** UWB from this cycle is written with the staged scan. A finished scan is not rewritten. */
@@ -794,10 +806,12 @@ class WalkRecorder(
 
     fun liveIndex(): PlacementIndex? = publishedPlace.index
 
-    /** Scan poses and marks. The 2 Hz trail is not drawn. */
+    /** Scan poses and marks for this draw. The list is not kept. The 2 Hz trail is not drawn. */
     fun drawSnapshot(): List<RecordedLine> = synchronized(this) {
-        val out = ArrayList<RecordedLine>(scanPoses.size + markLines.size)
-        out.addAll(scanPoses)
+        val poses = session?.livePoses()
+        val scans = if (poses == null) emptyList() else posesToScanLines(decodeMappedPoses(poses))
+        val out = ArrayList<RecordedLine>(scans.size + markLines.size)
+        out.addAll(scans)
         out.addAll(markLines)
         out
     }
@@ -951,12 +965,11 @@ class WalkRecorder(
             trail.clear()
             markLines.clear()
             pauseBle.clear()
-            summaryByBssid.clear()
-            scanPoses.clear()
             anchorByGeneration.clear()
             stopRun.clear()
-            stopDiff.clear()
+            sinceMove.clear()
             uwbBuf.clear()
+            uwbAccept = false
             rttNotes.clear()
             marksBySeq.clear()
             pendingPlace.clear()
@@ -1160,13 +1173,13 @@ class WalkRecorder(
                 stopRun += graded
             } else {
                 stopRun.clear()
-                stopDiff.clear()
+                sinceMove.clear()
             }
             trail += graded
         }
         if (type == "gps") {
             val fix = graded.location?.gps
-            if (fix != null && stopRun.size >= 2) stopDiff += fix
+            if (fix != null) sinceMove += HeldDiff(graded.clocks.monoUs, fix)
         }
         if (type == "mark") {
             marksBySeq[seq] = OpenMark(level, stamped, markBssid)
@@ -1176,28 +1189,6 @@ class WalkRecorder(
         if (type == "scan") {
             for (obs in graded.bssids.orEmpty()) {
                 if (obs.outOfPlan == true) outOfPlanCount += 1
-                val key = obs.bssid.lowercase()
-                val prior = if (scanSeq != null) summaryByBssid[key] else null
-                val priorObs = prior?.bssids?.firstOrNull()
-                summaryByBssid[key] = if (prior != null && priorObs != null) {
-                    prior.copy(bssids = listOf(priorObs.copy(rtt = obs.rtt ?: priorObs.rtt)))
-                } else {
-                    retainedForMap(graded.copy(bssids = listOf(obs)))
-                }
-            }
-            val slim = retainedForMap(graded)
-            if (scanSeq != null) {
-                val idx = scanPoses.indexOfLast { it.seq == scanSeq }
-                if (idx >= 0) {
-                    val prior = scanPoses[idx]
-                    val merged = prior.bssids.orEmpty().map { old ->
-                        val next = graded.bssids.orEmpty().firstOrNull { it.bssid.equals(old.bssid, ignoreCase = true) }
-                        if (next?.rtt != null) old.copy(rtt = next.rtt) else old
-                    }
-                    scanPoses[idx] = prior.copy(bssids = merged)
-                }
-            } else {
-                scanPoses += slim
             }
         }
         if (type == "ble" && graded.bleAds.orEmpty().any { it.duringPause == true }) pauseBle += graded
@@ -1260,10 +1251,12 @@ class WalkRecorder(
             push(east, north, fix, fix.source == "differential")
         }
         val origin = gpsOrigins[level]
+        val start = stopRun.first().clocks.monoUs
         if (origin != null) {
-            for (fix in stopDiff) {
-                val (east, north) = localMeters(fix.lat, fix.lon, origin.lat, origin.lon)
-                push(east, north, fix, true)
+            for (held in sinceMove) {
+                if (held.monoUs < start) continue
+                val (east, north) = localMeters(held.fix.lat, held.fix.lon, origin.lat, origin.lon)
+                push(east, north, held.fix, true)
             }
         }
         val n = packed.size / 8
@@ -1418,32 +1411,29 @@ class WalkRecorder(
         for (key in keys) {
             val placement = drawn.getValue(key)
             val prevMem = job.prevDrawn[key]
-            if (prevMem != null && gradeRank(placement.grade) < gradeRank(prevMem.grade)) {
-                val unused = placement.rejected.filter { it.reason == REJECT_RESIDUAL }.maxByOrNull { it.residualM }
-                if (unused != null && (pendingUnusedFixM == null || unused.residualM > pendingUnusedFixM!!)) {
-                    pendingUnusedFixM = unused.residualM
-                }
-                book.drawn[key] = prevMem
-                continue
-            }
-            if (prevMem != null && gradeRank(placement.grade) == gradeRank(prevMem.grade)) {
+            if (prevMem != null) {
+                val oldRank = anchorRank(prevMem)
+                val newRank = anchorRank(placement)
                 val venueTie = (prevMem.into ?: INTO_WALK) == INTO_VENUE &&
                     (placement.into ?: INTO_WALK) == INTO_VENUE
-                if (venueTie) {
-                    val rank = gradeRank(placement.grade)
-                    val move = com.davidlang.walkformat.Engine.anchorMove(
-                        rank,
-                        rank,
-                        prevMem.accuracyM ?: 0.0,
-                        placement.accuracyM ?: 0.0,
-                        1,
-                        rank,
-                        rank,
-                    )
-                    if (move == 0) {
-                        book.drawn[key] = prevMem
-                        continue
+                val move = com.davidlang.walkformat.Engine.anchorMove(
+                    oldRank,
+                    newRank,
+                    prevMem.accuracyM ?: 0.0,
+                    placement.accuracyM ?: 0.0,
+                    if (venueTie) 1 else 0,
+                    gradeRank(placement.grade),
+                    gradeRank(prevMem.grade),
+                )
+                val sameRankOpen = oldRank == newRank && !venueTie &&
+                    gradeRank(placement.grade) >= gradeRank(prevMem.grade)
+                if (move == 0 && !sameRankOpen) {
+                    val unused = placement.rejected.filter { it.reason == REJECT_RESIDUAL }.maxByOrNull { it.residualM }
+                    if (unused != null && (pendingUnusedFixM == null || unused.residualM > pendingUnusedFixM!!)) {
+                        pendingUnusedFixM = unused.residualM
                     }
+                    book.drawn[key] = prevMem
+                    continue
                 }
             }
             if (prevMem != null && !placementChanged(prevMem, placement)) {
@@ -1478,6 +1468,12 @@ class WalkRecorder(
             if (book.drawn.isEmpty()) null else book.placementIndex(),
             HashMap(book.drawn),
         )
+    }
+
+    /** Venue tie outranks a walk-local fit of the same grade. Grade stays a separate argument. */
+    private fun anchorRank(placement: StretchPlacement): Int {
+        val grade = gradeRank(placement.grade)
+        return if ((placement.into ?: INTO_WALK) == INTO_VENUE) grade + 4 else grade
     }
 
     private fun compassOf(key: StretchRef): Double {
@@ -1574,6 +1570,8 @@ private fun mergeRtt(prev: RttFix?, next: RttFix): RttFix {
 }
 
 private class StopFold(val n: Int, val nEff: Double, val rho: Double, val source: String, val spanS: Double)
+
+private class HeldDiff(val monoUs: Long, val fix: Fix)
 
 private fun metersToLatLon(east: Double, north: Double, lat0: Double, lon0: Double): Pair<Double, Double> {
     val lat = lat0 + Math.toDegrees(north / 6378137.0)
