@@ -193,6 +193,8 @@ class WalkRecorder(
     private val markLines = ArrayList<RecordedLine>()
     private val pauseBle = ArrayList<RecordedLine>()
     private val summaryByBssid = LinkedHashMap<String, RecordedLine>()
+    private val scanPoses = ArrayList<RecordedLine>()
+    private var pendingStop: StopFold? = null
     private val anchorByGeneration = HashMap<Int, NorthAnchor>()
     private val stopRun = ArrayList<RecordedLine>()
     private val stopDiff = ArrayList<Fix>()
@@ -338,11 +340,13 @@ class WalkRecorder(
         markLines.clear()
         pauseBle.clear()
         summaryByBssid.clear()
+        scanPoses.clear()
         anchorByGeneration.clear()
         stopRun.clear()
         stopDiff.clear()
         uwbBuf.clear()
         rttNotes.clear()
+        pendingStop = null
         appendedSinceLog = 0
         batchWindowMs = info.bleWindowMs?.takeIf { it > 0L } ?: WalkConstants.BLE_WINDOW_MS
         marksBySeq.clear()
@@ -790,13 +794,11 @@ class WalkRecorder(
 
     fun liveIndex(): PlacementIndex? = publishedPlace.index
 
-    /** Trail, marks, pause advertisements, and one summary scan per BSSID. */
+    /** Scan poses and marks. The 2 Hz trail is not drawn. */
     fun drawSnapshot(): List<RecordedLine> = synchronized(this) {
-        val out = ArrayList<RecordedLine>(trail.size + markLines.size + pauseBle.size + summaryByBssid.size)
-        out.addAll(trail)
+        val out = ArrayList<RecordedLine>(scanPoses.size + markLines.size)
+        out.addAll(scanPoses)
         out.addAll(markLines)
-        out.addAll(pauseBle)
-        out.addAll(summaryByBssid.values)
         out
     }
 
@@ -950,6 +952,7 @@ class WalkRecorder(
             markLines.clear()
             pauseBle.clear()
             summaryByBssid.clear()
+            scanPoses.clear()
             anchorByGeneration.clear()
             stopRun.clear()
             stopDiff.clear()
@@ -1137,7 +1140,13 @@ class WalkRecorder(
             levelBleRecord = if (type == "level") levelBleRecord else null,
             errorClass = if (type == "placement_error") errorClass else null,
             errorText = if (type == "placement_error") errorText else null,
+            stopN = if (type == "scan") pendingStop?.n else null,
+            stopNEff = if (type == "scan") pendingStop?.nEff else null,
+            stopRho = if (type == "scan") pendingStop?.rho else null,
+            stopSource = if (type == "scan") pendingStop?.source else null,
+            stopSpanS = if (type == "scan") pendingStop?.spanS else null,
         )
+        pendingStop = null
         val graded = if (type == "scan") {
             val known = book.gradeOf(line)
             if (known == null) line else line.copy(stretchGrade = known.first, stretchYaw = known.second)
@@ -1176,6 +1185,20 @@ class WalkRecorder(
                     retainedForMap(graded.copy(bssids = listOf(obs)))
                 }
             }
+            val slim = retainedForMap(graded)
+            if (scanSeq != null) {
+                val idx = scanPoses.indexOfLast { it.seq == scanSeq }
+                if (idx >= 0) {
+                    val prior = scanPoses[idx]
+                    val merged = prior.bssids.orEmpty().map { old ->
+                        val next = graded.bssids.orEmpty().firstOrNull { it.bssid.equals(old.bssid, ignoreCase = true) }
+                        if (next?.rtt != null) old.copy(rtt = next.rtt) else old
+                    }
+                    scanPoses[idx] = prior.copy(bssids = merged)
+                }
+            } else {
+                scanPoses += slim
+            }
         }
         if (type == "ble" && graded.bleAds.orEmpty().any { it.duringPause == true }) pauseBle += graded
         appendedSinceLog += 1
@@ -1205,27 +1228,83 @@ class WalkRecorder(
     }
 
     private fun stopMean(location: LocationSnapshot?): LocationSnapshot? {
-        if (location?.gps == null || stopRun.size < 2) return location
-        val gps = location.gps
-        val diffs = stopDiff.toList()
-        val use = if (diffs.isNotEmpty()) diffs else stopRun.mapNotNull { it.location?.gps }
-        if (use.isEmpty()) return location
-        val mean = gps.copy(
-            lat = use.map { it.lat }.average(),
-            lon = use.map { it.lon }.average(),
-            accuracyM = averageOf(use.mapNotNull { it.accuracyM }) ?: gps.accuracyM,
-            altitudeM = averageOf(use.mapNotNull { it.altitudeM }) ?: gps.altitudeM,
-            verticalAccuracyM = averageOf(use.mapNotNull { it.verticalAccuracyM }) ?: gps.verticalAccuracyM,
-            timeMs = use.mapNotNull { it.timeMs }.maxOrNull() ?: gps.timeMs,
-            source = if (diffs.isNotEmpty()) "differential" else gps.source,
+        pendingStop = null
+        if (stopRun.size < 2) return location
+        val level = levelId ?: return location
+        val packed = ArrayList<Double>()
+        fun push(east: Double, north: Double, fix: Fix, differential: Boolean) {
+            val alt = fix.altitudeM
+            val acc = fix.accuracyM
+            val vacc = fix.verticalAccuracyM
+            val hasSigma = acc != null && acc.isFinite() && acc > 0.0
+            val hasAlt = alt != null && alt.isFinite()
+            val hasV = vacc != null && vacc.isFinite() && vacc > 0.0
+            var flags = 0
+            if (hasSigma) flags = flags or 1
+            if (hasAlt) flags = flags or 2
+            if (hasV) flags = flags or 4
+            if (differential) flags = flags or 8
+            packed.add(east)
+            packed.add(north)
+            packed.add(alt ?: 0.0)
+            packed.add(if (hasSigma) acc!! else 0.0)
+            packed.add(if (hasV) vacc!! else 0.0)
+            packed.add((fix.timeMs ?: 0L).toDouble())
+            packed.add(flags.toDouble())
+            packed.add(0.0)
+        }
+        for (line in stopRun) {
+            val fix = line.location?.gps ?: continue
+            val east = line.location?.gpsEastM ?: continue
+            val north = line.location?.gpsNorthM ?: continue
+            push(east, north, fix, fix.source == "differential")
+        }
+        val origin = gpsOrigins[level]
+        if (origin != null) {
+            for (fix in stopDiff) {
+                val (east, north) = localMeters(fix.lat, fix.lon, origin.lat, origin.lon)
+                push(east, north, fix, true)
+            }
+        }
+        val n = packed.size / 8
+        if (n == 0) return location
+        val out = DoubleArray(12)
+        val info = runInfo
+        val estimated = if ((info?.stopCorrSource ?: "estimated") == "time") 0 else 1
+        val rc = com.davidlang.walkformat.Engine.stopMean(
+            packed.toDoubleArray(),
+            n,
+            estimated,
+            info?.gpsCorrTimeS ?: 30.0,
+            info?.stopCorrMinFixes ?: 10,
+            out,
         )
-        val east = stopRun.mapNotNull { it.location?.gpsEastM }
-        val north = stopRun.mapNotNull { it.location?.gpsNorthM }
-        return location.copy(
-            gps = mean,
-            gpsEastM = averageOf(east) ?: location.gpsEastM,
-            gpsNorthM = averageOf(north) ?: location.gpsNorthM,
-        )
+        if (rc != com.davidlang.walkformat.Engine.OK || out[11] == 0.0) return location
+        val east = out[0]
+        val north = out[1]
+        val differential = out[10] != 0.0
+        val source = when {
+            differential -> "differential"
+            (info?.stopCorrSource ?: "estimated") == "time" -> "time"
+            else -> "estimated"
+        }
+        pendingStop = StopFold(out[5].toInt(), out[6], out[7], source, out[8])
+        val latLon = if (origin != null) metersToLatLon(east, north, origin.lat, origin.lon) else null
+        val gps = location?.gps
+        val mean = if (gps != null && latLon != null) {
+            gps.copy(
+                lat = latLon.first,
+                lon = latLon.second,
+                accuracyM = out[3],
+                altitudeM = if (out[9] != 0.0) out[2] else gps.altitudeM,
+                verticalAccuracyM = if (out[9] != 0.0) out[4] else gps.verticalAccuracyM,
+                source = if (differential) "differential" else gps.source,
+            )
+        } else {
+            gps
+        }
+        val base = location ?: LocationSnapshot()
+        return base.copy(gps = mean ?: base.gps, gpsEastM = east, gpsNorthM = north)
     }
 
     private fun noteLldp(line: RecordedLine) {
@@ -1344,10 +1423,8 @@ class WalkRecorder(
                 if (unused != null && (pendingUnusedFixM == null || unused.residualM > pendingUnusedFixM!!)) {
                     pendingUnusedFixM = unused.residualM
                 }
-                if (unused != null) {
-                    book.drawn[key] = prevMem
-                    continue
-                }
+                book.drawn[key] = prevMem
+                continue
             }
             if (prevMem != null && gradeRank(placement.grade) == gradeRank(prevMem.grade)) {
                 val venueTie = (prevMem.into ?: INTO_WALK) == INTO_VENUE &&
@@ -1496,7 +1573,14 @@ private fun mergeRtt(prev: RttFix?, next: RttFix): RttFix {
     return (kept ?: next).copy(status = status, attempts = attempts, successes = successes)
 }
 
-private fun averageOf(values: List<Double>): Double? = if (values.isEmpty()) null else values.average()
+private class StopFold(val n: Int, val nEff: Double, val rho: Double, val source: String, val spanS: Double)
+
+private fun metersToLatLon(east: Double, north: Double, lat0: Double, lon0: Double): Pair<Double, Double> {
+    val lat = lat0 + Math.toDegrees(north / 6378137.0)
+    val denom = 6378137.0 * kotlin.math.cos(Math.toRadians(lat0))
+    val lon = if (kotlin.math.abs(denom) < 1e-6) lon0 else lon0 + Math.toDegrees(east / denom)
+    return lat to lon
+}
 
 fun importRecording(bytes: ByteArray, catalog: LevelCatalog, dest: File) {
     dest.parentFile?.mkdirs()

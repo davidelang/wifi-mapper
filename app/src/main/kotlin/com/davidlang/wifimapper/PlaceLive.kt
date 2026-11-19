@@ -2,12 +2,6 @@ package com.davidlang.wifimapper
 
 import org.json.JSONObject
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.max
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * Per-stretch state for the open run. A pass folds the new lines into this and
@@ -22,7 +16,7 @@ internal class PlaceBook {
     val lastLocal = HashMap<StretchRef, Pair<Double, Double>>()
     val lastWritten = HashMap<StretchRef, StretchPlacement>()
     val rejectAtUtc = HashMap<StretchRef, Long>()
-    private val sums = HashMap<StretchRef, StretchSums>()
+    private var seededSettings = PlaceSettings()
     private val lastPosition = HashMap<StretchRef, RecordedLine>()
     private val poses = HashMap<StretchRef, ArrayList<PoseStamp>>()
     private var opening = emptySet<StretchRef>()
@@ -47,7 +41,7 @@ internal class PlaceBook {
         lastLocal.clear()
         lastWritten.clear()
         rejectAtUtc.clear()
-        sums.clear()
+        com.davidlang.walkformat.Engine.fastClear()
         lastPosition.clear()
         poses.clear()
         opening = emptySet()
@@ -89,7 +83,7 @@ internal class PlaceBook {
             val gps = line.location?.gps
             if (gps?.source == "differential") return false
             val key = placeKey(line) ?: continue
-            val state = sums[key] ?: return false
+            if (com.davidlang.walkformat.Engine.fastHas(fastId(key)) == 0) return false
             val placed = drawn[key] ?: return false
             if (placed.grade != GRADE_STRONG && placed.grade != GRADE_SOLID) return false
             if (placed.headingDriftRadPerM != null) return false
@@ -101,53 +95,74 @@ internal class PlaceBook {
                 val prev = lastPosition[key]
                 if (prev != null && prev.seq != line.seq && stillPair(prev, line)) return false
             }
-            if (gps != null && fixMeters(line, state.settings) != null) {
+            if (gps != null && fixMeters(line, seededSettings) != null) {
                 val time = gps.timeMs ?: return false
-                if (time in state.times) return false
+                if (com.davidlang.walkformat.Engine.fastTime(fastId(key), time) == 1) return false
             }
         }
         return true
     }
 
-    /** Fold [batch] with the sums already held. Does not scan older lines. */
+    /** Fold [batch] through the native fast fit. Does not scan older lines. */
     fun fast(batch: List<RecordedLine>, settings: PlaceSettings): TouchedPlacements {
         val touched = LinkedHashSet<StretchRef>()
-        val nextSums = HashMap<StretchRef, StretchSums>()
-        for ((key, state) in sums) nextSums[key] = state
         val grouped = LinkedHashMap<StretchRef, LinkedHashMap<Long, MutableList<RecordedLine>>>()
         for (line in batch) {
             val key = placeKey(line) ?: continue
             touched.add(key)
-            if (nextSums[key] == null) return failFast(batch, settings)
+            if (com.davidlang.walkformat.Engine.fastHas(fastId(key)) == 0) return failFast(batch, settings)
             val gps = line.location?.gps ?: continue
             if (fixMeters(line, settings) == null) continue
             val time = gps.timeMs ?: return failFast(batch, settings)
             grouped.getOrPut(key) { LinkedHashMap() }.getOrPut(time) { ArrayList() }.add(line)
         }
-        for ((key, byTime) in grouped) {
-            var current = nextSums[key] ?: return failFast(batch, settings)
-            for ((time, group) in byTime) {
-                if (time in current.times) return failFast(batch, settings)
-                val point = oneFix(key, time, group, settings) ?: continue
-                if (!fastPointOk(key, current, point, settings)) return failFast(batch, settings)
-                current = current.add(point, time)
-            }
-            nextSums[key] = current
-        }
         if (touched.isEmpty()) return TouchedPlacements(HashMap(closed), HashMap(drawn))
         val closedOut = HashMap(closed)
         val drawnOut = HashMap(drawn)
-        for (key in touched) {
-            val state = nextSums[key] ?: continue
+        val pack = fastPack(settings)
+        for ((key, byTime) in grouped) {
+            val id = fastId(key)
             val prev = drawn[key] ?: return failFast(batch, settings)
-            val placement = placementFrom(key, state, prev, settings)
-            if (placement.grade != GRADE_STRONG && placement.grade != GRADE_SOLID) return failFast(batch, settings)
-            if (placement.rejected.isNotEmpty()) return failFast(batch, settings)
+            var placement = prev
+            for ((time, group) in byTime) {
+                if (com.davidlang.walkformat.Engine.fastTime(id, time) == 1) return failFast(batch, settings)
+                val point = oneFix(key, time, group, settings) ?: continue
+                val out = DoubleArray(10)
+                val rc = com.davidlang.walkformat.Engine.fastAdd(
+                    id,
+                    doubleArrayOf(point.lx, point.ly, point.wx, point.wy, point.acc, point.seq.toDouble(), point.timeMs.toDouble()),
+                    pack,
+                    fitYaw(key),
+                    if (key.frame == "gps") 1 else 0,
+                    if (key.frame.startsWith("ar:")) 1 else 0,
+                    out,
+                )
+                if (rc != com.davidlang.walkformat.Engine.OK || out[0] == 0.0) return failFast(batch, settings)
+                val grade = when (out[1].toInt()) {
+                    3 -> GRADE_SOLID
+                    2 -> GRADE_STRONG
+                    else -> GRADE_WEAK
+                }
+                if (grade != GRADE_STRONG && grade != GRADE_SOLID) return failFast(batch, settings)
+                placement = prev.copy(
+                    version = 0,
+                    grade = grade,
+                    tx = out[2],
+                    ty = out[3],
+                    scale = out[4],
+                    seqs = listOf(out[7].toInt(), out[8].toInt()).distinct().sorted(),
+                    residualM = if (out[6] >= 2.0) out[5] else prev.residualM,
+                    movingCount = if (out[9].toInt() == 0) null else out[9].toInt(),
+                    yawRad = null,
+                    rejected = emptyList(),
+                    bridge = null,
+                    into = INTO_WALK,
+                    headingDriftRadPerM = null,
+                )
+            }
             closedOut[key] = placement
             drawnOut[key] = placement
         }
-        sums.clear()
-        sums.putAll(nextSums)
         closed.clear()
         closed.putAll(closedOut)
         drawn.clear()
@@ -184,7 +199,7 @@ internal class PlaceBook {
     }
 
     private fun failFast(batch: List<RecordedLine>, settings: PlaceSettings): TouchedPlacements {
-        sums.clear()
+        com.davidlang.walkformat.Engine.fastClear()
         val venues = HashMap(fastVenues)
         for (level in levels) if (level !in venues) venues[level] = VenueMap.empty()
         if (fileSolve != null) return full(emptyList(), batch, venues, settings)
@@ -192,7 +207,8 @@ internal class PlaceBook {
     }
 
     private fun reseed(snapshot: List<RecordedLine>, venues: Map<String, VenueMap>, settings: PlaceSettings) {
-        sums.clear()
+        com.davidlang.walkformat.Engine.fastClear()
+        seededSettings = settings
         for ((key, placement) in drawn) {
             if (placement.grade != GRADE_STRONG && placement.grade != GRADE_SOLID) continue
             if (placement.headingDriftRadPerM != null || placement.bridge == true) continue
@@ -201,97 +217,57 @@ internal class PlaceBook {
             val venue = venues[key.level] ?: VenueMap.empty()
             if (venue.gps.isNotEmpty() || venue.radios.isNotEmpty()) continue
             if (key.frame.startsWith("ar:") && compass[key] == null) continue
-            val seeded = seed(key, snapshot, settings) ?: continue
-            sums[key] = seeded
+            seed(key, snapshot, settings)
         }
     }
 
-    private fun seed(key: StretchRef, snapshot: List<RecordedLine>, settings: PlaceSettings): StretchSums? {
+    private fun fastId(key: StretchRef): String = key.run + "\u001f" + key.level + "\u001f" + key.frame
+
+    private fun fastPack(settings: PlaceSettings): DoubleArray = doubleArrayOf(
+        settings.gpsPairFactor,
+        settings.outlierSigma,
+        settings.gpsResidualRms,
+        settings.arcoreScaleMin,
+        settings.arcoreScaleMax,
+        settings.directionDisagreeDeg,
+    )
+
+    private fun seed(key: StretchRef, snapshot: List<RecordedLine>, settings: PlaceSettings) {
         val positions = ArrayList<RecordedLine>()
         for (line in snapshot) {
             if (line.type == "position" && memberStretch(line) == key) positions.add(line)
         }
         for (i in 0 until positions.size - 1) {
-            if (stillPair(positions[i], positions[i + 1])) return null
+            if (stillPair(positions[i], positions[i + 1])) return
         }
         val grouped = LinkedHashMap<Long, MutableList<RecordedLine>>()
         for (line in snapshot) {
             if (memberStretch(line) != key) continue
             val gps = line.location?.gps ?: continue
-            if (gps.source == "differential") return null
-            val time = gps.timeMs ?: return null
+            if (gps.source == "differential") return
+            val time = gps.timeMs ?: return
             if (fixMeters(line, settings) == null) continue
             grouped.getOrPut(time) { ArrayList() }.add(line)
         }
-        var state = StretchSums(settings)
+        val packed = ArrayList<Double>()
         for ((time, group) in grouped) {
             val point = oneFix(key, time, group, settings) ?: continue
-            state = state.add(point, time)
+            packed.add(point.lx)
+            packed.add(point.ly)
+            packed.add(point.wx)
+            packed.add(point.wy)
+            packed.add(point.acc)
+            packed.add(point.seq.toDouble())
+            packed.add(time.toDouble())
         }
-        if (state.n < 2) return null
-        return state
-    }
-
-    private fun fastPointOk(key: StretchRef, state: StretchSums, point: FitPoint, settings: PlaceSettings): Boolean {
-        val yaw = fitYaw(key)
-        val trial = state.add(point, point.timeMs)
-        val scale = trial.scale(key)
-        if (!scale.isFinite() || scale <= 0.05) return false
-        if (key.frame.startsWith("ar:") && (scale < settings.arcoreScaleMin || scale > settings.arcoreScaleMax)) {
-            return false
-        }
-        val (tx, ty) = trial.translation(yaw, scale)
-        val turnedX = scale * (cos(yaw) * point.lx - sin(yaw) * point.ly)
-        val turnedY = scale * (sin(yaw) * point.lx + cos(yaw) * point.ly)
-        val err = hypot(tx + turnedX - point.wx, ty + turnedY - point.wy)
-        if (err > settings.outlierSigma * max(point.acc, 1e-6)) return false
-        val prev = state.last
-        if (prev != null) {
-            val lx = point.lx - prev.lx
-            val ly = point.ly - prev.ly
-            val wx = point.wx - prev.wx
-            val wy = point.wy - prev.wy
-            if (hypot(lx, ly) >= 0.5 && hypot(wx, wy) >= 0.5) {
-                val chord = wrapPi(atan2(wy, wx) - atan2(ly, lx))
-                if (angDiff(chord, yaw) > Math.toRadians(settings.directionDisagreeDeg)) return false
-            }
-        }
-        return true
-    }
-
-    private fun placementFrom(
-        key: StretchRef,
-        state: StretchSums,
-        prev: StretchPlacement,
-        settings: PlaceSettings,
-    ): StretchPlacement {
-        val yaw = fitYaw(key)
-        val raw = state.scale(key)
-        val scale = when {
-            key.frame == "gps" -> 1.0
-            raw.isFinite() && raw > 0.05 -> raw
-            else -> 1.0
-        }
-        val (tx, ty) = state.translation(yaw, scale)
-        val norm = state.normalized(tx, ty, yaw, scale)
-        val span = state.worldSpan()
-        val spanOk = span != null && span.distance > settings.gpsPairFactor * max(span.a.acc, span.b.acc)
-        var grade = if (state.n >= 2 && spanOk && norm <= settings.gpsResidualRms) GRADE_SOLID else GRADE_STRONG
-        if (state.n >= 2 && norm > settings.outlierSigma) grade = GRADE_WEAK
-        return prev.copy(
-            version = 0,
-            grade = grade,
-            tx = tx,
-            ty = ty,
-            scale = scale,
-            seqs = listOf(state.firstSeq, state.lastSeq).distinct().sorted(),
-            residualM = if (state.n >= 2) norm else prev.residualM,
-            movingCount = if (state.moving == 0) null else state.moving,
-            yawRad = null,
-            rejected = emptyList(),
-            bridge = null,
-            into = INTO_WALK,
-            headingDriftRadPerM = null,
+        if (packed.size < 14) return
+        com.davidlang.walkformat.Engine.fastSeed(
+            fastId(key),
+            packed.toDoubleArray(),
+            packed.size / 7,
+            fastPack(settings),
+            fitYaw(key),
+            if (key.frame == "gps") 1 else 0,
         )
     }
 
@@ -439,182 +415,6 @@ private data class FitPoint(
     val seq: Int,
     val timeMs: Long,
 )
-
-private data class WorldSpan(val distance: Double, val a: FitPoint, val b: FitPoint)
-
-private class StretchSums(val settings: PlaceSettings) {
-    var n: Int = 0
-    var moving: Int = 0
-    var firstSeq: Int = 0
-    var lastSeq: Int = 0
-    var sumU: Double = 0.0
-    var sumUlx: Double = 0.0
-    var sumUly: Double = 0.0
-    var sumUwx: Double = 0.0
-    var sumUwy: Double = 0.0
-    var sumUlx2: Double = 0.0
-    var sumUly2: Double = 0.0
-    var sumUlxly: Double = 0.0
-    var sumUwx2: Double = 0.0
-    var sumUwy2: Double = 0.0
-    var sumUlxwx: Double = 0.0
-    var sumUlxwy: Double = 0.0
-    var sumUlywx: Double = 0.0
-    var sumUlywy: Double = 0.0
-    val times = HashSet<Long>()
-    var localHull: List<FitPoint> = emptyList()
-    var worldHull: List<FitPoint> = emptyList()
-    var last: FitPoint? = null
-
-    fun add(point: FitPoint, timeMs: Long): StretchSums {
-        val next = StretchSums(settings)
-        next.n = n + 1
-        next.moving = moving + 1
-        next.firstSeq = if (n == 0 || point.seq < firstSeq) point.seq else firstSeq
-        next.lastSeq = if (n == 0 || point.seq > lastSeq) point.seq else lastSeq
-        val u = 1.0 / (point.acc * point.acc).coerceAtLeast(1e-6)
-        next.sumU = sumU + u
-        next.sumUlx = sumUlx + u * point.lx
-        next.sumUly = sumUly + u * point.ly
-        next.sumUwx = sumUwx + u * point.wx
-        next.sumUwy = sumUwy + u * point.wy
-        next.sumUlx2 = sumUlx2 + u * point.lx * point.lx
-        next.sumUly2 = sumUly2 + u * point.ly * point.ly
-        next.sumUlxly = sumUlxly + u * point.lx * point.ly
-        next.sumUwx2 = sumUwx2 + u * point.wx * point.wx
-        next.sumUwy2 = sumUwy2 + u * point.wy * point.wy
-        next.sumUlxwx = sumUlxwx + u * point.lx * point.wx
-        next.sumUlxwy = sumUlxwy + u * point.lx * point.wy
-        next.sumUlywx = sumUlywx + u * point.ly * point.wx
-        next.sumUlywy = sumUlywy + u * point.ly * point.wy
-        next.times.addAll(times)
-        next.times.add(timeMs)
-        next.localHull = growHull(localHull, point) { it.lx to it.ly }
-        next.worldHull = growHull(worldHull, point) { it.wx to it.wy }
-        next.last = point
-        return next
-    }
-
-    fun scale(key: StretchRef): Double {
-        if (key.frame == "gps") return 1.0
-        val pair = farthest(localHull) { it.lx to it.ly } ?: return 1.0
-        val local = hypot(pair.second.lx - pair.first.lx, pair.second.ly - pair.first.ly)
-        if (local < 1e-9) return 1.0
-        val world = hypot(pair.second.wx - pair.first.wx, pair.second.wy - pair.first.wy)
-        return world / local
-    }
-
-    fun translation(yaw: Double, scale: Double): Pair<Double, Double> {
-        if (sumU <= 0.0) return 0.0 to 0.0
-        val c = cos(yaw)
-        val s = sin(yaw)
-        val tx = (sumUwx - (scale * c * sumUlx - scale * s * sumUly)) / sumU
-        val ty = (sumUwy - (scale * s * sumUlx + scale * c * sumUly)) / sumU
-        return tx to ty
-    }
-
-    fun normalized(tx: Double, ty: Double, yaw: Double, scale: Double): Double {
-        if (n <= 0) return 0.0
-        val c = cos(yaw)
-        val s = sin(yaw)
-        val p = scale * c
-        val q = -scale * s
-        val r = scale * s
-        val t = scale * c
-        val sum = quad(tx, p, q, sumUwx, sumUwx2, sumUlxwx, sumUlywx) +
-            quad(ty, r, t, sumUwy, sumUwy2, sumUlxwy, sumUlywy)
-        return sqrt((sum / n.toDouble()).coerceAtLeast(0.0))
-    }
-
-    private fun quad(
-        k: Double,
-        p: Double,
-        q: Double,
-        sumUw: Double,
-        sumUw2: Double,
-        sumUlxw: Double,
-        sumUlyw: Double,
-    ): Double {
-        return k * k * sumU +
-            p * p * sumUlx2 +
-            q * q * sumUly2 +
-            sumUw2 +
-            2.0 * k * p * sumUlx +
-            2.0 * k * q * sumUly -
-            2.0 * k * sumUw +
-            2.0 * p * q * sumUlxly -
-            2.0 * p * sumUlxw -
-            2.0 * q * sumUlyw
-    }
-
-    fun worldSpan(): WorldSpan? {
-        val pair = farthest(worldHull) { it.wx to it.wy } ?: return null
-        val distance = hypot(pair.second.wx - pair.first.wx, pair.second.wy - pair.first.wy)
-        return WorldSpan(distance, pair.first, pair.second)
-    }
-}
-
-private fun growHull(
-    hull: List<FitPoint>,
-    point: FitPoint,
-    xy: (FitPoint) -> Pair<Double, Double>,
-): List<FitPoint> {
-    return convexOf(if (hull.isEmpty()) listOf(point) else hull + point, xy)
-}
-
-private data class HullV(val x: Double, val y: Double, val index: Int)
-
-private fun convexOf(points: List<FitPoint>, xy: (FitPoint) -> Pair<Double, Double>): List<FitPoint> {
-    if (points.size <= 2) return points
-    val hull = ArrayList<HullV>(points.size)
-    for (i in points.indices) {
-        val (x, y) = xy(points[i])
-        hull.add(HullV(x, y, i))
-    }
-    val sorted = hull.sortedWith(compareBy({ it.x }, { it.y }, { it.index }))
-    val lower = ArrayList<HullV>()
-    for (point in sorted) {
-        while (lower.size >= 2 && cross(lower[lower.size - 2], lower.last(), point) <= 0.0) lower.removeAt(lower.lastIndex)
-        lower.add(point)
-    }
-    val upper = ArrayList<HullV>()
-    for (point in sorted.asReversed()) {
-        while (upper.size >= 2 && cross(upper[upper.size - 2], upper.last(), point) <= 0.0) upper.removeAt(upper.lastIndex)
-        upper.add(point)
-    }
-    lower.removeAt(lower.lastIndex)
-    upper.removeAt(upper.lastIndex)
-    lower.addAll(upper)
-    val used = if (lower.size >= 2) lower else sorted
-    return used.map { points[it.index] }
-}
-
-private fun cross(o: HullV, a: HullV, b: HullV): Double {
-    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
-}
-
-private fun farthest(
-    points: List<FitPoint>,
-    xy: (FitPoint) -> Pair<Double, Double>,
-): Pair<FitPoint, FitPoint>? {
-    if (points.size < 2) return null
-    var best = -1.0
-    var left = points[0]
-    var right = points[1]
-    for (i in points.indices) {
-        val (ax, ay) = xy(points[i])
-        for (j in i + 1 until points.size) {
-            val (bx, by) = xy(points[j])
-            val d = hypot(ax - bx, ay - by)
-            if (d > best) {
-                best = d
-                left = points[i]
-                right = points[j]
-            }
-        }
-    }
-    return left to right
-}
 
 internal fun PlaceSettings.writeOnto(o: JSONObject) {
     o.put("gps_anchor_m", gpsAnchorM)

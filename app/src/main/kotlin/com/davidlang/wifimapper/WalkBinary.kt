@@ -112,6 +112,79 @@ fun trackFileFor(official: File): File {
     return File(official.parentFile, base + ".track")
 }
 
+internal fun linesFromIndex(bytes: ByteArray): List<RecordedLine> {
+    return framesToLines(com.davidlang.walkformat.Bags.unpackRecords(bytes))
+}
+
+internal class MappedPose(
+    val seq: Int,
+    val scanIndex: Int,
+    val utcMs: Long,
+    val x: Double,
+    val y: Double,
+    val rssi: Int,
+    val freq: Int,
+    val unplaced: Boolean,
+    val frame: String,
+    val level: String,
+    val run: String,
+    val bssid: String,
+    val ssid: String,
+)
+
+internal fun decodeMappedPoses(bytes: ByteArray): List<MappedPose> {
+    if (bytes.size < 4) return emptyList()
+    val buf = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    val count = buf.int
+    val rows = ArrayList<MappedPose>(count)
+    repeat(count) {
+        if (buf.remaining() < 4) return rows
+        val seq = buf.int
+        val scanIndex = buf.int
+        val utc = buf.long
+        val x = buf.double
+        val y = buf.double
+        val rssi = buf.int
+        val freq = buf.int
+        val unplaced = buf.get().toInt() != 0
+        val frame = readZ(buf)
+        val level = readZ(buf)
+        val run = readZ(buf)
+        val bssid = readZ(buf)
+        val ssid = readZ(buf)
+        rows += MappedPose(seq, scanIndex, utc, x, y, rssi, freq, unplaced, frame, level, run, bssid, ssid)
+    }
+    return rows
+}
+
+private fun readZ(buf: java.nio.ByteBuffer): String {
+    if (buf.remaining() < 2) return ""
+    val n = buf.short.toInt() and 0xffff
+    if (n == 0 || buf.remaining() < n) {
+        if (buf.remaining() >= n) buf.position(buf.position() + n)
+        return ""
+    }
+    val raw = ByteArray(n)
+    buf.get(raw)
+    return String(raw, java.nio.charset.StandardCharsets.UTF_8)
+}
+
+internal fun heardFromPoses(rows: List<MappedPose>, hiddenSsids: Set<String>, hiddenBssids: Set<String>): HeardLists {
+    val ssids = LinkedHashSet<String>()
+    val radios = LinkedHashMap<String, HeardRadio>()
+    for (row in rows) {
+        if (row.unplaced || row.bssid.isEmpty()) continue
+        val obs = BssidObs(row.bssid, row.rssi, row.freq, 0L, ssid = row.ssid.ifEmpty { null })
+        if (hiddenObs(obs, hiddenSsids, hiddenBssids)) continue
+        if (!obs.ssid.isNullOrEmpty()) ssids += obs.ssid
+        val key = obs.bssid.lowercase()
+        val radio = HeardRadio(obs.bssid, obs.ssid, channelOfMhz(obs.freqMhz), bandOfMhz(obs.freqMhz))
+        val prev = radios[key]
+        if (prev == null || (prev.ssid == null && radio.ssid != null)) radios[key] = radio
+    }
+    return HeardLists(ssids.toList(), radios.values.toList())
+}
+
 private fun framesToLines(rows: List<com.davidlang.walkformat.RawFrame>): List<RecordedLine> {
     val out = ArrayList<RecordedLine>(rows.size)
     for (row in rows) {

@@ -84,7 +84,7 @@ One line when the user saves the drawing. It carries the place settings that pro
 
 ### `scan`
 
-`bssids`, a location snapshot, an `association` object, `cached` (only `true`), `results_updated`, `requested_us`, and `level_prompt` (only `true`, while the level prompt is unanswered). `requested_us` is the elapsed-realtime microseconds of the accepted `startScan`. The arrival snapshot is still stored. A new scan does not carry a `ble` array. A snapshot that already has `ble` still parses.
+`bssids`, a location snapshot, an `association` object, `cached` (only `true`), `results_updated`, `requested_us`, and `level_prompt` (only `true`, while the level prompt is unanswered). A stop on that scan stores `stop_n`, `stop_n_eff`, `stop_rho`, `stop_source`, and `stop_span_s`. The mean is `gps_east_m` and `gps_north_m` (and the `gps` latitude and longitude of that east/north). `gps.accuracy_m` is the stop accuracy. `stop_n` is the fix count. `stop_n_eff` is the effective count. `stop_rho` is the lag-1 correlation. `stop_source` is `estimated`, `time`, or `differential`. `stop_span_s` is the stop span in seconds. `requested_us` is the elapsed-realtime microseconds of the accepted `startScan`. The arrival snapshot is still stored. A new scan does not carry a `ble` array. A snapshot that already has `ble` still parses.
 
 ### `scan_attempt`
 
@@ -166,7 +166,7 @@ ARCore `tx` and `tz` stay in that session's frame. Step `x` is east and `y` is n
 
 Venue `x` and `y` are meters in the venue file. A venue `gps` row is the lat/lon tie: one latitude, one longitude, and the venue `x` and `y` it marks. No row is no tie. A radio, including a radio at 0,0, is not a tie.
 
-A placement's `tx`, `ty`, `yaw_rad`, and `scale` map the stretch into one frame. `into` `venue` means the fit used the venue frame. `into` `walk` means the fit stayed in the walk-local frame. A surveyed radio, or an accepted beacon position, places the stretch in the venue frame with no lat/lon tie. GPS east/north stays walk-local and is not a constraint in that fit. A venue with a GPS tie still converts GPS and still uses it. `0,0` and another level stay rejected. `far_from_walk` applies only when a GPS tie exists. A `placement_error` line has `error_class` and `error`. One line is written per exception class per walk. A null message omits `error`. Schema `v` stays 1.
+A stretch with poses and no venue tie draws in its own frame and is marked unanchored. A placement's `tx`, `ty`, `yaw_rad`, and `scale` map the stretch into one frame. `into` `venue` means the fit used the venue frame. `into` `walk` means the fit stayed in the walk-local frame. A surveyed radio, or an accepted beacon position, places the stretch in the venue frame with no lat/lon tie. GPS east/north stays walk-local and is not a constraint in that fit. A venue with a GPS tie still converts GPS and still uses it. `0,0` and another level stay rejected. `far_from_walk` applies only when a GPS tie exists. A `placement_error` line has `error_class` and `error`. One line is written per exception class per walk. A null message omits `error`. Schema `v` stays 1.
 
 `map_x` and `map_y` on a combined file are in the first walk's walk-local frame for that level. Another walk's `gps_east_m` is not copied in as if it already used that origin. The point is reprojected from its latitude and longitude through `localMeters`.
 

@@ -82,6 +82,7 @@ data class MapSample(
     val pathOnly: Boolean = false,
     val dashed: Boolean = false,
     val sourceRun: String = "",
+    val unanchored: Boolean = false,
 )
 
 data class ApPin(
@@ -316,6 +317,7 @@ private fun mapSample(line: RecordedLine, placed: Placed, query: MapQuery, pathO
         pathOnly = pathOnly,
         dashed = placed.dashed,
         sourceRun = sourceRunOf(line),
+        unanchored = placed.unanchored,
     )
 }
 
@@ -349,6 +351,7 @@ internal data class Placed(
     val frame: PlaceFrame,
     val key: String,
     val dashed: Boolean = false,
+    val unanchored: Boolean = false,
 )
 
 /**
@@ -361,16 +364,24 @@ internal fun drawPlace(line: RecordedLine, index: PlacementIndex? = null): Place
     val raw = placeSample(line)
     if (x != null && y != null) {
         val dashed = weakPlacement(line, raw?.key, index)
-        if (raw != null) return raw.copy(x = x, y = y, dashed = dashed)
-        return Placed(x, y, PlaceFrame.MAP, "map", dashed)
+        val unanchored = stretchUnanchored(line, raw?.key, index)
+        if (raw != null) return raw.copy(x = x, y = y, dashed = dashed, unanchored = unanchored)
+        return Placed(x, y, PlaceFrame.MAP, "map", dashed, unanchored)
     }
     if (raw == null) return null
-    if (index == null) return raw
-    val placement = index.get(line, raw.key) ?: return null
+    if (index == null) return raw.copy(unanchored = true)
+    val placement = index.get(line, raw.key) ?: return raw.copy(unanchored = true)
     if (placement.grade == GRADE_UNPLACED) return null
     val yaw = index.yaw(line, raw.key, placement)
     val (px, py) = applyPlacement(placement, raw.x, raw.y, yaw)
-    return Placed(px, py, raw.frame, raw.key, weakDashed(line, raw.key, index, placement))
+    val unanchored = (placement.into ?: INTO_WALK) != INTO_VENUE
+    return Placed(px, py, raw.frame, raw.key, weakDashed(line, raw.key, index, placement), unanchored)
+}
+
+private fun stretchUnanchored(line: RecordedLine, frame: String?, index: PlacementIndex?): Boolean {
+    if (frame == null || index == null) return true
+    val placement = index.get(line, frame) ?: return true
+    return (placement.into ?: INTO_WALK) != INTO_VENUE
 }
 
 /** A weak placement is dashed, except the walk's opening stretch. Strong and solid stay solid. */
@@ -565,7 +576,7 @@ private fun pathsOf(samples: List<MapSample>): List<List<Int>> {
     return paths
 }
 
-private fun toHeard(obs: BssidObs) = HeardAp(
+internal fun toHeard(obs: BssidObs) = HeardAp(
     ssid = obs.ssid,
     bssid = obs.bssid,
     band = bandOfMhz(obs.freqMhz),
@@ -725,7 +736,7 @@ private fun nearestSample(samples: List<MapSample>, x: Double, y: Double): Pair<
     return best?.let { it to bestD }
 }
 
-private fun hiddenAp(ap: HeardAp, query: MapQuery): Boolean {
+internal fun hiddenAp(ap: HeardAp, query: MapQuery): Boolean {
     if (ap.ssid != null && ap.ssid in query.hiddenSsids) return true
     return query.hiddenBssids.any { it.equals(ap.bssid, ignoreCase = true) }
 }

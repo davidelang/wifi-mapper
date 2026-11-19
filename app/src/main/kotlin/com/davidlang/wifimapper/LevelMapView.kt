@@ -59,6 +59,10 @@ class LevelMapView @JvmOverloads constructor(
     private var scaled = false
     private var drawn: Xform? = null
 
+    private val unanchoredText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(97, 97, 97)
+        textSize = dp(11f)
+    }
     private val blob = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val openCircle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -304,6 +308,16 @@ class LevelMapView @JvmOverloads constructor(
                 else -> blobColor(name)
             }
             canvas.drawCircle(sx, sy, radius, blob)
+        }
+        val labeled = HashSet<String>()
+        val word = S("unanchored")
+        for (sample in samples) {
+            if (!sample.unanchored) continue
+            val key = sample.sourceRun + "\u0000" + sample.frameKey
+            if (!labeled.add(key)) continue
+            val world = worldOf(sample, sim)
+            val (lx, ly) = transform.toScreen(world.first, world.second)
+            canvas.drawText(word, lx + dp(6f), ly - dp(6f), unanchoredText)
         }
         for (path in level.paths) {
             if (path.size < 2) continue

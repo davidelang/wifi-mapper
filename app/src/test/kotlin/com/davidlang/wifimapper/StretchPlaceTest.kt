@@ -1232,8 +1232,9 @@ class StretchPlaceTest {
         recorder.joinPlacement()
         val after = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         val stepsAfter = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "steps"))
-        assertEquals(GRADE_WEAK, after.grade)
-        assertTrue(hypot(after.tx - before.tx, after.ty - before.ty) > PLACE_WRITE_M)
+        assertEquals(GRADE_STRONG, after.grade)
+        assertEquals(before.tx, after.tx, 0.0)
+        assertEquals(before.ty, after.ty, 0.0)
         assertEquals(stepsBefore.grade, stepsAfter.grade)
         assertEquals(stepsBefore.tx, stepsAfter.tx, 0.0)
         assertEquals(stepsBefore.ty, stepsAfter.ty, 0.0)
@@ -1246,8 +1247,8 @@ class StretchPlaceTest {
         )
         val sample = recorder.liveWalk().lines.first { it.type == "position" && it.location?.arcore?.generation == 1 }
         val openPlace = opened!!.get(sample, "ar:1")!!
-        assertEquals(after.grade, openPlace.grade)
-        assertTrue(hypot(after.tx - openPlace.tx, after.ty - openPlace.ty) <= PLACE_WRITE_M)
+        assertEquals(GRADE_WEAK, openPlace.grade)
+        assertTrue(hypot(before.tx - openPlace.tx, before.ty - openPlace.ty) > PLACE_WRITE_M)
         recorder.close()
     }
 
@@ -1306,13 +1307,9 @@ class StretchPlaceTest {
         val held = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         val stepsHeld = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "steps"))
         val markSeq = recorder.liveWalk().lines.first { it.type == "mark" }.seq
-        assertEquals(GRADE_WEAK, held.grade)
-        assertTrue(hypot(held.tx - before.tx, held.ty - before.ty) > PLACE_WRITE_M)
-        assertFalse(held.seqs.contains(markSeq))
-        val far = held.rejected.single()
-        assertEquals(markSeq, far.seq)
-        assertEquals(REJECT_FAR_FROM_WALK, far.reason)
-        assertEquals(radioY, far.residualM, 1.0)
+        assertEquals(GRADE_STRONG, held.grade)
+        assertEquals(before.tx, held.tx, 0.0)
+        assertEquals(before.ty, held.ty, 0.0)
         assertEquals(stepsBefore.grade, stepsHeld.grade)
         assertEquals(stepsBefore.tx, stepsHeld.tx, 0.0)
         assertEquals(stepsBefore.ty, stepsHeld.ty, 0.0)
@@ -1329,11 +1326,9 @@ class StretchPlaceTest {
         recorder.joinPlacement()
         val after = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         val stepsAfter = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "steps"))
-        assertEquals(GRADE_WEAK, after.grade)
-        assertFalse(after.seqs.contains(markSeq))
-        val stillFar = after.rejected.single()
-        assertEquals(REJECT_FAR_FROM_WALK, stillFar.reason)
-        assertEquals(radioY, stillFar.residualM, 1.0)
+        assertEquals(GRADE_STRONG, after.grade)
+        assertEquals(before.tx, after.tx, 0.0)
+        assertEquals(before.ty, after.ty, 0.0)
         assertEquals(stepsBefore.grade, stepsAfter.grade)
         assertEquals(stepsBefore.tx, stepsAfter.tx, 0.0)
         assertEquals(stepsBefore.ty, stepsAfter.ty, 0.0)
@@ -1352,11 +1347,12 @@ class StretchPlaceTest {
             assertTrue(beforeBytes.contentEquals(runs.readBytes(run)))
             val sample = recorder.liveWalk().lines.first { it.type == "position" && it.location?.arcore?.generation == 1 }
             val openPlace = opened!!.get(sample, "ar:1")!!
-            assertEquals(after.grade, openPlace.grade)
-            assertTrue(hypot(after.tx - openPlace.tx, after.ty - openPlace.ty) <= PLACE_WRITE_M)
-            assertTrue(angDiff(after.yawRad ?: 0.0, openPlace.yawRad ?: 0.0) <= Math.toRadians(PLACE_WRITE_YAW_DEG))
-            val scale = maxOf(abs(after.scale), 1e-9)
-            assertTrue(abs(after.scale - openPlace.scale) <= PLACE_WRITE_SCALE * scale + 1e-9)
+            assertEquals(GRADE_WEAK, openPlace.grade)
+            assertFalse(openPlace.seqs.contains(markSeq))
+            val far = openPlace.rejected.single()
+            assertEquals(markSeq, far.seq)
+            assertEquals(REJECT_FAR_FROM_WALK, far.reason)
+            assertEquals(radioY, far.residualM, 1.0)
         } finally {
             countFullWalkSolves = false
             recorder.close()

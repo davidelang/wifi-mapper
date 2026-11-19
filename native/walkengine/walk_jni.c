@@ -289,3 +289,114 @@ JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_refilterClose(JNIEnv
     (void)cls;
     walk_refilter_close((Refilter *)(intptr_t)handle);
 }
+
+JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_mapOpen(JNIEnv *env, jclass cls, jstring path) {
+    const char *cpath;
+    WalkRead *r = NULL;
+    (void)cls;
+    if (path == NULL) return 0;
+    cpath = (*env)->GetStringUTFChars(env, path, NULL);
+    if (walk_read_open(&r, cpath) != WALK_OK) r = NULL;
+    (*env)->ReleaseStringUTFChars(env, path, cpath);
+    return (jlong)(intptr_t)r;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_mapIndex(JNIEnv *env, jclass cls, jlong handle) {
+    uint8_t *out = NULL;
+    int n = 0;
+    (void)cls;
+    if (walk_map_index((WalkRead *)(intptr_t)handle, &out, &n) != WALK_OK) return NULL;
+    return bytes_of(env, out, n);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_mapScanCount(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env;
+    (void)cls;
+    return walk_map_scan_count((WalkRead *)(intptr_t)handle);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_mapMaxSeq(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env;
+    (void)cls;
+    return walk_map_max_seq((WalkRead *)(intptr_t)handle);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_mapPoses(JNIEnv *env, jclass cls, jlong handle, jint limit) {
+    uint8_t *out = NULL;
+    int n = 0;
+    (void)cls;
+    if (walk_map_poses((WalkRead *)(intptr_t)handle, limit, &out, &n) != WALK_OK) return NULL;
+    return bytes_of(env, out, n);
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_mapClose(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env;
+    (void)cls;
+    walk_read_close((WalkRead *)(intptr_t)handle);
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_fastClear(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    walk_fast_clear();
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_fastHas(JNIEnv *env, jclass cls, jstring key) {
+    const char *ckey;
+    int found;
+    (void)cls;
+    if (key == NULL) return 0;
+    ckey = (*env)->GetStringUTFChars(env, key, NULL);
+    found = walk_fast_has(ckey);
+    (*env)->ReleaseStringUTFChars(env, key, ckey);
+    return found;
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_fastTime(JNIEnv *env, jclass cls, jstring key, jlong time) {
+    const char *ckey;
+    int found;
+    (void)cls;
+    if (key == NULL) return 0;
+    ckey = (*env)->GetStringUTFChars(env, key, NULL);
+    found = walk_fast_time(ckey, (int64_t)time);
+    (*env)->ReleaseStringUTFChars(env, key, ckey);
+    return found;
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_fastSeed(JNIEnv *env, jclass cls, jstring key, jdoubleArray points, jint n, jdoubleArray settings, jdouble yaw, jint gps_frame) {
+    const char *ckey;
+    jdouble *raw;
+    jdouble setb[6];
+    int seeded;
+    (void)cls;
+    if (key == NULL || settings == NULL || n < 0) return 0;
+    if ((*env)->GetArrayLength(env, settings) < 6) return 0;
+    if (n > 0 && (points == NULL || (*env)->GetArrayLength(env, points) < n * 7)) return 0;
+    ckey = (*env)->GetStringUTFChars(env, key, NULL);
+    (*env)->GetDoubleArrayRegion(env, settings, 0, 6, setb);
+    raw = n > 0 ? (*env)->GetDoubleArrayElements(env, points, NULL) : NULL;
+    seeded = walk_fast_seed(ckey, raw, n, setb, yaw, gps_frame);
+    if (raw != NULL) (*env)->ReleaseDoubleArrayElements(env, points, raw, JNI_ABORT);
+    (*env)->ReleaseStringUTFChars(env, key, ckey);
+    return seeded;
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_fastAdd(JNIEnv *env, jclass cls, jstring key, jdoubleArray point, jdoubleArray settings, jdouble yaw, jint gps_frame, jint ar_frame, jdoubleArray out) {
+    const char *ckey;
+    jdouble pt[7];
+    jdouble setb[6];
+    jdouble got[10];
+    int rc;
+    (void)cls;
+    if (key == NULL || point == NULL || settings == NULL || out == NULL) return WALK_ENCODE;
+    if ((*env)->GetArrayLength(env, point) < 7 || (*env)->GetArrayLength(env, settings) < 6 || (*env)->GetArrayLength(env, out) < 10) {
+        return WALK_ENCODE;
+    }
+    ckey = (*env)->GetStringUTFChars(env, key, NULL);
+    (*env)->GetDoubleArrayRegion(env, point, 0, 7, pt);
+    (*env)->GetDoubleArrayRegion(env, settings, 0, 6, setb);
+    rc = walk_fast_add(ckey, pt, setb, yaw, gps_frame, ar_frame, got);
+    (*env)->ReleaseStringUTFChars(env, key, ckey);
+    if (rc == WALK_OK) (*env)->SetDoubleArrayRegion(env, out, 0, 10, got);
+    return rc;
+}

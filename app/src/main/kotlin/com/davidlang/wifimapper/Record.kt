@@ -451,6 +451,11 @@ data class RecordedLine(
     val placeSave: PlaceSettings? = null,
     val stretchGrade: String? = null,
     val stretchYaw: Double? = null,
+    val stopN: Int? = null,
+    val stopNEff: Double? = null,
+    val stopRho: Double? = null,
+    val stopSource: String? = null,
+    val stopSpanS: Double? = null,
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -515,6 +520,11 @@ data class RecordedLine(
         if (type == "scan") {
             o.putValue("grade", stretchGrade)
             o.putValue("yaw_rad", stretchYaw)
+            o.putValue("stop_n", stopN)
+            o.putValue("stop_n_eff", stopNEff)
+            o.putValue("stop_rho", stopRho)
+            o.putValue("stop_source", stopSource)
+            o.putValue("stop_span_s", stopSpanS)
         }
         if (type == "level" && levelBleRecord != null) o.put("ble_record", levelBleRecord)
         if (type == "level" && bleAllow != null) o.put("ble_allow", jsonStrings(bleAllow))
@@ -666,6 +676,11 @@ data class RecordedLine(
                 placeSave = if (type == "placement_save") placeSettingsFromSave(o) else null,
                 stretchGrade = if (type == "scan") o.optStringOrNull("grade") else null,
                 stretchYaw = if (type == "scan") o.optDoubleOrNull("yaw_rad") else null,
+                stopN = if (type == "scan") o.optIntOrNull("stop_n") else null,
+                stopNEff = if (type == "scan") o.optDoubleOrNull("stop_n_eff") else null,
+                stopRho = if (type == "scan") o.optDoubleOrNull("stop_rho") else null,
+                stopSource = if (type == "scan") o.optStringOrNull("stop_source") else null,
+                stopSpanS = if (type == "scan") o.optDoubleOrNull("stop_span_s") else null,
             )
         }
     }

@@ -50,6 +50,25 @@ object Engine {
     @JvmStatic external fun refilterOpen(count: Int): Long
     @JvmStatic external fun refilterStep(handle: Long, budgetMs: Int, out: IntArray): Int
     @JvmStatic external fun refilterClose(handle: Long)
+    @JvmStatic external fun mapOpen(path: String): Long
+    @JvmStatic external fun mapIndex(handle: Long): ByteArray?
+    @JvmStatic external fun mapScanCount(handle: Long): Int
+    @JvmStatic external fun mapMaxSeq(handle: Long): Int
+    @JvmStatic external fun mapPoses(handle: Long, limit: Int): ByteArray?
+    @JvmStatic external fun mapClose(handle: Long)
+    @JvmStatic external fun fastClear()
+    @JvmStatic external fun fastHas(key: String): Int
+    @JvmStatic external fun fastTime(key: String, timeMs: Long): Int
+    @JvmStatic external fun fastSeed(key: String, points: DoubleArray, n: Int, settings: DoubleArray, yaw: Double, gpsFrame: Int): Int
+    @JvmStatic external fun fastAdd(
+        key: String,
+        point: DoubleArray,
+        settings: DoubleArray,
+        yaw: Double,
+        gpsFrame: Int,
+        arFrame: Int,
+        out: DoubleArray,
+    ): Int
     @JvmStatic external fun solve(bag: ByteArray): ByteArray?
     @JvmStatic external fun solveFile(wmPath: String, trackPath: String?, extra: ByteArray): ByteArray?
 }

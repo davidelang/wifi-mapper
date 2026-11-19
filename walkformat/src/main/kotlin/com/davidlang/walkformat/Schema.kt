@@ -540,6 +540,11 @@ private val SCAN = listOf(
     f("scan_seq", "i32", "count"),
     f("part_index", "i32", "count"),
     f("part_last", "u8", "bool"),
+    f("stop_n", "i32", "count"),
+    f("stop_n_eff", "f64", "count"),
+    f("stop_rho", "f64", "count"),
+    f("stop_source", "bytes", "text"),
+    f("stop_span_s", "f64", "s"),
 ) + LOC
 
 private val ATTEMPT = listOf(

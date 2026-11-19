@@ -86,9 +86,22 @@ int walk_anchor_move(int old_rank, int new_rank, double old_accuracy, double new
 
 typedef struct Refilter Refilter;
 int walk_refilter_open(Refilter **out, int count);
-/* Processes for at most budget_ms. *generation is the published prefix. *done is 1 at the end. */
+/* Processes for at most budget_ms and at most 32 records. *generation is the published prefix. *done is 1 at the end. */
 int walk_refilter_step(Refilter *r, int budget_ms, int *generation, int *done);
 void walk_refilter_close(Refilter *r);
+
+/* Finished-file map. walk_read_open maps the bytes once. walk_read_close unmaps. */
+int walk_map_index(WalkRead *r, uint8_t **out, int *out_len);
+int walk_map_scan_count(WalkRead *r);
+int walk_map_max_seq(WalkRead *r);
+int walk_map_poses(WalkRead *r, int limit, uint8_t **out, int *out_len);
+
+/* Fast fold of one stretch. The numeric fit lives here. out is ok, grade, tx, ty, scale, residual, n, first, last, moving. */
+void walk_fast_clear(void);
+int walk_fast_has(const char *key);
+int walk_fast_time(const char *key, int64_t time_ms);
+int walk_fast_seed(const char *key, const double *points, int n, const double *settings, double yaw, int gps_frame);
+int walk_fast_add(const char *key, const double *point, const double *settings, double yaw, int gps_frame, int ar_frame, double out[10]);
 
 #ifdef __cplusplus
 }

@@ -65,6 +65,22 @@ struct Walk {
     int unsynced;
 };
 
+typedef struct MapPose {
+    int seq;
+    int scan_i;
+    int64_t utc_ms;
+    double x;
+    double y;
+    int rssi;
+    int freq;
+    int unplaced;
+    char frame[32];
+    char level[128];
+    char run[128];
+    char bssid[32];
+    char ssid[128];
+} MapPose;
+
 struct WalkRead {
     int fd;
     void *map;
@@ -72,6 +88,14 @@ struct WalkRead {
     Schema *schema;
     uint64_t end;
     uint64_t cursor;
+    MapPose *poses;
+    int nposes;
+    int cposes;
+    int scan_n;
+    int max_seq;
+    int indexed;
+    uint8_t *index_blob;
+    int index_len;
 };
 
 static uint32_t ru32(const uint8_t *p) {
@@ -175,7 +199,140 @@ static uint64_t records_begin(const Schema *schema) {
     return (uint64_t)schema->text_len + 32ull;
 }
 
-static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_t limit, uint64_t *good_end, Buf *bags) {
+static void copy_cap(char *dst, int cap, const char *src) {
+    int n;
+    if (src == NULL) src = "";
+    n = (int)strlen(src);
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, src, (size_t)n);
+    dst[n] = 0;
+}
+
+static const char *vstr(const Val *v) {
+    if (v == NULL || v->tag != BAG_STR || v->s == NULL) return "";
+    return v->s;
+}
+
+static int vint(const Val *v, int fallback) {
+    if (v == NULL) return fallback;
+    if (v->tag == BAG_I32 || v->tag == BAG_I64 || v->tag == BAG_BOOL) return (int)v->i;
+    if (v->tag == BAG_F64) return (int)v->d;
+    return fallback;
+}
+
+static int64_t vi64(const Val *v) {
+    if (v == NULL) return 0;
+    if (v->tag == BAG_I64 || v->tag == BAG_I32 || v->tag == BAG_BOOL) return v->i;
+    if (v->tag == BAG_F64) return (int64_t)v->d;
+    return 0;
+}
+
+static double vf64(const Val *v) {
+    if (v == NULL) return 0;
+    if (v->tag == BAG_F64) return v->d;
+    if (v->tag == BAG_I32 || v->tag == BAG_I64) return (double)v->i;
+    return 0;
+}
+
+static int add_pose(WalkRead *r, const MapPose *row) {
+    if (r->nposes == r->cposes) {
+        int cap = r->cposes == 0 ? 16 : r->cposes * 2;
+        MapPose *next = (MapPose *)realloc(r->poses, (size_t)cap * sizeof(MapPose));
+        if (next == NULL) return -1;
+        r->poses = next;
+        r->cposes = cap;
+    }
+    r->poses[r->nposes++] = *row;
+    return 0;
+}
+
+static int pose_xy(const Val *scan, double *x, double *y, char *frame, int cap) {
+    const Val *mx = val_map_get(scan, "map_x");
+    const Val *my = val_map_get(scan, "map_y");
+    const char *good;
+    if (mx != NULL && my != NULL) {
+        *x = vf64(mx);
+        *y = vf64(my);
+        copy_cap(frame, cap, "map");
+        return 1;
+    }
+    good = vstr(val_map_get(scan, "good_source"));
+    if (strcmp(good, "arcore") == 0) {
+        const Val *ar = val_map_get(scan, "arcore");
+        const Val *pose = ar == NULL ? NULL : val_map_get(ar, "pose");
+        if (pose == NULL || strcmp(vstr(val_map_get(ar, "tracking")), "TRACKING") != 0) return 0;
+        *x = vf64(val_map_get(pose, "tx"));
+        *y = vf64(val_map_get(pose, "tz"));
+        snprintf(frame, (size_t)cap, "ar:%d", vint(val_map_get(ar, "generation"), 0));
+        return 1;
+    }
+    if (strcmp(good, "steps") == 0) {
+        const Val *steps = val_map_get(scan, "steps");
+        if (steps == NULL) return 0;
+        *x = vf64(val_map_get(steps, "x"));
+        *y = vf64(val_map_get(steps, "y"));
+        copy_cap(frame, cap, "steps");
+        return 1;
+    }
+    if (strcmp(good, "gps") == 0) {
+        const Val *east = val_map_get(scan, "gps_east_m");
+        const Val *north = val_map_get(scan, "gps_north_m");
+        if (east == NULL || north == NULL) return 0;
+        *x = vf64(east);
+        *y = vf64(north);
+        copy_cap(frame, cap, "gps");
+        return 1;
+    }
+    return 0;
+}
+
+static int capture_scan(WalkRead *r, const Val *scan) {
+    MapPose row;
+    double x = 0;
+    double y = 0;
+    char frame[32];
+    int placed;
+    int scan_i = r->scan_n++;
+    const Val *list;
+    frame[0] = 0;
+    placed = pose_xy(scan, &x, &y, frame, (int)sizeof(frame));
+    memset(&row, 0, sizeof(row));
+    row.seq = vint(val_map_get(scan, "seq"), 0);
+    row.scan_i = scan_i;
+    row.utc_ms = vi64(val_map_get(scan, "utc_ms"));
+    row.x = x;
+    row.y = y;
+    row.unplaced = val_truth(val_map_get(scan, "unplaced")) || !placed;
+    copy_cap(row.frame, (int)sizeof(row.frame), frame);
+    copy_cap(row.level, (int)sizeof(row.level), vstr(val_map_get(scan, "level")));
+    copy_cap(row.run, (int)sizeof(row.run), vstr(val_map_get(scan, "source_run")));
+    if (row.run[0] == 0) copy_cap(row.run, (int)sizeof(row.run), vstr(val_map_get(scan, "run")));
+    list = val_map_get(scan, "bssids");
+    if (list != NULL && list->tag == BAG_LIST && list->nkids > 0) {
+        int i;
+        for (i = 0; i < list->nkids; i++) {
+            const Val *obs = list->kids[i];
+            MapPose one = row;
+            if (obs == NULL || obs->tag != BAG_MAP) continue;
+            one.rssi = vint(val_map_get(obs, "rssi"), 0);
+            one.freq = vint(val_map_get(obs, "freq_mhz"), 0);
+            copy_cap(one.bssid, (int)sizeof(one.bssid), vstr(val_map_get(obs, "bssid")));
+            copy_cap(one.ssid, (int)sizeof(one.ssid), vstr(val_map_get(obs, "ssid")));
+            if (add_pose(r, &one) != 0) return -1;
+        }
+        return 0;
+    }
+    return add_pose(r, &row);
+}
+
+static int put_zstr(Buf *b, const char *s) {
+    int n = s == NULL ? 0 : (int)strlen(s);
+    if (n > 65535) n = 65535;
+    if (buf_u16(b, (unsigned)n) != 0) return -1;
+    return buf_bytes(b, s == NULL ? "" : s, n);
+}
+
+static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_t limit, uint64_t *good_end, Buf *bags, WalkRead *into) {
     uint64_t cursor = records_begin(schema);
     int count = 0;
     Buf local;
@@ -200,6 +357,20 @@ static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_
             continue;
         }
         if (walk_decode_record(rec, payload, payload_len, &val) != 0) break;
+        if (into != NULL) {
+            int seq = vint(val_map_get(val, "seq"), 0);
+            if (seq > into->max_seq) into->max_seq = seq;
+            if (strcmp(rec->name, "scan") == 0) {
+                if (capture_scan(into, val) != 0) {
+                    val_free(val);
+                    if (own) buf_free(&local);
+                    return WALK_IO;
+                }
+                val_free(val);
+                cursor += frame;
+                continue;
+            }
+        }
         buf_init(&bag);
         if (val_to_bag(val, &bag) != 0) {
             val_free(val);
@@ -249,7 +420,7 @@ static int recover(Walk *w) {
     }
     if (published > (uint64_t)st.st_size) published = (uint64_t)st.st_size;
     if (published < records_begin(w->schema)) published = records_begin(w->schema);
-    if (walk_records_until(w->schema, base, published, &good, NULL) != WALK_OK) return WALK_IO;
+    if (walk_records_until(w->schema, base, published, &good, NULL, NULL) != WALK_OK) return WALK_IO;
     w->end = good;
     w->generation = gen;
     w->active_slot = slot;
@@ -400,7 +571,7 @@ int walk_records(Walk *w, uint8_t **out, int *out_len) {
     if (w == NULL) return WALK_IO;
     buf_init(&bags);
     pthread_mutex_lock(&w->lock);
-    if (walk_records_until(w->schema, (uint8_t *)w->base, w->end, &good, &bags) != WALK_OK) {
+    if (walk_records_until(w->schema, (uint8_t *)w->base, w->end, &good, &bags, NULL) != WALK_OK) {
         buf_free(&bags);
         pthread_mutex_unlock(&w->lock);
         return WALK_ENCODE;
@@ -506,7 +677,7 @@ int walk_read_bags(WalkRead *r, uint8_t **out, int *out_len) {
     uint64_t good = 0;
     if (r == NULL) return WALK_IO;
     buf_init(&bags);
-    if (walk_records_until(r->schema, (uint8_t *)r->map, r->end, &good, &bags) != WALK_OK) {
+    if (walk_records_until(r->schema, (uint8_t *)r->map, r->end, &good, &bags, NULL) != WALK_OK) {
         buf_free(&bags);
         return WALK_ENCODE;
     }
@@ -520,7 +691,80 @@ void walk_read_close(WalkRead *r) {
     if (r->map != NULL) munmap(r->map, r->len);
     if (r->fd >= 0) close(r->fd);
     schema_free(r->schema);
+    free(r->poses);
+    free(r->index_blob);
     free(r);
+}
+
+static int walk_map_prepare(WalkRead *r) {
+    Buf bags;
+    uint64_t good = 0;
+    if (r == NULL) return WALK_IO;
+    if (r->indexed) return WALK_OK;
+    buf_init(&bags);
+    if (walk_records_until(r->schema, (uint8_t *)r->map, r->end, &good, &bags, r) != WALK_OK) {
+        buf_free(&bags);
+        return WALK_ENCODE;
+    }
+    r->index_blob = bags.p;
+    r->index_len = bags.n;
+    r->indexed = 1;
+    return WALK_OK;
+}
+
+int walk_map_index(WalkRead *r, uint8_t **out, int *out_len) {
+    uint8_t *copy;
+    int n;
+    if (r == NULL || out == NULL || out_len == NULL) return WALK_ENCODE;
+    if (walk_map_prepare(r) != WALK_OK) return WALK_ENCODE;
+    n = r->index_len;
+    copy = (uint8_t *)malloc(n > 0 ? (size_t)n : 1);
+    if (copy == NULL) return WALK_IO;
+    if (n > 0) memcpy(copy, r->index_blob, (size_t)n);
+    *out = copy;
+    *out_len = n;
+    return WALK_OK;
+}
+
+int walk_map_scan_count(WalkRead *r) {
+    if (r == NULL || walk_map_prepare(r) != WALK_OK) return 0;
+    return r->scan_n;
+}
+
+int walk_map_max_seq(WalkRead *r) {
+    if (r == NULL || walk_map_prepare(r) != WALK_OK) return 0;
+    return r->max_seq;
+}
+
+int walk_map_poses(WalkRead *r, int limit, uint8_t **out, int *out_len) {
+    Buf bags;
+    int i, count = 0;
+    if (r == NULL || out == NULL || out_len == NULL) return WALK_ENCODE;
+    if (walk_map_prepare(r) != WALK_OK) return WALK_ENCODE;
+    for (i = 0; i < r->nposes; i++) {
+        if (limit < 0 || r->poses[i].scan_i < limit) count++;
+    }
+    buf_init(&bags);
+    if (buf_u32(&bags, (uint32_t)count) != 0) {
+        buf_free(&bags);
+        return WALK_IO;
+    }
+    for (i = 0; i < r->nposes; i++) {
+        MapPose *row = &r->poses[i];
+        if (limit >= 0 && row->scan_i >= limit) continue;
+        if (buf_u32(&bags, (uint32_t)row->seq) != 0 || buf_u32(&bags, (uint32_t)row->scan_i) != 0 ||
+            buf_i64(&bags, row->utc_ms) != 0 || buf_f64(&bags, row->x) != 0 || buf_f64(&bags, row->y) != 0 ||
+            buf_u32(&bags, (uint32_t)row->rssi) != 0 || buf_u32(&bags, (uint32_t)row->freq) != 0 ||
+            buf_u8(&bags, (unsigned)row->unplaced) != 0 || put_zstr(&bags, row->frame) != 0 ||
+            put_zstr(&bags, row->level) != 0 || put_zstr(&bags, row->run) != 0 ||
+            put_zstr(&bags, row->bssid) != 0 || put_zstr(&bags, row->ssid) != 0) {
+            buf_free(&bags);
+            return WALK_IO;
+        }
+    }
+    *out = bags.p;
+    *out_len = bags.n;
+    return WALK_OK;
 }
 
 int walk_parse(const uint8_t *bytes, int len, uint8_t **out, int *out_len) {
@@ -533,7 +777,7 @@ int walk_parse(const uint8_t *bytes, int len, uint8_t **out, int *out_len) {
     hend = read_published(bytes, (size_t)len, NULL, &end);
     if (hend < 0 || schema_parse((char *)bytes, hend, &schema) != 0) return WALK_ENCODE;
     buf_init(&bags);
-    if (walk_records_until(schema, bytes, end, &good, &bags) != WALK_OK) {
+    if (walk_records_until(schema, bytes, end, &good, &bags, NULL) != WALK_OK) {
         buf_free(&bags);
         schema_free(schema);
         return WALK_ENCODE;

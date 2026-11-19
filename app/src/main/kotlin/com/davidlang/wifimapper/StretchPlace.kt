@@ -143,6 +143,13 @@ class PlacementIndex(
 
     fun isOpening(line: RecordedLine, frame: String): Boolean = ref(line, frame) in opening
 
+    fun at(run: String, level: String, frame: String): StretchPlacement? = byKey[StretchRef(run, level, frame)]
+
+    fun yawAt(run: String, level: String, frame: String, placement: StretchPlacement): Double {
+        if (placement.yawRad != null) return placement.yawRad
+        return compassYaw[StretchRef(run, level, frame)] ?: 0.0
+    }
+
     private fun ref(line: RecordedLine, frame: String): StretchRef {
         return StretchRef(sourceRunOf(line), line.level, frame)
     }

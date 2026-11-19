@@ -64,6 +64,9 @@ class LevelMapActivity : Activity() {
     private var linesText: String = ""
     private var drawLines: List<RecordedLine>? = null
     private var refilterHandle = 0L
+    @Volatile private var mapHandle = 0L
+    @Volatile private var movingHandle = 0L
+    private var scanGeneration = 0
     private var refilterSlicePosted = false
     private var nextRefilterDrawAt = 0L
     private val refilterOut = IntArray(2)
@@ -192,8 +195,27 @@ class LevelMapActivity : Activity() {
             val parsed = try {
                 val library = WalkLibrary(this)
                 val item = library.list().firstOrNull { it.key == key }
-                val bytes = if (item == null) null else library.readBytes(item)
-                if (bytes == null) null else readWalkBytes(bytes, null)
+                val file = item?.appFile
+                if (file == null || !file.isFile) {
+                    null
+                } else {
+                    if (mapHandle != 0L) com.davidlang.walkformat.Engine.mapClose(mapHandle)
+                    val handle = com.davidlang.walkformat.Engine.mapOpen(file.absolutePath)
+                    if (handle == 0L) {
+                        mapHandle = 0L
+                        null
+                    } else {
+                        mapHandle = handle
+                        val index = com.davidlang.walkformat.Engine.mapIndex(handle)
+                        if (index == null) {
+                            com.davidlang.walkformat.Engine.mapClose(handle)
+                            mapHandle = 0L
+                            null
+                        } else {
+                            linesFromIndex(index)
+                        }
+                    }
+                }
             } catch (_: Exception) {
                 null
             }
@@ -203,12 +225,20 @@ class LevelMapActivity : Activity() {
                     detail.text = S("Could not read that file.")
                     return@runOnUiThread
                 }
-                showLines(stripScanPayload(parsed))
+                showLines(parsed)
             }
         }
     }
 
     override fun onDestroy() {
+        if (mapHandle != 0L) {
+            com.davidlang.walkformat.Engine.mapClose(mapHandle)
+            mapHandle = 0L
+        }
+        if (movingHandle != 0L) {
+            com.davidlang.walkformat.Engine.mapClose(movingHandle)
+            movingHandle = 0L
+        }
         if (refilterHandle != 0L) {
             com.davidlang.walkformat.Engine.refilterClose(refilterHandle)
             refilterHandle = 0L
@@ -297,7 +327,14 @@ class LevelMapActivity : Activity() {
     }
 
     private fun reloadChoices() {
-        val heard = heardChoices(lines, WalkSettings.hiddenSsids(this), WalkSettings.hiddenBssids(this))
+        val hiddenSsids = WalkSettings.hiddenSsids(this)
+        val hiddenBssids = WalkSettings.hiddenBssids(this)
+        val heard = if (mapHandle != 0L) {
+            val poses = com.davidlang.walkformat.Engine.mapPoses(mapHandle, -1)
+            if (poses == null) heardChoices(lines, hiddenSsids, hiddenBssids) else heardFromPoses(decodeMappedPoses(poses), hiddenSsids, hiddenBssids)
+        } else {
+            heardChoices(lines, hiddenSsids, hiddenBssids)
+        }
         radios = heard.radios
         ready = false
         ssidPick.adapter = spinner(heard.ssids)
@@ -318,11 +355,14 @@ class LevelMapActivity : Activity() {
             com.davidlang.walkformat.Engine.refilterClose(refilterHandle)
             refilterHandle = 0L
         }
-        if (lines.isEmpty()) {
+        val count = if (mapHandle != 0L) com.davidlang.walkformat.Engine.mapScanCount(mapHandle) else lines.size
+        if (count <= 0) {
+            scanGeneration = 0
             render()
             return
         }
-        refilterHandle = com.davidlang.walkformat.Engine.refilterOpen(lines.size)
+        scanGeneration = 0
+        refilterHandle = com.davidlang.walkformat.Engine.refilterOpen(count)
         nextRefilterDrawAt = 0L
         postRefilterSlice()
     }
@@ -342,12 +382,11 @@ class LevelMapActivity : Activity() {
         com.davidlang.walkformat.Engine.refilterStep(handle, 8, refilterOut)
         val generation = refilterOut[0]
         val done = refilterOut[1] != 0
+        scanGeneration = generation.coerceAtLeast(0)
         val now = android.os.SystemClock.uptimeMillis()
         if (done || now >= nextRefilterDrawAt) {
             nextRefilterDrawAt = now + 1000L
-            drawLines = lines.take(generation.coerceAtLeast(0))
             render()
-            drawLines = null
         }
         if (!done) {
             postRefilterSlice()
@@ -383,7 +422,7 @@ class LevelMapActivity : Activity() {
         if (spanLevel != level) {
             val switched = spanLevel != null
             spanLevel = level
-            span = timeSpan(lines, level)
+            span = if (mapHandle != 0L) poseSpan(mapHandle, level) ?: timeSpan(lines, level) else timeSpan(lines, level)
             timeFrom.progress = 0
             timeTo.progress = 1000
             if (switched) map.resetGesture()
@@ -1029,16 +1068,110 @@ class LevelMapActivity : Activity() {
             ),
         )
         val focus = if (filters.mode == ShowMode.SSID) filters.ssid?.takeIf { it.isNotEmpty() } else null
-        if (!contention || focus == null) return placed
-        return highlightContention(
-            placed,
-            source,
-            floorDbm,
-            marginDb,
-            focus,
-            filters.hiddenSsids,
-            filters.hiddenBssids,
-        )
+        val shown = if (!contention || focus == null) {
+            placed
+        } else {
+            highlightContention(
+                placed,
+                source,
+                floorDbm,
+                marginDb,
+                focus,
+                filters.hiddenSsids,
+                filters.hiddenBssids,
+            )
+        }
+        return withMappedScans(source, shown, levelId, filters, useStoredMap, stored)
+    }
+
+    private fun withMappedScans(
+        source: List<RecordedLine>,
+        drawn: LevelDrawing,
+        levelId: String,
+        filters: MapQuery,
+        useStoredMap: Boolean,
+        stored: PlacementIndex?,
+    ): LevelDrawing {
+        val handle = when {
+            source === lines && mapHandle != 0L -> mapHandle
+            source === movingLines && movingHandle != 0L -> movingHandle
+            else -> return drawn
+        }
+        val limit = if (handle == mapHandle) scanGeneration else Int.MAX_VALUE
+        val index = if (useStoredMap) stored ?: openedIndex else null
+        val extra = mappedSamples(handle, levelId, filters, limit, index)
+        if (extra.isEmpty()) return drawn
+        return drawn.copy(samples = extra + drawn.samples)
+    }
+
+    private fun mappedSamples(
+        handle: Long,
+        levelId: String,
+        query: MapQuery,
+        limit: Int,
+        index: PlacementIndex?,
+    ): List<MapSample> {
+        val bytes = com.davidlang.walkformat.Engine.mapPoses(handle, limit) ?: return emptyList()
+        val grouped = LinkedHashMap<Int, MutableList<MappedPose>>()
+        for (row in decodeMappedPoses(bytes)) {
+            if (row.level != levelId || row.unplaced) continue
+            if (query.fromUtcMs != null && row.utcMs < query.fromUtcMs) continue
+            if (query.toUtcMs != null && row.utcMs > query.toUtcMs) continue
+            grouped.getOrPut(row.seq) { ArrayList() }.add(row)
+        }
+        val out = ArrayList<MapSample>()
+        for ((seq, group) in grouped) {
+            val head = group[0]
+            val observations = group.filter { it.bssid.isNotEmpty() }.map { row ->
+                BssidObs(row.bssid, row.rssi, row.freq, 0L, ssid = row.ssid.ifEmpty { null })
+            }
+            val blob = loudest(observations, query) ?: continue
+            val frame = head.frame
+            val placement = index?.at(head.run, levelId, frame)
+            if (placement?.grade == GRADE_UNPLACED) continue
+            val (x, y) = if (placement == null || index == null) {
+                head.x to head.y
+            } else {
+                applyPlacement(placement, head.x, head.y, index.yawAt(head.run, levelId, frame, placement))
+            }
+            val placeFrame = when (frame) {
+                "steps" -> PlaceFrame.STEPS
+                "gps" -> PlaceFrame.GPS
+                "map" -> PlaceFrame.MAP
+                else -> PlaceFrame.CAMERA
+            }
+            val unanchored = placement == null || (placement.into ?: INTO_WALK) != INTO_VENUE
+            out += MapSample(
+                seq = seq,
+                x = x,
+                y = y,
+                frame = placeFrame,
+                frameKey = frame,
+                utcMs = head.utcMs,
+                blobRssi = blob.rssi,
+                blobBssid = blob.bssid,
+                heard = observations.map { toHeard(it) }.filter { !hiddenAp(it, query) },
+                association = null,
+                dashed = placement?.grade == GRADE_WEAK,
+                sourceRun = head.run,
+                unanchored = unanchored,
+            )
+        }
+        return out
+    }
+
+    private fun poseSpan(handle: Long, levelId: String): Pair<Long, Long>? {
+        val bytes = com.davidlang.walkformat.Engine.mapPoses(handle, -1) ?: return null
+        var min = Long.MAX_VALUE
+        var max = Long.MIN_VALUE
+        var any = false
+        for (row in decodeMappedPoses(bytes)) {
+            if (row.level != levelId) continue
+            any = true
+            if (row.utcMs < min) min = row.utcMs
+            if (row.utcMs > max) max = row.utcMs
+        }
+        return if (any) min to max else null
     }
 
     private fun updateGroupReport() {
@@ -1375,9 +1508,27 @@ class LevelMapActivity : Activity() {
     private fun loadMoving(item: WalkItem) {
         io.execute {
             val parsed = try {
-                val library = WalkLibrary(this)
-                val bytes = library.readBytes(item)
-                if (bytes == null) null else readWalkBytes(bytes, null)
+                val file = item.appFile
+                if (file == null || !file.isFile) {
+                    null
+                } else {
+                    if (movingHandle != 0L) com.davidlang.walkformat.Engine.mapClose(movingHandle)
+                    val handle = com.davidlang.walkformat.Engine.mapOpen(file.absolutePath)
+                    if (handle == 0L) {
+                        movingHandle = 0L
+                        null
+                    } else {
+                        movingHandle = handle
+                        val index = com.davidlang.walkformat.Engine.mapIndex(handle)
+                        if (index == null) {
+                            com.davidlang.walkformat.Engine.mapClose(handle)
+                            movingHandle = 0L
+                            null
+                        } else {
+                            linesFromIndex(index)
+                        }
+                    }
+                }
             } catch (_: Exception) {
                 null
             }
@@ -1579,9 +1730,8 @@ class LevelMapActivity : Activity() {
             val item = library.list().firstOrNull { it.key == key } ?: return
             val file = item.appFile ?: return
             if (!file.isFile) return
-            val existing = readWalkBytes(library.readBytes(item), null)
-            val seq = (existing.maxOfOrNull { it.seq } ?: 0) + 1
-            val sample = existing.firstOrNull { it.run.isNotEmpty() }
+            val seq = (maxOf(lines.maxOfOrNull { it.seq } ?: 0, com.davidlang.walkformat.Engine.mapMaxSeq(mapHandle))) + 1
+            val sample = lines.firstOrNull { it.run.isNotEmpty() }
             val session = WalkSession(file, trackFileFor(file))
             try {
                 session.append(
