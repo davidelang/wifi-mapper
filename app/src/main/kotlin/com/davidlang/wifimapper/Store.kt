@@ -302,6 +302,7 @@ class WalkRecorder(
         recordAttempts: Boolean = false,
     ) {
         check(session == null) { "a run is already open" }
+        walkFull = false
         steps.reset()
         drift.clear()
         gpsOrigins.clear()

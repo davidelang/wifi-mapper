@@ -584,6 +584,26 @@ internal fun noteBleOffer(closed: Boolean, queued: Boolean, dropped: AtomicLong)
     if (closed || !queued) dropped.incrementAndGet()
 }
 
+/**
+ * A whole-request RTT failure. Busy and RTT-not-available are retried a bounded number of times.
+ * Not-available stays `not_available`. Any other code is a final fail.
+ */
+internal fun rttRequestOutcome(
+    code: Int,
+    tries: Int,
+    anotherInFlight: Boolean,
+    open: Boolean,
+): Pair<Boolean, String> {
+    val unavailable = code == RangingResultCallback.STATUS_CODE_FAIL_RTT_NOT_AVAILABLE
+    val busy = code == RangingResultCallback.STATUS_CODE_FAIL
+    if (!busy && !unavailable) return false to "fail"
+    val during = if (unavailable) "not_available" else "busy"
+    val terminal = if (unavailable) "not_available" else "fail"
+    if (!open) return false to terminal
+    if (anotherInFlight || tries < 2) return true to during
+    return false to terminal
+}
+
 fun leExtendedAdvertising(context: Context): Boolean? {
     return try {
         val manager = context.getSystemService(android.bluetooth.BluetoothManager::class.java) ?: return null
@@ -1037,8 +1057,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     )
                 } catch (_: IllegalStateException) {
                 } catch (_: com.davidlang.walkformat.WalkFullException) {
-                    recorder.noteWalkFull()
-                    main.post { stop() }
+                    fileFilled()
                 } catch (error: com.davidlang.walkformat.WalkEncodeException) {
                     recorder.noteEncodeFailure(error.message)
                 }
@@ -1625,6 +1644,21 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun writeLine(block: () -> Int): Boolean = writeSeq(block) != null
 
+    /** The file is full. End the walk. Stopping the sources leaves the run open. */
+    private fun fileFilled() {
+        recorder.noteWalkFull()
+        main.post {
+            val app = context.applicationContext as? WifiMapperApp
+            if (app != null) app.endRecording() else {
+                stop()
+                try {
+                    recorder.close()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     /** An encode or full-file failure stays on the walk. It does not leave the callback. */
     private fun guardSensor(block: () -> Unit): Boolean {
         if (recorder.openRunId == null) return false
@@ -1634,8 +1668,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } catch (_: IllegalStateException) {
             false
         } catch (_: com.davidlang.walkformat.WalkFullException) {
-            recorder.noteWalkFull()
-            main.post { stop() }
+            fileFilled()
             false
         } catch (error: com.davidlang.walkformat.WalkEncodeException) {
             recorder.noteEncodeFailure(error.message)
@@ -2740,9 +2773,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     inflight.remove(id)
                     lock.notifyAll()
                 }
-            } else if (code == RangingResultCallback.STATUS_CODE_FAIL) {
+            } else if (
+                code == RangingResultCallback.STATUS_CODE_FAIL ||
+                code == RangingResultCallback.STATUS_CODE_FAIL_RTT_NOT_AVAILABLE
+            ) {
                 synchronized(lock) { inflight.remove(id) }
-                retryOrFail(group)
+                retryOrFail(group, code)
             } else {
                 record(group, "fail")
                 synchronized(lock) {
@@ -2753,20 +2789,18 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             pump()
         }
 
-        private fun retryOrFail(group: Group) {
-            val held = synchronized(lock) { !closed && running && inflight.isNotEmpty() }
-            if (held) {
-                record(group, "busy")
-                synchronized(lock) { pending.addFirst(group) }
-                return
+        private fun retryOrFail(group: Group, code: Int = RangingResultCallback.STATUS_CODE_FAIL) {
+            val (open, held) = synchronized(lock) {
+                val live = !closed && running
+                live to (live && inflight.isNotEmpty())
             }
-            val again = synchronized(lock) { !closed && group.tries < 2 && running }
-            if (again) {
-                record(group, "busy")
-                group.tries += 1
+            val (retry, status) = rttRequestOutcome(code, group.tries, held, open)
+            if (retry) {
+                record(group, status)
+                if (!held) group.tries += 1
                 synchronized(lock) { pending.addFirst(group) }
             } else {
-                record(group, "fail")
+                record(group, status)
             }
         }
 

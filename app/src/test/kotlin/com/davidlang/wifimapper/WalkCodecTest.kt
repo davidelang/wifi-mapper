@@ -1,5 +1,6 @@
 package com.davidlang.wifimapper
 
+import android.net.wifi.rtt.RangingResultCallback
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -573,6 +574,16 @@ class WalkCodecTest {
         assertEquals(WalkConstants.THROTTLE_RETRY_MS, retryWaitMs(true, true, 5_000L))
         assertEquals(4_000L, retryWaitMs(true, false, 4_000L))
         assertEquals(5_000L, retryWaitMs(false, true, 5_000L))
+        val unavailable = RangingResultCallback.STATUS_CODE_FAIL_RTT_NOT_AVAILABLE
+        val busy = RangingResultCallback.STATUS_CODE_FAIL
+        assertEquals(true to "not_available", rttRequestOutcome(unavailable, 0, anotherInFlight = false, open = true))
+        assertEquals(true to "not_available", rttRequestOutcome(unavailable, 1, anotherInFlight = false, open = true))
+        assertEquals(false to "not_available", rttRequestOutcome(unavailable, 2, anotherInFlight = false, open = true))
+        assertEquals(true to "not_available", rttRequestOutcome(unavailable, 2, anotherInFlight = true, open = true))
+        assertEquals(false to "not_available", rttRequestOutcome(unavailable, 0, anotherInFlight = false, open = false))
+        assertEquals(true to "busy", rttRequestOutcome(busy, 0, anotherInFlight = false, open = true))
+        assertEquals(false to "fail", rttRequestOutcome(busy, 2, anotherInFlight = false, open = true))
+        assertEquals(false to "fail", rttRequestOutcome(9, 0, anotherInFlight = false, open = true))
 
         val h = harness()
         val level = h.recorder.createLevel(null)
@@ -1174,6 +1185,23 @@ class WalkCodecTest {
         assertEquals(2, thenFail.attempts)
         assertEquals(1, thenFail.successes)
         assertEquals(true, thenFail.mc)
+    }
+
+    @Test
+    fun aFullFileStaysNotedUntilTheNextWalkStarts() {
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        assertFalse(h.recorder.walkFull)
+        h.recorder.noteWalkFull()
+        assertTrue(h.recorder.walkFull)
+        h.recorder.close()
+        assertNull(h.recorder.openRunId)
+        assertTrue(h.recorder.walkFull)
+        h.recorder.start(level, info(), clocks())
+        assertFalse(h.recorder.walkFull)
+        assertNotNull(h.recorder.openRunId)
+        h.recorder.close()
     }
 
     @Test
