@@ -123,6 +123,7 @@ class RecordingActivity : Activity() {
         }
         app = application as WifiMapperApp
         setContentView(R.layout.recording)
+        applySystemBarInsets()
         title = S("Wi-Fi Mapper")
         status = findViewById(R.id.status)
         positionWarning = findViewById(R.id.position_warning)
@@ -213,6 +214,62 @@ class RecordingActivity : Activity() {
         bleOn.text = S("Record Bluetooth devices we hear")
         stepsOn.text = S("Steps")
         arcoreOn.text = S("Camera tracking")
+        val uwbOn = findViewById<CheckBox>(R.id.uwb_on)
+        val sendPosition = findViewById<CheckBox>(R.id.send_position)
+        val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
+        val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
+        uwbOn.text = S("UWB ranging")
+        uwbOn.visibility = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31) View.VISIBLE else View.GONE
+        uwbOn.isChecked = WalkSettings.uwbRanging(this)
+        uwbOn.setOnCheckedChangeListener { _, checked -> WalkSettings.setUwbRanging(this, checked) }
+        sendPosition.text = S("Send approximate position to the correction service")
+        sendPosition.isChecked = WalkSettings.sendApproximatePosition(this)
+        sendPosition.setOnCheckedChangeListener { _, checked -> WalkSettings.setSendApproximatePosition(this, checked) }
+        findViewById<TextView>(R.id.arcore_notice).text = S("This application runs on Google Play Services for AR (ARCore), which is provided by Google and governed by the Google Privacy Policy")
+        val attemptsBox = findViewById<CheckBox>(R.id.record_attempts)
+        attemptsBox.text = S("Record scan attempts")
+        attemptsBox.isChecked = WalkSettings.recordAttempts(this)
+        attemptsBox.setOnCheckedChangeListener { _, checked -> WalkSettings.setRecordAttempts(this, checked) }
+        findViewById<TextView>(R.id.channel_plan_caption).text = S("Channel plan")
+        val planMode = findViewById<Spinner>(R.id.channel_plan_mode)
+        val planAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            listOf(S("Auto"), S("Country"), S("Superset")),
+        )
+        planAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        planMode.adapter = planAdapter
+        planMode.setSelection(when (WalkSettings.channelPlanMode(this)) {
+            "country" -> 1
+            "superset" -> 2
+            else -> 0
+        })
+        planMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val mode = when (position) {
+                    1 -> "country"
+                    2 -> "superset"
+                    else -> "auto"
+                }
+                WalkSettings.setChannelPlanMode(this@RecordingActivity, mode)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        val planCountry = findViewById<EditText>(R.id.channel_plan_country)
+        planCountry.hint = S("Country")
+        planCountry.setText(WalkSettings.channelPlanCountry(this))
+        planCountry.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) WalkSettings.setChannelPlanCountry(this, planCountry.text?.toString().orEmpty())
+        }
+        val planDfs = findViewById<CheckBox>(R.id.channel_plan_dfs)
+        planDfs.text = S("DFS")
+        planDfs.isChecked = WalkSettings.channelPlanDfs(this)
+        planDfs.setOnCheckedChangeListener { _, checked -> WalkSettings.setChannelPlanDfs(this, checked) }
+        val planNonstandard = findViewById<CheckBox>(R.id.channel_plan_nonstandard)
+        planNonstandard.text = S("Non-standard channels")
+        planNonstandard.isChecked = WalkSettings.channelPlanNonstandard(this)
+        planNonstandard.setOnCheckedChangeListener { _, checked -> WalkSettings.setChannelPlanNonstandard(this, checked) }
         gpsOn.isChecked = WalkSettings.gpsOn(this)
         stepsOn.isChecked = WalkSettings.stepsOn(this)
         arcoreOn.isChecked = WalkSettings.arcoreOn(this)
@@ -426,6 +483,13 @@ class RecordingActivity : Activity() {
         val base = readCapabilities(this)
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
         val ntrip = WalkSettings.ntrip(this)
+        val frozenPlan = freezeChannelPlan(
+            this,
+            WalkSettings.channelPlanMode(this),
+            WalkSettings.channelPlanCountry(this),
+            WalkSettings.channelPlanDfs(this),
+            WalkSettings.channelPlanNonstandard(this),
+        )
         val caps = base.copy(
             gnssMeasurements = hub.ensureGnss(),
             ntripHost = ntrip.host.takeIf { it.isNotBlank() },
@@ -459,6 +523,19 @@ class RecordingActivity : Activity() {
             residualStrongM = WalkSettings.residualStrongM(this),
             residualWeakM = WalkSettings.residualWeakM(this),
             gpsResidualRms = WalkSettings.gpsResidualRms(this),
+            stopCorrSource = WalkSettings.stopCorrSource(this),
+            gpsCorrTimeS = WalkSettings.gpsCorrTimeS(this),
+            stopCorrMinFixes = WalkSettings.stopCorrMinFixes(this),
+            channelPlan = frozenPlan.mode,
+            channelPlanCountry = frozenPlan.country,
+            channelPlanDfs = frozenPlan.dfs,
+            channelPlanNonstandard = frozenPlan.nonstandard,
+            channelPlanCellularIso = frozenPlan.cellularIso,
+            channelPlanSimIso = frozenPlan.simIso,
+            channelPlanCountryIe = frozenPlan.countryIe,
+            channelPlanCountryIeCount = frozenPlan.countryIeCount,
+            channelPlanAllowed = frozenPlan.allowedText,
+            channelPlanLocale = frozenPlan.localeIso,
             uwbMaxErrorM = WalkSettings.uwbMaxErrorM(this),
             uwbMinCount = WalkSettings.uwbMinCount(this),
             uwbOffAxisDeg = WalkSettings.uwbOffAxisDeg(this),
@@ -501,12 +578,20 @@ class RecordingActivity : Activity() {
             gpsOff = if (gpsOn.isChecked) null else true,
             stepsOff = if (stepsOn.isChecked) null else true,
             arcoreOff = if (arcoreOn.isChecked) null else true,
-            uwbRanging = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31) null else false,
+            uwbRanging = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31 && WalkSettings.uwbRanging(this)) null else false,
             uwbAzimuth = uwbAngles?.first,
             uwbElevation = uwbAngles?.second,
         )
         try {
-            app.recorder.start(id, caps, nowClocks(null), association, choice.second)
+            app.recorder.start(
+                id,
+                caps,
+                nowClocks(null),
+                association,
+                choice.second,
+                WalkSettings.fsyncOn(this),
+                WalkSettings.recordAttempts(this),
+            )
         } catch (_: IllegalStateException) {
             notice = S("A run is already open.")
             refresh()
@@ -518,7 +603,7 @@ class RecordingActivity : Activity() {
                 gps = gpsOn.isChecked,
                 steps = stepsOn.isChecked,
                 arcore = arcoreOn.isChecked,
-                uwb = uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31,
+                uwb = uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31 && WalkSettings.uwbRanging(this),
                 scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
                 rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
                 pauseMs = WalkSettings.pauseMs(this),
@@ -533,6 +618,7 @@ class RecordingActivity : Activity() {
         if (association.associated) {
             val appContext = applicationContext
             val sampled = association
+            val runAtLookup = app.recorder.openRunId
             io.execute {
                 val named = try {
                     attachLinkNames(appContext, sampled)
@@ -540,7 +626,7 @@ class RecordingActivity : Activity() {
                     sampled.copy(ptrOutcome = "not_available", dhcpOutcome = "not_observed", dhcpHostnameUnavailable = true)
                 }
                 try {
-                    if (app.recorder.openRunId != null) {
+                    if (runAtLookup != null && app.recorder.openRunId == runAtLookup) {
                         app.recorder.addAssociation(app.hub?.clocks() ?: nowClocks(null), named)
                     }
                 } catch (_: IllegalStateException) {
@@ -1234,6 +1320,19 @@ class RecordingActivity : Activity() {
             notes += S("Fine location is denied, so scans cannot be recorded.")
         }
         if (bleListMissing()) notes += S("No Bluetooth list in this venue file")
+        if (app.recorder.walkFull) notes += S("This walk file is full. Start a new walk.")
+        if (app.hub?.ntripNeedsPosition == true) {
+            notes += S("This correction stream needs a position, and none was sent.")
+        }
+        val planInfo = app.recorder.runInfo
+        if (recording && planInfo?.channelPlan != null) {
+            notes += S(
+                "Channel plan: %1\$s. The phone still scanned its regulatory set.",
+                channelPlanLabel(channelPlanOf(planInfo)),
+            )
+            val outside = app.recorder.outOfPlanCount
+            if (outside > 0) notes += S("%1\$s results are outside the channel plan.", outside)
+        }
         permissionNote.text = notes.joinToString("\n")
         prompt.text = if (app.recorder.promptOpen) {
             S("The air pressure changed. Pick the level you are on. You can pick the current level.")
@@ -1451,7 +1550,10 @@ class RecordingActivity : Activity() {
         startActivity(intent)
     }
 
+    private val poseRead = DoubleArray(16)
+
     private fun refreshMap() {
+        com.davidlang.walkformat.Engine.readPosition(poseRead)
         if (app.recorder.suppressTrail) return
         val runId = app.recorder.openRunId
         val levelId = app.recorder.levelId
@@ -1500,6 +1602,7 @@ class RecordingActivity : Activity() {
             app.recorder.drawSnapshot()
         } catch (error: Throwable) {
             app.recorder.noteDrawFailure(error)
+            positionWarning.text = S("The map hit an error. Recording continues.")
             return
         }
         val index = app.recorder.liveIndex()
@@ -1528,6 +1631,9 @@ class RecordingActivity : Activity() {
                 }
             } catch (error: Throwable) {
                 app.recorder.noteDrawFailure(error)
+                runOnUiThread {
+                    if (!isDestroyed) positionWarning.text = S("The map hit an error. Recording continues.")
+                }
             }
         }
     }

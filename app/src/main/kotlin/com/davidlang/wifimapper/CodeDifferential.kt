@@ -424,106 +424,44 @@ internal fun solveCodeDifferential(
 ): Fix? {
     if (ageMs < 0L || ageMs > intervalMs) return null
     val sats = epoch.byConstellation["gps"].orEmpty()
-    val rows = ArrayList<DiffRow>()
+    val rows = ArrayList<Double>()
     for (sat in sats) {
         val range = base.ranges[sat.svid] ?: continue
         val az = sat.azimuthDeg ?: continue
         val el = sat.elevationDeg ?: continue
         if (!sat.pseudorangeM.isFinite() || !range.isFinite() || !az.isFinite() || !el.isFinite()) continue
-        rows += DiffRow(sat.pseudorangeM - range, az, el)
+        rows += sat.pseudorangeM - range
+        rows += az
+        rows += el
     }
-    if (rows.size < 4) return null
+    val n = rows.size / 3
+    if (n < 4) return null
     val seed = approx?.takeIf { it.lat.isFinite() && it.lon.isFinite() }
-    val seedLat = seed?.lat
-    val seedLon = seed?.lon
-    var h = seed?.altitudeM ?: 0.0
-    var lat: Double
-    var lon: Double
-    if (seedLat != null && seedLon != null) {
-        lat = seedLat
-        lon = seedLon
-    } else {
-        val geo = ecefToGeodetic(base.x, base.y, base.z)
-        lat = geo[0]
-        lon = geo[1]
-        if (seed?.altitudeM == null) h = geo[2]
+    var flags = 0
+    if (seed != null) flags = flags or 1
+    if (approx?.altitudeM != null && approx.altitudeM.isFinite()) flags = flags or 2
+    val packed = DoubleArray(8 + rows.size)
+    packed[0] = base.x
+    packed[1] = base.y
+    packed[2] = base.z
+    packed[3] = seed?.lat ?: 0.0
+    packed[4] = seed?.lon ?: 0.0
+    packed[5] = approx?.altitudeM ?: 0.0
+    packed[6] = flags.toDouble()
+    for (i in rows.indices) packed[8 + i] = rows[i]
+    val out = DoubleArray(5)
+    if (com.davidlang.walkformat.Engine.solveDiff(packed, n, ageMs.toDouble(), out) != com.davidlang.walkformat.Engine.OK) {
+        return null
     }
-    repeat(5) {
-        val user = geodeticToEcef(lat, lon, h)
-        val designNow = Array(rows.size) { DoubleArray(4) }
-        val y = DoubleArray(rows.size)
-        for (i in rows.indices) {
-            val row = rows[i]
-            val e = enuToEcef(lat, lon, row.east, row.north, row.up)
-            y[i] = row.deltaM - (e[0] * (base.x - user[0]) + e[1] * (base.y - user[1]) + e[2] * (base.z - user[2]))
-            designNow[i][0] = -row.east
-            designNow[i][1] = -row.north
-            designNow[i][2] = -row.up
-            designNow[i][3] = 1.0
-        }
-        val step = solveNormal(designNow, y) ?: return null
-        val moved = enuOffset(lat, lon, h, step[0], step[1], step[2])
-        lat = moved[0]
-        lon = moved[1]
-        h = moved[2]
-        if (hypot(step[0], hypot(step[1], step[2])) < 0.01) return@repeat
-    }
-    if (!lat.isFinite() || !lon.isFinite() || !h.isFinite()) return null
-    val user = geodeticToEcef(lat, lon, h)
-    val designNow = Array(rows.size) { DoubleArray(4) }
-    val y = DoubleArray(rows.size)
-    for (i in rows.indices) {
-        val row = rows[i]
-        val e = enuToEcef(lat, lon, row.east, row.north, row.up)
-        y[i] = row.deltaM - (e[0] * (base.x - user[0]) + e[1] * (base.y - user[1]) + e[2] * (base.z - user[2]))
-        designNow[i][0] = -row.east
-        designNow[i][1] = -row.north
-        designNow[i][2] = -row.up
-        designNow[i][3] = 1.0
-    }
-    val step = solveNormal(designNow, y) ?: return null
-    val moved = enuOffset(lat, lon, h, step[0], step[1], step[2])
-    lat = moved[0]
-    lon = moved[1]
-    h = moved[2]
-    var ss = 0.0
-    for (i in rows.indices) {
-        var predicted = 0.0
-        for (k in 0 until 4) predicted += designNow[i][k] * step[k]
-        ss += (y[i] - predicted) * (y[i] - predicted)
-    }
-    val dof = (rows.size - 4).coerceAtLeast(1)
-    val sigma0 = sqrt(ss / dof)
-    val split = enuVariance(designNow) ?: return null
-    val sigmaH = max(sigma0 * sqrt(split.first), 0.05)
-    val sigmaU = max(sigma0 * sqrt(split.second), 0.05)
-    val ageTerm = ageMs / 1000.0 * WalkConstants.CORRECTION_AGE_M_PER_S
-    val accuracy = max(sigmaH, ageTerm)
-    if (!accuracy.isFinite() || accuracy < 0.0 || !sigmaU.isFinite()) return null
     return Fix(
-        lat = lat,
-        lon = lon,
-        accuracyM = accuracy,
-        altitudeM = h,
+        lat = out[0],
+        lon = out[1],
+        accuracyM = out[3],
+        altitudeM = out[2],
         timeMs = approx?.timeMs,
-        verticalAccuracyM = sigmaU,
+        verticalAccuracyM = out[4],
         source = "differential",
     )
-}
-
-private data class DiffRow(val deltaM: Double, val azimuthDeg: Double, val elevationDeg: Double) {
-    val east: Double
-    val north: Double
-    val up: Double
-
-    init {
-        val az = Math.toRadians(azimuthDeg)
-        val el = Math.toRadians(elevationDeg)
-        val c = cos(el)
-        east = c * sin(az)
-        north = c * cos(az)
-        up = sin(el)
-    }
 }
 
 private const val WGS_A = 6378137.0
@@ -554,114 +492,6 @@ internal fun ecefToGeodetic(x: Double, y: Double, z: Double): DoubleArray {
         lat = atan2(z, p * (1.0 - WGS_E2 * n / (n + h)))
     }
     return doubleArrayOf(Math.toDegrees(lat), Math.toDegrees(lon), h)
-}
-
-private fun enuToEcef(latDeg: Double, lonDeg: Double, east: Double, north: Double, up: Double): DoubleArray {
-    val lat = Math.toRadians(latDeg)
-    val lon = Math.toRadians(lonDeg)
-    val sl = sin(lat)
-    val cl = cos(lat)
-    val so = sin(lon)
-    val co = cos(lon)
-    return doubleArrayOf(
-        -so * east - sl * co * north + cl * co * up,
-        co * east - sl * so * north + cl * so * up,
-        cl * north + sl * up,
-    )
-}
-
-private fun enuOffset(latDeg: Double, lonDeg: Double, h: Double, dE: Double, dN: Double, dU: Double): DoubleArray {
-    val lat = Math.toRadians(latDeg)
-    val sinL = sin(lat)
-    val n = WGS_A / sqrt(1.0 - WGS_E2 * sinL * sinL)
-    val m = WGS_A * (1.0 - WGS_E2) / Math.pow(1.0 - WGS_E2 * sinL * sinL, 1.5)
-    val dLat = dN / (m + h)
-    val dLon = dE / ((n + h) * cos(lat))
-    return doubleArrayOf(latDeg + Math.toDegrees(dLat), lonDeg + Math.toDegrees(dLon), h + dU)
-}
-
-private fun solveNormal(h: Array<DoubleArray>, y: DoubleArray): DoubleArray? {
-    val a = Array(4) { DoubleArray(5) }
-    for (r in 0 until 4) {
-        for (c in 0 until 4) {
-            var sum = 0.0
-            for (i in y.indices) sum += h[i][r] * h[i][c]
-            a[r][c] = sum
-        }
-        var sum = 0.0
-        for (i in y.indices) sum += h[i][r] * y[i]
-        a[r][4] = sum
-    }
-    for (col in 0 until 4) {
-        var pivot = col
-        var best = abs(a[col][col])
-        for (r in col + 1 until 4) {
-            val v = abs(a[r][col])
-            if (v > best) {
-                best = v
-                pivot = r
-            }
-        }
-        if (best < 1e-12) return null
-        if (pivot != col) {
-            val tmp = a[col]
-            a[col] = a[pivot]
-            a[pivot] = tmp
-        }
-        val div = a[col][col]
-        for (c in col..4) a[col][c] /= div
-        for (r in 0 until 4) {
-            if (r == col) continue
-            val factor = a[r][col]
-            if (factor == 0.0) continue
-            for (c in col..4) a[r][c] -= factor * a[col][c]
-        }
-    }
-    return DoubleArray(4) { a[it][4] }
-}
-
-/** East/north variance sum, then the up variance. Age is not part of either figure. */
-private fun enuVariance(h: Array<DoubleArray>): Pair<Double, Double>? {
-    val m = Array(4) { r -> DoubleArray(4) { c ->
-        var sum = 0.0
-        for (i in h.indices) sum += h[i][r] * h[i][c]
-        sum
-    } }
-    val inv = invert4(m) ?: return null
-    val horiz = inv[0][0] + inv[1][1]
-    val up = inv[2][2]
-    if (!horiz.isFinite() || horiz < 0.0 || !up.isFinite() || up < 0.0) return null
-    return horiz to up
-}
-
-private fun invert4(m: Array<DoubleArray>): Array<DoubleArray>? {
-    val a = Array(4) { r -> DoubleArray(8) { c -> if (c < 4) m[r][c] else if (c - 4 == r) 1.0 else 0.0 } }
-    for (col in 0 until 4) {
-        var pivot = col
-        var best = abs(a[col][col])
-        for (r in col + 1 until 4) {
-            val v = abs(a[r][col])
-            if (v > best) {
-                best = v
-                pivot = r
-            }
-        }
-        if (best < 1e-14) return null
-        if (pivot != col) {
-            val tmp = a[col]
-            a[col] = a[pivot]
-            a[pivot] = tmp
-        }
-        val div = a[col][col]
-        for (c in col until 8) a[col][c] /= div
-        for (r in 0 until 4) {
-            if (r == col) continue
-            val factor = a[r][col]
-            if (factor == 0.0) continue
-            for (c in col until 8) a[r][c] -= factor * a[col][c]
-        }
-    }
-    return Array(4) { r -> DoubleArray(4) { c -> a[r][c + 4] } }
 }
 
 private class Bits(private val data: ByteArray) {

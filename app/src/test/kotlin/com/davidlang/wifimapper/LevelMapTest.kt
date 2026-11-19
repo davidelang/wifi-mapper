@@ -25,6 +25,7 @@ class LevelMapTest {
         assertEquals(14, channelOfMhz(2484))
         assertEquals(36, channelOfMhz(5180))
         assertEquals(1, channelOfMhz(5955))
+        assertEquals(2, channelOfMhz(5935))
         assertNull(channelOfMhz(2413))
     }
 
@@ -599,17 +600,17 @@ class LevelMapTest {
             bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby").copy(heardUs = 2_000L)),
         ).copy(clocks = Clocks(3_000L, 2_500L), requestedUs = 1_500L)
         val drawing = drawLevel(listOf(left, right, scan), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
-        assertEquals(listOf(1, 2, 3), drawing.samples.map { it.seq })
-        assertEquals(listOf(listOf(0, 1)), drawing.paths)
-        assertEquals(5.0, drawing.samples[2].x, 0.0)
-        assertNull(drawing.samples[0].blobRssi)
-        assertEquals(-40, drawing.samples[2].blobRssi)
+        assertEquals(listOf(3), drawing.samples.map { it.seq })
+        assertEquals(emptyList<List<Int>>(), drawing.paths)
+        assertEquals(99.0, drawing.samples[0].x, 0.0)
+        assertEquals(7.0, drawing.samples[0].y, 0.0)
+        assertEquals(-40, drawing.samples[0].blobRssi)
         val carried = scan.copy(
             bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby").copy(heardUs = 1_000L)),
             requestedUs = 1_500L,
         )
         val onScan = drawLevel(listOf(left, right, carried), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
-        assertEquals(0.0, onScan.samples[2].x, 0.0)
+        assertEquals(99.0, onScan.samples.single().x, 0.0)
         val cameraLo = position(4, 1_000L, 0.0).copy(
             location = LocationSnapshot(
                 arcore = tracking(1, 0.0, 0.0, 0.0),
@@ -626,9 +627,9 @@ class LevelMapTest {
         )
         val mixed = drawLevel(listOf(left, right, cameraLo, cameraHi, scan), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
         val blob = mixed.samples.first { it.seq == 3 }
-        assertEquals(0.0, blob.x, 0.0)
-        assertEquals(2.0, blob.y, 0.0)
-        assertEquals("ar:1", blob.frameKey)
+        assertEquals(99.0, blob.x, 0.0)
+        assertEquals(7.0, blob.y, 0.0)
+        assertEquals("steps", blob.frameKey)
         val bare = drawLevel(listOf(scan), "L", MapQuery(ShowMode.SSID, ssid = "lobby"))
         assertEquals(listOf(3), bare.samples.map { it.seq })
         assertEquals(emptyList<List<Int>>(), bare.paths)
@@ -650,42 +651,24 @@ class LevelMapTest {
             ),
         )
         val drawing = drawLevel(listOf(trail, later, ble), "L", MapQuery(ShowMode.NONE))
-        val painted = drawing.samples.single { it.seq == 3 }
-        assertTrue(walkCirclePaints(painted))
-        assertEquals(-40, painted.blobRssi)
-        assertEquals(4.0, painted.x, 0.0)
-        assertEquals(7.0, painted.y, 0.0)
-        assertEquals(PlaceFrame.STEPS, painted.frame)
-        val bleIndex = drawing.samples.indexOf(painted)
-        assertTrue(drawing.paths.none { bleIndex in it })
+        assertTrue(drawing.samples.isEmpty())
+        assertTrue(drawing.paths.isEmpty())
         val ordinary = ble.copy(
             seq = 4,
             bleAds = listOf(BleSighting("aa:bb:cc:dd:ee:ff", -30, null)),
         )
         val skipped = drawLevel(listOf(trail, later, ordinary), "L", MapQuery(ShowMode.NONE))
         assertTrue(skipped.samples.none { it.seq == 4 })
-        val alone = drawLevel(listOf(ble), "L", MapQuery(ShowMode.NONE)).samples.single()
-        assertTrue(walkCirclePaints(alone))
-        assertEquals(4.0, alone.x, 0.0)
-        assertEquals(7.0, alone.y, 0.0)
-        assertEquals(-40, alone.blobRssi)
+        assertTrue(drawLevel(listOf(ble), "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
         val fit = line(5).copy(
             type = "placement",
             bssids = null,
             placement = StretchPlacement(1, "steps", GRADE_STRONG, 100.0, 50.0, 1.0),
         )
         val placed = drawLevel(listOf(trail, later, ble, fit), "L", MapQuery(ShowMode.NONE))
-        val circle = placed.samples.single { it.seq == 3 }
-        assertTrue(walkCirclePaints(circle))
-        assertEquals(-40, circle.blobRssi)
-        assertEquals(104.0, circle.x, 0.0)
-        assertEquals(57.0, circle.y, 0.0)
-        assertEquals(PlaceFrame.STEPS, circle.frame)
-        assertEquals(100.0, placed.samples.single { it.seq == 1 }.x, 0.0)
-        assertEquals(50.0, placed.samples.single { it.seq == 1 }.y, 0.0)
+        assertTrue(placed.samples.isEmpty())
         val raw = drawLevel(listOf(trail, later, ble, fit), "L", MapQuery(ShowMode.NONE), useStoredMap = false)
-        assertEquals(4.0, raw.samples.single { it.seq == 3 }.x, 0.0)
-        assertEquals(7.0, raw.samples.single { it.seq == 3 }.y, 0.0)
+        assertTrue(raw.samples.isEmpty())
         val ordinaryPlaced = drawLevel(listOf(trail, later, ordinary, fit), "L", MapQuery(ShowMode.NONE))
         assertTrue(ordinaryPlaced.samples.none { it.seq == 4 })
     }
@@ -1379,9 +1362,8 @@ class LevelMapTest {
         assertEquals(5.0, trail!!.placed.x, 0.0)
         assertEquals("steps", trail.placed.key)
         val drawing = drawLevel(listOf(a0, a1, b0, b1), "L", MapQuery(ShowMode.NONE))
-        assertEquals(2, drawing.paths.size)
-        assertEquals(listOf("a", "a"), drawing.paths[0].map { drawing.samples[it].sourceRun })
-        assertEquals(listOf("b", "b"), drawing.paths[1].map { drawing.samples[it].sourceRun })
+        assertTrue(drawing.samples.isEmpty())
+        assertTrue(drawing.paths.isEmpty())
     }
 
     @Test

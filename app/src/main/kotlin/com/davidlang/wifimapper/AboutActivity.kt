@@ -28,6 +28,7 @@ class AboutActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.about)
+        applySystemBarInsets()
         title = S("About")
         findViewById<TextView>(R.id.title).text = S("Wi-Fi Mapper")
         findViewById<TextView>(R.id.version).text = S("Version %1\$s", versionName())

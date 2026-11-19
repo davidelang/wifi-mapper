@@ -28,10 +28,19 @@ val shippedLocales = file("src/main/i18n").listFiles()
 android {
     namespace = "com.davidlang.wifimapper"
     compileSdk = 36
+    ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "com.davidlang.wifimapper"
         minSdk = 26
         targetSdk = 36
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf("-DANDROID_STL=c++_static")
+            }
+        }
         // Play needs a higher versionCode on every upload. ./build_app --play sets app/versionCode.txt
         // to Play's highest plus one and commits it. A missing or non-numeric file fails the build.
         versionCode = file("versionCode.txt").readText().trim().toInt()
@@ -86,6 +95,12 @@ android {
     androidResources {
         localeFilters += listOf("en") + shippedLocales
     }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -111,7 +126,16 @@ dependencies {
 }
 
 tasks.configureEach {
-    if (name == "testDebugUnitTest") dependsOn(":walkformat:test")
+    if (name == "testDebugUnitTest") {
+        dependsOn(":walkformat:hostWalkEngine")
+        dependsOn(":walkformat:test")
+        if (this is org.gradle.api.tasks.testing.Test) {
+            environment(
+                "WALKENGINE_LIB",
+                rootProject.layout.projectDirectory.file("app/build/walkengine/libwalkengine.so").asFile.absolutePath,
+            )
+        }
+    }
 }
 
 // Catalog -> build-output strings and the S() resource map. Does not translate.

@@ -68,7 +68,7 @@ internal fun ntripRequest(mount: String, username: String, password: String, gga
     return sb.toString().toByteArray(Charsets.US_ASCII)
 }
 
-/** One GGA from the fix rounded to 0.01 degree. Altitude is omitted. No position is invented. */
+/** One GGA from the fix rounded to 0.1 degree. Altitude is omitted. No position is invented. */
 internal fun ntripGga(fix: Fix?): String? {
     if (fix == null) return null
     if (!fix.lat.isFinite() || !fix.lon.isFinite()) return null
@@ -83,8 +83,8 @@ internal fun ntripGga(fix: Fix?): String? {
     return "\$${body}*${nmeaChecksum(body)}"
 }
 
-/** Nearest 0.01 degree. About 1 km. */
-internal fun ntripRoundDeg(deg: Double): Double = kotlin.math.round(deg * 100.0) / 100.0
+/** Nearest 0.1 degree. About 10 km. */
+internal fun ntripRoundDeg(deg: Double): Double = kotlin.math.round(deg * 10.0) / 10.0
 
 /** `rounded` when the request carried a sentence, otherwise `none`. */
 internal fun ntripGgaSource(sentence: String?): String = if (sentence.isNullOrBlank()) "none" else "rounded"

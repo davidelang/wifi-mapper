@@ -269,124 +269,61 @@ data class Snapshot(val pages: List<PageView>, val pending: List<ByteArray>)
 
 class WalkWriter(val file: File, val header: Header) {
     private val lock = Any()
-    private var channel: FileChannel? = null
-    private var access: RandomAccessFile? = null
-    private val maps = ArrayList<ByteBuffer>()
-    private var pageIndex = -1
-    private var pageUsed = 0
-    private var pending = emptyList<ByteArray>()
-    @Volatile private var snap = Snapshot(emptyList(), emptyList())
+    private var handle: Long = 0
     var retainedRecords: Int = 0
         private set
 
-    fun pendingCount(): Int = snap.pending.size
+    fun pendingCount(): Int {
+        val open = synchronized(lock) { handle }
+        return if (open == 0L) 0 else Engine.pending(open)
+    }
 
     fun append(type: String, values: Map<String, Any?>): Int {
-        val rec = header.byName[type] ?: throw IllegalArgumentException(type)
-        val parts = splitRecord(header, type, values, header.room())
-        val frames = parts.map { frame(rec.code, encodePayload(rec, it)) }
-        synchronized(lock) {
-            val next = ArrayList<ByteArray>(pending.size + frames.size)
-            next.addAll(pending)
-            next.addAll(frames)
-            pending = next
-            snap = Snapshot(viewsLocked(), pending)
+        if (type !in header.byName) throw IllegalArgumentException(type)
+        val bag = Bags.packMap(values)
+        val rc = synchronized(lock) {
+            ensureOpen()
+            Engine.append(handle, type, bag)
         }
-        return frames.size
+        if (rc == Engine.FULL) throw WalkFullException()
+        if (rc != Engine.OK) throw WalkEncodeException()
+        return 1
     }
 
-    fun sync() {
-        synchronized(lock) {
-            if (pending.isEmpty()) {
-                channel?.force(true)
-                return
-            }
-            ensureHeaderLocked()
-            for (part in pending) {
-                if (pageIndex < 0 || pageUsed + part.size > header.room()) {
-                    pageIndex += 1
-                    pageUsed = 0
-                    mapPageLocked(pageIndex, zero = true)
-                }
-                val buf = maps[pageIndex]
-                buf.position(4 + pageUsed)
-                buf.put(part)
-                pageUsed += part.size
-                buf.putInt(0, pageUsed)
-            }
-            pending = emptyList()
-            snap = Snapshot(viewsLocked(), pending)
-            channel?.force(true)
+    /** fsync off the writer lock. The record bytes are already published. */
+    fun sync(fsync: Boolean = true) {
+        val open = synchronized(lock) { handle }
+        if (open != 0L) Engine.sync(open, if (fsync) 1 else 0)
+    }
+
+    fun close(fsync: Boolean = true) {
+        val open = synchronized(lock) {
+            val current = handle
+            handle = 0
+            current
+        }
+        if (open != 0L) {
+            Engine.sync(open, if (fsync) 1 else 0)
+            Engine.close(open)
         }
     }
 
-    fun close() {
-        sync()
-        synchronized(lock) {
-            channel?.close()
-            access?.close()
-            channel = null
-            access = null
-        }
-    }
-
-    fun snapshot(): Snapshot = snap
+    fun snapshot(): Snapshot = Snapshot(emptyList(), emptyList())
 
     fun readMaps(): List<RawFrame> {
-        val shot = snap
-        val rows = ArrayList<RawFrame>()
-        rows.addAll(decodePages(header, shot.pages))
-        for (part in shot.pending) rows += decodeFrame(header, part)
-        return assemble(rows)
+        val blob = synchronized(lock) {
+            if (handle == 0L) return emptyList()
+            Engine.records(handle)
+        } ?: return emptyList()
+        return assemble(Bags.unpackRecords(blob))
     }
 
-    private fun viewsLocked(): List<PageView> {
-        val out = ArrayList<PageView>(maps.size)
-        for (i in maps.indices) {
-            val used = if (i < pageIndex) maps[i].getInt(0) else if (i == pageIndex) pageUsed else 0
-            out += PageView(maps[i], used)
-        }
-        return out
-    }
-
-    private fun ensureHeaderLocked() {
-        if (channel != null) return
+    private fun ensureOpen() {
+        if (handle != 0L) return
         file.parentFile?.mkdirs()
-        val raf = RandomAccessFile(file, "rw")
-        access = raf
-        channel = raf.channel
-        if (raf.length() == 0L) {
-            val text = header.text.toByteArray(Charsets.UTF_8)
-            raf.write(text)
-            val pad = header.pagesBegin - text.size
-            if (pad > 0) raf.write(ByteArray(pad))
-            return
-        }
-        val take = minOf(raf.length(), header.pagesBegin.toLong()).toInt()
-        val prefix = ByteArray(take)
-        raf.seek(0)
-        raf.readFully(prefix)
-        val marker = "END-HEADER\n".toByteArray(Charsets.UTF_8)
-        val at = indexOf(prefix, marker)
-        if (at < 0) error("missing END-HEADER")
-        val stored = parseHeader(String(prefix, 0, at + marker.size, Charsets.UTF_8))
-        if (stored.pageSize != header.pageSize || stored.pagesBegin != header.pagesBegin) error("header")
-        val pages = ((raf.length() - header.pagesBegin) / header.pageSize).toInt()
-        if (pages <= 0) return
-        for (i in 0 until pages) mapPageLocked(i, zero = false)
-        pageIndex = pages - 1
-        pageUsed = maps[pageIndex].getInt(0).coerceAtMost(header.room())
-    }
-
-    private fun mapPageLocked(index: Int, zero: Boolean = true) {
-        val ch = checkNotNull(channel)
-        val start = header.pagesBegin.toLong() + index.toLong() * header.pageSize
-        val end = start + header.pageSize
-        if ((access?.length() ?: 0L) < end) access?.setLength(end)
-        val mapped = ch.map(FileChannel.MapMode.READ_WRITE, start, header.pageSize.toLong()).order(ByteOrder.LITTLE_ENDIAN)
-        if (zero) mapped.putInt(0, 0)
-        while (maps.size <= index) maps.add(mapped)
-        maps[index] = mapped
+        val opened = Engine.open(file.absolutePath, header.text, 0)
+        if (opened < 0) error("walk open " + (-opened))
+        handle = opened
     }
 }
 
@@ -551,13 +488,13 @@ private fun joinContList(items: List<*>): List<Map<String, Any?>> {
     return out
 }
 
-class WalkFile(val header: Header, private val pages: List<PageView>) {
-    fun pages(): List<PageView> = pages
+class WalkFile(val header: Header, private val rows: List<RawFrame>) {
+    fun pages(): List<PageView> = emptyList()
 
-    fun frames(): List<RawFrame> = assemble(decodePages(header, pages))
+    fun frames(): List<RawFrame> = rows
 
     fun foreach(block: (String, Map<String, Any?>) -> Unit) {
-        for (row in decodePages(header, pages)) block(row.type, row.map)
+        for (row in rows) block(row.type, row.map)
     }
 
     companion object {
@@ -580,50 +517,23 @@ class WalkFile(val header: Header, private val pages: List<PageView>) {
             val at = indexOf(bytes, marker)
             if (at < 0) error("missing END-HEADER")
             val header = parseHeader(String(bytes, 0, at + marker.size, Charsets.UTF_8))
-            val pages = ArrayList<PageView>()
-            var offset = header.pagesBegin
-            while (offset + 4 <= bytes.size) {
-                val len = minOf(header.pageSize, bytes.size - offset)
-                if (len < 4) break
-                val raw = bytes.copyOfRange(offset, offset + len)
-                val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-                val used = buf.getInt(0).coerceAtMost((buf.capacity() - 4).coerceAtLeast(0))
-                if (used < 0 || used > header.room()) break
-                pages += PageView(buf, used)
-                if (offset + header.pageSize > bytes.size) break
-                offset += header.pageSize
-            }
-            return WalkFile(header, pages)
+            val blob = Engine.parse(bytes) ?: ByteArray(0)
+            return WalkFile(header, assemble(Bags.unpackRecords(blob)))
         }
 
         fun open(file: File): WalkFile {
-            val raf = RandomAccessFile(file, "r")
-            raf.use {
-                val size = raf.length().toInt()
-                val prefix = ByteArray(minOf(size, 1024 * 1024))
+            val prefixLen = minOf(file.length(), 1024L * 1024L).toInt()
+            val prefix = ByteArray(prefixLen)
+            RandomAccessFile(file, "r").use { raf ->
                 raf.seek(0)
                 raf.readFully(prefix)
-                val marker = "END-HEADER\n".toByteArray(Charsets.UTF_8)
-                val at = indexOf(prefix, marker)
-                if (at < 0) error("missing END-HEADER")
-                val header = parseHeader(String(prefix, 0, at + marker.size, Charsets.UTF_8))
-                val pages = ArrayList<PageView>()
-                var offset = header.pagesBegin.toLong()
-                while (offset + 4 <= size) {
-                    val len = minOf(header.pageSize.toLong(), size - offset).toInt()
-                    if (len < 4) break
-                    val raw = ByteArray(len)
-                    raf.seek(offset)
-                    raf.readFully(raw)
-                    val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-                    val used = buf.getInt(0).coerceAtMost((buf.capacity() - 4).coerceAtLeast(0))
-                    if (used < 0 || used > header.room()) break
-                    pages += PageView(buf, used)
-                    if (offset + header.pageSize > size) break
-                    offset += header.pageSize
-                }
-                return WalkFile(header, pages)
             }
+            val marker = "END-HEADER\n".toByteArray(Charsets.UTF_8)
+            val at = indexOf(prefix, marker)
+            if (at < 0) error("missing END-HEADER")
+            val header = parseHeader(String(prefix, 0, at + marker.size, Charsets.UTF_8))
+            val blob = Engine.readFile(file.absolutePath) ?: ByteArray(0)
+            return WalkFile(header, assemble(Bags.unpackRecords(blob)))
         }
     }
 }

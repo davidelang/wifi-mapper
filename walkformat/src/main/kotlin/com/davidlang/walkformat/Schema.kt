@@ -20,7 +20,7 @@ data class Header(
 ) {
     val byName: Map<String, RecordDef> = records.associateBy { it.name }
     val byCode: Map<Int, RecordDef> = records.associateBy { it.code }
-    fun room(): Int = pageSize - 4
+    fun room(): Int = if (pageSize <= 0) Int.MAX_VALUE else pageSize - 4
 }
 
 fun f(name: String, type: String, unit: String) = Field(name, type, unit)
@@ -321,6 +321,7 @@ private val BSSID = listOf(
     f("beacon_version", "bytes", "text"),
     f("beacon_position", "bytes", "text"),
     f("beacon_position_reason", "bytes", "text"),
+    f("out_of_plan", "u8", "bool"),
 )
 
 private val CANDIDATE = listOf(
@@ -378,6 +379,9 @@ private val PLACE = listOf(
     f("heading_drift_rad_per_m", "f64", "rad"),
     f("moving_count", "i32", "count"),
     f("vertical_accuracy_m", "f64", "m"),
+    f("stop_n_eff", "f64", "count"),
+    f("stop_rho", "f64", "count"),
+    f("stop_source", "bytes", "text"),
 )
 
 private val SAVE = listOf(
@@ -473,6 +477,19 @@ private val RUN_BODY = listOf(
     f("venue_saved_ms", "bytes", "i64"),
     f("venue_source", "bytes", "text"),
     f("venue_none", "u8", "bool"),
+    f("stop_corr_source", "bytes", "text"),
+    f("gps_corr_time_s", "f64", "s"),
+    f("stop_corr_min_fixes", "i32", "count"),
+    f("channel_plan", "bytes", "text"),
+    f("channel_plan_country", "bytes", "text"),
+    f("channel_plan_dfs", "u8", "bool"),
+    f("channel_plan_nonstandard", "u8", "bool"),
+    f("channel_plan_cellular_iso", "bytes", "text"),
+    f("channel_plan_sim_iso", "bytes", "text"),
+    f("channel_plan_country_ie", "bytes", "text"),
+    f("channel_plan_country_ie_count", "i32", "count"),
+    f("channel_plan_allowed", "bytes", "text"),
+    f("channel_plan_locale", "bytes", "text"),
 ) + SAVE
 
 private val LEVEL = listOf(
@@ -487,6 +504,9 @@ private val LEVEL = listOf(
     f("venue_none", "u8", "bool"),
     f("gps_origin_lat", "f64", "deg"),
     f("gps_origin_lon", "f64", "deg"),
+    f("stop_corr_source", "bytes", "text"),
+    f("gps_corr_time_s", "f64", "s"),
+    f("stop_corr_min_fixes", "i32", "count"),
 )
 
 private val ANCHOR = listOf(
@@ -605,18 +625,33 @@ object Schema {
     )
 }
 
+@Suppress("UNUSED_PARAMETER")
 fun header(pageSize: Int, records: List<RecordDef>): Header {
     val body = StringBuilder()
-    body.append("WMAP 1\n")
+    body.append("WMAP 2\n")
+    body.append("byte_order little-endian\n")
     body.append("endian little\n")
-    body.append("page_size ").append(pageSize).append('\n')
-    body.append("page_used_offset 0\n")
-    body.append("page_used_type u32\n")
-    body.append("pages_begin 0000000000\n")
-    body.append("frame length u32 type u16 crc32 u32\n")
-    body.append("bytes_len u32\n")
-    body.append("list_count u32\n")
-    body.append("presence bits\n")
+    body.append("length_counts payload_bytes\n")
+    body.append("frame u32le length, u16le type, payload[length], u32le crc32\n")
+    body.append("checksum crc32 of the type u16 and the payload; the length is not covered\n")
+    body.append("end_offset dual_slot u64le end, u32le crc32 of those 8 bytes, u32le generation; two slots; the higher valid generation wins\n")
+    body.append("end_slots begin immediately after the header text\n")
+    body.append("presence bitmap little-endian; bit 0 of byte 0 is field 0; a set bit means the field follows\n")
+    body.append("compact u8 u16 u32 u64 i8 i16 i32 i64 f32 f64\n")
+    body.append("bytes u32le count then octets\n")
+    body.append("list u32le count then items\n")
+    body.append("unknown_record skip by frame length when the checksum matches\n")
+    body.append("bssid 6 octets\n")
+    body.append("ssid u8 length then octets; 255 means omitted\n")
+    body.append("rssi i8 dBm\n")
+    body.append("channel u8\n")
+    body.append("band 2 bits: 0=2.4 1=5 2=6 3=escape\n")
+    body.append("width u8 code: 0=20 1=40 2=80 3=80+80 4=160 5=320 255=escape\n")
+    body.append("escape u16 freq_mhz, u16 center0_mhz, u16 center1_mhz, u8 raw_width; used when band is escape, including 5935 MHz and a non-standard channel\n")
+    body.append("capabilities u16 length then octets; 65535 means omitted; stored in full\n")
+    body.append("ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n")
+    body.append("rtt on the bssid: u8 present, then the rtt object\n")
+    body.append("bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n")
     for (rec in records) {
         body.append("record ").append(rec.name).append(' ').append(rec.code)
         for (field in rec.fields) {
@@ -631,12 +666,7 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
         val dup = names.groupingBy { it }.eachCount().filter { it.value > 1 }
         if (dup.isNotEmpty()) error("duplicate fields in " + rec.name + " " + dup)
     }
-    val raw = body.toString()
-    val size = raw.toByteArray(Charsets.UTF_8).size
-    val pad = (pageSize - (size % pageSize)) % pageSize
-    val begin = size + pad
-    val text = raw.replace("pages_begin 0000000000", "pages_begin " + begin.toString().padStart(10, '0'))
-    return parseHeader(text)
+    return parseHeader(body.toString())
 }
 
 private fun writeField(out: StringBuilder, field: Field) {
@@ -688,7 +718,11 @@ fun parseHeader(text: String): Header {
             "page_used_offset" -> usedOffset = tokens[1].toInt()
             "page_used_type" -> if (tokens[1] != "u32") error("page_used_type")
             "pages_begin" -> pagesBegin = tokens[1].toInt()
-            "frame", "bytes_len", "list_count", "presence" -> Unit
+            "frame", "bytes_len", "list_count", "presence",
+            "byte_order", "length_counts", "checksum", "end_offset", "end_slots",
+            "compact", "bytes", "list", "unknown_record", "bssid", "ssid", "rssi",
+            "channel", "band", "width", "escape", "capabilities", "ies", "rtt", "bssid_tail",
+            -> Unit
             "record" -> {
                 val name = tokens[1]
                 val code = tokens[2].toInt()
@@ -699,8 +733,10 @@ fun parseHeader(text: String): Header {
         }
     }
     if (!ended) error("missing END-HEADER")
-    if (pageSize <= 0 || pagesBegin <= 0) error("page header")
-    return Header(version, pageSize, usedOffset, pagesBegin, records, text.substringBefore("END-HEADER\n") + "END-HEADER\n")
+    val stored = text.substringBefore("END-HEADER\n") + "END-HEADER\n"
+    if (version >= 2 && pagesBegin <= 0) pagesBegin = stored.toByteArray(Charsets.UTF_8).size
+    if (version < 2 && (pageSize <= 0 || pagesBegin <= 0)) error("page header")
+    return Header(version, pageSize, usedOffset, pagesBegin, records, stored)
 }
 
 private fun tokenize(line: String): List<String> {

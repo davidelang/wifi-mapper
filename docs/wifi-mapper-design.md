@@ -36,7 +36,7 @@ The barometer is stored as pressure. It never selects a level. While a run is op
 
 ## Debug report and tips
 
-Help is the only screen that sends a debug report. The address is david+wifimapper@lang.hm. The seed body is the version name, the version code, the Android release, the SDK integer, the manufacturer, the model, and the ABIs, then a blank line and a place for the user's message. The seed body excludes location, BSSIDs, the walk file, and the device id. About does not send that mail.
+Help is the only screen that sends a debug report. The address is david+wifi-mapper@lang.hm. The seed body is the version name, the version code, the Android release, the SDK integer, the manufacturer, the model, and the ABIs, then a blank line and a place for the user's message. The seed body excludes location, BSSIDs, the walk file, and the device id. About does not send that mail.
 
 About is the only screen that queries Play products `tip_small`, `tip_medium`, and `tip_large`. Billing connects when the user taps Tip, or to finish a tip already recorded on this phone. An ordinary open does not connect. The dependency is `com.android.billingclient:billing-ktx:8.0.0`.
 

@@ -675,7 +675,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     @Volatile var stepsOn = true
     @Volatile var arcoreOn = false
     private var scanTimeoutMs = WalkConstants.SCAN_TIMEOUT_MS
+    private var rttWaitMs = WalkConstants.RTT_TIMEOUT_MS
     private var pauseMs = WalkConstants.PAUSE_MS
+    @Volatile private var bleEpoch = 0
+    @Volatile var ntripNeedsPosition = false
     private var lastAssociation: Association? = null
     private var uwbRanger: UwbRanger? = null
     private val ranging = RangingPump()
@@ -784,6 +787,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         )
         recorder.placeSettings = { frozen }
         scanTimeoutMs = options.scanTimeoutMs
+        rttWaitMs = options.rttTimeoutMs
         pauseMs = options.pauseMs
         bleWindowMs = options.bleWindowMs.coerceAtLeast(1L)
         bleExtended = options.bleExtended
@@ -1154,10 +1158,36 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         return Fix(lat = row.lat, lon = row.lon, accuracyM = row.accuracyM, timeMs = row.timeMs)
     }
 
+    private val poseFields = DoubleArray(16)
+
     private fun writePositionNow() {
         if (!running) return
         if (!gpsOn && !stepsOn && !arcoreOn) return
-        writeLine { recorder.addPosition(clocks(), trailSnapshot()) }
+        val snap = trailSnapshot()
+        publishPose(snap)
+        writeLine { recorder.addPosition(clocks(), snap) }
+    }
+
+    /** Fresh sources only. A stale source is already absent from [snap] and adds no pose. */
+    private fun publishPose(snap: LocationSnapshot) {
+        java.util.Arrays.fill(poseFields, 0.0)
+        val ar = snap.arcore
+        val steps = snap.steps
+        when {
+            ar != null && ar.tracking == "TRACKING" -> {
+                poseFields[0] = 1.0
+                poseFields[1] = ar.pose.tx
+                poseFields[2] = ar.pose.tz
+                poseFields[3] = snap.heading ?: 0.0
+            }
+            steps != null -> {
+                poseFields[0] = 1.0
+                poseFields[1] = steps.x
+                poseFields[2] = steps.y
+                poseFields[3] = snap.heading ?: 0.0
+            }
+        }
+        com.davidlang.walkformat.Engine.publishPosition(poseFields)
     }
 
     private fun <T> aged(on: Boolean, value: T?, elapsed: Long, now: Long): Pair<T?, Boolean?> {
@@ -1240,10 +1270,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             previousKey = resultListKey(captured.pairs)
             val snap = snapshot()
             finishAttempt()
-            val seq = writeSeq {
-                recorder.addScan(
+            val plan = channelPlanOf(recorder.runInfo)
+            val labelled = captured.pending.map { row ->
+                val next = labelChannelPlan(listOf(row.obs), plan).first()
+                if (next == row.obs) row else row.copy(obs = next)
+            }
+            val cycle = writeSeq {
+                recorder.stageScan(
                     clocks(),
-                    captured.pending.map { it.obs },
+                    labelled.map { it.obs },
                     snap,
                     association = sample,
                     cached = cached,
@@ -1251,10 +1286,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     requestedUs = requestedUs,
                 )
             }
+            if (cycle == null) return
+            val responders = labelled.filter { it.responder != null && it.obs.outOfPlan != true }
+            if (canRange() && responders.isNotEmpty()) ranging.submit(cycle, responders, snap)
+            lastSubmittedSeq = cycle
+            if (canRange() && responders.isNotEmpty()) awaitRanging(cycle, rttWaitMs)
+            awaitBleWindow(gen)
+            val seq = writeSeq { recorder.commitStaged() }
             if (seq == null) return
-            val responders = captured.pending.filter { it.responder != null }
-            if (canRange() && responders.isNotEmpty()) ranging.submit(seq, responders, snap)
-            lastSubmittedSeq = seq
+            if (canRange() && responders.isNotEmpty()) ranging.alias(cycle, seq)
             synchronized(sleepLock) { sleepLock.notifyAll() }
             sleepMs(pauseMs, gen)
         }
@@ -1485,6 +1525,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     /** After an at-AP join that was already going to happen. The listen was started before the join. */
     private fun recordJoinedNames(listen: JoinedDhcp?) {
+        val runAtLookup = recorder.openRunId ?: return
         val now = try {
             sampleAssociation(context)
         } catch (_: Throwable) {
@@ -1502,6 +1543,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } catch (_: Throwable) {
             now.copy(ptrOutcome = "not_available", dhcpOutcome = "not_available", dhcpHostnameUnavailable = true)
         }
+        if (recorder.openRunId != runAtLookup) return
         writeLine { recorder.addAssociation(clocks(), named) }
         lastAssociation = named.linkFacts()
     }
@@ -1521,6 +1563,19 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
         }
         return null
+    }
+
+    private fun awaitBleWindow(gen: Int) {
+        if (!bleRecord) return
+        val seen = bleEpoch
+        val end = SystemClock.elapsedRealtime() + bleWindowMs
+        while (running && generation == gen && bleEpoch == seen && SystemClock.elapsedRealtime() < end) {
+            try {
+                Thread.sleep(20)
+            } catch (_: InterruptedException) {
+                return
+            }
+        }
     }
 
     private fun awaitRanging(seq: Int, timeoutMs: Long) {
@@ -1549,6 +1604,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             onLine?.let { main.post(it) }
             seq
         } catch (_: IllegalStateException) {
+            null
+        } catch (_: com.davidlang.walkformat.WalkFullException) {
+            recorder.noteWalkFull()
+            main.post { stop() }
+            null
+        } catch (error: com.davidlang.walkformat.WalkEncodeException) {
+            recorder.noteEncodeFailure(error.message)
             null
         }
     }
@@ -1862,7 +1924,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 if (!waitMs(WalkConstants.NTRIP_OFFLINE_POLL_MS)) return
                 continue
             }
-            val rounded = ntripGga(gps)
+            val sendPosition = WalkSettings.sendApproximatePosition(context)
+            val rounded = if (sendPosition) ntripGga(gps) else null
+            ntripNeedsPosition = !sendPosition && choice.known && choice.send == true
             if (!choice.known) {
                 val table = fetchNtripSourcetable(cfg.host, cfg.port, cfg.username, cfg.password) { socket ->
                     synchronized(ntripLock) { ntripSocket = socket }
@@ -1888,9 +1952,11 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     }
                     takeNtrip(retry, "rounded", schedule)
                 } else {
+                    if (!sendPosition) ntripNeedsPosition = true
                     takeNtrip(probe, "none", schedule)
                 }
             } else {
+                if (choice.send == true && !sendPosition) ntripNeedsPosition = true
                 val sentence = if (choice.send == true) rounded else null
                 val fetch = fetchNtripBound(cfg, sentence)
                 if (!running) return
@@ -2196,6 +2262,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     carrying.clear()
                     writeBleBatch(batch)
                 }
+                bleEpoch += 1
                 logAndSync(SystemClock.elapsedRealtime() - started)
             }
         } finally {
@@ -2537,6 +2604,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
         fun busy(scanSeq: Int): Boolean = synchronized(lock) {
             pending.any { it.scanSeq == scanSeq } || inflight.values.any { it.scanSeq == scanSeq }
+        }
+
+        fun alias(cycle: Int, seq: Int) {
+            synchronized(lock) {
+                val found = ranges[cycle] ?: return
+                ranges[seq] = HashMap(found)
+            }
         }
 
         fun successMeters(scanSeq: Int): Map<String, Double> = synchronized(lock) {

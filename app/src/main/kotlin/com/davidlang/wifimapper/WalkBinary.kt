@@ -18,10 +18,12 @@ class WalkSession(val file: File, val trackFile: File) {
     private val official: WalkWriter = WalkWriter(file, officialHeader)
     private val track: WalkWriter = WalkWriter(trackFile, trackHeader)
 
+    var fsyncOn: Boolean = true
+
     fun pendingCount(): Int = official.pendingCount() + track.pendingCount()
 
     fun append(line: RecordedLine, extras: Map<String, Any?> = emptyMap()) {
-        val values = LinkedHashMap(jsonToMap(line.toJson()))
+        val values = line.toWalkMap()
         for ((key, value) in extras) {
             if (value != null) values[key] = value
         }
@@ -29,22 +31,29 @@ class WalkSession(val file: File, val trackFile: File) {
     }
 
     fun sync() {
-        official.sync()
-        if (track.pendingCount() > 0 || trackFile.isFile) track.sync()
+        official.sync(fsyncOn)
+        if (track.pendingCount() > 0 || trackFile.isFile) track.sync(fsyncOn)
     }
 
     fun close() {
-        official.close()
-        if (track.pendingCount() > 0 || trackFile.isFile) track.close()
+        official.close(fsyncOn)
+        if (track.pendingCount() > 0 || trackFile.isFile) track.close(fsyncOn)
+    }
+
+    /** Official records only. The debug track is not merged. */
+    fun readOfficial(): List<RecordedLine> = framesToLines(official.readMaps())
+
+    /** Raw fixes. Empty when the track was not recorded. */
+    fun readTrackOnly(): List<RecordedLine> {
+        if (track.pendingCount() == 0 && !trackFile.isFile) return emptyList()
+        return framesToLines(track.readMaps())
     }
 
     /** Assembled records, including bytes not yet synced. A new list each call. */
     fun readRecords(): List<RecordedLine> {
         val rows = ArrayList<RecordedLine>()
-        rows.addAll(framesToLines(official.readMaps()))
-        if (track.pendingCount() > 0 || trackFile.isFile || track.snapshot().pages.isNotEmpty()) {
-            rows.addAll(framesToLines(track.readMaps()))
-        }
+        rows.addAll(readOfficial())
+        rows.addAll(readTrackOnly())
         rows.sortWith(compareBy({ it.clocks.monoUs }, { it.seq }))
         return rows
     }
@@ -88,6 +97,13 @@ fun writeWalk(official: File, track: File, lines: List<RecordedLine>) {
     } finally {
         session.close()
     }
+}
+
+fun attemptsFileFor(official: File): File {
+    val parent = official.parentFile?.parentFile ?: official.parentFile
+    val name = official.name
+    val base = if (name.lowercase().endsWith(".wm")) name.dropLast(3) else name.substringBeforeLast('.', name)
+    return File(File(parent, "attempts"), base + ".attempts")
 }
 
 fun trackFileFor(official: File): File {

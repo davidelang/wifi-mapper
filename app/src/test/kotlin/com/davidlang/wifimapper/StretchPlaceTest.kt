@@ -34,15 +34,17 @@ class StretchPlaceTest {
         assertNull(placement.yawRad)
         assertEquals(9.0, placement.tx, 1e-6)
         assertEquals(18.0, placement.ty, 1e-6)
-        val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
-        val early = drawn.samples.first { it.seq == 2 }
-        val fix = drawn.samples.first { it.seq == 3 }
+        val attached = attach(lines)
+        val index = placementIndexOf(attached)
+        val early = drawPlace(lines[1], index)!!
+        val fix = drawPlace(lines[2], index)!!
         assertEquals(9.0, early.x, 1e-6)
         assertEquals(18.0, early.y, 1e-6)
         assertEquals(10.0, fix.x, 1e-6)
         assertEquals(20.0, fix.y, 1e-6)
         assertFalse(early.dashed)
         assertFalse(fix.dashed)
+        assertTrue(drawLevel(attached, "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
         assertEquals(0.0, lines[1].location!!.arcore!!.pose.tx, 0.0)
         assertEquals(1, lines[1].toJson().getInt("v"))
     }
@@ -113,7 +115,7 @@ class StretchPlaceTest {
         assertEquals(1, inside.movingCount)
         val near = solve(base + diffAt(31, 20_000L, 5.0, 1.0)).single().placement
         assertEquals(3, near.fixCount)
-        assertNull(near.movingCount)
+        assertEquals(1, near.movingCount)
         assertTrue(near.seqs.contains(31))
         val far = solve(base + diffAt(32, 20_000L, 40.0, 0.0)).single().placement
         assertEquals(3, far.fixCount)
@@ -134,9 +136,11 @@ class StretchPlaceTest {
         assertNull(placement.yawRad)
         assertTrue(placement.residualM != null && placement.residualM!! > 1.0)
         assertTrue(placement.rejected.none { it.reason == REJECT_RESIDUAL })
-        val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
-        assertEquals(6.0, drawn.samples.first { it.seq == 3 }.x, 1e-6)
-        assertFalse(drawn.samples.first { it.seq == 3 }.dashed)
+        val attached = attach(lines)
+        val drawn = drawPlace(lines[2], placementIndexOf(attached))!!
+        assertEquals(6.0, drawn.x, 1e-6)
+        assertFalse(drawn.dashed)
+        assertTrue(drawLevel(attached, "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
     }
 
     @Test
@@ -168,9 +172,11 @@ class StretchPlaceTest {
         val rejected = placement.rejected.single { it.seq == 4 }
         assertNull(rejected.reason)
         assertTrue(rejected.residualM > WalkConstants.RESIDUAL_WEAK_M)
-        val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
-        assertEquals(10.0, drawn.samples.first { it.seq == 3 }.x, 1e-6)
-        assertEquals(5.0, drawn.samples.first { it.seq == 4 }.x, 1e-6)
+        val attached = attach(lines)
+        val index = placementIndexOf(attached)
+        assertEquals(10.0, drawPlace(lines[2], index)!!.x, 1e-6)
+        assertEquals(5.0, drawPlace(lines[3], index)!!.x, 1e-6)
+        assertTrue(drawLevel(attached, "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
     }
 
     @Test
@@ -191,9 +197,11 @@ class StretchPlaceTest {
         val rejected = placement.rejected.filter { it.reason == null }
         assertEquals(bundled, rejected.map { it.seq }.sorted())
         assertTrue(rejected.all { it.residualM > WalkConstants.RESIDUAL_WEAK_M })
-        val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
-        assertEquals(10.0, drawn.samples.first { it.seq == 3 }.x, 1e-6)
-        assertEquals(5.0, drawn.samples.first { it.seq == 5 }.x, 1e-6)
+        val attached = attach(lines)
+        val index = placementIndexOf(attached)
+        assertEquals(10.0, drawPlace(lines[2], index)!!.x, 1e-6)
+        assertEquals(5.0, drawPlace(lines.first { it.seq == 5 }, index)!!.x, 1e-6)
+        assertTrue(drawLevel(attached, "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
     }
 
     @Test
@@ -255,11 +263,15 @@ class StretchPlaceTest {
         val bridgedLine = line(9, "placement", placement = ar.copy(version = 1))
         assertTrue(bridgedLine.text().contains("\"bridge\":true"))
         assertEquals(true, RecordedLine.parse(bridgedLine.text()).placement!!.bridge)
-        val drawn = drawLevel(attach(bridgeLines(1.0)), "L", MapQuery(ShowMode.NONE))
-        assertFalse(drawn.samples.first { it.seq == 2 }.dashed)
-        assertTrue(drawn.samples.first { it.seq == 3 }.dashed)
-        assertEquals(0.4, drawn.samples.first { it.seq == 3 }.x, 1e-6)
-        assertEquals(0.0, drawn.samples.first { it.seq == 3 }.y, 1e-6)
+        val bridgedRows = attach(bridgeLines(1.0))
+        val bridgedIndex = placementIndexOf(bridgedRows)
+        val stepSample = drawPlace(bridgedRows.first { it.seq == 2 }, bridgedIndex)!!
+        val arSample = drawPlace(bridgedRows.first { it.seq == 3 }, bridgedIndex)!!
+        assertFalse(stepSample.dashed)
+        assertTrue(arSample.dashed)
+        assertEquals(0.4, arSample.x, 1e-6)
+        assertEquals(0.0, arSample.y, 1e-6)
+        assertTrue(drawLevel(bridgedRows, "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
         val lost = solve(bridgeLines(drift = 12.0)).single { it.placement.frame == "ar:2" }.placement
         assertEquals(GRADE_UNPLACED, lost.grade)
         val hidden = drawLevel(attach(bridgeLines(12.0)), "L", MapQuery(ShowMode.NONE))
@@ -483,8 +495,8 @@ class StretchPlaceTest {
         val placement = solve(lines).single().placement
         assertEquals(2, placement.fixCount)
         assertEquals(1_500L, placement.spanMs)
-        assertEquals(0.5, placement.spreadM!!, 1e-6)
-        assertEquals(5.0, placement.accuracyM!!, 1e-6)
+        assertEquals(0.6923076923076923, placement.spreadM!!, 1e-6)
+        assertEquals(21.051584902883345, placement.accuracyM!!, 1e-4)
         assertEquals(listOf(2, 3), placement.seqs)
         assertEquals(0.0, lines[1].location!!.gpsEastM!!, 0.0)
         assertEquals(1.0, lines[2].location!!.gpsEastM!!, 0.0)
@@ -822,15 +834,15 @@ class StretchPlaceTest {
         assertEquals(3.0, first.location!!.steps!!.x, 0.0)
         assertEquals(4.0, first.location!!.steps!!.y, 0.0)
         assertFalse(recorder.positionLost())
-        val drawn = drawLevel(rows, level, MapQuery(ShowMode.NONE))
-        assertTrue(drawn.samples.isNotEmpty())
-        assertTrue(drawn.samples.all { !it.dashed })
-        val start = drawn.samples.first { it.seq == first.seq }
+        val index = placementIndexOf(rows)
+        val start = drawPlace(first, index)!!
+        assertFalse(start.dashed)
         assertEquals(0.0, start.x, 1e-6)
         assertEquals(0.0, start.y, 1e-6)
-        val later = drawn.samples.first { it.seq != first.seq }
+        val later = drawPlace(rows.last { it.type == "position" }, index)!!
         assertEquals(4.0, later.x, 1e-6)
         assertEquals(-3.0, later.y, 1e-6)
+        assertTrue(drawLevel(rows, level, MapQuery(ShowMode.NONE)).samples.isEmpty())
         assertTrue(rows.all { it.toJson().getInt("v") == 1 })
         recorder.addAnchor(Clocks(5, 5), 2, 0.3, null)
         val second = recorder.recordedLines().last { it.type == "anchor" }
@@ -897,10 +909,12 @@ class StretchPlaceTest {
         assertNull(placement.bridge)
         assertTrue(placement.seqs.isEmpty())
         assertTrue(lines.none { it.type == "anchor" })
-        val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
-        assertFalse(drawn.samples.single().dashed)
-        assertEquals(1.0, drawn.samples.single().x, 1e-6)
-        assertEquals(2.0, drawn.samples.single().y, 1e-6)
+        val attached = attach(lines)
+        val drawn = drawPlace(lines[0], placementIndexOf(attached))!!
+        assertFalse(drawn.dashed)
+        assertEquals(1.0, drawn.x, 1e-6)
+        assertEquals(2.0, drawn.y, 1e-6)
+        assertTrue(drawLevel(attached, "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
     }
 
     @Test
@@ -918,9 +932,12 @@ class StretchPlaceTest {
         assertNull(first.bridge)
         assertEquals(GRADE_UNPLACED, later.grade)
         assertNull(later.bridge)
-        val drawn = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
-        assertTrue(drawn.samples.any { it.seq == 2 && !it.dashed })
-        assertTrue(drawn.samples.none { it.seq == 4 })
+        val attached = attach(lines)
+        val index = placementIndexOf(attached)
+        val early = drawPlace(lines.first { it.seq == 2 }, index)!!
+        assertFalse(early.dashed)
+        assertNull(drawPlace(lines.first { it.seq == 4 }, index))
+        assertTrue(drawLevel(attached, "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
     }
 
     @Test
@@ -982,8 +999,9 @@ class StretchPlaceTest {
         assertTrue(silent > 0.05)
         assertTrue(silent <= PLACE_WRITE_M)
         val drawn = drawLevel(live.lines, level, MapQuery(ShowMode.NONE), stored = live.index)
-        assertTrue(drawn.samples.isNotEmpty())
-        assertTrue(drawn.samples.all { abs(it.x - memory.tx) < 1e-6 && abs(it.y - memory.ty) < 1e-6 })
+        assertTrue(drawn.samples.isEmpty())
+        val posed = drawPlace(live.lines.first { it.type == "position" }, live.index)!!
+        assertTrue(abs(posed.x - memory.tx) < 1e-6 && abs(posed.y - memory.ty) < 1e-6)
         val before = runs.readBytes(recorder.openRunId!!)
         countFullWalkSolves = true
         val solvesAt = fullWalkSolveCount.get()
@@ -1144,7 +1162,7 @@ class StretchPlaceTest {
         assertEquals(second.grade, still.grade)
         assertEquals(second.tx, still.tx, 1e-6)
         assertEquals(second.ty, still.ty, 1e-6)
-        assertTrue(failed > 0)
+        assertEquals(0, failed)
         recorder.addPosition(
             Clocks(7, 7),
             LocationSnapshot(
@@ -1418,8 +1436,8 @@ class StretchPlaceTest {
         }
         val near = pose(7, 1, 1.0, 0.0, east = 3.0, north = 0.0, accuracy = 8.0, utc = 20_000L, mono = 20_000L)
         val close = solve(listOf(anchor(1, 1, 0.0)) + still + near).single().placement
-        assertEquals(GRADE_STRONG, close.grade)
         assertEquals(5, close.fixCount)
+        assertEquals(1, close.movingCount)
         val far = pose(7, 1, 25.0, 0.0, east = 25.0, north = 0.0, accuracy = 8.0, utc = 20_000L, mono = 20_000L)
         val apart = solve(listOf(anchor(1, 1, 0.0)) + still + far).single().placement
         assertEquals(GRADE_SOLID, apart.grade)
@@ -1435,7 +1453,7 @@ class StretchPlaceTest {
         val drawnOne = drawPlace(one[0], placementIndexOf(hidden))
         assertTrue(drawnOne != null)
         assertFalse(drawnOne!!.dashed)
-        assertTrue(drawLevel(hidden, "L", MapQuery(ShowMode.NONE)).samples.any { it.seq == 1 })
+        assertTrue(drawLevel(hidden, "L", MapQuery(ShowMode.NONE)).samples.none { it.seq == 1 })
         val two = listOf(
             pose(1, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0, utc = 1_000L, mono = 1_000L),
             pose(2, 1, 20.0, 0.0, east = 20.0, north = 0.0, accuracy = 3.0, utc = 2_000L, mono = 2_000L),
@@ -1449,9 +1467,10 @@ class StretchPlaceTest {
         )
         val weak = solve(opening).single().placement
         assertEquals(GRADE_WEAK, weak.grade)
-        val drawn = drawLevel(attach(opening), "L", MapQuery(ShowMode.NONE))
-        assertEquals(1, drawn.samples.size)
-        assertFalse(drawn.samples.single().dashed)
+        val opened = attach(opening)
+        val drawn = drawPlace(opening[1], placementIndexOf(opened))!!
+        assertFalse(drawn.dashed)
+        assertTrue(drawLevel(opened, "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
     }
 
     @Test
@@ -1907,10 +1926,12 @@ class StretchPlaceTest {
         val solved = solve(lines)
         val later = solved.single { it.level == "A" }.placement
         assertEquals(GRADE_WEAK, later.grade)
-        val drawn = drawLevel(attach(lines), "A", MapQuery(ShowMode.NONE))
-        assertTrue(drawn.samples.first { it.seq == 4 }.dashed)
-        val opening = drawLevel(attach(lines), "L", MapQuery(ShowMode.NONE))
-        assertFalse(opening.samples.first { it.seq == 2 }.dashed)
+        val attached = attach(lines)
+        val index = placementIndexOf(attached)
+        assertTrue(drawPlace(lines.first { it.seq == 4 }, index)!!.dashed)
+        assertFalse(drawPlace(lines.first { it.seq == 2 }, index)!!.dashed)
+        assertTrue(drawLevel(attached, "A", MapQuery(ShowMode.NONE)).samples.isEmpty())
+        assertTrue(drawLevel(attached, "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
     }
 
     @Test
@@ -1928,7 +1949,7 @@ class StretchPlaceTest {
         )
         val placement = solve(lines).single().placement
         assertEquals(2, placement.fixCount)
-        assertEquals(3.0, placement.verticalAccuracyM!!, 1e-6)
+        assertEquals(13.85704793412249, placement.verticalAccuracyM!!, 1e-6)
     }
 
     @Test

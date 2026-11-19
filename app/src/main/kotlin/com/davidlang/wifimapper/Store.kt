@@ -65,6 +65,8 @@ class DirectoryRuns(val dir: File) {
 
     fun trackFile(runId: String): File = File(dir, "$runId.track")
 
+    fun attemptsFile(runId: String): File = File(File(dir.parentFile, "attempts"), "$runId.attempts")
+
     fun open(runId: String): WalkSession {
         dir.mkdirs()
         val session = WalkSession(file(runId), trackFile(runId))
@@ -74,6 +76,12 @@ class DirectoryRuns(val dir: File) {
 
     fun release(runId: String) {
         synchronized(openSessions) { openSessions.remove(runId) }
+    }
+
+    fun readAttemptLines(runId: String): List<String> {
+        val file = attemptsFile(runId)
+        if (!file.isFile) return emptyList()
+        return readWalk(file, null).map { it.text() }
     }
 
     fun readLines(runId: String): List<String> {
@@ -92,6 +100,12 @@ class DirectoryRuns(val dir: File) {
         return found.filter { it.isFile && isWalkName(it.name) }.sortedBy { it.name }
     }
 }
+
+/** Index and drawn map from one placement pass. One reference, so a reader sees both or neither. */
+class PublishedPlace(
+    val index: PlacementIndex?,
+    val drawn: Map<StretchRef, StretchPlacement>,
+)
 
 /** Open-run lines plus the in-memory placement the live map draws. */
 data class LiveWalk(
@@ -131,8 +145,7 @@ class WalkRecorder(
     private var pendingUnusedFixM: Double? = null
     private val pendingPlace = ArrayDeque<RecordedLine>()
     private val book = PlaceBook()
-    @Volatile private var publishedIndex: PlacementIndex? = null
-    @Volatile private var publishedDrawn: Map<StretchRef, StretchPlacement> = emptyMap()
+    @Volatile private var publishedPlace = PublishedPlace(null, emptyMap())
     @Volatile var lastPassNanos: Long = 0L
     private val lldpLock = Object()
     private val lldpInbox = ArrayDeque<RecordedLine>()
@@ -172,6 +185,10 @@ class WalkRecorder(
     @Volatile var blePauseSnap: LocationSnapshot? = null
     private var seq = 0
     private var session: WalkSession? = null
+    private var attemptsWriter: com.davidlang.walkformat.WalkWriter? = null
+    private var recordAttempts: Boolean = false
+    var outOfPlanCount: Int = 0
+        private set
     private val trail = ArrayList<RecordedLine>()
     private val markLines = ArrayList<RecordedLine>()
     private val pauseBle = ArrayList<RecordedLine>()
@@ -181,8 +198,14 @@ class WalkRecorder(
     private val stopDiff = ArrayList<Fix>()
     private val uwbBuf = ArrayList<UwbNote>()
     private val rttNotes = ArrayList<RttNote>()
+    private var staged: StagedScan? = null
     @Volatile var drawFailure: String? = null
         private set
+    @Volatile var walkFull: Boolean = false
+        private set
+    @Volatile var encodeFailure: String? = null
+        private set
+    private var encodeNoted = false
     private var appendedSinceLog = 0
     @Volatile var batchWindowMs: Long = WalkConstants.BLE_WINDOW_MS
         private set
@@ -266,7 +289,15 @@ class WalkRecorder(
     }
 
     @Synchronized
-    fun start(level: String, info: RunInfo, clocks: Clocks, association: Association? = null, venue: VenueMap = VenueMap.empty()) {
+    fun start(
+        level: String,
+        info: RunInfo,
+        clocks: Clocks,
+        association: Association? = null,
+        venue: VenueMap = VenueMap.empty(),
+        fsync: Boolean = true,
+        recordAttempts: Boolean = false,
+    ) {
         check(session == null) { "a run is already open" }
         steps.reset()
         drift.clear()
@@ -295,6 +326,9 @@ class WalkRecorder(
             placeWriteM = info.placeWriteM ?: PLACE_WRITE_M,
             placeWriteYawDeg = info.placeWriteYawDeg ?: PLACE_WRITE_YAW_DEG,
             placeWriteScale = info.placeWriteScale ?: PLACE_WRITE_SCALE,
+            stopCorrSource = info.stopCorrSource ?: "estimated",
+            gpsCorrTimeS = info.gpsCorrTimeS ?: 30.0,
+            stopCorrMinFixes = info.stopCorrMinFixes ?: 10,
         )
         runInfo = stamped
         suppressTrail = false
@@ -320,17 +354,29 @@ class WalkRecorder(
         placeStopped = false
         pendingPlace.clear()
         book.clear()
-        book.snapshotLines = {
+        book.snapshotLines = { emptyList() }
+        book.fileSolve = { seqs, closedKnown, drawnKnown, venues, settings ->
             val open = session
-            if (open == null) emptyList() else withCarriedRanges(open.readRecords())
+            if (open == null) {
+                TouchedPlacements(closedKnown, drawnKnown)
+            } else {
+                nativeSolveFile(open.file.path, open.trackFile.path, venues, settings, seqs, closedKnown, drawnKnown)
+            }
         }
-        publishedIndex = null
-        publishedDrawn = emptyMap()
+        publishedPlace = PublishedPlace(null, emptyMap())
         lastPassNanos = 0L
         solvingNow = false
         val stamp = venueLive
         if (stamp != null) venueMaps[level] = if (stamp.none) VenueMap.empty() else venue
-        session = runs.open(run)
+        val opened = runs.open(run)
+        opened.fsyncOn = fsync
+        session = opened
+        this.recordAttempts = recordAttempts
+        if (recordAttempts) {
+            val attempts = runs.attemptsFile(run)
+            attempts.parentFile?.mkdirs()
+            attemptsWriter = com.davidlang.walkformat.WalkWriter(attempts, com.davidlang.walkformat.Schema.official())
+        }
         append("run", clocks, runInfo = stamped, association = association)
         writeLevel(clocks)
     }
@@ -365,40 +411,73 @@ class WalkRecorder(
         resultsUpdated: Boolean? = null,
         requestedUs: Long? = null,
     ): Int {
+        stageScan(clocks, bssids, location, association, cached, resultsUpdated, requestedUs)
+        return commitStaged()
+    }
+
+    /**
+     * Pose and observations for one cycle. On-screen RSSI updates here.
+     * The file row is written by [commitStaged] after the probes finish.
+     */
+    @Synchronized
+    fun stageScan(
+        clocks: Clocks,
+        bssids: List<BssidObs>,
+        location: LocationSnapshot?,
+        association: Association? = null,
+        cached: Boolean? = null,
+        resultsUpdated: Boolean? = null,
+        requestedUs: Long? = null,
+    ): Int {
         check(session != null) { "no open run" }
+        commitStaged()
         scanLines += 1
         val level = levelId
         val venue = if (level != null) venueForLevel(level) else VenueMap.empty()
-        val judged = bssids.map { judgeBeaconPosition(it, level, catalog.all(), venue) }
+        val judged = bssids.map { judgeBeaconPosition(it, level, catalog.all(), venue) }.toMutableList()
         observations += judged.size
-        latest = judged
+        latest = judged.map { obs ->
+            obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
+        }
         judged.forEach { distinct += it.bssid }
+        staged = StagedScan(clocks, judged, location, association, cached, resultsUpdated, requestedUs)
+        return scanLines
+    }
+
+    /** One scan row. Probe results already on the staged BSSIDs do not move the pose. */
+    @Synchronized
+    fun commitStaged(): Int {
+        val held = staged ?: return 0
+        staged = null
+        check(session != null) { "no open run" }
         val carried = uwbBuf.toList()
         uwbBuf.clear()
         val withUwb = if (carried.isEmpty()) {
-            location
+            held.location
         } else {
             val sightings = carried.map { it.sighting }
-            val base = location ?: bracketSnapshot(carried.last().clocks.monoUs)
+            val base = held.location ?: bracketSnapshot(carried.last().clocks.monoUs)
             if (base != null) base.copy(uwb = sightings) else LocationSnapshot(uwb = sightings)
         }
         val written = append(
             "scan",
-            clocks,
-            bssids = judged,
+            held.clocks,
+            bssids = held.bssids,
             location = stopMean(withUwb),
             promptFlag = promptOpen,
-            association = association,
-            cached = cached,
-            resultsUpdated = resultsUpdated,
-            requestedUs = requestedUs,
+            association = held.association,
+            cached = held.cached,
+            resultsUpdated = held.resultsUpdated,
+            requestedUs = held.requestedUs,
         )
         val elapsed = try {
             SystemClock.elapsedRealtime()
         } catch (_: Throwable) {
             0L
         }
-        scanLog.addLast(HeldScan(written, elapsed, judged))
+        scanLog.addLast(HeldScan(written, elapsed, held.bssids.map { obs ->
+            obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
+        }))
         while (scanLog.size > 8) scanLog.removeFirst()
         return written
     }
@@ -415,6 +494,7 @@ class WalkRecorder(
         check(session != null) { "no open run" }
         if (outcome == "timeout") scanTimeouts += 1
         if (outcome == "refused") scanRefusals += 1
+        if (!recordAttempts) return 0
         return append(
             "scan_attempt",
             clocks,
@@ -496,7 +576,7 @@ class WalkRecorder(
     fun nearHint(): String? = synchronized(this) {
         val level = levelId ?: return null
         val run = openRunId ?: return null
-        val drawn = publishedDrawn
+        val drawn = publishedPlace.drawn
         val latest = trail.lastOrNull()
         val frame = if (latest != null) looseFrame(latest) else null
         if (frame != null) {
@@ -535,30 +615,19 @@ class WalkRecorder(
     @Synchronized
     fun noteRtt(clocks: Clocks, bssid: String, fix: RttFix, location: LocationSnapshot?) {
         check(session != null) { "no open run" }
+        val held = staged
+        if (held == null) return
+        val index = held.bssids.indexOfFirst { it.bssid.equals(bssid, ignoreCase = true) }
+        if (index < 0) return
+        held.bssids[index] = held.bssids[index].copy(rtt = mergeRtt(held.bssids[index].rtt, fix))
         rttNotes += RttNote(clocks, bssid, fix, location)
     }
 
-    /** One scan part for the notes taken since the last finish. */
+    /** Probe results stay on the staged scan. A BSSID that was not heard is not stored. */
     @Synchronized
     fun finishRtt(): Int {
-        if (rttNotes.isEmpty()) return 0
-        check(session != null) { "no open run" }
-        val notes = rttNotes.toList()
         rttNotes.clear()
-        val host = scanLog.lastOrNull()?.seq
-        val clocks = notes.last().clocks
-        val bssids = notes.map { BssidObs(it.bssid, 0, 0, it.clocks.monoUs, rtt = it.fix) }
-        val located = notes.lastOrNull { it.location != null }?.location
-        return append(
-            "scan",
-            clocks,
-            bssids = bssids,
-            location = located,
-            stampAs = "rtt",
-            scanSeq = host,
-            partIndex = if (host == null) null else Int.MAX_VALUE,
-            partLast = if (host == null) null else true,
-        )
+        return 0
     }
 
     @Synchronized
@@ -589,27 +658,9 @@ class WalkRecorder(
         return scanLog.lastOrNull()?.seq ?: 0
     }
 
-    /** Writes a buffered UWB set onto the latest scan, or as its own scan when none exists. */
+    /** UWB from this cycle is written with the staged scan. A finished scan is not rewritten. */
     @Synchronized
-    fun flushUwb(): Int {
-        if (uwbBuf.isEmpty()) return 0
-        check(session != null) { "no open run" }
-        val notes = uwbBuf.toList()
-        uwbBuf.clear()
-        val host = scanLog.lastOrNull()?.seq
-        val clocks = notes.last().clocks
-        val sightings = notes.map { it.sighting }
-        val snap = trail.lastOrNull()?.location
-        val location = snap?.copy(uwb = sightings) ?: LocationSnapshot(uwb = sightings)
-        return append(
-            "scan",
-            clocks,
-            location = location,
-            scanSeq = host,
-            partIndex = if (host == null) null else Int.MAX_VALUE,
-            partLast = if (host == null) null else true,
-        )
-    }
+    fun flushUwb(): Int = if (staged == null) 0 else commitStaged()
 
     @Synchronized
     fun addUwbState(clocks: Clocks, ranging: Boolean): Int {
@@ -733,10 +784,11 @@ class WalkRecorder(
     fun liveWalk(): LiveWalk {
         val open = synchronized(this) { session }
         val lines = open?.readRecords() ?: emptyList()
-        return LiveWalk(lines, publishedIndex, publishedDrawn)
+        val place = publishedPlace
+        return LiveWalk(lines, place.index, place.drawn)
     }
 
-    fun liveIndex(): PlacementIndex? = publishedIndex
+    fun liveIndex(): PlacementIndex? = publishedPlace.index
 
     /** Trail, marks, pause advertisements, and one summary scan per BSSID. */
     fun drawSnapshot(): List<RecordedLine> = synchronized(this) {
@@ -750,6 +802,21 @@ class WalkRecorder(
 
     fun noteDrawFailure(error: Throwable) {
         if (drawFailure == null) drawFailure = error.javaClass.name
+    }
+
+    fun noteWalkFull() {
+        walkFull = true
+    }
+
+    @Synchronized
+    fun noteEncodeFailure(message: String?) {
+        encodeFailure = message ?: "encode"
+        if (encodeNoted || session == null) return
+        encodeNoted = true
+        try {
+            append("placement_error", Clocks(0L, 0L), errorClass = "encode", errorText = encodeFailure)
+        } catch (_: Throwable) {
+        }
     }
 
     /** Appends placement records through the open writer. Sources of a combine stay untouched. */
@@ -891,13 +958,14 @@ class WalkRecorder(
             marksBySeq.clear()
             pendingPlace.clear()
             book.clear()
-            publishedIndex = null
-            publishedDrawn = emptyMap()
+            publishedPlace = PublishedPlace(null, emptyMap())
             open to run
         }
         wakeLldp()
         if (closing != null) {
             closing.first.close()
+            attemptsWriter?.close(fsync = true)
+            attemptsWriter = null
             val run = closing.second
             if (run != null) runs.release(run)
         }
@@ -1098,13 +1166,14 @@ class WalkRecorder(
         if (type == "anchor" && anchor != null) anchorByGeneration[anchor.generation] = anchor
         if (type == "scan") {
             for (obs in graded.bssids.orEmpty()) {
+                if (obs.outOfPlan == true) outOfPlanCount += 1
                 val key = obs.bssid.lowercase()
                 val prior = if (scanSeq != null) summaryByBssid[key] else null
                 val priorObs = prior?.bssids?.firstOrNull()
                 summaryByBssid[key] = if (prior != null && priorObs != null) {
                     prior.copy(bssids = listOf(priorObs.copy(rtt = obs.rtt ?: priorObs.rtt)))
                 } else {
-                    graded.copy(bssids = listOf(obs))
+                    retainedForMap(graded.copy(bssids = listOf(obs)))
                 }
             }
         }
@@ -1113,14 +1182,23 @@ class WalkRecorder(
         val extras = LinkedHashMap<String, Any>()
         if (partIndex != null) extras["part_index"] = partIndex
         if (partLast != null) extras["part_last"] = partLast
-        session.append(graded, extras)
+        if (type == "scan_attempt" && attemptsWriter != null) {
+            attemptsWriter!!.append(type, graded.toWalkMap())
+        } else {
+            session.append(graded, extras)
+        }
         if (type == "lldp") noteLldp(graded)
         if (type != "level" && originToWrite == level && originNoted.add(level)) {
             originToWrite = null
             writeLevel(clocks)
         }
         if (type in setOf("position", "mark", "anchor", "scan", "gps")) {
-            val placedLine = if (type == "scan" && graded.scanSeq != null) graded.copy(seq = graded.scanSeq) else graded
+            val placedLine = if (type == "scan") {
+                val slim = retainedForMap(graded)
+                if (graded.scanSeq != null) slim.copy(seq = graded.scanSeq) else slim
+            } else {
+                graded
+            }
             schedulePlacement(placedLine)
         }
         return graded.seq
@@ -1185,6 +1263,7 @@ class WalkRecorder(
         val venues: Map<String, VenueMap>,
         val settings: PlaceSettings,
         val prevDrawn: Map<StretchRef, StretchPlacement>,
+        val rawFixes: List<RecordedLine>?,
     )
 
     private fun placeLoop(generation: Int) {
@@ -1208,11 +1287,10 @@ class WalkRecorder(
                 for (level in levels) venues[level] = venueForLevel(level)
                 val fast = book.canFast(batch, venues)
                 val prevDrawn = HashMap(book.drawn)
+                book.rememberVenues(venues)
                 book.note(batch)
-                val open = session
-                val snapshot = if (fast || open == null) null else withCarriedRanges(open.readRecords())
                 solvingNow = true
-                PlacePass(batch, fast, snapshot, venues, placeSettings(), prevDrawn)
+                PlacePass(batch, fast, null, venues, placeSettings(), prevDrawn, null)
             }
             var notify: (() -> Unit)? = null
             try {
@@ -1221,7 +1299,7 @@ class WalkRecorder(
                 val touched = if (job.fast) {
                     book.fast(job.batch, job.settings)
                 } else {
-                    book.full(job.snapshot ?: emptyList(), job.batch, job.venues, job.settings)
+                    book.full(job.snapshot ?: emptyList(), job.batch, job.venues, job.settings, job.rawFixes)
                 }
                 lastPassNanos = System.nanoTime() - started
                 synchronized(this) {
@@ -1271,6 +1349,26 @@ class WalkRecorder(
                     continue
                 }
             }
+            if (prevMem != null && gradeRank(placement.grade) == gradeRank(prevMem.grade)) {
+                val venueTie = (prevMem.into ?: INTO_WALK) == INTO_VENUE &&
+                    (placement.into ?: INTO_WALK) == INTO_VENUE
+                if (venueTie) {
+                    val rank = gradeRank(placement.grade)
+                    val move = com.davidlang.walkformat.Engine.anchorMove(
+                        rank,
+                        rank,
+                        prevMem.accuracyM ?: 0.0,
+                        placement.accuracyM ?: 0.0,
+                        1,
+                        rank,
+                        rank,
+                    )
+                    if (move == 0) {
+                        book.drawn[key] = prevMem
+                        continue
+                    }
+                }
+            }
             if (prevMem != null && !placementChanged(prevMem, placement)) {
                 book.drawn[key] = prevMem
                 continue
@@ -1299,8 +1397,10 @@ class WalkRecorder(
             append("placement", clocks, levelOverride = key.level, placement = next)
         }
         pendingShift = best
-        publishedIndex = if (book.drawn.isEmpty()) null else book.placementIndex()
-        publishedDrawn = HashMap(book.drawn)
+        publishedPlace = PublishedPlace(
+            if (book.drawn.isEmpty()) null else book.placementIndex(),
+            HashMap(book.drawn),
+        )
     }
 
     private fun compassOf(key: StretchRef): Double {
@@ -1376,6 +1476,24 @@ class WalkRecorder(
     private class RttNote(val clocks: Clocks, val bssid: String, val fix: RttFix, val location: LocationSnapshot?)
 
     private class UwbNote(val clocks: Clocks, val sighting: UwbSighting)
+
+    private class StagedScan(
+        val clocks: Clocks,
+        val bssids: MutableList<BssidObs>,
+        val location: LocationSnapshot?,
+        val association: Association?,
+        val cached: Boolean?,
+        val resultsUpdated: Boolean?,
+        val requestedUs: Long?,
+    )
+}
+
+private fun mergeRtt(prev: RttFix?, next: RttFix): RttFix {
+    val attempts = (prev?.attempts ?: 0) + (next.attempts ?: 1)
+    val successes = (prev?.successes ?: 0) + if (next.status == "success") next.successes ?: 1 else 0
+    val kept = if (next.status == "success") next else prev?.takeIf { it.status == "success" }
+    val status = kept?.status ?: next.status
+    return (kept ?: next).copy(status = status, attempts = attempts, successes = successes)
 }
 
 private fun averageOf(values: List<Double>): Double? = if (values.isEmpty()) null else values.average()

@@ -21,6 +21,7 @@ class ManualActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.manual)
+        applySystemBarInsets()
         title = S("Manual")
         val body = findViewById<TextView>(R.id.body)
         body.text = readBundledManual() ?: S("The manual could not be read.")

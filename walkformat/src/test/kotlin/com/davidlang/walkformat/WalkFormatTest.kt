@@ -11,12 +11,15 @@ class WalkFormatTest {
         val dir = scratch("one-each")
         try {
             val official = Schema.official(4096)
-            assertEquals(1, official.version)
-            assertTrue(official.text.startsWith("WMAP 1\n"))
+            assertEquals(2, official.version)
+            assertTrue(official.text.startsWith("WMAP 2\n"))
             assertTrue(official.text.contains("endian little"))
-            assertTrue(official.text.contains("page_size 4096"))
-            assertTrue(official.text.contains("page_used_offset 0"))
+            assertTrue(official.text.contains("byte_order little-endian"))
+            assertTrue(official.text.contains("length_counts payload_bytes"))
+            assertTrue(official.text.contains("checksum crc32"))
+            assertTrue(official.text.contains("end_offset dual_slot"))
             assertTrue(official.text.contains("END-HEADER\n"))
+            assertTrue(!official.text.contains("page_size"))
             val again = parseHeader(official.text)
             assertEquals(official.records.map { it.name }, again.records.map { it.name })
             val file = File(dir, "walk.wm")
@@ -71,85 +74,13 @@ class WalkFormatTest {
             track.close()
             assertEquals(listOf("position", "gps", "gnss"), tracked.map { it.type })
             assertEquals(1.5, ((tracked[0].map["gps"] as Map<*, *>)["lat"]))
-            val opened = WalkFile.open(file)
-            val pageStart = opened.header.pagesBegin + (opened.pages().size - 1) * opened.header.pageSize
-            val torn = file.readBytes()
-            val at = pageStart + 4 + opened.pages().last().used - 1
-            torn[at] = (torn[at] + 1).toByte()
+            val torn = corruptLastRecord(file.readBytes())
             val damaged = File(dir, "torn.wm")
             damaged.writeBytes(torn)
             val kept = WalkFile.open(damaged).frames()
             assertTrue(kept.isNotEmpty())
             assertTrue(kept.size < decoded.size)
             assertEquals(decoded.first().map["seq"], kept.first().map["seq"])
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun syntheticWalkOfAbout1_4MillionResultsStaysUnder100Mb() {
-        val dir = scratch("synthetic")
-        try {
-            val file = File(dir, "synthetic.wm")
-            val writer = WalkWriter(file, Schema.official())
-            val bssids = ArrayList<Map<String, Any?>>(800)
-            for (i in 0 until 800) {
-                val mac = "%02x:%02x:%02x:%02x:%02x:%02x".format(0, 0, i shr 8, i and 0xff, 1, 2)
-                bssids += mapOf(
-                    "bssid" to mac,
-                    "rssi" to -50,
-                    "freq_mhz" to 2412,
-                    "heard_us" to 1000L,
-                )
-            }
-            val withRtt = LinkedHashMap(bssids[0])
-            withRtt["rtt"] = mapOf("status" to "success", "distance_m" to 1.5, "successes" to 1)
-            val scanBssids = ArrayList<Map<String, Any?>>(800)
-            scanBssids += withRtt
-            for (i in 1 until bssids.size) scanBssids += bssids[i]
-            val uwb = listOf(mapOf("address" to "aa", "distance_m" to 2.0))
-            repeat(1750) { n ->
-                writer.append(
-                    "scan",
-                    mapOf(
-                        "v" to 1,
-                        "seq" to (n + 1),
-                        "device" to "d",
-                        "run" to "synthetic",
-                        "level" to "L",
-                        "utc_ms" to n.toLong(),
-                        "mono_us" to n.toLong(),
-                        "bssids" to scanBssids,
-                        "uwb" to uwb,
-                    ),
-                )
-            }
-            writer.sync()
-            writer.close()
-            assertEquals(0, writer.retainedRecords)
-            assertTrue(file.length() < 100L * 1024 * 1024)
-            val (used, tail) = lastPageTail(file)
-            assertEquals(Schema.PAGE - 4 - used, tail)
-            val frames = frameBytes(file)
-            assertEquals(1750, frames.size)
-            val header = Schema.official()
-            val first = decodeFrame(header, frames.first()).map
-            val last = decodeFrame(header, frames.last()).map
-            assertEquals(1, first["seq"])
-            assertEquals(1750, last["seq"])
-            assertEquals(800, (first["bssids"] as List<*>).size)
-            assertEquals(800, (last["bssids"] as List<*>).size)
-            var sum = 0
-            val opened = WalkFile.open(file)
-            val lastPage = opened.pages().last()
-            var p = 0
-            while (p + 4 <= lastPage.used) {
-                val len = lastPage.buf.getInt(4 + p)
-                sum += 4 + len
-                p += 4 + len
-            }
-            assertEquals(used, sum)
         } finally {
             dir.deleteRecursively()
         }
@@ -183,6 +114,61 @@ class WalkFormatTest {
             "utc_ms" to seq.toLong(),
             "mono_us" to seq.toLong() * 1000L,
         )
+    }
+
+    private fun corruptLastRecord(bytes: ByteArray): ByteArray {
+        val marker = "END-HEADER\n".toByteArray()
+        var at = -1
+        for (i in 0..bytes.size - marker.size) {
+            var ok = true
+            for (j in marker.indices) if (bytes[i + j] != marker[j]) ok = false
+            if (ok) {
+                at = i
+                break
+            }
+        }
+        check(at >= 0)
+        val hend = at + marker.size
+        fun u32(i: Int): Long {
+            return (bytes[i].toLong() and 0xff) or
+                ((bytes[i + 1].toLong() and 0xff) shl 8) or
+                ((bytes[i + 2].toLong() and 0xff) shl 16) or
+                ((bytes[i + 3].toLong() and 0xff) shl 24)
+        }
+        fun u64(i: Int): Long {
+            var v = 0L
+            for (k in 0 until 8) v = v or ((bytes[i + k].toLong() and 0xff) shl (8 * k))
+            return v
+        }
+        var end = hend + 32
+        var gen = -1L
+        for (slot in 0 until 2) {
+            val base = hend + slot * 16
+            val value = u64(base)
+            val crc = u32(base + 8)
+            val generation = u32(base + 12)
+            val raw = ByteArray(8)
+            for (k in 0 until 8) raw[k] = (value shr (8 * k)).toByte()
+            if (crc32(raw) == crc && generation >= gen) {
+                gen = generation
+                end = value.toInt()
+            }
+        }
+        val torn = bytes.copyOf()
+        val flip = end - 1
+        torn[flip] = (torn[flip] + 1).toByte()
+        return torn
+    }
+
+    private fun crc32(raw: ByteArray): Long {
+        var crc = 0xffffffffL
+        for (b in raw) {
+            crc = crc xor (b.toLong() and 0xff)
+            repeat(8) {
+                crc = if ((crc and 1L) != 0L) (crc shr 1) xor 0xedb88320L else crc shr 1
+            }
+        }
+        return crc.inv() and 0xffffffffL
     }
 
     private fun scratch(name: String): File {

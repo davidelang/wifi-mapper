@@ -93,6 +93,19 @@ data class RunInfo(
     val placeWriteM: Double? = null,
     val placeWriteYawDeg: Double? = null,
     val placeWriteScale: Double? = null,
+    val stopCorrSource: String? = null,
+    val gpsCorrTimeS: Double? = null,
+    val stopCorrMinFixes: Int? = null,
+    val channelPlan: String? = null,
+    val channelPlanCountry: String? = null,
+    val channelPlanDfs: Boolean? = null,
+    val channelPlanNonstandard: Boolean? = null,
+    val channelPlanCellularIso: String? = null,
+    val channelPlanSimIso: String? = null,
+    val channelPlanCountryIe: String? = null,
+    val channelPlanCountryIeCount: Int? = null,
+    val channelPlanAllowed: String? = null,
+    val channelPlanLocale: String? = null,
 ) {
     companion object
 }
@@ -172,6 +185,17 @@ data class RttFix(
     companion object
 }
 
+/** Map and live summary copy. Information elements stay in the walk file. */
+internal fun retainedForMap(line: RecordedLine): RecordedLine {
+    if (line.type != "scan") return line
+    return line.copy(
+        bssids = line.bssids?.map { obs ->
+            obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
+        },
+        location = line.location?.copy(gnss = null),
+    )
+}
+
 data class BssidObs(
     val bssid: String,
     val rssi: Int,
@@ -200,6 +224,7 @@ data class BssidObs(
     val beaconVersion: String? = null,
     val beaconPosition: String? = null,
     val beaconPositionReason: String? = null,
+    val outOfPlan: Boolean? = null,
 ) {
     companion object
 }
@@ -539,6 +564,9 @@ data class RecordedLine(
         return o
     }
 
+    /** Field values for the native writer. The walk path does not store this JSON object. */
+    fun toWalkMap(): LinkedHashMap<String, Any?> = jsonToMap(toJson())
+
     fun text(): String = toJson().toString()
 
     companion object {
@@ -720,6 +748,19 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("place_write_m", placeWriteM)
     o.putValue("place_write_yaw_deg", placeWriteYawDeg)
     o.putValue("place_write_scale", placeWriteScale)
+    o.putValue("stop_corr_source", stopCorrSource)
+    o.putValue("gps_corr_time_s", gpsCorrTimeS)
+    o.putValue("stop_corr_min_fixes", stopCorrMinFixes)
+    o.putValue("channel_plan", channelPlan)
+    o.putValue("channel_plan_country", channelPlanCountry)
+    if (channelPlanDfs != null) o.put("channel_plan_dfs", channelPlanDfs)
+    if (channelPlanNonstandard != null) o.put("channel_plan_nonstandard", channelPlanNonstandard)
+    o.putValue("channel_plan_cellular_iso", channelPlanCellularIso)
+    o.putValue("channel_plan_sim_iso", channelPlanSimIso)
+    o.putValue("channel_plan_country_ie", channelPlanCountryIe)
+    o.putValue("channel_plan_country_ie_count", channelPlanCountryIeCount)
+    o.putValue("channel_plan_allowed", channelPlanAllowed)
+    o.putValue("channel_plan_locale", channelPlanLocale)
     o.putValue("uwb_max_error_m", uwbMaxErrorM)
     o.putValue("uwb_min_count", uwbMinCount)
     o.putValue("uwb_off_axis_deg", uwbOffAxisDeg)
@@ -810,6 +851,19 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     placeWriteM = o.optDoubleOrNull("place_write_m"),
     placeWriteYawDeg = o.optDoubleOrNull("place_write_yaw_deg"),
     placeWriteScale = o.optDoubleOrNull("place_write_scale"),
+    stopCorrSource = o.optStringOrNull("stop_corr_source"),
+    gpsCorrTimeS = o.optDoubleOrNull("gps_corr_time_s"),
+    stopCorrMinFixes = o.optIntOrNull("stop_corr_min_fixes"),
+    channelPlan = o.optStringOrNull("channel_plan"),
+    channelPlanCountry = o.optStringOrNull("channel_plan_country"),
+    channelPlanDfs = o.optBoolOrNull("channel_plan_dfs"),
+    channelPlanNonstandard = o.optBoolOrNull("channel_plan_nonstandard"),
+    channelPlanCellularIso = o.optStringOrNull("channel_plan_cellular_iso"),
+    channelPlanSimIso = o.optStringOrNull("channel_plan_sim_iso"),
+    channelPlanCountryIe = o.optStringOrNull("channel_plan_country_ie"),
+    channelPlanCountryIeCount = o.optIntOrNull("channel_plan_country_ie_count"),
+    channelPlanAllowed = o.optStringOrNull("channel_plan_allowed"),
+    channelPlanLocale = o.optStringOrNull("channel_plan_locale"),
     uwbMaxErrorM = o.optDoubleOrNull("uwb_max_error_m"),
     uwbMinCount = o.optIntOrNull("uwb_min_count"),
     uwbOffAxisDeg = o.optDoubleOrNull("uwb_off_axis_deg"),
@@ -887,6 +941,7 @@ private fun BssidObs.toJson(): JSONObject {
     o.putValue("beacon_version", beaconVersion)
     o.putValue("beacon_position", beaconPosition)
     o.putValue("beacon_position_reason", beaconPositionReason)
+    if (outOfPlan == true) o.put("out_of_plan", true)
     return o
 }
 
@@ -959,6 +1014,7 @@ private fun BssidObs.Companion.parse(o: JSONObject): BssidObs {
         beaconVersion = o.optStringOrNull("beacon_version"),
         beaconPosition = o.optStringOrNull("beacon_position"),
         beaconPositionReason = o.optStringOrNull("beacon_position_reason"),
+        outOfPlan = if (o.optBoolOrNull("out_of_plan") == true) true else null,
     )
 }
 
@@ -1195,6 +1251,9 @@ private fun StretchPlacement.write(o: JSONObject) {
     o.putValue("heading_drift_rad_per_m", headingDriftRadPerM)
     o.putValue("moving_count", movingCount)
     o.putValue("vertical_accuracy_m", verticalAccuracyM)
+    o.putValue("stop_n_eff", stopNEff)
+    o.putValue("stop_rho", stopRho)
+    o.putValue("stop_source", stopSource)
 }
 
 private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
@@ -1255,6 +1314,9 @@ private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
         headingDriftRadPerM = o.optDoubleOrNull("heading_drift_rad_per_m"),
         movingCount = o.optIntOrNull("moving_count"),
         verticalAccuracyM = o.optDoubleOrNull("vertical_accuracy_m"),
+        stopNEff = o.optDoubleOrNull("stop_n_eff"),
+        stopRho = o.optDoubleOrNull("stop_rho"),
+        stopSource = o.optStringOrNull("stop_source"),
     )
 }
 

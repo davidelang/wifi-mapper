@@ -1,0 +1,97 @@
+#ifndef WALK_ENGINE_H
+#define WALK_ENGINE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    WALK_OK = 0,
+    WALK_FULL = 2,
+    WALK_ENCODE = 3,
+    WALK_IO = 4
+};
+
+typedef struct Walk Walk;
+typedef struct WalkRead WalkRead;
+
+uint64_t walk_default_reserve(void);
+
+/* reserve 0 selects the production reservation. A finished file is mapped read-only. */
+int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve);
+int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len);
+int walk_records(Walk *w, uint8_t **out, int *out_len);
+int walk_sync(Walk *w, int do_fsync);
+int walk_pending(Walk *w);
+void walk_close(Walk *w);
+
+int walk_read_open(WalkRead **out, const char *path);
+int walk_read_bags(WalkRead *r, uint8_t **out, int *out_len);
+void walk_read_close(WalkRead *r);
+
+/* In-memory reader. Does not map a reservation and does not write. */
+int walk_parse(const uint8_t *bytes, int len, uint8_t **out, int *out_len);
+
+/* One JSON object per scan, from the same decoded records. out is malloc'd text. */
+int walk_jsonl_scans(const uint8_t *file, int file_len, char **out, int *out_len);
+
+void walk_pos_publish(const double *fields, int n);
+void walk_pos_read(double *fields, int n);
+
+typedef struct StopFix {
+    double east;
+    double north;
+    double alt;
+    double sigma;
+    double v_sigma;
+    double dt_s;
+    int has_sigma;
+    int has_alt;
+    int has_v_sigma;
+    int differential;
+    int64_t time_ms;
+} StopFix;
+
+typedef struct StopMean {
+    double east;
+    double north;
+    double alt;
+    double accuracy;
+    double vertical_accuracy;
+    double n;
+    double n_eff;
+    double rho;
+    double span_s;
+    int has_alt;
+    int differential;
+    int unweighted;
+    int ok;
+} StopMean;
+
+int walk_stop_mean(const StopFix *fixes, int n, int estimated, double tau_s, int min_fixes, StopMean *out);
+
+/* rows are n triples: delta metres, azimuth degrees, elevation degrees. out is lat, lon, h, accuracy, vertical. */
+int walk_solve_diff(
+    double bx, double by, double bz,
+    const double *rows, int n,
+    int has_seed, double seed_lat, double seed_lon, int has_h, double seed_h,
+    double age_ms,
+    double out[5]);
+
+/* 1 when the new anchor may replace the segment. A tie never drops a grade. */
+int walk_anchor_move(int old_rank, int new_rank, double old_accuracy, double new_accuracy, int venue_tie, int new_grade, int old_grade);
+
+typedef struct Refilter Refilter;
+int walk_refilter_open(Refilter **out, int count);
+/* Processes for at most budget_ms. *generation is the published prefix. *done is 1 at the end. */
+int walk_refilter_step(Refilter *r, int budget_ms, int *generation, int *done);
+void walk_refilter_close(Refilter *r);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

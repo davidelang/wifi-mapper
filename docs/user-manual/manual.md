@@ -20,13 +20,13 @@ Send debug report emails the developer with the app version, the Android version
 
 # About
 
-Wi-Fi Mapper records the walk on this phone. About shows the version. The recording is a text file. Position is recorded while the walk is open, not only when a scan completes. A scan report has the scan and one snapshot of the location sources the phone had at that moment.
+Wi-Fi Mapper records the walk on this phone. About shows the version. The recording is a binary walk file. Position is recorded while the walk is open, not only when a scan completes. A scan report has the scan and one snapshot of the location sources the phone had at that moment.
 
 Tip offers a small, medium, or large tip through Google Play. A build that is not from the Play Store says tips are on the Play Store version.
 
 # Privacy
 
-Backup is your own copy of your walk files and your venue files. The caster password and other credentials are not backed up. The app uses the internet to reach the correction service you configured. A position rounded to about 1 km is sent only to that service, and only when the service asks for it or returns nothing without it. Record Bluetooth devices we hear records only addresses on this venue file's list. Tips go through Google Play. The billing permission is for tips.
+Backup is your own copy of your walk files and your venue files. The caster password and other credentials are not backed up. The app uses the internet to reach the correction service you configured. A position is sent only with the setting on, rounded to about 10 km, and only when the service asks for it or returns nothing without it. The app looks up the phone's own address with reverse and forward DNS. UWB left on advertises ranging parameters. Record Bluetooth devices we hear records only addresses on this venue file's list. Tips go through Google Play. The contact is david+wifi-mapper@lang.hm. The billing permission is for tips.
 
 # Levels and runs
 

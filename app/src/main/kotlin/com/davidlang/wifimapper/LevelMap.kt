@@ -116,6 +116,7 @@ fun channelOfMhz(freqMhz: Int): Int? {
     if (freqMhz == 2484) return 14
     if (freqMhz in 2412..2472 && (freqMhz - 2412) % 5 == 0) return (freqMhz - 2412) / 5 + 1
     if (freqMhz in 5000..5924 && (freqMhz - 5000) % 5 == 0) return (freqMhz - 5000) / 5
+    if (freqMhz == 5935) return 2
     if (freqMhz >= 5955 && (freqMhz - 5950) % 5 == 0) return (freqMhz - 5950) / 5
     return null
 }
@@ -155,6 +156,7 @@ fun heardChoices(lines: List<RecordedLine>, hiddenSsids: Set<String>, hiddenBssi
     val radios = LinkedHashMap<String, HeardRadio>()
     for (line in lines) {
         for (obs in line.bssids.orEmpty()) {
+            if (obs.outOfPlan == true) continue
             if (hiddenObs(obs, hiddenSsids, hiddenBssids)) continue
             if (!obs.ssid.isNullOrEmpty()) ssids += obs.ssid
             val key = obs.bssid.lowercase()
@@ -180,42 +182,19 @@ fun drawLevel(
     useStoredMap: Boolean = true,
     stored: PlacementIndex? = null,
 ): LevelDrawing {
-    val hasTrail = lines.any { it.level == levelId && it.type == "position" }
     val index = if (!useStoredMap) null else stored ?: placementIndexOf(lines)
-    val path = ArrayList<MapSample>()
     val blobs = ArrayList<MapSample>()
-    val legacy = ArrayList<MapSample>()
     for (line in lines) {
         if (line.level != levelId) continue
+        if (line.type != "scan" && line.type != "mark") continue
+        if (line.unplaced == true) continue
         val utc = line.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        if (line.type == "ble" && line.bleAds.orEmpty().any { it.duringPause == true }) {
-            if (placeSample(line) == null) continue
-            val placed = (if (useStoredMap) drawPlace(line, index) else placeSample(line)) ?: continue
-            val sample = mapSample(line, placed, query, pathOnly = false)
-            if (hasTrail) blobs += sample else legacy += sample
-            continue
-        }
-        if (!hasTrail) {
-            if (line.type == "rtt" || line.type == "lldp" || line.type == "ble") continue
-            val placed = (if (useStoredMap) drawPlace(line, index) else placeSample(line)) ?: continue
-            legacy += mapSample(line, placed, query, pathOnly = false)
-            continue
-        }
-        if (line.type == "position") {
-            if (placeSample(line) == null) continue
-            val placed = (if (useStoredMap) drawPlace(line, index) else placeSample(line)) ?: continue
-            path += mapSample(line, placed, query, pathOnly = true)
-        } else if (line.type == "scan") {
-            val blob = loudest(line.bssids.orEmpty(), query) ?: continue
-            val placed = observationPlace(lines, line, blob, useStoredMap, index) ?: continue
-            blobs += mapSample(line, placed, query, pathOnly = false)
-        }
+        val placed = (if (useStoredMap) drawPlace(line, index) else placeSample(line)) ?: continue
+        blobs += mapSample(line, placed, query, pathOnly = false)
     }
-    val samples = if (hasTrail) path + blobs else legacy
-    val paths = if (hasTrail) pathsOf(path) else emptyList()
-    return LevelDrawing(samples, paths, filterPinsBySamples(apPins(lines, levelId, query, index), lines, levelId, query))
+    return LevelDrawing(blobs, emptyList(), filterPinsBySamples(apPins(lines, levelId, query, index), lines, levelId, query))
 }
 
 /** Scans on this level whose radio passes [query]. Coverage blobs are not this count. */
@@ -229,6 +208,7 @@ internal fun passingRadioCounts(lines: List<RecordedLine>, levelId: String, quer
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
         val keys = LinkedHashSet<String>()
         for (obs in line.bssids.orEmpty()) {
+            if (obs.outOfPlan == true) continue
             if (!passes(obs, query)) continue
             val mac = realMac(obs.bssid) ?: continue
             keys += radios.keyOf(mac)
@@ -355,6 +335,7 @@ private fun pauseBleRssi(line: RecordedLine): Int? {
 fun loudest(observations: List<BssidObs>, query: MapQuery): BssidObs? {
     var best: BssidObs? = null
     for (obs in observations) {
+        if (obs.outOfPlan == true) continue
         if (!passes(obs, query)) continue
         val current = best
         if (current == null || obs.rssi > current.rssi) best = obs

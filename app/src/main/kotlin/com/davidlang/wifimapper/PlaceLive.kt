@@ -29,6 +29,7 @@ internal class PlaceBook {
     private val levels = LinkedHashSet<String>()
     private var ranges = false
     var snapshotLines: () -> List<RecordedLine> = { emptyList() }
+    var fileSolve: ((Set<Int>, Map<StretchRef, StretchPlacement>, Map<StretchRef, StretchPlacement>, Map<String, VenueMap>, PlaceSettings) -> TouchedPlacements)? = null
 
     fun levels(): Set<String> = levels
 
@@ -64,6 +65,7 @@ internal class PlaceBook {
                 ranges = true
             }
             if (line.type == "scan" && line.location?.uwb.orEmpty().any { it.distanceM != null }) ranges = true
+            if (line.type == "position" || line.type == "gps" || line.type == "gnss") lines.add(line)
             val key = memberStretch(line) ?: continue
             val local = placeSample(line) ?: continue
             rememberPose(key, line, local.x, local.y)
@@ -158,21 +160,34 @@ internal class PlaceBook {
         batch: List<RecordedLine>,
         venues: Map<String, VenueMap>,
         settings: PlaceSettings,
+        rawFixes: List<RecordedLine>? = null,
     ): TouchedPlacements {
         val seqs = batch.map { it.seq }.toSet()
-        val touched = solveTouched(snapshot, venues, settings, seqs, closed, drawn)
+        val solver = fileSolve
+        val touched = if (solver != null) {
+            solver(seqs, HashMap(closed), HashMap(drawn), venues, settings)
+        } else {
+            solveTouched(snapshot, venues, settings, seqs, closed, drawn, rawFixes)
+        }
         closed.clear()
         closed.putAll(touched.closed)
         drawn.clear()
         drawn.putAll(touched.drawn)
-        reseed(snapshot, venues, settings)
+        reseed(if (snapshot.isNotEmpty()) snapshot else lines, venues, settings)
         return touched
+    }
+
+    private var fastVenues: Map<String, VenueMap> = emptyMap()
+
+    fun rememberVenues(venues: Map<String, VenueMap>) {
+        fastVenues = HashMap(venues)
     }
 
     private fun failFast(batch: List<RecordedLine>, settings: PlaceSettings): TouchedPlacements {
         sums.clear()
-        val venues = HashMap<String, VenueMap>()
-        for (level in levels) venues[level] = VenueMap.empty()
+        val venues = HashMap(fastVenues)
+        for (level in levels) if (level !in venues) venues[level] = VenueMap.empty()
+        if (fileSolve != null) return full(emptyList(), batch, venues, settings)
         return full(snapshotLines(), batch, venues, settings)
     }
 

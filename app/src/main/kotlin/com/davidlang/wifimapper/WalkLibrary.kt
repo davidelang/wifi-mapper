@@ -105,6 +105,7 @@ class WalkLibrary(private val context: Context) {
             if (!file.absolutePath.startsWith(root)) return "unlisted"
             file.delete()
             trackFileFor(file).delete()
+            attemptsFileFor(file).delete()
             return "deleted"
         }
         val hidden = hidden().toMutableSet()

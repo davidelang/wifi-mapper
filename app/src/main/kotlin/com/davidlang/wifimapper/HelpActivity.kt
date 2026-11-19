@@ -14,6 +14,7 @@ class HelpActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.help)
+        applySystemBarInsets()
         title = S("Help")
         findViewById<TextView>(R.id.title).text = S("Help")
         findViewById<TextView>(R.id.body).text = listOf(
@@ -106,6 +107,16 @@ class HelpActivity : Activity() {
     }
 
     private companion object {
-        const val DEBUG_ADDRESS = "david+wifimapper@lang.hm"
+        const val DEBUG_ADDRESS = "david+wifi-mapper@lang.hm"
     }
+}
+
+internal fun Activity.applySystemBarInsets() {
+    val root = findViewById<android.view.View>(android.R.id.content)
+    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+        insets
+    }
+    androidx.core.view.ViewCompat.requestApplyInsets(root)
 }

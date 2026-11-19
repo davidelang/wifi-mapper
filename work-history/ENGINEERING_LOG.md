@@ -394,3 +394,9 @@
 - Approved plan: sandbox/plans/align-walk-read-20261118-0849-plan.md
 - Work: load the walk being aligned with readWalkBytes and its track, same records as an opened walk
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-19 - native walk engine
+
+- Approved plan: sandbox/plans/native-walk-engine-20261119-0408-plan.md
+- Work: native walk file, position, placement, filter, and differential; Kotlin keeps UI and Android calls
+- Preflight matched master at e09e4ea41fd92d4a0291742c4c6941ae0d38ea64

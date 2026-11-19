@@ -74,6 +74,63 @@ object WalkSettings {
 
     fun setBleRecordOn(context: Context, value: Boolean) = putBool(context, "ble_record", value)
 
+    /** Off until the user asks. A stored value wins. */
+    fun sendApproximatePosition(context: Context): Boolean = storedBool(context, "ntrip_send_position") ?: false
+
+    fun setSendApproximatePosition(context: Context, value: Boolean) = putBool(context, "ntrip_send_position", value)
+
+    /** On when nothing is stored. The caller still requires hardware, permission, and API 31. */
+    fun uwbRanging(context: Context): Boolean = storedBool(context, "uwb_ranging") ?: true
+
+    fun setUwbRanging(context: Context, value: Boolean) = putBool(context, "uwb_ranging", value)
+
+    fun stopCorrSource(context: Context): String = prefs(context).getString("stop_corr_source", "estimated") ?: "estimated"
+
+    fun setStopCorrSource(context: Context, value: String) {
+        prefs(context).edit().putString("stop_corr_source", if (value == "time") "time" else "estimated").apply()
+    }
+
+    fun gpsCorrTimeS(context: Context): Double = positive(context, "gps_corr_time_s", 30.0)
+
+    fun setGpsCorrTimeS(context: Context, seconds: Double) = putPositive(context, "gps_corr_time_s", seconds)
+
+    fun stopCorrMinFixes(context: Context): Int = count(context, "stop_corr_min_fixes", 10)
+
+    fun setStopCorrMinFixes(context: Context, value: Double) = putCount(context, "stop_corr_min_fixes", value)
+
+    fun fsyncOn(context: Context): Boolean = storedBool(context, "fsync") ?: true
+
+    fun setFsyncOn(context: Context, value: Boolean) = putBool(context, "fsync", value)
+
+    /** Off until the user asks. Scan attempts stay out of the walk, the share, and backup. */
+    fun recordAttempts(context: Context): Boolean = storedBool(context, "record_attempts") ?: false
+
+    fun setRecordAttempts(context: Context, value: Boolean) = putBool(context, "record_attempts", value)
+
+    fun channelPlanMode(context: Context): String {
+        val stored = prefs(context).getString("channel_plan", "auto") ?: "auto"
+        return if (stored == "country" || stored == "superset") stored else "auto"
+    }
+
+    fun setChannelPlanMode(context: Context, value: String) {
+        val mode = if (value == "country" || value == "superset") value else "auto"
+        prefs(context).edit().putString("channel_plan", mode).apply()
+    }
+
+    fun channelPlanCountry(context: Context): String = prefs(context).getString("channel_plan_country", "") ?: ""
+
+    fun setChannelPlanCountry(context: Context, value: String) {
+        prefs(context).edit().putString("channel_plan_country", value.trim().uppercase()).apply()
+    }
+
+    fun channelPlanDfs(context: Context): Boolean = storedBool(context, "channel_plan_dfs") ?: true
+
+    fun setChannelPlanDfs(context: Context, value: Boolean) = putBool(context, "channel_plan_dfs", value)
+
+    fun channelPlanNonstandard(context: Context): Boolean = storedBool(context, "channel_plan_nonstandard") ?: false
+
+    fun setChannelPlanNonstandard(context: Context, value: Boolean) = putBool(context, "channel_plan_nonstandard", value)
+
     fun gpsAnchorAccuracyM(context: Context): Double {
         val stored = prefs(context).getString(GPS_ANCHOR_M, null)?.toDoubleOrNull()
         return if (stored != null && stored > 0.0) stored else WalkConstants.GPS_ANCHOR_ACCURACY_M

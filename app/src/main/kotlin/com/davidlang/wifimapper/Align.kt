@@ -512,7 +512,10 @@ data class CombinePart(
     val text: String,
     val role: FrameRole,
     val fits: Map<StretchKey, Similarity> = emptyMap(),
+    val records: List<RecordedLine>? = null,
 )
+
+private fun CombinePart.decoded(): List<RecordedLine> = records ?: parseWalkText(text)
 
 /** Positioned stretches in file order. A record with no placeable pose is not a stretch. */
 fun positionedStretches(lines: List<RecordedLine>): List<StretchKey> {
@@ -681,10 +684,10 @@ fun unlinedStretch(parts: List<CombinePart>): StretchKey? = unplacedStretches(pa
 /** Every stretch that is not in the base frame, not hand-fitted, and not drawable. */
 fun unplacedStretches(parts: List<CombinePart>): List<StretchKey> {
     if (parts.isEmpty() || parts.first().role != FrameRole.FIRST) return emptyList()
-    val baseLines = parseWalkText(parts.first().text)
+    val baseLines = parts.first().decoded()
     val out = ArrayList<StretchKey>()
     for (part in parts) {
-        val lines = parseWalkText(part.text)
+        val lines = part.decoded()
         val index = placementIndexOf(lines)
         for (stretch in positionedStretches(lines)) {
             if (stretchIsLined(part, lines, stretch, baseLines, index)) continue
@@ -721,13 +724,44 @@ private fun stretchIsLined(
  * A non-zero similarity rotation writes `map_q*` on that pose. Recorded angles stay.
  * The source text is not rewritten here.
  */
+fun combineRecords(parts: List<CombinePart>, newRunId: String): List<RecordedLine>? {
+    if (parts.size < 2 || parts.first().role != FrameRole.FIRST) return null
+    val blocked = unplacedStretches(parts).map { it.levelId }.toSet()
+    val baseLines = parts.first().decoded()
+    val out = ArrayList<RecordedLine>()
+    for (part in parts) {
+        val partLines = part.decoded()
+        val index = placementIndexOf(partLines)
+        val latestFrame = HashMap<String, String>()
+        for (line in partLines) {
+            if (line.level in blocked) continue
+            val placed = placeSample(line)
+            if (placed != null) latestFrame[line.level] = placed.key
+            val azimuth = if (line.type == "uwb") {
+                uwbMapAzimuth(line, latestFrame[line.level], part, baseLines, index, partLines)
+            } else {
+                null
+            }
+            out += rewriteCombinedLine(
+                line,
+                newRunId,
+                sharedPoint(line, part, baseLines, index, partLines),
+                azimuth,
+                line.type == "uwb",
+                combinedPoseQuaternion(line, part, baseLines, index),
+            )
+        }
+    }
+    return if (out.isEmpty()) null else out
+}
+
 fun combineWalkText(parts: List<CombinePart>, newRunId: String): String? {
     if (parts.size < 2 || parts.first().role != FrameRole.FIRST) return null
     val blocked = unplacedStretches(parts).map { it.levelId }.toSet()
-    val baseLines = parseWalkText(parts.first().text)
+    val baseLines = parts.first().decoded()
     val out = ArrayList<String>()
     for (part in parts) {
-        val partLines = parseWalkText(part.text)
+        val partLines = part.decoded()
         val index = placementIndexOf(partLines)
         val latestFrame = HashMap<String, String>()
         for (row in part.text.split('\n')) {
@@ -989,6 +1023,46 @@ private fun rewriteCombinedRow(
         }
     }
     return obj.toString()
+}
+
+private fun rewriteCombinedLine(
+    line: RecordedLine,
+    newRunId: String,
+    point: Pair<Double, Double>?,
+    mapAzimuthDeg: Double?,
+    uwb: Boolean,
+    mapQuaternion: DoubleArray?,
+): RecordedLine {
+    if (line.run.isEmpty()) return line
+    val source = line.sourceRun?.takeIf { it.isNotEmpty() } ?: line.run
+    var next = line.copy(sourceRun = source, run = newRunId)
+    if (point != null) next = next.copy(mapX = point.first, mapY = point.second)
+    if (uwb) {
+        val sighting = next.uwbResult
+        if (sighting != null) next = next.copy(uwbResult = sighting.copy(mapAzimuthDeg = mapAzimuthDeg))
+        val loc = next.location
+        val sightings = loc?.uwb
+        if (loc != null && sightings != null) {
+            next = next.copy(location = loc.copy(uwb = sightings.map { it.copy(mapAzimuthDeg = mapAzimuthDeg) }))
+        }
+    }
+    val pose = next.location?.arcore?.pose
+    if (pose != null && (mapQuaternion != null || pose.mapQx != null)) {
+        val updated = if (mapQuaternion == null) {
+            pose.copy(mapQx = null, mapQy = null, mapQz = null, mapQw = null)
+        } else {
+            pose.copy(
+                mapQx = mapQuaternion[0],
+                mapQy = mapQuaternion[1],
+                mapQz = mapQuaternion[2],
+                mapQw = mapQuaternion[3],
+            )
+        }
+        val ar = next.location?.arcore?.copy(pose = updated)
+        val loc = next.location
+        if (ar != null && loc != null) next = next.copy(location = loc.copy(arcore = ar))
+    }
+    return next
 }
 
 private data class GpsPoint(val x: Double, val y: Double, val frame: PlaceFrame, val fix: Fix)

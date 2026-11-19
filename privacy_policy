@@ -9,10 +9,12 @@ Nothing is shared by default
 Your data leaves the phone only when you make it:
 - Send debug report (Help) opens your own email app with a message to me. It holds only the app version, Android version, and phone model, plus whatever you type. You see it and choose to send it. No walk, location or Wi-Fi data is included.
 - Share or export a walk sends that file to the app or person you pick.
-- Differential GPS corrections, if you set up a caster, connect to the caster you chose with the login you entered. The app downloads corrections from it and does not send your location.
+- Differential GPS corrections, if you set up a caster, connect to the caster you chose with the login you entered. A position is sent only with the setting on, rounded to about 10 km, and only when the service asks for it or returns nothing without it.
+- The app looks up the phone's own address with reverse and forward DNS.
+- UWB left on advertises ranging parameters.
 - Tips go through Google Play. Google handles the payment. I don't see your card or account.
 
 Backup
-If Android backup is on for your phone, Android may copy your walks and settings to your own Google account backup, so you can restore them. That is you keeping your own data. I have no access to it. The install ID is not backed up.
+Backup is your own copy. If Android backup is on for your phone, Android may copy your walks and settings to your own Google account backup, so you can restore them. That is you keeping your own data. I have no access to it. The caster password and other credentials are not backed up. The install ID is not backed up.
 
-Contact: david+wifimapper@lang.hm
+Contact: david+wifi-mapper@lang.hm

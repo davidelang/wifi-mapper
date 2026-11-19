@@ -62,6 +62,11 @@ class LevelMapActivity : Activity() {
     private var generationBoxes: List<CheckBox> = emptyList()
     private var lines: List<RecordedLine> = emptyList()
     private var linesText: String = ""
+    private var drawLines: List<RecordedLine>? = null
+    private var refilterHandle = 0L
+    private var refilterSlicePosted = false
+    private var nextRefilterDrawAt = 0L
+    private val refilterOut = IntArray(2)
     private var openedIndex: PlacementIndex? = null
     private var openedDrawn: Map<StretchRef, StretchPlacement> = emptyMap()
     private var openSettings: PlaceSettings? = null
@@ -134,6 +139,7 @@ class LevelMapActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.level_map)
+        applySystemBarInsets()
         title = S("Level map")
         map = findViewById(R.id.level_map)
         otherMap = findViewById(R.id.level_map_other)
@@ -187,23 +193,26 @@ class LevelMapActivity : Activity() {
                 val library = WalkLibrary(this)
                 val item = library.list().firstOrNull { it.key == key }
                 val bytes = if (item == null) null else library.readBytes(item)
-                if (bytes == null) null else readWalkBytes(bytes, if (item == null) null else library.readTrack(item))
+                if (bytes == null) null else readWalkBytes(bytes, null)
             } catch (_: Exception) {
                 null
             }
-            val text = parsed?.joinToString("\n") { it.text() }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                if (parsed == null || text == null) {
+                if (parsed == null) {
                     detail.text = S("Could not read that file.")
                     return@runOnUiThread
                 }
-                showLines(parsed, text)
+                showLines(stripScanPayload(parsed))
             }
         }
     }
 
     override fun onDestroy() {
+        if (refilterHandle != 0L) {
+            com.davidlang.walkformat.Engine.refilterClose(refilterHandle)
+            refilterHandle = 0L
+        }
         io.shutdown()
         super.onDestroy()
     }
@@ -248,9 +257,13 @@ class LevelMapActivity : Activity() {
         }
     }
 
-    private fun showLines(parsed: List<RecordedLine>, text: String) {
+    private fun stripScanPayload(rows: List<RecordedLine>): List<RecordedLine> {
+        return rows.map { retainedForMap(it) }
+    }
+
+    private fun showLines(parsed: List<RecordedLine>) {
         lines = parsed
-        linesText = text
+        linesText = if (parsed.isEmpty()) "" else "open"
         openedIndex = null
         openedDrawn = emptyMap()
         openSettings = null
@@ -290,7 +303,58 @@ class LevelMapActivity : Activity() {
         ssidPick.adapter = spinner(heard.ssids)
         bssidPick.adapter = spinner(heard.radios.map { radioLabel(it) })
         ready = true
-        render()
+        onFilterChanged()
+    }
+
+    private fun mapLines(): List<RecordedLine> = drawLines ?: lines
+
+    private fun onFilterChanged() {
+        if (!ready) return
+        beginRefilter()
+    }
+
+    private fun beginRefilter() {
+        if (refilterHandle != 0L) {
+            com.davidlang.walkformat.Engine.refilterClose(refilterHandle)
+            refilterHandle = 0L
+        }
+        if (lines.isEmpty()) {
+            render()
+            return
+        }
+        refilterHandle = com.davidlang.walkformat.Engine.refilterOpen(lines.size)
+        nextRefilterDrawAt = 0L
+        postRefilterSlice()
+    }
+
+    private val refilterSlice = Runnable { runRefilterSlice() }
+
+    private fun postRefilterSlice() {
+        if (refilterSlicePosted) return
+        refilterSlicePosted = true
+        map.post(refilterSlice)
+    }
+
+    private fun runRefilterSlice() {
+        refilterSlicePosted = false
+        val handle = refilterHandle
+        if (handle == 0L) return
+        com.davidlang.walkformat.Engine.refilterStep(handle, 8, refilterOut)
+        val generation = refilterOut[0]
+        val done = refilterOut[1] != 0
+        val now = android.os.SystemClock.uptimeMillis()
+        if (done || now >= nextRefilterDrawAt) {
+            nextRefilterDrawAt = now + 1000L
+            drawLines = lines.take(generation.coerceAtLeast(0))
+            render()
+            drawLines = null
+        }
+        if (!done) {
+            postRefilterSlice()
+        } else {
+            com.davidlang.walkformat.Engine.refilterClose(handle)
+            if (refilterHandle == handle) refilterHandle = 0L
+        }
     }
 
     private fun render() {
@@ -480,18 +544,18 @@ class LevelMapActivity : Activity() {
         parent.addView(ssidBlock)
         bssidBlock = block()
         bssidPick = spinnerView(emptyList())
-        bssidPick.onItemSelectedListener = changeListener { render() }
+        bssidPick.onItemSelectedListener = changeListener { onFilterChanged() }
         (bssidBlock as LinearLayout).addView(caption(S("BSSID")))
         (bssidBlock as LinearLayout).addView(bssidPick)
         parent.addView(bssidBlock)
         modePick.onItemSelectedListener = changeListener {
             selectedModeVisibility()
-            render()
+            onFilterChanged()
         }
         selectedModeVisibility()
         parent.addView(caption(S("Band")))
         bandPick = spinnerView(listOf(S("All bands"), S("2.4 GHz"), S("5 GHz"), S("6 GHz")))
-        bandPick.onItemSelectedListener = changeListener { render() }
+        bandPick.onItemSelectedListener = changeListener { onFilterChanged() }
         parent.addView(bandPick)
         parent.addView(caption(S("Channel")))
         channelEdit = field(S("Channel"))
@@ -602,7 +666,7 @@ class LevelMapActivity : Activity() {
         })
         showContention = CheckBox(this)
         showContention.text = S("Show contention")
-        showContention.setOnCheckedChangeListener { _, _ -> if (ready) render() }
+        showContention.setOnCheckedChangeListener { _, _ -> if (ready) onFilterChanged() }
         parent.addView(showContention)
     }
 
@@ -611,7 +675,7 @@ class LevelMapActivity : Activity() {
         for (label in labels) {
             val box = CheckBox(this)
             box.text = label
-            box.setOnCheckedChangeListener { _, _ -> if (ready) render() }
+            box.setOnCheckedChangeListener { _, _ -> if (ready) onFilterChanged() }
             parent.addView(box)
             boxes += box
         }
@@ -686,13 +750,13 @@ class LevelMapActivity : Activity() {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
         override fun afterTextChanged(s: Editable?) {
-            if (ready) render()
+            if (ready) onFilterChanged()
         }
     }
 
     private fun seekRedraw() = object : SeekBar.OnSeekBarChangeListener {
         override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-            if (ready && fromUser) render()
+            if (ready && fromUser) onFilterChanged()
         }
 
         override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
@@ -1313,20 +1377,19 @@ class LevelMapActivity : Activity() {
             val parsed = try {
                 val library = WalkLibrary(this)
                 val bytes = library.readBytes(item)
-                if (bytes == null) null else readWalkBytes(bytes, library.readTrack(item))
+                if (bytes == null) null else readWalkBytes(bytes, null)
             } catch (_: Exception) {
                 null
             }
-            val text = if (parsed.isNullOrEmpty()) null else parsed.joinToString("\n") { it.text() }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                if (parsed.isNullOrEmpty() || text == null) {
+                if (parsed.isNullOrEmpty()) {
                     detail.text = S("Could not read that file.")
                     return@runOnUiThread
                 }
                 movingItem = item
-                movingText = text
-                movingLines = parsed
+                movingText = "open"
+                movingLines = stripScanPayload(parsed)
                 movingLevels = levelsOf(parsed)
                 movingFits.clear()
                 rememberedFits[item.key]?.let { movingFits.putAll(it) }
@@ -1389,11 +1452,11 @@ class LevelMapActivity : Activity() {
         val venueSim = venueSimByLevel[level]
         val venue = venueByLevel[level]
         if (venueSim != null && venue != null && venue.hasPlaces()) {
-            val raw = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = false)
+            val raw = presentWalk(mapLines(), level, filters, contention, floorDbm, marginDb, useStoredMap = false)
             return raw.under(venueSim) to placeVenue(raw, venue, venueSim)
         }
         val stored = presentWalk(
-            lines,
+            mapLines(),
             level,
             filters,
             contention,
@@ -1404,8 +1467,8 @@ class LevelMapActivity : Activity() {
         )
         val fits = fitsOnLevel(openFits, level)
         if (fits.isEmpty()) return stored to stored
-        val raw = presentWalk(lines, level, filters, contention, floorDbm, marginDb, useStoredMap = false)
-        val placed = stored.placedByFits(raw.inNorthFrame(lines, level), fits)
+        val raw = presentWalk(mapLines(), level, filters, contention, floorDbm, marginDb, useStoredMap = false)
+        val placed = stored.placedByFits(raw.inNorthFrame(mapLines(), level), fits)
         return placed to placed
     }
 
@@ -1463,21 +1526,81 @@ class LevelMapActivity : Activity() {
         val snapshot = lines
         val generation = openGeneration
         val settings = placeSettingsFromRun(snapshot, WalkSettings.placeSettings(this))
+        val key = intent.getStringExtra(EXTRA_KEY)
         io.execute {
             val result = try {
-                openWalkResult(snapshot, venuesFor(snapshot), settings)
+                solveOpened(key, snapshot, settings)
             } catch (_: Exception) {
                 null
             }
+            if (result == null) writeOpenPlacementError(key)
             runOnUiThread {
                 if (isDestroyed || generation != openGeneration) return@runOnUiThread
-                openedIndex = result?.index
-                openedDrawn = result?.drawn ?: emptyMap()
+                if (result != null) {
+                    openedIndex = result.index
+                    openedDrawn = result.drawn
+                }
                 openSettings = settings
                 openedReady = true
                 openJob = false
                 render()
             }
+        }
+    }
+
+    private fun solveOpened(key: String?, snapshot: List<RecordedLine>, settings: PlaceSettings): OpenedWalk? {
+        val library = WalkLibrary(this)
+        val item = if (key.isNullOrEmpty()) null else library.list().firstOrNull { it.key == key }
+        val file = item?.appFile
+        val venues = venuesFor(snapshot)
+        if (file != null && file.isFile) {
+            val track = trackFileFor(file)
+            return openWalkFile(file, if (track.isFile) track else null, snapshot, venues, settings)
+        }
+        return openWalkResult(snapshot, venues, settings, rawFixesFor(key))
+    }
+
+    private fun rawFixesFor(key: String?): List<RecordedLine> {
+        if (key.isNullOrEmpty()) return emptyList()
+        return try {
+            val library = WalkLibrary(this)
+            val item = library.list().firstOrNull { it.key == key } ?: return emptyList()
+            val track = library.readTrack(item) ?: return emptyList()
+            readWalkBytes(null, track)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeOpenPlacementError(key: String?) {
+        if (key.isNullOrEmpty()) return
+        try {
+            val library = WalkLibrary(this)
+            val item = library.list().firstOrNull { it.key == key } ?: return
+            val file = item.appFile ?: return
+            if (!file.isFile) return
+            val existing = readWalkBytes(library.readBytes(item), null)
+            val seq = (existing.maxOfOrNull { it.seq } ?: 0) + 1
+            val sample = existing.firstOrNull { it.run.isNotEmpty() }
+            val session = WalkSession(file, trackFileFor(file))
+            try {
+                session.append(
+                    RecordedLine(
+                        seq = seq,
+                        type = "placement_error",
+                        device = sample?.device ?: "",
+                        run = sample?.run ?: "",
+                        level = sample?.level ?: "",
+                        clocks = Clocks(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtimeNanos() / 1000L),
+                        errorClass = "open",
+                        errorText = "solve",
+                    ),
+                )
+                session.sync()
+            } finally {
+                session.close()
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -1500,16 +1623,20 @@ class LevelMapActivity : Activity() {
         val snapshot = lines
         val generation = openGeneration
         val settings = WalkSettings.placeSettings(this)
+        val key = intent.getStringExtra(EXTRA_KEY)
         io.execute {
             val result = try {
-                openWalkResult(snapshot, venuesFor(snapshot), settings)
+                solveOpened(key, snapshot, settings)
             } catch (_: Exception) {
                 null
             }
+            if (result == null) writeOpenPlacementError(key)
             runOnUiThread {
                 if (isDestroyed || generation != openGeneration) return@runOnUiThread
-                openedIndex = result?.index
-                openedDrawn = result?.drawn ?: emptyMap()
+                if (result != null) {
+                    openedIndex = result.index
+                    openedDrawn = result.drawn
+                }
                 openSettings = settings
                 openedReady = true
                 openJob = false
@@ -1991,9 +2118,7 @@ class LevelMapActivity : Activity() {
             return
         }
         val current = intent.getStringExtra(EXTRA_KEY)
-        val text = linesText
         val movingKey = movingItem?.key
-        val movingBody = movingText
         val openCopy = HashMap(openFits)
         val movingCopy = HashMap(movingFits)
         val rememberedCopy = HashMap<String, Map<StretchKey, Similarity>>()
@@ -2019,23 +2144,25 @@ class LevelMapActivity : Activity() {
                 return@execute
             }
             val parts = ArrayList<CombinePart>()
-            parts += CombinePart(text, FrameRole.FIRST, openCopy)
+            val openRecords = try {
+                val bytes = if (openItem == null) null else library.readBytes(openItem)
+                if (bytes == null) lines else readWalkBytes(bytes, null)
+            } catch (_: Exception) {
+                lines
+            }
+            parts += CombinePart("", FrameRole.FIRST, openCopy, openRecords)
             for (item in chosen) {
-                val body = if (item.key == movingKey) {
-                    movingBody
+                val records = if (item.key == movingKey && movingLines.isNotEmpty()) {
+                    movingLines
                 } else {
                     try {
-                        val bytes = library.readBytes(item) ?: null
-                        if (bytes == null) {
-                            null
-                        } else {
-                            readWalkBytes(bytes, library.readTrack(item)).joinToString("\n") { it.text() }
-                        }
+                        val bytes = library.readBytes(item)
+                        if (bytes == null) null else readWalkBytes(bytes, null)
                     } catch (_: Exception) {
                         null
                     }
                 }
-                if (body.isNullOrBlank()) {
+                if (records.isNullOrEmpty()) {
                     runOnUiThread {
                         if (!isDestroyed) detail.text = S("Could not read that file.")
                     }
@@ -2043,7 +2170,7 @@ class LevelMapActivity : Activity() {
                 }
                 val role = if (item.key == movingKey) FrameRole.MOVING else FrameRole.MAPPED
                 val fits = if (item.key == movingKey) movingCopy else rememberedCopy[item.key].orEmpty()
-                parts += CombinePart(body, role, fits)
+                parts += CombinePart("", role, fits, records)
             }
             val missing = unplacedStretches(parts)
             val missingText = if (missing.isEmpty()) {
@@ -2051,7 +2178,7 @@ class LevelMapActivity : Activity() {
             } else {
                 S("Unplaced: %1\$s", missing.joinToString(", ") { stretchName(it) })
             }
-            val combined = combineWalkText(parts, UUID.randomUUID().toString())
+            val combined = combineRecords(parts, UUID.randomUUID().toString())
             if (combined == null) {
                 runOnUiThread {
                     if (!isDestroyed) {
@@ -2061,7 +2188,7 @@ class LevelMapActivity : Activity() {
                 return@execute
             }
             val wrote = try {
-                val stored = library.storeLines(S("Combined walk"), parseWalkText(combined))
+                val stored = library.storeLines(S("Combined walk"), combined)
                 (application as WifiMapperApp).recorder.importFile(stored.readBytes(), stored)
                 if (replace) {
                     for (item in sources) library.delete(item, null)

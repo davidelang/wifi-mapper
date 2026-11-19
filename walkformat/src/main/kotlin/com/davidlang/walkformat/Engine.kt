@@ -1,0 +1,211 @@
+package com.davidlang.walkformat
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+
+/** Native walk engine. One load. WALKENGINE_LIB is the host library for JVM tests. */
+object Engine {
+    const val OK = 0
+    const val FULL = 2
+    const val ENCODE = 3
+    const val IO = 4
+
+    init {
+        val path = System.getenv("WALKENGINE_LIB")
+        if (path.isNullOrEmpty()) System.loadLibrary("walkengine") else System.load(path)
+    }
+
+    @JvmStatic external fun open(path: String, header: String, reserve: Long): Long
+    @JvmStatic external fun append(handle: Long, type: String, bag: ByteArray): Int
+    @JvmStatic external fun records(handle: Long): ByteArray?
+    @JvmStatic external fun pending(handle: Long): Int
+    @JvmStatic external fun sync(handle: Long, doFsync: Int): Int
+    @JvmStatic external fun close(handle: Long)
+    @JvmStatic external fun parse(file: ByteArray): ByteArray?
+    @JvmStatic external fun readFile(path: String): ByteArray?
+    @JvmStatic external fun defaultReserve(): Long
+    @JvmStatic external fun publishPosition(fields: DoubleArray)
+    @JvmStatic external fun readPosition(fields: DoubleArray)
+    @JvmStatic external fun stopMean(
+        packed: DoubleArray,
+        n: Int,
+        estimated: Int,
+        tau: Double,
+        minFixes: Int,
+        out: DoubleArray,
+    ): Int
+
+    @JvmStatic external fun solveDiff(packed: DoubleArray, n: Int, ageMs: Double, out: DoubleArray): Int
+
+    @JvmStatic external fun anchorMove(
+        oldRank: Int,
+        newRank: Int,
+        oldAccuracy: Double,
+        newAccuracy: Double,
+        venueTie: Int,
+        newGrade: Int,
+        oldGrade: Int,
+    ): Int
+    @JvmStatic external fun refilterOpen(count: Int): Long
+    @JvmStatic external fun refilterStep(handle: Long, budgetMs: Int, out: IntArray): Int
+    @JvmStatic external fun refilterClose(handle: Long)
+    @JvmStatic external fun solve(bag: ByteArray): ByteArray?
+    @JvmStatic external fun solveFile(wmPath: String, trackPath: String?, extra: ByteArray): ByteArray?
+}
+
+class WalkFullException : RuntimeException()
+
+class WalkEncodeException : RuntimeException()
+
+object Bags {
+    private const val I32 = 1
+    private const val F64 = 2
+    private const val STR = 3
+    private const val BOOL = 4
+    private const val MAP = 5
+    private const val LIST = 6
+    private const val I64 = 7
+
+    fun packMap(map: Map<String, Any?>): ByteArray {
+        val out = ArrayList<Byte>(256)
+        writeValue(out, map)
+        return out.toByteArray()
+    }
+
+    fun unpackRoot(bytes: ByteArray): Any? {
+        if (bytes.isEmpty()) return null
+        return unpack(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN))
+    }
+
+    fun unpackRecords(bytes: ByteArray): List<RawFrame> {
+        if (bytes.isEmpty()) return emptyList()
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val count = buf.int
+        val rows = ArrayList<RawFrame>(count)
+        repeat(count) {
+            val nameLen = buf.short.toInt() and 0xffff
+            val nameRaw = ByteArray(nameLen)
+            buf.get(nameRaw)
+            val name = String(nameRaw, StandardCharsets.UTF_8)
+            val bagLen = buf.int
+            val bag = ByteArray(bagLen)
+            buf.get(bag)
+            val value = unpack(ByteBuffer.wrap(bag).order(ByteOrder.LITTLE_ENDIAN))
+            val map = LinkedHashMap<String, Any?>()
+            if (value is Map<*, *>) {
+                for ((key, item) in value) {
+                    if (key != null) map[key.toString()] = item
+                }
+            }
+            map["type"] = name
+            rows += RawFrame(name, map)
+        }
+        return rows
+    }
+
+    private fun writeValue(out: ArrayList<Byte>, value: Any?) {
+        when (value) {
+            null -> return
+            is Boolean -> {
+                out += BOOL.toByte()
+                out += if (value) 1 else 0
+            }
+            is Int -> {
+                out += I32.toByte()
+                writeInt(out, value)
+            }
+            is Long -> {
+                out += I64.toByte()
+                writeLong(out, value)
+            }
+            is Float -> {
+                out += F64.toByte()
+                writeLong(out, java.lang.Double.doubleToRawLongBits(value.toDouble()))
+            }
+            is Double -> {
+                out += F64.toByte()
+                writeLong(out, java.lang.Double.doubleToRawLongBits(value))
+            }
+            is String -> {
+                val raw = value.toByteArray(StandardCharsets.UTF_8)
+                out += STR.toByte()
+                writeInt(out, raw.size)
+                raw.forEach { out += it }
+            }
+            is Map<*, *> -> {
+                val pairs = ArrayList<Pair<String, Any>>()
+                for ((key, item) in value) {
+                    if (key != null && item != null) pairs += key.toString() to item
+                }
+                out += MAP.toByte()
+                writeInt(out, pairs.size)
+                for ((key, item) in pairs) {
+                    val raw = key.toByteArray(StandardCharsets.UTF_8)
+                    writeShort(out, raw.size)
+                    raw.forEach { out += it }
+                    writeValue(out, item)
+                }
+            }
+            is List<*> -> {
+                val items = value.filterNotNull()
+                out += LIST.toByte()
+                writeInt(out, items.size)
+                for (item in items) writeValue(out, item)
+            }
+            is Short -> writeValue(out, value.toInt())
+            is Byte -> writeValue(out, value.toInt())
+            else -> writeValue(out, value.toString())
+        }
+    }
+
+    private fun unpack(buf: ByteBuffer): Any? {
+        if (!buf.hasRemaining()) return null
+        return when (buf.get().toInt() and 0xff) {
+            I32 -> buf.int
+            I64 -> buf.long
+            F64 -> java.lang.Double.longBitsToDouble(buf.long)
+            BOOL -> buf.get().toInt() != 0
+            STR -> {
+                val n = buf.int
+                val raw = ByteArray(n)
+                buf.get(raw)
+                String(raw, StandardCharsets.UTF_8)
+            }
+            MAP -> {
+                val n = buf.int
+                val map = LinkedHashMap<String, Any?>()
+                repeat(n) {
+                    val keyLen = buf.short.toInt() and 0xffff
+                    val raw = ByteArray(keyLen)
+                    buf.get(raw)
+                    map[String(raw, StandardCharsets.UTF_8)] = unpack(buf)
+                }
+                map
+            }
+            LIST -> {
+                val n = buf.int
+                val list = ArrayList<Any?>(n)
+                repeat(n) { list += unpack(buf) }
+                list
+            }
+            else -> null
+        }
+    }
+
+    private fun writeShort(out: ArrayList<Byte>, value: Int) {
+        out += (value and 0xff).toByte()
+        out += ((value shr 8) and 0xff).toByte()
+    }
+
+    private fun writeInt(out: ArrayList<Byte>, value: Int) {
+        out += (value and 0xff).toByte()
+        out += ((value shr 8) and 0xff).toByte()
+        out += ((value shr 16) and 0xff).toByte()
+        out += ((value shr 24) and 0xff).toByte()
+    }
+
+    private fun writeLong(out: ArrayList<Byte>, value: Long) {
+        for (i in 0 until 8) out += ((value shr (8 * i)) and 0xff).toByte()
+    }
+}

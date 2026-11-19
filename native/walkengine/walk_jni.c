@@ -1,0 +1,291 @@
+#include "walk_engine.h"
+#include "walk_place.h"
+
+#include <jni.h>
+#include <stdlib.h>
+#include <string.h>
+
+static jbyteArray bytes_of(JNIEnv *env, uint8_t *p, int n) {
+    jbyteArray arr = (*env)->NewByteArray(env, n);
+    if (arr == NULL) {
+        free(p);
+        return NULL;
+    }
+    if (n > 0) (*env)->SetByteArrayRegion(env, arr, 0, n, (const jbyte *)p);
+    free(p);
+    return arr;
+}
+
+JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_open(JNIEnv *env, jclass cls, jstring path, jstring header, jlong reserve) {
+    const char *cpath;
+    const char *cheader;
+    Walk *w = NULL;
+    int rc;
+    (void)cls;
+    if (path == NULL || header == NULL) return 0;
+    cpath = (*env)->GetStringUTFChars(env, path, NULL);
+    cheader = (*env)->GetStringUTFChars(env, header, NULL);
+    rc = walk_open(&w, cpath, cheader, (uint64_t)reserve);
+    if (rc == WALK_OK) walk_place_bind(w, cpath);
+    (*env)->ReleaseStringUTFChars(env, path, cpath);
+    (*env)->ReleaseStringUTFChars(env, header, cheader);
+    if (rc != WALK_OK) return -((jlong)rc);
+    return (jlong)(intptr_t)w;
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_append(JNIEnv *env, jclass cls, jlong handle, jstring type, jbyteArray bag) {
+    Walk *w = (Walk *)(intptr_t)handle;
+    const char *ctype;
+    jbyte *raw;
+    jsize n;
+    int rc;
+    (void)cls;
+    if (w == NULL || type == NULL || bag == NULL) return WALK_ENCODE;
+    ctype = (*env)->GetStringUTFChars(env, type, NULL);
+    n = (*env)->GetArrayLength(env, bag);
+    raw = (*env)->GetByteArrayElements(env, bag, NULL);
+    rc = walk_append_bag(w, ctype, (const uint8_t *)raw, (int)n);
+    if (rc == WALK_OK) walk_place_note(w, ctype, (const uint8_t *)raw, (int)n);
+    (*env)->ReleaseByteArrayElements(env, bag, raw, JNI_ABORT);
+    (*env)->ReleaseStringUTFChars(env, type, ctype);
+    return rc;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_records(JNIEnv *env, jclass cls, jlong handle) {
+    uint8_t *p = NULL;
+    int n = 0;
+    (void)cls;
+    if (walk_records((Walk *)(intptr_t)handle, &p, &n) != WALK_OK) return NULL;
+    return bytes_of(env, p, n);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_pending(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env;
+    (void)cls;
+    return walk_pending((Walk *)(intptr_t)handle);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_readFile(JNIEnv *env, jclass cls, jstring path) {
+    const char *cpath;
+    WalkRead *r = NULL;
+    uint8_t *p = NULL;
+    int n = 0;
+    int rc;
+    (void)cls;
+    if (path == NULL) return NULL;
+    cpath = (*env)->GetStringUTFChars(env, path, NULL);
+    rc = walk_read_open(&r, cpath);
+    (*env)->ReleaseStringUTFChars(env, path, cpath);
+    if (rc != WALK_OK) return NULL;
+    rc = walk_read_bags(r, &p, &n);
+    walk_read_close(r);
+    if (rc != WALK_OK) return NULL;
+    return bytes_of(env, p, n);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_sync(JNIEnv *env, jclass cls, jlong handle, jint do_fsync) {
+    (void)env;
+    (void)cls;
+    return walk_sync((Walk *)(intptr_t)handle, do_fsync);
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_close(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env;
+    (void)cls;
+    walk_place_unbind((void *)(intptr_t)handle);
+    walk_close((Walk *)(intptr_t)handle);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_solve(JNIEnv *env, jclass cls, jbyteArray bag) {
+    jbyte *raw;
+    jsize n;
+    uint8_t *out = NULL;
+    int out_n = 0;
+    int rc;
+    (void)cls;
+    if (bag == NULL) return NULL;
+    n = (*env)->GetArrayLength(env, bag);
+    raw = (*env)->GetByteArrayElements(env, bag, NULL);
+    rc = walk_place_solve((const uint8_t *)raw, (int)n, &out, &out_n);
+    (*env)->ReleaseByteArrayElements(env, bag, raw, JNI_ABORT);
+    if (rc != WALK_OK || out == NULL) {
+        free(out);
+        return NULL;
+    }
+    return bytes_of(env, out, out_n);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_solveFile(JNIEnv *env, jclass cls, jstring wm, jstring track, jbyteArray extra) {
+    const char *cwm;
+    const char *ctrack = NULL;
+    jbyte *raw = NULL;
+    jsize n = 0;
+    uint8_t *out = NULL;
+    int out_n = 0;
+    int rc;
+    (void)cls;
+    if (wm == NULL) return NULL;
+    cwm = (*env)->GetStringUTFChars(env, wm, NULL);
+    if (track != NULL) ctrack = (*env)->GetStringUTFChars(env, track, NULL);
+    if (extra != NULL) {
+        n = (*env)->GetArrayLength(env, extra);
+        raw = (*env)->GetByteArrayElements(env, extra, NULL);
+    }
+    rc = walk_place_solve_files(cwm, ctrack, raw == NULL ? NULL : (const uint8_t *)raw, (int)n, &out, &out_n);
+    if (raw != NULL) (*env)->ReleaseByteArrayElements(env, extra, raw, JNI_ABORT);
+    if (ctrack != NULL) (*env)->ReleaseStringUTFChars(env, track, ctrack);
+    (*env)->ReleaseStringUTFChars(env, wm, cwm);
+    if (rc != WALK_OK || out == NULL) {
+        free(out);
+        return NULL;
+    }
+    return bytes_of(env, out, out_n);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_parse(JNIEnv *env, jclass cls, jbyteArray file) {
+    jbyte *raw;
+    jsize n;
+    uint8_t *p = NULL;
+    int out_n = 0;
+    int rc;
+    (void)cls;
+    if (file == NULL) return NULL;
+    n = (*env)->GetArrayLength(env, file);
+    raw = (*env)->GetByteArrayElements(env, file, NULL);
+    rc = walk_parse((const uint8_t *)raw, (int)n, &p, &out_n);
+    (*env)->ReleaseByteArrayElements(env, file, raw, JNI_ABORT);
+    if (rc != WALK_OK) return NULL;
+    return bytes_of(env, p, out_n);
+}
+
+JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_defaultReserve(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    return (jlong)walk_default_reserve();
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_publishPosition(JNIEnv *env, jclass cls, jdoubleArray fields) {
+    jsize n;
+    jdouble tmp[16];
+    (void)cls;
+    if (fields == NULL) return;
+    n = (*env)->GetArrayLength(env, fields);
+    if (n > 16) n = 16;
+    (*env)->GetDoubleArrayRegion(env, fields, 0, n, tmp);
+    walk_pos_publish(tmp, (int)n);
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_readPosition(JNIEnv *env, jclass cls, jdoubleArray fields) {
+    jsize n;
+    jdouble tmp[16];
+    (void)cls;
+    if (fields == NULL) return;
+    n = (*env)->GetArrayLength(env, fields);
+    if (n > 16) n = 16;
+    walk_pos_read(tmp, (int)n);
+    (*env)->SetDoubleArrayRegion(env, fields, 0, n, tmp);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_stopMean(
+    JNIEnv *env, jclass cls, jdoubleArray packed, jint n, jint estimated, jdouble tau, jint min_fixes, jdoubleArray out) {
+    StopFix *fixes = NULL;
+    StopMean mean;
+    jdouble *raw;
+    jdouble o[12];
+    int i;
+    (void)cls;
+    if (n < 0 || packed == NULL || out == NULL) return WALK_ENCODE;
+    if ((*env)->GetArrayLength(env, packed) < n * 8 || (*env)->GetArrayLength(env, out) < 12) return WALK_ENCODE;
+    if (n > 0) {
+        fixes = (StopFix *)calloc((size_t)n, sizeof(StopFix));
+        if (fixes == NULL) return WALK_IO;
+    }
+    raw = (*env)->GetDoubleArrayElements(env, packed, NULL);
+    for (i = 0; i < n; i++) {
+        int flags = (int)raw[i * 8 + 6];
+        fixes[i].east = raw[i * 8];
+        fixes[i].north = raw[i * 8 + 1];
+        fixes[i].alt = raw[i * 8 + 2];
+        fixes[i].sigma = raw[i * 8 + 3];
+        fixes[i].v_sigma = raw[i * 8 + 4];
+        fixes[i].time_ms = (int64_t)raw[i * 8 + 5];
+        fixes[i].has_sigma = (flags & 1) != 0;
+        fixes[i].has_alt = (flags & 2) != 0;
+        fixes[i].has_v_sigma = (flags & 4) != 0;
+        fixes[i].differential = (flags & 8) != 0;
+    }
+    (*env)->ReleaseDoubleArrayElements(env, packed, raw, JNI_ABORT);
+    if (walk_stop_mean(fixes, n, estimated, tau, min_fixes, &mean) != WALK_OK) {
+        free(fixes);
+        return WALK_IO;
+    }
+    free(fixes);
+    o[0] = mean.east;
+    o[1] = mean.north;
+    o[2] = mean.alt;
+    o[3] = mean.accuracy;
+    o[4] = mean.vertical_accuracy;
+    o[5] = mean.n;
+    o[6] = mean.n_eff;
+    o[7] = mean.rho;
+    o[8] = mean.span_s;
+    o[9] = (double)mean.has_alt;
+    o[10] = (double)mean.differential;
+    o[11] = (double)mean.ok;
+    (*env)->SetDoubleArrayRegion(env, out, 0, 12, o);
+    return WALK_OK;
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_solveDiff(
+    JNIEnv *env, jclass cls, jdoubleArray packed, jint n, jdouble age_ms, jdoubleArray out) {
+    jdouble *raw;
+    double result[5];
+    int has_seed;
+    int has_h;
+    int rc;
+    (void)cls;
+    if (packed == NULL || out == NULL || n < 0) return WALK_ENCODE;
+    if ((*env)->GetArrayLength(env, packed) < 8 + n * 3 || (*env)->GetArrayLength(env, out) < 5) return WALK_ENCODE;
+    raw = (*env)->GetDoubleArrayElements(env, packed, NULL);
+    has_seed = ((int)raw[6] & 1) != 0;
+    has_h = ((int)raw[6] & 2) != 0;
+    rc = walk_solve_diff(raw[0], raw[1], raw[2], raw + 8, n, has_seed, raw[3], raw[4], has_h, raw[5], age_ms, result);
+    (*env)->ReleaseDoubleArrayElements(env, packed, raw, JNI_ABORT);
+    if (rc != 0) return WALK_ENCODE;
+    (*env)->SetDoubleArrayRegion(env, out, 0, 5, result);
+    return WALK_OK;
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_anchorMove(
+    JNIEnv *env, jclass cls, jint old_rank, jint new_rank, jdouble old_accuracy, jdouble new_accuracy,
+    jint venue_tie, jint new_grade, jint old_grade) {
+    (void)env;
+    (void)cls;
+    return walk_anchor_move(old_rank, new_rank, old_accuracy, new_accuracy, venue_tie, new_grade, old_grade);
+}
+
+JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_refilterOpen(JNIEnv *env, jclass cls, jint count) {
+    Refilter *r = NULL;
+    (void)env;
+    (void)cls;
+    if (walk_refilter_open(&r, count) != WALK_OK) return 0;
+    return (jlong)(intptr_t)r;
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_refilterStep(JNIEnv *env, jclass cls, jlong handle, jint budget, jintArray out) {
+    int generation = 0;
+    int done = 0;
+    jint pair[2];
+    (void)cls;
+    if (walk_refilter_step((Refilter *)(intptr_t)handle, budget, &generation, &done) != WALK_OK) return WALK_ENCODE;
+    pair[0] = generation;
+    pair[1] = done;
+    if (out != NULL && (*env)->GetArrayLength(env, out) >= 2) (*env)->SetIntArrayRegion(env, out, 0, 2, pair);
+    return WALK_OK;
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_refilterClose(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env;
+    (void)cls;
+    walk_refilter_close((Refilter *)(intptr_t)handle);
+}
