@@ -379,7 +379,10 @@ static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_
             cursor += frame;
             continue;
         }
-        if (walk_decode_record(rec, payload, payload_len, &val) != 0) break;
+        if (walk_decode_record(rec, payload, payload_len, &val) != 0) {
+            cursor += frame;
+            continue;
+        }
         if (into != NULL) {
             int seq = vint(val_map_get(val, "seq"), 0);
             if (seq > into->max_seq) into->max_seq = seq;

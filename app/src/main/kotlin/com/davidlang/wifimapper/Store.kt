@@ -1430,7 +1430,7 @@ class WalkRecorder(
         var best = pendingShift
         val keys = drawn.keys.sortedWith(compareBy<StretchRef> { it.level }.thenBy { it.frame })
         for (key in keys) {
-            val placement = drawn.getValue(key)
+            var placement = drawn.getValue(key)
             val prevMem = job.prevDrawn[key]
             if (prevMem != null) {
                 val oldRank = anchorRank(prevMem)
@@ -1446,15 +1446,23 @@ class WalkRecorder(
                     gradeRank(placement.grade),
                     gradeRank(prevMem.grade),
                 )
-                val sameRankOpen = oldRank == newRank && !venueTie &&
-                    gradeRank(placement.grade) >= gradeRank(prevMem.grade)
-                if (move == 0 && !sameRankOpen) {
+                val worse = newRank != oldRank || gradeRank(placement.grade) < gradeRank(prevMem.grade)
+                if (move == 0 && worse) {
                     val unused = placement.rejected.filter { it.reason == REJECT_RESIDUAL }.maxByOrNull { it.residualM }
                     if (unused != null && (pendingUnusedFixM == null || unused.residualM > pendingUnusedFixM!!)) {
                         pendingUnusedFixM = unused.residualM
                     }
                     book.drawn[key] = prevMem
                     continue
+                }
+                if (move == 0) {
+                    placement = placement.copy(
+                        tx = prevMem.tx,
+                        ty = prevMem.ty,
+                        scale = prevMem.scale,
+                        yawRad = prevMem.yawRad,
+                        accuracyM = prevMem.accuracyM,
+                    )
                 }
             }
             if (prevMem != null && !placementChanged(prevMem, placement)) {

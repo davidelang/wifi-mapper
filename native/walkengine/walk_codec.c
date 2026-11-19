@@ -259,7 +259,6 @@ static int freq_of(int band, int channel) {
     } else if (band == 1) {
         if (channel >= 1 && channel <= 196) return 5000 + 5 * channel;
     } else if (band == 2) {
-        if (channel == 2) return 5935;
         if (channel >= 1 && channel <= 233) return 5950 + 5 * channel;
     }
     return 0;

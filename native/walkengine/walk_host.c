@@ -111,10 +111,14 @@ static Val *scan_map(void) {
     val_put(rtt, "successes", i32(1));
     val_put(normal, "rtt", rtt);
     escape = bssid("aa:bb:cc:dd:ee:02", -55, 5935, NULL);
-    list->kids = (Val **)calloc(2, sizeof(Val *));
-    list->kids[0] = normal;
-    list->kids[1] = escape;
-    list->nkids = 2;
+    {
+        Val *channel2 = bssid("aa:bb:cc:dd:ee:04", -30, 5960, NULL);
+        list->kids = (Val **)calloc(3, sizeof(Val *));
+        list->kids[0] = normal;
+        list->kids[1] = escape;
+        list->kids[2] = channel2;
+        list->nkids = 3;
+    }
     val_put(sight, "address", strv("uwb-peer"));
     val_put(sight, "distance_m", f64(3.25));
     uwb->kids = (Val **)calloc(1, sizeof(Val *));
@@ -161,6 +165,105 @@ static void wu32(uint8_t *p, uint32_t v) {
 static void wu64(uint8_t *p, uint64_t v) {
     int i;
     for (i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static int slot_end(const uint8_t *slot, uint64_t *end, uint32_t *gen) {
+    uint64_t value = ru64(slot);
+    uint32_t crc = ru32(slot + 8);
+    uint8_t raw[8];
+    int i;
+    for (i = 0; i < 8; i++) raw[i] = (uint8_t)(value >> (8 * i));
+    if (walk_crc32(raw, 8) != crc) return 0;
+    *end = value;
+    *gen = ru32(slot + 12);
+    return 1;
+}
+
+static void expect_known_decode_failure_keeps_the_tail(const char *dir) {
+    char path[512];
+    Walk *w = NULL;
+    uint8_t *file = NULL;
+    long file_n = 0;
+    FILE *fp;
+    int hend = 0;
+    uint64_t end = 0, end0 = 0, end1 = 0;
+    uint32_t gen0 = 0, gen1 = 0;
+    int ok0, ok1;
+    uint64_t cursor;
+    uint64_t frames[3];
+    int nframes = 0;
+    uint8_t *bags = NULL;
+    int bags_n = 0;
+    snprintf(path, sizeof(path), "%s/keep.wm", dir);
+    remove(path);
+    expect(walk_open(&w, path, HEADER, 1 << 20) == WALK_OK, "open keep");
+    {
+        Val *a = val_new(BAG_MAP);
+        Val *b = val_new(BAG_MAP);
+        Val *c = val_new(BAG_MAP);
+        val_put(a, "seq", i32(1));
+        val_put(b, "seq", i32(2));
+        val_put(c, "seq", i32(3));
+        expect(append_val(w, "note", a) == WALK_OK, "note 1");
+        expect(append_val(w, "note", b) == WALK_OK, "note 2");
+        expect(append_val(w, "note", c) == WALK_OK, "note 3");
+    }
+    expect(walk_sync(w, 1) == WALK_OK, "sync keep");
+    walk_close(w);
+    fp = fopen(path, "r+b");
+    expect(fp != NULL, "open keep file");
+    if (fp == NULL) return;
+    fseek(fp, 0, SEEK_END);
+    file_n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    file = (uint8_t *)malloc((size_t)file_n);
+    if (file == NULL || fread(file, 1, (size_t)file_n, fp) != (size_t)file_n) {
+        expect(0, "slurp keep");
+        fclose(fp);
+        free(file);
+        return;
+    }
+    while (hend + 11 <= file_n && memcmp(file + hend, "END-HEADER\n", 11) != 0) hend++;
+    hend += 11;
+    ok0 = slot_end(file + hend, &end0, &gen0);
+    ok1 = slot_end(file + hend + 16, &end1, &gen1);
+    if (ok0 && (!ok1 || gen0 >= gen1)) end = end0;
+    else end = end1;
+    cursor = (uint64_t)hend + 32;
+    while (cursor + 10 <= end && nframes < 3) {
+        uint32_t length = ru32(file + cursor);
+        frames[nframes++] = cursor;
+        cursor += 10ull + length;
+    }
+    expect(nframes == 3, "three notes");
+    if (nframes == 3) {
+        uint32_t len = ru32(file + frames[1]);
+        uint32_t crc;
+        file[frames[1] + 6] = 0;
+        crc = walk_crc32_2(file + frames[1] + 4, 2, file + frames[1] + 6, (int)len);
+        wu32(file + frames[1] + 6 + len, crc);
+        fseek(fp, 0, SEEK_SET);
+        expect(fwrite(file, 1, (size_t)file_n, fp) == (size_t)file_n, "rewrite keep");
+    }
+    fclose(fp);
+    w = NULL;
+    expect(walk_open(&w, path, HEADER, 1 << 20) == WALK_OK, "reopen keep");
+    if (w != NULL) walk_close(w);
+    fp = fopen(path, "rb");
+    if (fp != NULL) {
+        fseek(fp, 0, SEEK_END);
+        file_n = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        free(file);
+        file = (uint8_t *)malloc((size_t)file_n);
+        if (file == NULL || fread(file, 1, (size_t)file_n, fp) != (size_t)file_n) file_n = 0;
+        fclose(fp);
+    }
+    expect(file != NULL && walk_parse(file, (int)file_n, &bags, &bags_n) == WALK_OK, "parse keep");
+    expect(bags != NULL && ru32(bags) == 2, "decode failure does not drop the tail");
+    free(bags);
+    free(file);
+    remove(path);
 }
 
 int main(int argc, char **argv) {
@@ -210,6 +313,7 @@ int main(int argc, char **argv) {
     expect(jsonl != NULL && strstr(jsonl, "uwb-peer") != NULL, "jsonl uwb");
     expect(jsonl != NULL && strstr(jsonl, "\"bssid\"") != NULL, "jsonl has a bssid on the radio");
     expect(jsonl != NULL && strstr(jsonl, "5935") != NULL, "escape freq");
+    expect(jsonl != NULL && strstr(jsonl, "5960") != NULL, "6 GHz channel 2 is 5960");
     expect(jsonl != NULL && strstr(jsonl, "uwb-peer") != NULL && strstr(strstr(jsonl, "uwb"), "bssid") == NULL, "uwb entry has no bssid");
     expect(walk_parse(file, (int)file_n, &bags, &bags_n) == WALK_OK, "parse");
     expect(bags_n > 4 && ru32(bags) == 2, "two records");
@@ -367,6 +471,8 @@ int main(int argc, char **argv) {
     expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 2, 2) == 1, "same rank tighter accuracy moves");
     expect(walk_anchor_move(2, 2, 2.0, 1.95, 1, 2, 2) == 0, "tie inside 10 cm or 5 percent stays");
     expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 1, 2) == 0, "tie does not drop a grade");
+    expect(walk_anchor_move(3, 5, 5.0, 9.0, 0, 1, 3) == 1, "better rank moves when the grade is lower");
+    expect(walk_anchor_move(3, 3, 2.0, 1.0, 0, 3, 3) == 0, "same rank without a venue tie stays");
     pos[0] = 1;
     pos[1] = 2;
     pos[2] = 3;
@@ -378,6 +484,7 @@ int main(int argc, char **argv) {
     expect(walk_refilter_step(filt, 8, &generation, &done) == WALK_OK, "step");
     expect(generation > 0, "generation published");
     walk_refilter_close(filt);
+    expect_known_decode_failure_keeps_the_tail(dir);
     free(file);
     free(jsonl);
     free(bags);

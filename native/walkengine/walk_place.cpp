@@ -1140,7 +1140,6 @@ static Constraint stop_constraint(const vector<FixObs> &fixes, const Settings &s
 }
 
 static Constraint moving_constraint(const FixObs &fix) {
-    bool repeated = fix.line_count > 1;
     Constraint c;
     c.seq = fix.seqs.empty() ? fix.seq : *std::min_element(fix.seqs.begin(), fix.seqs.end());
     c.seqs = fix.seqs;
@@ -1149,15 +1148,6 @@ static Constraint moving_constraint(const FixObs &fix) {
     c.wx = fix.east;
     c.wy = fix.north;
     c.acc = fix.acc;
-    if (repeated) {
-        StopStats stats;
-        stats.fix_count = 1;
-        stats.span_ms = fix.span_ms;
-        stats.spread = 0;
-        stats.accuracy = fix.acc;
-        stats.n_eff = 1;
-        c.stop = stats;
-    }
     c.gps = true;
     c.utc = fix.has_time ? fix.time_ms : fix.utc;
     c.vertical = fix.vert;
@@ -1192,11 +1182,13 @@ static vector<Constraint> assemble_gps(const vector<FixObs> &fixes, const vector
         vector<FixObs> in_stop;
         for (const FixObs &fix : fixes) {
             if (!fix.has_time) continue;
-            bool hit = false;
-            for (int seq : fix.seqs) {
-                if (contains_seq(span.seqs, seq)) hit = true;
+            bool during = fix.mono >= span.a && fix.mono <= span.b;
+            if (!during) {
+                for (int seq : fix.seqs) {
+                    if (contains_seq(span.seqs, seq)) during = true;
+                }
             }
-            if (hit) in_stop.push_back(fix);
+            if (during) in_stop.push_back(fix);
         }
         if (in_stop.size() < 2) continue;
         for (const FixObs &fix : in_stop) consumed.insert(consumed.end(), fix.seqs.begin(), fix.seqs.end());

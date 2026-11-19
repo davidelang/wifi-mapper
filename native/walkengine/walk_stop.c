@@ -196,9 +196,9 @@ int walk_stop_mean(const StopFix *fixes, int n, int estimated, double tau_s, int
 
 int walk_anchor_move(int old_rank, int new_rank, double old_accuracy, double new_accuracy, int venue_tie, int new_grade, int old_grade) {
     double margin;
-    if (new_grade < old_grade) return 0;
     if (new_rank > old_rank) return 1;
     if (new_rank < old_rank) return 0;
+    if (new_grade < old_grade) return 0;
     if (!venue_tie) return 0;
     margin = old_accuracy * 0.05;
     if (margin < 0.10) margin = 0.10;
