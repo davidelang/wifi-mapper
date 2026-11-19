@@ -1294,6 +1294,7 @@ class WalkRecorder(
             out,
         )
         if (rc != com.davidlang.walkformat.Engine.OK || out[11] == 0.0) return location
+        val gps = location?.gps ?: return location
         val east = out[0]
         val north = out[1]
         val differential = out[10] != 0.0
@@ -1304,8 +1305,7 @@ class WalkRecorder(
         }
         pendingStop = StopFold(out[5].toInt(), out[6], out[7], source, out[8])
         val latLon = if (origin != null) metersToLatLon(east, north, origin.lat, origin.lon) else null
-        val gps = location?.gps
-        val mean = if (gps != null && latLon != null) {
+        val mean = if (latLon != null) {
             gps.copy(
                 lat = latLon.first,
                 lon = latLon.second,
@@ -1317,8 +1317,7 @@ class WalkRecorder(
         } else {
             gps
         }
-        val base = location ?: LocationSnapshot()
-        return base.copy(gps = mean ?: base.gps, gpsEastM = east, gpsNorthM = north)
+        return location.copy(gps = mean, gpsEastM = east, gpsNorthM = north)
     }
 
     private fun noteLldp(line: RecordedLine) {
@@ -1585,9 +1584,18 @@ class WalkRecorder(
 private fun mergeRtt(prev: RttFix?, next: RttFix): RttFix {
     val attempts = (prev?.attempts ?: 0) + (next.attempts ?: 1)
     val successes = (prev?.successes ?: 0) + if (next.status == "success") next.successes ?: 1 else 0
-    val kept = if (next.status == "success") next else prev?.takeIf { it.status == "success" }
-    val status = kept?.status ?: next.status
-    return (kept ?: next).copy(status = status, attempts = attempts, successes = successes)
+    val held = prev
+    val body = when {
+        next.status == "success" || (next.successes ?: 0) > 0 -> next
+        held != null && (held.status == "success" || (held.successes ?: 0) > 0) -> held
+        else -> next
+    }
+    val status = when {
+        next.status != "success" -> next.status
+        prev != null && prev.status != "success" -> prev.status
+        else -> "success"
+    }
+    return body.copy(status = status, attempts = attempts, successes = successes)
 }
 
 private class StopFold(val n: Int, val nEff: Double, val rho: Double, val source: String, val spanS: Double)

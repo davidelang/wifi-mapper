@@ -1063,6 +1063,120 @@ class WalkCodecTest {
     }
 
     @Test
+    fun absentGpsDoesNotInheritTheStopAndRttKeepsTheLastFailure() {
+        val h = harness()
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        val still = StepSample(1L, 0.0, 0.7, 1.0, 2.0)
+        val here = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 1_000L)
+        val again = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 2_000L)
+        h.recorder.addPosition(clocks(mono = 1_000_000L), LocationSnapshot(gps = here, steps = still))
+        h.recorder.addPosition(clocks(mono = 2_000_000L), LocationSnapshot(gps = again, steps = still))
+        val far = Fix(lat = 37.0, lon = -122.0 + metersEast(100.0, 37.0), accuracyM = 4.0, timeMs = 3_000L)
+        h.recorder.stageScan(
+            clocks(mono = 3_000_000L),
+            listOf(BssidObs("aa:aa:aa:aa:aa:11", -40, 2412, 1L)),
+            LocationSnapshot(gps = far, steps = still),
+        )
+        val meanSeq = h.recorder.commitStaged()
+        val rows = { h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) } }
+        val meanScan = rows().first { it.seq == meanSeq }
+        assertEquals(2, meanScan.stopN)
+        assertEquals(0.0, meanScan.location!!.gpsEastM!!, 0.05)
+        assertEquals(0.0, meanScan.location!!.gpsNorthM!!, 0.05)
+        h.recorder.stageScan(
+            clocks(mono = 4_000_000L),
+            listOf(BssidObs("aa:aa:aa:aa:aa:12", -41, 2412, 2L)),
+            null,
+        )
+        val bareSeq = h.recorder.commitStaged()
+        val bare = rows().first { it.seq == bareSeq }
+        assertNull(bare.location)
+        assertEquals(true, bare.unplaced)
+        assertNull(bare.stopN)
+        assertNull(placeSample(bare))
+        val stepsOnly = LocationSnapshot(steps = StepSample(1L, 0.0, 0.7, 8.0, 9.0))
+        h.recorder.stageScan(
+            clocks(mono = 5_000_000L),
+            listOf(
+                BssidObs("aa:aa:aa:aa:aa:13", -42, 2412, 3L),
+                BssidObs("aa:aa:aa:aa:aa:14", -43, 2412, 4L),
+                BssidObs("aa:aa:aa:aa:aa:15", -44, 2412, 5L),
+            ),
+            stepsOnly,
+        )
+        h.recorder.noteRtt(
+            clocks(mono = 5_100_000L),
+            "aa:aa:aa:aa:aa:13",
+            RttFix(status = "fail", distanceM = 5.0, mc = true),
+            null,
+        )
+        h.recorder.noteRtt(
+            clocks(mono = 5_200_000L),
+            "aa:aa:aa:aa:aa:13",
+            RttFix(status = "success", distanceM = 2.0, distanceStddevM = 0.4, mc = true, az = false),
+            null,
+        )
+        h.recorder.noteRtt(
+            clocks(mono = 5_300_000L),
+            "aa:aa:aa:aa:aa:13",
+            RttFix(status = "status_7", distanceM = 9.0),
+            null,
+        )
+        h.recorder.noteRtt(
+            clocks(mono = 5_400_000L),
+            "aa:aa:aa:aa:aa:14",
+            RttFix(status = "success", distanceM = 1.0),
+            null,
+        )
+        h.recorder.noteRtt(
+            clocks(mono = 5_500_000L),
+            "aa:aa:aa:aa:aa:14",
+            RttFix(status = "success", distanceM = 4.0),
+            null,
+        )
+        h.recorder.noteRtt(
+            clocks(mono = 5_600_000L),
+            "aa:aa:aa:aa:aa:15",
+            RttFix(status = "success", distanceM = 8.0, mc = true),
+            null,
+        )
+        h.recorder.noteRtt(
+            clocks(mono = 5_700_000L),
+            "aa:aa:aa:aa:aa:15",
+            RttFix(status = "fail", distanceM = 5.0),
+            null,
+        )
+        val stepSeq = h.recorder.commitStaged()
+        val stepScan = rows().first { it.seq == stepSeq }
+        assertNull(stepScan.location!!.gps)
+        assertNull(stepScan.location!!.gpsEastM)
+        assertNull(stepScan.location!!.gpsNorthM)
+        assertEquals(8.0, stepScan.location!!.steps!!.x, 0.0)
+        assertEquals(9.0, stepScan.location!!.steps!!.y, 0.0)
+        assertNull(stepScan.stopN)
+        val failed = stepScan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:13" }.rtt!!
+        assertEquals("status_7", failed.status)
+        assertEquals(2.0, failed.distanceM!!, 0.0)
+        assertEquals(0.4, failed.distanceStddevM!!, 0.0)
+        assertEquals(3, failed.attempts)
+        assertEquals(1, failed.successes)
+        assertEquals(true, failed.mc)
+        assertEquals(false, failed.az)
+        val both = stepScan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:14" }.rtt!!
+        assertEquals("success", both.status)
+        assertEquals(4.0, both.distanceM!!, 0.0)
+        assertEquals(2, both.attempts)
+        assertEquals(2, both.successes)
+        val thenFail = stepScan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:15" }.rtt!!
+        assertEquals("fail", thenFail.status)
+        assertEquals(8.0, thenFail.distanceM!!, 0.0)
+        assertEquals(2, thenFail.attempts)
+        assertEquals(1, thenFail.successes)
+        assertEquals(true, thenFail.mc)
+    }
+
+    @Test
     fun uwbResultStoresDistanceAndAngle() {
         val sighting = UwbSighting(address = "ab:cd", distanceM = 1.25, azimuthDeg = 12.0, elevationDeg = -3.0)
         val line = RecordedLine(
