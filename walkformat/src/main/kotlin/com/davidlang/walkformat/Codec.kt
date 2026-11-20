@@ -208,6 +208,21 @@ class WalkWriter(val file: File, val header: Header) {
         return 1
     }
 
+    /** Indexes one record for live placement. Does not write the file. */
+    fun note(type: String, values: Map<String, Any?>) {
+        val cleaned = LinkedHashMap<String, Any?>()
+        for ((key, value) in values) {
+            if (key == "type" || value == null) continue
+            cleaned[key] = value
+        }
+        synchronized(lock) {
+            if (closed) return
+            ensureOpen()
+            val n = pack(cleaned)
+            Engine.note(handle, type, scratch, n)
+        }
+    }
+
     fun sync(fsync: Boolean = true) {
         synchronized(lock) {
             if (!closed && handle != 0L) Engine.sync(handle, if (fsync) 1 else 0)

@@ -444,3 +444,8 @@
 - Approved plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
 - Work: one venue file for every floor, sticky mapped positions, stop accuracy, live placement without the track, compass, anchor pose
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-20 - venue live placement review
+
+- Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
+- A live pass does not pack the position history. Each position, gps, and gnss sample is noted once on the open placement cache, and the live solve does not append those rows again.

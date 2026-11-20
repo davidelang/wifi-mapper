@@ -63,7 +63,10 @@ class WalkSession(val file: File, val trackFile: File) {
 
     private fun write(type: String, values: Map<String, Any?>) {
         if (type in TRACK_TYPES) {
-            track.append(type, fitFields(trackHeader.byName.getValue(type).fields, values))
+            val fitted = fitFields(trackHeader.byName.getValue(type).fields, values)
+            track.append(type, fitted)
+            // The .wm file stays free of these samples. The open placement cache keeps one.
+            official.note(type, fitted)
         } else {
             val rec = officialHeader.byName[type] ?: return
             official.append(type, fitFields(rec.fields, values))

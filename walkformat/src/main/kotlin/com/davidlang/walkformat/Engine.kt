@@ -18,6 +18,7 @@ object Engine {
 
     @JvmStatic external fun open(path: String, header: String, reserve: Long): Long
     @JvmStatic external fun append(handle: Long, typeCode: Int, bag: java.nio.ByteBuffer, len: Int): Int
+    @JvmStatic external fun note(handle: Long, type: String, bag: java.nio.ByteBuffer, len: Int)
     @JvmStatic external fun records(handle: Long): ByteArray?
     @JvmStatic external fun pending(handle: Long): Int
     @JvmStatic external fun sync(handle: Long, doFsync: Int): Int

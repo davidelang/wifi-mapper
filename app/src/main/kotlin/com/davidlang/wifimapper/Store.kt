@@ -376,7 +376,7 @@ class WalkRecorder(
             if (open == null) {
                 TouchedPlacements(closedKnown, drawnKnown)
             } else {
-                nativeSolveLive(open.file.path, book.lines, venues, settings, seqs, closedKnown, drawnKnown)
+                nativeSolveLive(open.file.path, venues, settings, seqs, closedKnown, drawnKnown)
             }
         }
         publishedPlace = PublishedPlace(null, emptyMap())

@@ -59,6 +59,19 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_append(JNIEnv *env, 
     return rc;
 }
 
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_note(JNIEnv *env, jclass cls, jlong handle, jstring type, jobject bag, jint len) {
+    Walk *w = walk_handle_get((int)handle);
+    const char *name;
+    void *raw;
+    (void)cls;
+    if (w == NULL || type == NULL || bag == NULL || len < 0) return;
+    if (walk_jni_len((size_t)len) != WALK_OK) return;
+    name = (*env)->GetStringUTFChars(env, type, NULL);
+    raw = (*env)->GetDirectBufferAddress(env, bag);
+    if (name != NULL && raw != NULL) walk_place_note(w, name, (const uint8_t *)raw, (int)len);
+    if (name != NULL) (*env)->ReleaseStringUTFChars(env, type, name);
+}
+
 JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_records(JNIEnv *env, jclass cls, jlong handle) {
     uint8_t *p = NULL;
     int n = 0;

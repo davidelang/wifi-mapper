@@ -559,25 +559,15 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
         root = vmap();
     }
     string key(wm_path);
-    vector<Line> pass = lines_of_list(getm(root, "lines"), NULL);
-    vector<Line> noted;
-    for (const Line &line : pass) {
-        if (track_type(line.type)) noted.push_back(line);
-    }
     {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_open.count(key)) {
-            vector<Line> &cached = g_lines[key];
-            size_t keep = cached.size();
-            cached.insert(cached.end(), noted.begin(), noted.end());
-            int rc = solve_prepared(cached, venues_of(root), settings_of(root), root, out, out_len);
-            cached.resize(keep);
+            int rc = solve_prepared(g_lines[key], venues_of(root), settings_of(root), root, out, out_len);
             val_free(root);
             return rc;
         }
     }
     vector<Line> lines = carried(lines_for_path(key));
-    lines.insert(lines.end(), noted.begin(), noted.end());
     int rc = solve_prepared(lines, venues_of(root), settings_of(root), root, out, out_len);
     val_free(root);
     return rc;
