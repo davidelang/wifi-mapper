@@ -1325,6 +1325,41 @@ class LevelMapTest {
     }
 
     @Test
+    fun anEstimatedEntryOnAnotherFloorKeepsTheMark() {
+        val mac = "aa:aa:aa:aa:aa:01"
+        val upstairs = VenueEntry(
+            id = "up",
+            mapId = "M",
+            x = 3.0,
+            y = 4.0,
+            sigmaH = 2.0,
+            kind = "estimated",
+            bssid = mac,
+        )
+        val here = upstairs.copy(id = "here", mapId = "L", x = 1.0)
+        val venue = VenueMap(emptyList(), emptyList(), emptyList(), entries = listOf(upstairs, here))
+        val shown = placeVenue(LevelDrawing.EMPTY, venue, Similarity.IDENTITY, "L")
+        val other = shown.estimates.single { it.x == 3.0 && it.y == 4.0 }
+        assertTrue(other.otherFloor)
+        assertEquals(mac, other.bssid)
+        assertFalse(shown.estimates.single { it.x == 1.0 }.otherFloor)
+        assertTrue(shown.pins.isEmpty())
+        val radio = VenueRadio(mac, listOf(mac), emptyList(), 3.0, 4.0, 2.0, true, "s", otherFloor = true)
+        val fromRadio = placeVenue(LevelDrawing.EMPTY, VenueMap(emptyList(), listOf(radio), emptyList()), Similarity.IDENTITY)
+        assertTrue(fromRadio.estimates.single().otherFloor)
+        val estimated = VenueRadio(mac, listOf(mac), emptyList(), 2.0, 3.0, 4.0, true, "s")
+        val pin = VenueRadio(mac, listOf(mac), emptyList(), 8.0, 9.0, 1.0, false, "s")
+        assertEquals(2.0, rangedRadio(VenueMap(emptyList(), listOf(estimated), emptyList()), mac)!!.x, 0.0)
+        assertNull(surveyedRadio(VenueMap(emptyList(), listOf(estimated), emptyList()), mac))
+        assertEquals(8.0, rangedRadio(VenueMap(emptyList(), listOf(estimated, pin), emptyList()), mac)!!.x, 0.0)
+        val uwb = VenueEntry(id = "u", mapId = "L", x = 6.0, y = 7.0, sigmaH = 1.0, kind = "measured", uwb = "uwb-1")
+        val planned = uwb.copy(id = "p", kind = "planned", x = 1.0, y = 1.0, uwb = "uwb-2")
+        val mapped = VenueMap(emptyList(), emptyList(), emptyList(), entries = listOf(uwb, planned))
+        assertEquals(6.0 to 7.0, rangedUwb(mapped, "UWB-1"))
+        assertNull(rangedUwb(mapped, "uwb-2"))
+    }
+
+    @Test
     fun venueFitUsesPinsAndGpsNotSavedEstimates() {
         val query = strong()
         val venueLines = heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +

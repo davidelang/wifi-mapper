@@ -23,7 +23,7 @@ internal class PlaceBook {
     private val levels = LinkedHashSet<String>()
     private var ranges = false
     var snapshotLines: () -> List<RecordedLine> = { emptyList() }
-    var fileSolve: ((Set<Int>, Map<StretchRef, StretchPlacement>, Map<StretchRef, StretchPlacement>, Map<String, VenueMap>, PlaceSettings) -> TouchedPlacements)? = null
+    var fileSolve: ((Set<Int>, Map<StretchRef, StretchPlacement>, Map<StretchRef, StretchPlacement>, Map<String, VenueMap>, PlaceSettings, List<RecordedLine>) -> TouchedPlacements)? = null
 
     fun levels(): Set<String> = levels
 
@@ -180,7 +180,7 @@ internal class PlaceBook {
         val seqs = batch.map { it.seq }.toSet()
         val solver = fileSolve
         val touched = if (solver != null) {
-            solver(seqs, HashMap(closed), HashMap(drawn), venues, settings)
+            solver(seqs, HashMap(closed), HashMap(drawn), venues, settings, batch)
         } else {
             solveTouched(snapshot, venues, settings, seqs, closed, drawn, rawFixes)
         }

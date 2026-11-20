@@ -469,3 +469,10 @@
 
 - Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
 - An anchor pose is kind 3 in venue coordinates and does not replace an AR or steps pose. A live solve snapshots the open cache and does not hold that lock across the placement pass.
+
+## 2026-11-20 - venue live pass and anchor publish
+
+- Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
+- A live pass appends the records added since the last pass. It does not copy the open cache and it does not read the track.
+- An anchor pose is published over an AR or steps pose, including a range to an estimate or a UWB entry.
+- An estimated mark on another floor keeps the other-floor mark.

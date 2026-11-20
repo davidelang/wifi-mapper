@@ -439,6 +439,11 @@ class LevelMapView @JvmOverloads constructor(
             val radius = max(worldRadius, if (estimate.rssiOnly) dp(18f) else dp(10f))
             canvas.drawCircle(sx, sy, radius, estimatePaint)
             var y = sy + radius + estimateText.textSize
+            if (estimate.otherFloor) {
+                canvas.drawLine(sx - radius, sy - radius, sx + radius, sy + radius, estimatePaint)
+                canvas.drawText(S("other floor"), sx, y, estimateText)
+                y += estimateText.textSize
+            }
             if (estimate.rssiOnly) {
                 canvas.drawText(S("RSSI-only"), sx, y, estimateText)
                 y += estimateText.textSize

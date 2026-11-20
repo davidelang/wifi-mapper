@@ -248,6 +248,8 @@ struct Choice {
 static std::mutex g_mu;
 static std::unordered_map<void *, string> g_walk_path;
 static std::unordered_map<string, vector<Line>> g_lines;
+static std::unordered_map<string, vector<Line>> g_pass;
+static std::unordered_map<string, size_t> g_live_at;
 static std::unordered_map<string, int> g_open;
 
 static const Val *getm(const Val *m, const char *k) { return m == NULL ? NULL : val_map_get(m, k); }

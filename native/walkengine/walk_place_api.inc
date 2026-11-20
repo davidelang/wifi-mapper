@@ -458,6 +458,8 @@ extern "C" void walk_place_unbind(void *walk) {
     if (open->second <= 0) {
         g_open.erase(open);
         g_lines.erase(key);
+        g_pass.erase(key);
+        g_live_at.erase(key);
     }
 }
 
@@ -559,21 +561,35 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
         root = vmap();
     }
     string key(wm_path);
-    vector<Line> lines;
-    bool cached = false;
+    vector<Line> incoming = lines_of_list(getm(root, "lines"), NULL);
+    bool open = false;
     {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_open.count(key)) {
-            lines = g_lines[key];
-            cached = true;
+            auto &src = g_lines[key];
+            size_t at = 0;
+            auto mark = g_live_at.find(key);
+            if (mark != g_live_at.end()) at = mark->second;
+            if (at > src.size()) at = 0;
+            auto &kept = g_pass[key];
+            size_t before = kept.size();
+            kept.insert(kept.end(), src.begin() + (ptrdiff_t)at, src.end());
+            for (const Line &line : incoming) {
+                if (track_type(line.type)) kept.push_back(line);
+            }
+            std::stable_sort(kept.begin() + (ptrdiff_t)before, kept.end(), [](const Line &a, const Line &b) {
+                return a.seq < b.seq;
+            });
+            g_live_at[key] = src.size();
+            open = true;
         }
     }
-    if (cached) {
-        int rc = solve_prepared(lines, venues_of(root), settings_of(root), root, out, out_len);
+    if (open) {
+        int rc = solve_prepared(g_pass[key], venues_of(root), settings_of(root), root, out, out_len);
         val_free(root);
         return rc;
     }
-    lines = carried(lines_for_path(key));
+    vector<Line> lines = carried(lines_for_path(key));
     int rc = solve_prepared(lines, venues_of(root), settings_of(root), root, out, out_len);
     val_free(root);
     return rc;

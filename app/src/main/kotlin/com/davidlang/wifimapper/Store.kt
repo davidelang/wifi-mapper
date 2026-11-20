@@ -371,12 +371,12 @@ class WalkRecorder(
         pendingLines.clear()
         book.clear()
         book.snapshotLines = { emptyList() }
-        book.fileSolve = { seqs, closedKnown, drawnKnown, venues, settings ->
+        book.fileSolve = { seqs, closedKnown, drawnKnown, venues, settings, batch ->
             val open = session
             if (open == null) {
                 TouchedPlacements(closedKnown, drawnKnown)
             } else {
-                nativeSolveLive(open.file.path, venues, settings, seqs, closedKnown, drawnKnown)
+                nativeSolveLive(open.file.path, venues, settings, seqs, closedKnown, drawnKnown, batch)
             }
         }
         publishedPlace = PublishedPlace(null, emptyMap())
@@ -1313,7 +1313,7 @@ class WalkRecorder(
             originToWrite = null
             writeLevel(clocks)
         }
-        if (type in setOf("position", "mark", "anchor", "scan", "gps")) {
+        if (type in setOf("position", "mark", "anchor", "scan", "gps", "gnss")) {
             val placedLine = if (type == "scan") {
                 val slim = retainedForMap(graded)
                 if (graded.scanSeq != null) slim.copy(seq = graded.scanSeq) else slim
@@ -1708,7 +1708,7 @@ class WalkRecorder(
             packed.add(err)
         }
         for (obs in bssids) {
-            val radio = surveyedRadio(venue, obs.bssid) ?: continue
+            val radio = rangedRadio(venue, obs.bssid) ?: continue
             val rtt = obs.rtt
             val distance = rtt?.distanceM
             if (distance != null && distance > 0.0) {
@@ -1720,9 +1720,8 @@ class WalkRecorder(
         }
         for (sight in location?.uwb.orEmpty()) {
             val distance = sight.distanceM ?: continue
-            val radio = venue.radios.firstOrNull { it.bssid == sight.address || sight.address in it.members }
-            if (radio == null) continue
-            push(radio.x, radio.y, distance, 0.3)
+            val at = rangedUwb(venue, sight.address) ?: continue
+            push(at.first, at.second, distance, 0.3)
         }
         if (packed.isEmpty()) return
         com.davidlang.walkformat.Engine.offerAnchorPose(packed.toDoubleArray())

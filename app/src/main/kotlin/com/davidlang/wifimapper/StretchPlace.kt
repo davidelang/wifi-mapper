@@ -486,6 +486,35 @@ internal fun stillPair(a: RecordedLine, b: RecordedLine): Boolean {
     return evidence
 }
 
+/** A mapped radio, including an estimate when that is the only position. */
+internal fun rangedRadio(venue: VenueMap, bssid: String?): VenueRadio? {
+    val mac = realMac(bssid) ?: return null
+    var estimated: VenueRadio? = null
+    for (radio in venue.radios) {
+        if (!radio.placed || !radio.x.isFinite() || !radio.y.isFinite()) continue
+        val hit = realMac(radio.bssid) == mac || radio.members.any { realMac(it) == mac }
+        if (!hit) continue
+        if (!radio.estimate) return radio
+        if (estimated == null) estimated = radio
+    }
+    return estimated
+}
+
+/** A mapped UWB node from a radio or from an entry that has no BSSID. */
+internal fun rangedUwb(venue: VenueMap, address: String?): Pair<Double, Double>? {
+    val id = address?.trim().orEmpty()
+    if (id.isEmpty()) return null
+    val radio = venue.radios.firstOrNull { row ->
+        row.placed && row.x.isFinite() && row.y.isFinite() &&
+            (row.bssid.equals(id, true) || row.members.any { it.equals(id, true) })
+    }
+    if (radio != null) return radio.x to radio.y
+    val entry = venue.entries.firstOrNull { row ->
+        row.kind != "planned" && row.uwb.equals(id, true) && row.x.isFinite() && row.y.isFinite()
+    } ?: return null
+    return entry.x to entry.y
+}
+
 internal fun surveyedRadio(venue: VenueMap, bssid: String?): VenueRadio? {
     val mac = realMac(bssid) ?: return null
     return venue.radios.firstOrNull { radio ->

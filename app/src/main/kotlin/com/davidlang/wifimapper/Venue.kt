@@ -789,6 +789,7 @@ fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?, flo
                     rssiOnly = entry.sigmaH + 1e-9 >= RSSI_ONLY_MIN_RADIUS_M,
                     frameKey = "",
                     samples = emptyList(),
+                    otherFloor = entry.otherFloor,
                 )
             } else {
                 pins += ApPin(entry.x, entry.y, bssid, null, "", otherFloor = entry.otherFloor)
@@ -808,6 +809,7 @@ fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?, flo
                 rssiOnly = radio.radiusM + 1e-9 >= RSSI_ONLY_MIN_RADIUS_M,
                 frameKey = "",
                 samples = emptyList(),
+                otherFloor = radio.otherFloor,
             )
         } else {
             pins += ApPin(radio.x, radio.y, radio.bssid, null, "")

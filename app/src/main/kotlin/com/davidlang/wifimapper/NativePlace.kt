@@ -46,8 +46,9 @@ internal fun nativeSolveLive(
     freshSeqs: Set<Int>,
     closedKnown: Map<StretchRef, StretchPlacement>,
     drawnKnown: Map<StretchRef, StretchPlacement>,
+    batch: List<RecordedLine>,
 ): TouchedPlacements {
-    val root = solveBag(emptyList(), venues, settings, null, "touched", freshSeqs, closedKnown, drawnKnown)
+    val root = solveBag(batch, venues, settings, null, "touched", freshSeqs, closedKnown, drawnKnown)
     val out = Engine.solveLive(wmPath, Bags.packMap(root)) ?: return TouchedPlacements(closedKnown, drawnKnown)
     return touchedOf(Bags.unpackRoot(out), closedKnown, drawnKnown)
 }

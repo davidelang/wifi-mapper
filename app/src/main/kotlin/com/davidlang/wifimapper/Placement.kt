@@ -58,6 +58,7 @@ data class RadioEstimate(
     val rssiOnly: Boolean,
     val frameKey: String,
     val samples: List<UsedSample>,
+    val otherFloor: Boolean = false,
 )
 
 data class SsidGroupReport(
