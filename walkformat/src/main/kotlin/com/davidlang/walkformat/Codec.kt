@@ -227,20 +227,22 @@ class WalkWriter(val file: File, val header: Header) {
 
     fun snapshot(): Snapshot = Snapshot(emptyList(), emptyList())
 
-    fun <T> readLive(block: (ByteBuffer) -> T): T? = synchronized(lock) {
-        if (closed || handle == 0L) return null
-        var cap = liveBuf.capacity()
-        while (true) {
-            val n = Engine.livePoses(handle, liveBuf, cap)
-            if (n < 0) {
-                val need = if (-n > cap) -n else cap * 2
-                cap = need
-                liveBuf = ByteBuffer.allocateDirect(cap).order(ByteOrder.LITTLE_ENDIAN)
-                continue
+    fun <T> readLive(block: (ByteBuffer) -> T): T? {
+        synchronized(lock) {
+            if (closed || handle == 0L) return null
+            var cap = liveBuf.capacity()
+            while (true) {
+                val n = Engine.livePoses(handle, liveBuf, cap)
+                if (n < 0) {
+                    val need = if (-n > cap) -n else cap * 2
+                    cap = need
+                    liveBuf = ByteBuffer.allocateDirect(cap).order(ByteOrder.LITTLE_ENDIAN)
+                    continue
+                }
+                liveBuf.position(0)
+                liveBuf.limit(n)
+                return block(liveBuf)
             }
-            liveBuf.position(0)
-            liveBuf.limit(n)
-            return block(liveBuf)
         }
     }
 
