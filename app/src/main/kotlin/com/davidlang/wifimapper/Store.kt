@@ -175,6 +175,8 @@ class WalkRecorder(
         private set
     @Volatile var scanRefusals: Int = 0
         private set
+    @Volatile var lateRtt: Int = 0
+        private set
     private val distinct = linkedSetOf<String>()
     private val markNotes = mutableListOf<MarkNote>()
     private var latest = emptyList<BssidObs>()
@@ -322,6 +324,7 @@ class WalkRecorder(
         observations = 0
         scanTimeouts = 0
         scanRefusals = 0
+        lateRtt = 0
         distinct.clear()
         markNotes.clear()
         latest = emptyList()
@@ -417,8 +420,11 @@ class WalkRecorder(
         cached: Boolean? = null,
         resultsUpdated: Boolean? = null,
         requestedUs: Long? = null,
+        how: String? = null,
+        durationUs: Long? = null,
+        dropped: Int? = null,
     ): Int {
-        stageScan(clocks, bssids, location, association, cached, resultsUpdated, requestedUs)
+        stageScan(clocks, bssids, location, association, cached, resultsUpdated, requestedUs, how, durationUs, dropped)
         return commitStaged()
     }
 
@@ -435,6 +441,9 @@ class WalkRecorder(
         cached: Boolean? = null,
         resultsUpdated: Boolean? = null,
         requestedUs: Long? = null,
+        how: String? = null,
+        durationUs: Long? = null,
+        dropped: Int? = null,
     ): Int {
         check(session != null) { "no open run" }
         commitStaged()
@@ -447,7 +456,7 @@ class WalkRecorder(
             obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
         }
         judged.forEach { distinct += it.bssid }
-        staged = StagedScan(clocks, judged, location, association, cached, resultsUpdated, requestedUs)
+        staged = StagedScan(clocks, judged, location, association, cached, resultsUpdated, requestedUs, how, durationUs, dropped)
         uwbAccept = true
         uwbBuf.clear()
         uwbExpected.clear()
@@ -481,6 +490,9 @@ class WalkRecorder(
             cached = held.cached,
             resultsUpdated = held.resultsUpdated,
             requestedUs = held.requestedUs,
+            how = held.how,
+            durationUs = held.durationUs,
+            dropped = held.dropped,
         )
         val elapsed = try {
             SystemClock.elapsedRealtime()
@@ -628,11 +640,22 @@ class WalkRecorder(
     fun noteRtt(clocks: Clocks, bssid: String, fix: RttFix, location: LocationSnapshot?) {
         check(session != null) { "no open run" }
         val held = staged
-        if (held == null) return
+        if (held == null) {
+            lateRtt += 1
+            return
+        }
         val index = held.bssids.indexOfFirst { it.bssid.equals(bssid, ignoreCase = true) }
         if (index < 0) return
         held.bssids[index] = held.bssids[index].copy(rtt = mergeRtt(held.bssids[index].rtt, fix))
         rttNotes += RttNote(clocks, bssid, fix, location)
+    }
+
+    /** One real ranging try. via_group and a not-available that never requested are not attempts. */
+    @Synchronized
+    fun addRttAttempt(clocks: Clocks, bssid: String, fix: RttFix): Int {
+        check(session != null) { "no open run" }
+        if (!recordAttempts) return 0
+        return append("rtt_attempt", clocks, rttBssid = bssid, rtt = fix)
     }
 
     /** Probe results stay on the staged scan. A BSSID that was not heard is not stored. */
@@ -691,6 +714,9 @@ class WalkRecorder(
     /** True while a probe from this cycle has not succeeded, failed, or disconnected. */
     @Synchronized
     fun uwbWaiting(): Boolean = staged != null && uwbAccept && uwbExpected.any { it !in uwbSeen }
+
+    @Synchronized
+    fun uwbHeard(): Set<String> = uwbSeen.toSet()
 
     /** Further UWB results belong to a later cycle. Results already taken stay on this scan. */
     @Synchronized
@@ -1122,6 +1148,9 @@ class WalkRecorder(
         payloadHex: String? = null,
         rtcmError: String? = null,
         rtcmGga: String? = null,
+        how: String? = null,
+        durationUs: Long? = null,
+        dropped: Int? = null,
         gpsOriginLat: Double? = null,
         gpsOriginLon: Double? = null,
         levelBleRecord: Boolean? = null,
@@ -1213,6 +1242,9 @@ class WalkRecorder(
             levelBleRecord = if (type == "level") levelBleRecord else null,
             errorClass = if (type == "placement_error") errorClass else null,
             errorText = if (type == "placement_error") errorText else null,
+            how = if (type == "scan") how else null,
+            durationUs = if (type == "scan") durationUs else null,
+            dropped = if (type == "scan") dropped else null,
             stopN = if (type == "scan") pendingStop?.n else null,
             stopNEff = if (type == "scan") pendingStop?.nEff else null,
             stopRho = if (type == "scan") pendingStop?.rho else null,
@@ -1249,7 +1281,7 @@ class WalkRecorder(
         if (type == "ble" && graded.bleAds.orEmpty().any { it.duringPause == true }) pauseBle += graded
         appendedSinceLog += 1
         val extras = LinkedHashMap<String, Any>()
-        if (type == "scan_attempt" && attemptsWriter != null) {
+        if ((type == "scan_attempt" || type == "rtt_attempt") && attemptsWriter != null) {
             attemptsWriter!!.append(type, graded.toWalkMap())
         } else {
             session.append(graded, extras)
@@ -1620,6 +1652,9 @@ class WalkRecorder(
         val cached: Boolean?,
         val resultsUpdated: Boolean?,
         val requestedUs: Long?,
+        val how: String?,
+        val durationUs: Long?,
+        val dropped: Int?,
     )
 }
 

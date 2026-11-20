@@ -391,12 +391,14 @@ class WalkCodecTest {
         val neighbors = parseRnr(rnr)
         assertEquals(2, neighbors.size)
         assertEquals("02:00:00:00:00:01", neighbors[0].bssid)
-        assertEquals(true, neighbors[0].colocated)
+        assertEquals(false, neighbors[0].colocated)
+        assertEquals(true, neighbors[0].essColocated)
         assertEquals(true, neighbors[0].sameSsid)
         assertEquals(115, neighbors[0].opClass)
         assertEquals(36, neighbors[0].channel)
         assertEquals("02:00:00:00:00:02", neighbors[1].bssid)
         assertEquals(false, neighbors[1].colocated)
+        assertEquals(false, neighbors[1].essColocated)
         assertEquals(false, neighbors[1].sameSsid)
 
         val transmitted = "00:00:00:00:00:05"
@@ -619,14 +621,12 @@ class WalkCodecTest {
         assertEquals(5_000L, retryWaitMs(false, true, 5_000L))
         val unavailable = RangingResultCallback.STATUS_CODE_FAIL_RTT_NOT_AVAILABLE
         val busy = RangingResultCallback.STATUS_CODE_FAIL
-        assertEquals(true to "not_available", rttRequestOutcome(unavailable, 0, anotherInFlight = false, open = true))
-        assertEquals(true to "not_available", rttRequestOutcome(unavailable, 1, anotherInFlight = false, open = true))
-        assertEquals(false to "not_available", rttRequestOutcome(unavailable, 2, anotherInFlight = false, open = true))
-        assertEquals(true to "not_available", rttRequestOutcome(unavailable, 2, anotherInFlight = true, open = true))
-        assertEquals(false to "not_available", rttRequestOutcome(unavailable, 0, anotherInFlight = false, open = false))
-        assertEquals(true to "busy", rttRequestOutcome(busy, 0, anotherInFlight = false, open = true))
-        assertEquals(false to "fail", rttRequestOutcome(busy, 2, anotherInFlight = false, open = true))
-        assertEquals(false to "fail", rttRequestOutcome(9, 0, anotherInFlight = false, open = true))
+        assertEquals(WholeRttDecision(false, "not_available", true), wholeRttRequest(unavailable, 0, open = true))
+        assertEquals(WholeRttDecision(false, "not_available", true), wholeRttRequest(unavailable, 1, open = false))
+        assertEquals(WholeRttDecision(true, "busy", false), wholeRttRequest(busy, 0, open = true))
+        assertEquals(WholeRttDecision(false, "busy", false), wholeRttRequest(busy, 1, open = true))
+        assertEquals(WholeRttDecision(false, "fail", false), wholeRttRequest(9, 0, open = true))
+        assertEquals(false, rttExceptionRetries(SecurityException("denied")))
 
         val h = harness()
         try {

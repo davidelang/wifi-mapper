@@ -106,6 +106,11 @@ data class RunInfo(
     val channelPlanCountryIeCount: Int? = null,
     val channelPlanAllowed: String? = null,
     val channelPlanLocale: String? = null,
+    val dwellMs: Long? = null,
+    val rttRetryMs: Long? = null,
+    val uwbTimeoutMs: Long? = null,
+    val regdbVersion: String? = null,
+    val bleActive: Boolean? = null,
 ) {
     companion object
 }
@@ -622,8 +627,8 @@ data class RecordedLine(
                 throttled = o.optBoolOrNull("throttled"),
                 scanTimeoutMs = if (type == "run") null else o.optLongOrNull("scan_timeout_ms"),
                 scanSeq = o.optIntOrNull("scan_seq"),
-                rttBssid = if (type == "rtt") o.optStringOrNull("bssid") else null,
-                rtt = if (type == "rtt" && o.has("rtt")) RttFix.parse(o.getJSONObject("rtt")) else null,
+                rttBssid = if (type == "rtt" || type == "rtt_attempt") o.optStringOrNull("bssid") else null,
+                rtt = if ((type == "rtt" || type == "rtt_attempt") && o.has("rtt")) RttFix.parse(o.getJSONObject("rtt")) else null,
                 uwbResult = if (type == "uwb" && o.has("address")) UwbSighting.parseResult(o) else null,
                 uwbRanging = if (type == "run") null else o.optBoolOrNull("uwb_ranging"),
                 mapX = o.optDoubleOrNull("map_x"),
@@ -788,6 +793,11 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("channel_plan_country_ie_count", channelPlanCountryIeCount)
     o.putValue("channel_plan_allowed", channelPlanAllowed)
     o.putValue("channel_plan_locale", channelPlanLocale)
+    o.putValue("dwell_ms", dwellMs)
+    o.putValue("rtt_retry_ms", rttRetryMs)
+    o.putValue("uwb_timeout_ms", uwbTimeoutMs)
+    o.putValue("regdb_version", regdbVersion)
+    if (bleActive != null) o.put("ble_active", bleActive)
     o.putValue("uwb_max_error_m", uwbMaxErrorM)
     o.putValue("uwb_min_count", uwbMinCount)
     o.putValue("uwb_off_axis_deg", uwbOffAxisDeg)
@@ -891,6 +901,11 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     channelPlanCountryIeCount = o.optIntOrNull("channel_plan_country_ie_count"),
     channelPlanAllowed = o.optStringOrNull("channel_plan_allowed"),
     channelPlanLocale = o.optStringOrNull("channel_plan_locale"),
+    dwellMs = o.optLongOrNull("dwell_ms"),
+    rttRetryMs = o.optLongOrNull("rtt_retry_ms"),
+    uwbTimeoutMs = o.optLongOrNull("uwb_timeout_ms"),
+    regdbVersion = o.optStringOrNull("regdb_version"),
+    bleActive = o.optBoolOrNull("ble_active"),
     uwbMaxErrorM = o.optDoubleOrNull("uwb_max_error_m"),
     uwbMinCount = o.optIntOrNull("uwb_min_count"),
     uwbOffAxisDeg = o.optDoubleOrNull("uwb_off_axis_deg"),
@@ -1054,6 +1069,7 @@ private fun RnrNeighbor.toJson(): JSONObject {
     o.put("channel", channel)
     o.putValue("colocated", colocated)
     o.putValue("same_ssid", sameSsid)
+    o.putValue("ess_colocated", essColocated)
     return o
 }
 
@@ -1064,6 +1080,7 @@ private fun RnrNeighbor.Companion.parse(o: JSONObject) = RnrNeighbor(
     channel = o.getInt("channel"),
     colocated = o.optBoolOrNull("colocated"),
     sameSsid = o.optBoolOrNull("same_ssid"),
+    essColocated = o.optBoolOrNull("ess_colocated"),
 )
 
 private fun RttFix.toJson(): JSONObject {

@@ -420,3 +420,9 @@
 - Work: point unit-test temp directories at an explicit parent and remove them before the test returns; delete leaked /tmp directories this user owns
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
 - Preflight matched master at 73e14d7fb4eadd2d662f2f1251d366ffc69660fb
+
+## 2026-11-20 - walk radio execution start
+- Plan: sandbox/plans/walk-radio-20261120-0141-plan.md
+- Work: stock scans keep a fresh window, one RTT per Multiple BSSID beacon with busy retry and not-available pause, UWB peers time out on their own, channel popup and ranging use signed wireless-regdb plus the device list.
+- First action: clock the scan window before startScan and keep only results inside it.
+- Preflight HEAD: 8ac7856b5e8115eb09daf158e162b6c090d16543

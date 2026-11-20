@@ -39,6 +39,8 @@ data class RnrNeighbor(
     /** Null when the BSS Parameters octet is absent. Otherwise each bit is true or false. */
     val colocated: Boolean?,
     val sameSsid: Boolean?,
+    /** Bit 0x10: member of an ESS with a co-located AP on 2.4 or 5 GHz. Not the ranged BSSID. */
+    val essColocated: Boolean? = null,
 ) {
     companion object
 }
@@ -382,9 +384,10 @@ private fun decodeTbtt(field: ByteArray, opClass: Int, channel: Int): RnrNeighbo
             if (field.size >= 7) bssid = formatMac(field, 1)
         }
     }
-    val colocated = params?.let { ((it and 0x10) != 0) || ((it and 0x40) != 0) }
+    val colocated = params?.let { (it and 0x40) != 0 }
     val sameSsid = params?.let { (it and 0x02) != 0 }
-    return RnrNeighbor(bssid, shortSsid, opClass, channel, colocated, sameSsid)
+    val essColocated = params?.let { (it and 0x10) != 0 }
+    return RnrNeighbor(bssid, shortSsid, opClass, channel, colocated, sameSsid, essColocated)
 }
 
 /**

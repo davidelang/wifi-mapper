@@ -345,6 +345,11 @@
                             android:layout_height="wrap_content"
                             android:inputType="textCapCharacters" />
 
+                        <TextView
+                            android:id="@+id/channel_plan_groups"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
+
                         <CheckBox
                             android:id="@+id/channel_plan_dfs"
                             android:layout_width="match_parent"

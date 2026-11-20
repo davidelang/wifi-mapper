@@ -308,6 +308,7 @@ private val BSSID = listOf(
             f("channel", "i32", "count"),
             f("colocated", "u8", "bool"),
             f("same_ssid", "u8", "bool"),
+            f("ess_colocated", "u8", "bool"),
         ),
     ),
     listObj("mbssid", listOf(f("bssid", "bytes", "text"), f("ssid", "bytes", "text"))),
@@ -496,6 +497,14 @@ private val RUN_BODY = listOf(
     f("channel_plan_locale", "bytes", "text"),
 ) + SAVE
 
+private val RUN_RADIO = listOf(
+    f("dwell_ms", "bytes", "i64"),
+    f("rtt_retry_ms", "bytes", "i64"),
+    f("uwb_timeout_ms", "bytes", "i64"),
+    f("regdb_version", "bytes", "text"),
+    f("ble_active", "u8", "bool"),
+)
+
 private val LEVEL = listOf(
     f("level_label", "bytes", "text"),
     f("ble_record", "u8", "bool"),
@@ -562,6 +571,11 @@ private val ATTEMPT = listOf(
     f("scan_timeout_ms", "bytes", "i64"),
     f("requested_us", "bytes", "i64"),
     obj("association", ASSOC),
+)
+
+private val RTT_ATTEMPT = listOf(
+    f("bssid", "bytes", "text"),
+    obj("rtt", RTT),
 )
 
 private val MARK = listOf(
@@ -631,9 +645,10 @@ sealed class WalkKind(val wire: String, val code: Int) {
     data object Placement : WalkKind("placement", 13)
     data object PlacementSave : WalkKind("placement_save", 14)
     data object PlacementError : WalkKind("placement_error", 15)
+    data object RttAttempt : WalkKind("rtt_attempt", 16)
 
     fun schemaFields(): List<Field> = when (this) {
-        Run -> ID + RUN_BODY
+        Run -> ID + RUN_BODY + RUN_RADIO
         Level -> ID + LEVEL
         Anchor -> ID + ANCHOR
         Rtcm -> ID + RTCM
@@ -648,13 +663,14 @@ sealed class WalkKind(val wire: String, val code: Int) {
         Placement -> ID + PLACE
         PlacementSave -> ID + SAVE
         PlacementError -> ID + listOf(f("error_class", "bytes", "text"), f("error", "bytes", "text"))
+        RttAttempt -> ID + RTT_ATTEMPT
     }
 }
 
 fun walkKinds(): List<WalkKind> = listOf(
     WalkKind.Run, WalkKind.Level, WalkKind.Anchor, WalkKind.Rtcm, WalkKind.Scan, WalkKind.ScanAttempt,
     WalkKind.Association, WalkKind.UwbState, WalkKind.Mark, WalkKind.Lldp, WalkKind.Ble, WalkKind.BleState,
-    WalkKind.Placement, WalkKind.PlacementSave, WalkKind.PlacementError,
+    WalkKind.Placement, WalkKind.PlacementSave, WalkKind.PlacementError, WalkKind.RttAttempt,
 )
 
 fun encodeWalkKind(kind: WalkKind): List<Field> = when (kind) {
@@ -673,6 +689,7 @@ fun encodeWalkKind(kind: WalkKind): List<Field> = when (kind) {
     WalkKind.Placement -> kind.schemaFields()
     WalkKind.PlacementSave -> kind.schemaFields()
     WalkKind.PlacementError -> kind.schemaFields()
+    WalkKind.RttAttempt -> kind.schemaFields()
 }
 
 sealed class TrackKind(val wire: String, val code: Int) {

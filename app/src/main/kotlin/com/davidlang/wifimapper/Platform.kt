@@ -17,6 +17,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.location.GnssMeasurement
+import android.location.GnssMeasurementRequest
 import android.location.GnssMeasurementsEvent
 import android.location.GnssStatus
 import android.location.Location
@@ -572,6 +573,8 @@ data class SessionOptions(
     val scanTimeoutMs: Long,
     val rttTimeoutMs: Long,
     val pauseMs: Long,
+    val rttRetryMs: Long = WalkConstants.RTT_RETRY_MS,
+    val uwbTimeoutMs: Long = WalkConstants.UWB_TIMEOUT_MS,
     val bleWindowMs: Long,
     val bleExtended: Boolean?,
     val association: Association,
@@ -584,25 +587,7 @@ internal fun noteBleOffer(closed: Boolean, queued: Boolean, dropped: AtomicLong)
     if (closed || !queued) dropped.incrementAndGet()
 }
 
-/**
- * A whole-request RTT failure. Busy and RTT-not-available are retried a bounded number of times.
- * Not-available stays `not_available`. Any other code is a final fail.
- */
-internal fun rttRequestOutcome(
-    code: Int,
-    tries: Int,
-    anotherInFlight: Boolean,
-    open: Boolean,
-): Pair<Boolean, String> {
-    val unavailable = code == RangingResultCallback.STATUS_CODE_FAIL_RTT_NOT_AVAILABLE
-    val busy = code == RangingResultCallback.STATUS_CODE_FAIL
-    if (!busy && !unavailable) return false to "fail"
-    val during = if (unavailable) "not_available" else "busy"
-    val terminal = if (unavailable) "not_available" else "fail"
-    if (!open) return false to terminal
-    if (anotherInFlight || tries < 2) return true to during
-    return false to terminal
-}
+/** Whole-request RTT failure. Busy retries once. Not-available pauses and does not retry. */
 
 fun leExtendedAdvertising(context: Context): Boolean? {
     return try {
@@ -716,6 +701,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var scanTimeoutMs = WalkConstants.SCAN_TIMEOUT_MS
     private var rttWaitMs = WalkConstants.RTT_TIMEOUT_MS
     private var pauseMs = WalkConstants.PAUSE_MS
+    private var rttRetryMs = WalkConstants.RTT_RETRY_MS
+    private var uwbTimeoutMs = WalkConstants.UWB_TIMEOUT_MS
     @Volatile private var bleEpoch = 0
     @Volatile var ntripNeedsPosition = false
     private var lastAssociation: Association? = null
@@ -829,6 +816,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         scanTimeoutMs = options.scanTimeoutMs
         rttWaitMs = options.rttTimeoutMs
         pauseMs = options.pauseMs
+        rttRetryMs = options.rttRetryMs
+        uwbTimeoutMs = options.uwbTimeoutMs
         bleWindowMs = options.bleWindowMs.coerceAtLeast(1L)
         bleExtended = options.bleExtended
         bleRecord = options.bleRecord
@@ -843,6 +832,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         synchronized(joinLock) { lldpWritten.clear() }
         previousKey = null
         ranging.reset(options.rttTimeoutMs)
+        registerRttState()
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(scanReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION), Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -1033,6 +1023,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             context.unregisterReceiver(scanReceiver)
         } catch (_: Throwable) {
         }
+        unregisterRttState()
         sensors?.unregisterListener(sensorListener)
         location?.removeUpdates(locationListener)
         flushGnss()
@@ -1264,6 +1255,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
             gate.openAttempt()
             releaseApJoin()
+            val windowStartUs = SystemClock.elapsedRealtimeNanos() / 1_000L
             val started = try {
                 wifi?.startScan() == true
             } catch (_: SecurityException) {
@@ -1283,7 +1275,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 continue
             }
             scanPhase = ScanPhase.RUNNING
-            val requestedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+            val requestedUs = windowStartUs
             val deadline = SystemClock.elapsedRealtime() + scanTimeoutMs
             val got = gate.awaitDelivery(deadline) { running && generation == gen }
             scanPhase = ScanPhase.IDLE
@@ -1305,16 +1297,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
             val updated = gate.resultsUpdated
             gate.closeAttempt()
-            val captured = captureArrived()
+            val captured = captureArrived(windowStartUs)
             val cached = if (deliveryCached(previousKey, captured.pairs)) true else null
             previousKey = resultListKey(captured.pairs)
             val snap = snapshot()
             finishAttempt()
             val plan = channelPlanOf(recorder.runInfo)
-            val labelled = captured.pending.map { row ->
-                val next = labelChannelPlan(listOf(row.obs), plan).first()
-                if (next == row.obs) row else row.copy(obs = next)
-            }
+            val labelled = captured.pending
             val cycle = writeSeq {
                 recorder.stageScan(
                     clocks(),
@@ -1324,20 +1313,23 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     cached = cached,
                     resultsUpdated = updated,
                     requestedUs = requestedUs,
+                    how = SCAN_HOW_PLATFORM,
+                    durationUs = null,
+                    dropped = captured.dropped,
                 )
             }
             if (cycle == null) return
-            val responders = labelled.filter { it.responder != null }
-            val waitRtt = canRange() && responders.isNotEmpty()
-            if (waitRtt) ranging.submit(cycle, responders, snap)
+            val rangeRows = labelled.filter { !skipRanging(it.obs.freqMhz, plan) }
+            val waitRtt = if (rttHardware()) ranging.submit(cycle, rangeRows, snap) else false
             val uwbPeers = uwbRanger?.peerAddresses().orEmpty()
             if (uwbPeers.isNotEmpty()) recorder.armUwbProbes(uwbPeers)
             lastSubmittedSeq = cycle
             awaitProbes(gen, cycle, waitRtt, uwbPeers.isNotEmpty())
+            uwbRanger?.noteRound(recorder.uwbHeard())
             awaitBleWindow(gen)
             val seq = writeSeq { recorder.commitStaged() }
             if (seq == null) return
-            if (canRange() && responders.isNotEmpty()) ranging.alias(cycle, seq)
+            if (waitRtt) ranging.alias(cycle, seq)
             synchronized(sleepLock) { sleepLock.notifyAll() }
             sleepMs(pauseMs, gen)
         }
@@ -1627,12 +1619,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
     }
 
-    /** RTT and UWB share one deadline. A result or a finished range ends that half early. */
+    /** RTT waits for its timeout. UWB waits for each armed peer or the UWB timeout. */
     private fun awaitProbes(gen: Int, seq: Int, waitRtt: Boolean, waitUwb: Boolean) {
-        val end = SystemClock.elapsedRealtime() + rttWaitMs
-        while (running && generation == gen && SystemClock.elapsedRealtime() < end) {
-            val rttDone = !waitRtt || (lastSubmittedSeq >= seq && !ranging.busy(seq))
-            val uwbDone = !waitUwb || !recorder.uwbWaiting()
+        val rttEnd = SystemClock.elapsedRealtime() + if (waitRtt) rttWaitMs else 0L
+        val uwbEnd = SystemClock.elapsedRealtime() + if (waitUwb) uwbTimeoutMs else 0L
+        while (running && generation == gen) {
+            val now = SystemClock.elapsedRealtime()
+            val rttDone = !waitRtt || now >= rttEnd || (lastSubmittedSeq >= seq && !ranging.busy(seq))
+            val uwbDone = !waitUwb || now >= uwbEnd || !recorder.uwbWaiting()
             if (rttDone && uwbDone) break
             try {
                 Thread.sleep(50)
@@ -1690,30 +1684,76 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         return seq
     }
 
-    private class Captured(val pending: List<PendingAp>, val pairs: List<Pair<String, Long>>)
+    private class Captured(val pending: List<PendingAp>, val pairs: List<Pair<String, Long>>, val dropped: Int)
 
-    /** Read [WifiManager.scanResults] now. A later read is a different list. */
-    private fun captureArrived(): Captured {
+    /** Read [WifiManager.scanResults] now. A timestamp outside the scan window is counted and not stored. */
+    private fun captureArrived(windowStartUs: Long): Captured {
         if (wifi == null || !granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) {
-            return Captured(emptyList(), emptyList())
+            return Captured(emptyList(), emptyList(), 0)
         }
         val results = try {
             wifi.scanResults
         } catch (_: SecurityException) {
-            return Captured(emptyList(), emptyList())
+            return Captured(emptyList(), emptyList(), 0)
         }
-        val pending = results.mapNotNull { toPending(it) }
-        return Captured(pending, pending.map { it.obs.bssid to it.obs.heardUs })
+        val arrivalUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+        val pending = ArrayList<PendingAp>()
+        var dropped = 0
+        for (result in results) {
+            if (!freshScanTimestamp(result.timestamp, windowStartUs, arrivalUs)) {
+                dropped += 1
+                continue
+            }
+            val row = toPending(result) ?: continue
+            pending += row
+        }
+        return Captured(pending, pending.map { it.obs.bssid to it.obs.heardUs }, dropped)
     }
 
-    private fun canRange(): Boolean {
+    private fun rttHardware(): Boolean {
         if (Build.VERSION.SDK_INT < 28 || rtt == null) return false
         if (!granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return false
         if (Build.VERSION.SDK_INT >= 33 && !granted(context, Manifest.permission.NEARBY_WIFI_DEVICES)) return false
         return try {
-            context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_RTT) && rtt.isAvailable
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_RTT)
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    private var rttStateRegistered = false
+    private val rttStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != WifiRttManager.ACTION_WIFI_RTT_STATE_CHANGED) return
+            val available = try {
+                rtt?.isAvailable == true
+            } catch (_: Throwable) {
+                false
+            }
+            if (available) ranging.resume()
+        }
+    }
+
+    private fun registerRttState() {
+        if (Build.VERSION.SDK_INT < 28 || rtt == null || rttStateRegistered) return
+        val filter = IntentFilter(WifiRttManager.ACTION_WIFI_RTT_STATE_CHANGED)
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(rttStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(rttStateReceiver, filter)
+            }
+            rttStateRegistered = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterRttState() {
+        if (!rttStateRegistered) return
+        rttStateRegistered = false
+        try {
+            context.unregisterReceiver(rttStateReceiver)
+        } catch (_: Throwable) {
         }
     }
 
@@ -1908,7 +1948,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
         }
         val registered = try {
-            if (Build.VERSION.SDK_INT >= 30) {
+            if (gnssFullTracking(Build.VERSION.SDK_INT)) {
+                val request = GnssMeasurementRequest.Builder().setFullTracking(true).build()
+                lm.registerGnssMeasurementsCallback(request, callbacks, measurements)
+            } else if (Build.VERSION.SDK_INT >= 30) {
                 lm.registerGnssMeasurementsCallback(callbacks, measurements)
             } else {
                 lm.registerGnssMeasurementsCallback(measurements)
@@ -2207,6 +2250,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         bleCallback = callback
         val builder = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+        val sdkFull = if (Build.VERSION.SDK_INT >= 36) Build.VERSION.SDK_INT_FULL else 0
+        if (bleScanPassive(Build.VERSION.SDK_INT, sdkFull)) {
+            try {
+                val method = ScanSettings.Builder::class.java.getMethod("setScanType", Integer.TYPE)
+                method.invoke(builder, 1)
+            } catch (_: Throwable) {
+            }
+        }
         if (bleExtended == true) builder.setLegacy(false)
         val settings = builder.build()
         val filters = scanFilters()
@@ -2641,37 +2692,99 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         private val lock = Object()
         private val pending = ArrayDeque<Group>()
         private val inflight = LinkedHashMap<Int, Group>()
+        private val lateGroups = LinkedHashMap<Int, Group>()
         private val timeouts = HashMap<Int, Runnable>()
         private val ranges = HashMap<Int, MutableMap<String, RttFix>>()
+        private val stoppedBssids = HashSet<String>()
+        private val delayedGroups = ArrayList<Group>()
         private var nextId = 0
         private var closed = false
         private var pumping = false
+        private var paused = false
+        private var retryEpoch = 0
         private var timeoutMs = WalkConstants.RTT_TIMEOUT_MS
 
         fun reset(rttTimeoutMs: Long) {
             synchronized(lock) {
                 closed = false
+                paused = false
                 pending.clear()
                 inflight.clear()
+                lateGroups.clear()
+                delayedGroups.clear()
+                stoppedBssids.clear()
+                retryEpoch += 1
                 timeoutMs = rttTimeoutMs
             }
         }
 
-        fun submit(scanSeq: Int, responders: List<PendingAp>, scanSnap: LocationSnapshot?) {
+        fun resume() {
+            synchronized(lock) { paused = false }
+        }
+
+        /** True when a real ranging call was queued. Status-only rows do not wait. */
+        fun submit(scanSeq: Int, rows: List<PendingAp>, scanSnap: LocationSnapshot?): Boolean {
+            val pausedNow = synchronized(lock) { paused }
+            val available = try {
+                rtt?.isAvailable == true
+            } catch (_: Throwable) {
+                false
+            }
+            if (!available && !pausedNow) return false
+            val stopped = synchronized(lock) { stoppedBssids.toSet() }
+            val members = rows.map { row ->
+                RadioMember(
+                    bssid = row.obs.bssid,
+                    freqMhz = row.obs.freqMhz,
+                    profiles = row.obs.mbssid?.map { it.bssid }.orEmpty(),
+                    responder = row.responder != null,
+                )
+            }
+            val assignments = planRadioRanges(members, stopped, pausedNow || !available)
+            val byBssid = HashMap<String, PendingAp>()
+            for (row in rows) byBssid[row.obs.bssid.lowercase()] = row
+            val rangePeers = ArrayList<PendingAp>()
+            for (assignment in assignments) {
+                when (assignment.action) {
+                    RadioAction.RANGE -> {
+                        val item = byBssid[assignment.bssid.lowercase()]
+                        if (item?.responder != null) rangePeers += item
+                    }
+                    RadioAction.VIA -> noteFix(
+                        scanSeq,
+                        assignment.bssid,
+                        RttFix(status = "via_group", viaBssid = assignment.viaBssid),
+                        scanSnap,
+                        attempt = false,
+                    )
+                    RadioAction.STOPPED -> noteFix(scanSeq, assignment.bssid, RttFix(status = "no_11mc"), scanSnap, false)
+                    RadioAction.UNAVAILABLE -> noteFix(
+                        scanSeq,
+                        assignment.bssid,
+                        RttFix(status = "not_available"),
+                        scanSnap,
+                        false,
+                    )
+                }
+            }
+            if (rangePeers.isEmpty()) return false
             val max = RangingRequest.getMaxPeers().coerceAtLeast(1)
-            val groups = responders.groupBy { it.obs.freqMhz }.values.flatMap { it.chunked(max) }
+            val groups = rangePeers.groupBy { it.obs.freqMhz }.values.flatMap { it.chunked(max) }
             synchronized(lock) {
                 if (closed) {
-                    groups.forEach { record(Group(scanSeq, it, 0, nextId++, scanSnap), "abandoned") }
-                    return
+                    groups.forEach { record(Group(scanSeq, it, 0, nextId++, scanSnap), "abandoned", attempt = false) }
+                    return false
                 }
                 for (peers in groups) pending.add(Group(scanSeq, peers, 0, nextId++, scanSnap))
             }
             pump()
+            return true
         }
 
         fun busy(scanSeq: Int): Boolean = synchronized(lock) {
-            pending.any { it.scanSeq == scanSeq } || inflight.values.any { it.scanSeq == scanSeq }
+            pending.any { it.scanSeq == scanSeq } ||
+                inflight.values.any { it.scanSeq == scanSeq } ||
+                delayedGroups.any { it.scanSeq == scanSeq }
         }
 
         fun alias(cycle: Int, seq: Int) {
@@ -2693,14 +2806,17 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         fun abandonAll() {
             val groups = synchronized(lock) {
                 closed = true
-                val all = inflight.values.toList() + pending.toList()
+                retryEpoch += 1
+                val all = inflight.values.toList() + pending.toList() + delayedGroups.toList()
                 inflight.clear()
                 pending.clear()
+                lateGroups.clear()
+                delayedGroups.clear()
                 all
             }
             for (group in groups) {
                 cancelTimeout(group.id)
-                record(group, "abandoned")
+                record(group, "abandoned", attempt = false)
             }
         }
 
@@ -2734,7 +2850,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         private fun launch(group: Group) {
             val manager = rtt ?: run {
                 synchronized(lock) { inflight.remove(group.id) }
-                record(group, "fail")
+                record(group, "fail", attempt = false)
                 return
             }
             val id = group.id
@@ -2750,57 +2866,116 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
                     override fun onRangingResults(results: List<RangingResult>) = finished(id, null, results)
                 })
-            } catch (_: Throwable) {
+            } catch (denied: SecurityException) {
                 synchronized(lock) { inflight.remove(id) }
                 cancelTimeout(id)
-                retryOrFail(group)
+                if (!rttExceptionRetries(denied)) record(group, "fail", attempt = true)
+            } catch (error: Throwable) {
+                synchronized(lock) { inflight.remove(id) }
+                cancelTimeout(id)
+                if (!rttExceptionRetries(error)) record(group, "fail", attempt = true)
             }
         }
 
         private fun finished(id: Int, code: Int?, results: List<RangingResult>?) {
-            val group = synchronized(lock) { inflight[id] } ?: return
+            val group = synchronized(lock) { inflight[id] }
+            if (group == null) {
+                val late = synchronized(lock) { lateGroups.remove(id) } ?: return
+                if (results != null) applyResults(late, results, lateArrival = true)
+                return
+            }
             cancelTimeout(id)
             if (results != null) {
-                val byMac = results.associateBy { it.macAddress?.toString()?.lowercase() }
-                for (item in group.peers) {
-                    val result = byMac[item.obs.bssid]
-                    val fix = if (result == null) requestedFix(item, "fail") else rttFix(item, result)
-                    remember(group.scanSeq, item.obs.bssid, fix)
-                    writeRtt(group, item, fix, result)
-                }
-                recorder.guardWrite { recorder.finishRtt() }
+                applyResults(group, results, lateArrival = false)
                 synchronized(lock) {
                     inflight.remove(id)
                     lock.notifyAll()
                 }
-            } else if (
-                code == RangingResultCallback.STATUS_CODE_FAIL ||
-                code == RangingResultCallback.STATUS_CODE_FAIL_RTT_NOT_AVAILABLE
-            ) {
-                synchronized(lock) { inflight.remove(id) }
-                retryOrFail(group, code)
             } else {
-                record(group, "fail")
+                val open = synchronized(lock) { !closed && running }
+                val decision = wholeRttRequest(
+                    code ?: -1,
+                    group.tries,
+                    open,
+                )
                 synchronized(lock) {
                     inflight.remove(id)
-                    lock.notifyAll()
+                    if (decision.pauseAll) paused = true
+                }
+                record(group, decision.status, attempt = true)
+                if (decision.retry) {
+                    group.tries += 1
+                    scheduleRetry(group, rttRetryMs)
+                } else {
+                    synchronized(lock) { lock.notifyAll() }
                 }
             }
             pump()
         }
 
-        private fun retryOrFail(group: Group, code: Int = RangingResultCallback.STATUS_CODE_FAIL) {
-            val (open, held) = synchronized(lock) {
-                val live = !closed && running
-                live to (live && inflight.isNotEmpty())
+        private fun applyResults(group: Group, results: List<RangingResult>, lateArrival: Boolean) {
+            val byMac = results.associateBy { it.macAddress?.toString()?.lowercase() }
+            val retryPeers = ArrayList<PendingAp>()
+            var after = rttRetryMs
+            for (item in group.peers) {
+                val result = byMac[item.obs.bssid.lowercase()]
+                if (result == null) {
+                    noteFix(group.scanSeq, item.obs.bssid, requestedFix(item, "fail"), group.scanSnap, !lateArrival)
+                    continue
+                }
+                val decision = peerRttStatus(result.status, group.tries)
+                if (decision.stop) synchronized(lock) { stoppedBssids += item.obs.bssid.lowercase() }
+                val wait = retryAfterOf(result)
+                if (wait != null) after = wait
+                val fix = if (result.status == RangingResult.STATUS_SUCCESS) {
+                    rttFix(item, result)
+                } else {
+                    requestedFix(item, decision.status)
+                }
+                noteFix(group.scanSeq, item.obs.bssid, fix, group.scanSnap, true)
+                if (decision.retry && !lateArrival) retryPeers += item
             }
-            val (retry, status) = rttRequestOutcome(code, group.tries, held, open)
-            if (retry) {
-                record(group, status)
-                if (!held) group.tries += 1
-                synchronized(lock) { pending.addFirst(group) }
-            } else {
-                record(group, status)
+            recorder.guardWrite { recorder.finishRtt() }
+            if (retryPeers.isNotEmpty()) {
+                val again = Group(
+                    group.scanSeq,
+                    retryPeers,
+                    group.tries + 1,
+                    synchronized(lock) { nextId++ },
+                    group.scanSnap,
+                )
+                scheduleRetry(again, after)
+            }
+        }
+
+        /** The scan stays busy through the delay, then the retry is queued off this callback. */
+        private fun scheduleRetry(group: Group, delayMs: Long) {
+            val epoch = synchronized(lock) {
+                delayedGroups += group
+                retryEpoch
+            }
+            main.postDelayed({
+                val queued = synchronized(lock) {
+                    delayedGroups.remove(group)
+                    if (epoch != retryEpoch || closed || !running) {
+                        false
+                    } else {
+                        pending.addFirst(group)
+                        true
+                    }
+                }
+                if (queued) pump() else synchronized(lock) { lock.notifyAll() }
+            }, delayMs.coerceAtLeast(0L))
+        }
+
+        private fun retryAfterOf(result: RangingResult): Long? {
+            return try {
+                val method = result.javaClass.methods.firstOrNull {
+                    it.name == "getRetryAfterDurationMillis" && it.parameterCount == 0
+                } ?: return null
+                retryAfterMillis(method.invoke(result))
+            } catch (_: Throwable) {
+                null
             }
         }
 
@@ -2816,12 +2991,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
 
         private fun onTimeout(id: Int) {
-            val group = synchronized(lock) { inflight[id] } ?: return
-            record(group, "timeout")
-            synchronized(lock) {
-                inflight.remove(id)
-                lock.notifyAll()
-            }
+            val group = synchronized(lock) { inflight.remove(id) } ?: return
+            synchronized(lock) { lateGroups[id] = group }
+            record(group, "timeout", attempt = true)
+            synchronized(lock) { lock.notifyAll() }
             pump()
         }
 
@@ -2832,31 +3005,21 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
         }
 
-        private fun record(group: Group, status: String) {
+        private fun record(group: Group, status: String, attempt: Boolean) {
             for (item in group.peers) {
-                writeRtt(group, item, requestedFix(item, status), null)
+                noteFix(group.scanSeq, item.obs.bssid, requestedFix(item, status), group.scanSnap, attempt)
             }
             recorder.guardWrite { recorder.finishRtt() }
         }
 
-        private fun writeRtt(group: Group, item: PendingAp, fix: RttFix, result: RangingResult?) {
-            remember(group.scanSeq, item.obs.bssid, fix)
+        private fun noteFix(scanSeq: Int, bssid: String, fix: RttFix, snap: LocationSnapshot?, attempt: Boolean) {
+            remember(scanSeq, bssid, fix)
             val now = clocks()
-            val stamp = result?.let { rangingMonoUs(it) }
-            val whenClocks = if (stamp != null) Clocks(now.utcMs, stamp, now.gpsUtcOffsetS) else now
-            val location = if (stamp != null) recorder.bracketSnapshot(stamp) ?: group.scanSnap else trailSnapshot()
-            recorder.guardWrite { recorder.noteRtt(whenClocks, item.obs.bssid, fix, location) }
+            val location = snap ?: trailSnapshot()
+            recorder.guardWrite { recorder.noteRtt(now, bssid, fix, location) }
+            if (attempt) recorder.guardWrite { recorder.addRttAttempt(now, bssid, fix) }
         }
 
-        private fun rangingMonoUs(result: RangingResult): Long? {
-            if (result.status != RangingResult.STATUS_SUCCESS) return null
-            return try {
-                val ms = result.rangingTimestampMillis
-                if (ms <= 0L) null else ms * 1_000L
-            } catch (_: Throwable) {
-                null
-            }
-        }
     }
 
     private class Group(

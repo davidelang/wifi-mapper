@@ -4,6 +4,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.le.AdvertiseCallback
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.ScanCallback
@@ -85,10 +86,41 @@ class UwbRanger(
     private var sessionId = 0
     private var sessionKey = ByteArray(8)
     private var rangingJob: Job? = null
-    private val peers = LinkedHashSet<String>()
+    private class UwbPeer(var misses: Int, var lastAdvertMs: Long)
+    private val peers = LinkedHashMap<String, UwbPeer>()
 
-    /** Addresses of peers in this session, in the same form as a ranging result. */
-    fun peerAddresses(): Set<String> = synchronized(peers) { peers.toSet() }
+    /** Peers still inside the advert window and under the miss limit. */
+    fun peerAddresses(nowMs: Long = SystemClock.elapsedRealtime()): Set<String> = synchronized(peers) {
+        dropStale(nowMs)
+        peers.keys.toSet()
+    }
+
+    /** A hit resets the miss count. Three misses, or advert silence, drops the peer. */
+    fun noteRound(heard: Set<String>, nowMs: Long = SystemClock.elapsedRealtime()) {
+        val heardSet = heard.map { it.lowercase() }.toSet()
+        synchronized(peers) {
+            for ((address, peer) in peers) {
+                peer.misses = uwbMissesAfterRound(peer.misses, address.lowercase() in heardSet)
+            }
+            dropStale(nowMs)
+        }
+    }
+
+    private fun dropStale(nowMs: Long) {
+        val gone = peers.filter { (_, peer) ->
+            uwbDropped(false, peer.misses, peer.lastAdvertMs, nowMs)
+        }.keys.toList()
+        for (address in gone) peers.remove(address)
+    }
+
+    private fun noteDisconnect(address: String) {
+        synchronized(peers) { peers.remove(address) }
+    }
+
+    private fun touchAdvert(address: String, nowMs: Long) {
+        val peer = peers[address]
+        if (peer == null) peers[address] = UwbPeer(0, nowMs) else peer.lastAdvertMs = nowMs
+    }
 
     fun start() {
         scope.launch { run() }
@@ -166,6 +198,12 @@ class UwbRanger(
 
     private suspend fun onPeer(parsed: Oob) {
         if (stopped) return
+        if (parsed.address.size >= 2) {
+            val hex = androidx.core.uwb.UwbAddress(parsed.address).toString()
+            synchronized(peers) {
+                if (peers.containsKey(hex)) touchAdvert(hex, SystemClock.elapsedRealtime())
+            }
+        }
         when (parsed.role) {
             ROLE_CONTROLLER -> if (phase == UNDECIDED) becomeControlee(parsed)
             ROLE_CONTROLEE -> if (phase == CONTROLLER && parsed.sessionId == sessionId) addPeer(parsed.address)
@@ -192,7 +230,16 @@ class UwbRanger(
 
     private suspend fun addPeer(address: ByteArray) {
         val hex = androidx.core.uwb.UwbAddress(address).toString()
-        val added = synchronized(peers) { peers.add(hex) }
+        val added = synchronized(peers) {
+            val existing = peers[hex]
+            if (existing == null) {
+                peers[hex] = UwbPeer(0, SystemClock.elapsedRealtime())
+                true
+            } else {
+                existing.lastAdvertMs = SystemClock.elapsedRealtime()
+                false
+            }
+        }
         if (!added) return
         val session = controllerSession ?: return
         val channel = controllerChannel ?: return
@@ -253,7 +300,11 @@ class UwbRanger(
                             onProbeDone(address)
                         }
                         is RangingResult.RangingResultFailure -> onProbeDone(result.device.address.toString())
-                        is RangingResult.RangingResultPeerDisconnected -> onProbeDone(result.device.address.toString())
+                        is RangingResult.RangingResultPeerDisconnected -> {
+                            val address = result.device.address.toString()
+                            noteDisconnect(address)
+                            onProbeDone(address)
+                        }
                         is RangingResult.RangingResultInitialized -> Unit
                     }
                 }

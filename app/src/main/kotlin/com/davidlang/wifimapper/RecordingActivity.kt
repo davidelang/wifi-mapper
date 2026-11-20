@@ -219,6 +219,7 @@ class RecordingActivity : Activity() {
                     else -> "auto"
                 }
                 WalkSettings.setChannelPlanMode(this@RecordingActivity, mode)
+                showChannelGroups()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -227,7 +228,10 @@ class RecordingActivity : Activity() {
         planCountry.hint = S("Country")
         planCountry.setText(WalkSettings.channelPlanCountry(this))
         planCountry.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) WalkSettings.setChannelPlanCountry(this, planCountry.text?.toString().orEmpty())
+            if (!hasFocus) {
+                WalkSettings.setChannelPlanCountry(this, planCountry.text?.toString().orEmpty())
+                showChannelGroups()
+            }
         }
         val planDfs = findViewById<CheckBox>(R.id.channel_plan_dfs)
         planDfs.text = S("DFS")
@@ -237,6 +241,7 @@ class RecordingActivity : Activity() {
         planNonstandard.text = S("Non-standard channels")
         planNonstandard.isChecked = WalkSettings.channelPlanNonstandard(this)
         planNonstandard.setOnCheckedChangeListener { _, checked -> WalkSettings.setChannelPlanNonstandard(this, checked) }
+        showChannelGroups()
         gpsOn.isChecked = WalkSettings.gpsOn(this)
         stepsOn.isChecked = WalkSettings.stepsOn(this)
         arcoreOn.isChecked = WalkSettings.arcoreOn(this)
@@ -550,6 +555,14 @@ class RecordingActivity : Activity() {
             channelPlanCountryIeCount = frozenPlan.countryIeCount,
             channelPlanAllowed = frozenPlan.allowedText,
             channelPlanLocale = frozenPlan.localeIso,
+            dwellMs = WalkSettings.dwellMs(this),
+            rttRetryMs = WalkSettings.rttRetryMs(this),
+            uwbTimeoutMs = WalkSettings.uwbTimeoutMs(this),
+            regdbVersion = Regdb.VERSION,
+            bleActive = !bleScanPassive(
+                Build.VERSION.SDK_INT,
+                if (Build.VERSION.SDK_INT >= 36) Build.VERSION.SDK_INT_FULL else 0,
+            ),
             uwbMaxErrorM = WalkSettings.uwbMaxErrorM(this),
             uwbMinCount = WalkSettings.uwbMinCount(this),
             uwbOffAxisDeg = WalkSettings.uwbOffAxisDeg(this),
@@ -626,6 +639,8 @@ class RecordingActivity : Activity() {
                 scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
                 rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
                 pauseMs = WalkSettings.pauseMs(this),
+                rttRetryMs = caps.rttRetryMs ?: WalkConstants.RTT_RETRY_MS,
+                uwbTimeoutMs = caps.uwbTimeoutMs ?: WalkConstants.UWB_TIMEOUT_MS,
                 bleWindowMs = caps.bleWindowMs ?: WalkConstants.BLE_WINDOW_MS,
                 bleExtended = caps.bleExtended,
                 association = association,
@@ -921,6 +936,21 @@ class RecordingActivity : Activity() {
         return bleScanWanted(bleRecordOn(WalkSettings.bleRecordStored(this), allow), allow)
     }
 
+    private fun showChannelGroups() {
+        val view = findViewById<TextView>(R.id.channel_plan_groups) ?: return
+        val mode = WalkSettings.channelPlanMode(this)
+        val frozen = freezeChannelPlan(
+            this,
+            mode,
+            WalkSettings.channelPlanCountry(this),
+            WalkSettings.channelPlanDfs(this),
+            WalkSettings.channelPlanNonstandard(this),
+        )
+        val useTable = mode != "superset"
+        val groups = channelGroups(if (useTable) frozen.country else null, frozen.allowedMhz.orEmpty(), useTable)
+        view.text = channelGroupText(groups)
+    }
+
     private fun startupRowText(kind: StartupRowKind): String {
         return when (kind) {
             StartupRowKind.LOCATION_PERMISSION -> S("Fine location is not allowed.")
@@ -935,6 +965,8 @@ class RecordingActivity : Activity() {
             StartupRowKind.THROTTLE -> throttleScreenText(Build.VERSION.SDK_INT, true)
             StartupRowKind.ARCORE_NOT_INSTALLED -> S("ARCore is not installed.")
             StartupRowKind.ARCORE_TOO_OLD -> S("ARCore is too old.")
+            StartupRowKind.GNSS_FULL -> S("On Android 8 through 10, turn on Developer options, then Force full GNSS measurements. This app cannot see whether that option is on.")
+            StartupRowKind.MOBILE_DATA -> S("A correction host is set. Turn on Developer options, Networking, Mobile data always active. This app does not change that setting.")
         }
     }
 
@@ -950,7 +982,10 @@ class RecordingActivity : Activity() {
             StartupRowKind.WIFI -> openSettings(Intent(Settings.ACTION_WIFI_SETTINGS))
             StartupRowKind.BLUETOOTH -> openSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             StartupRowKind.BATTERY -> openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            StartupRowKind.THROTTLE -> openDeveloperSettings()
+            StartupRowKind.THROTTLE,
+            StartupRowKind.GNSS_FULL,
+            StartupRowKind.MOBILE_DATA,
+            -> openDeveloperSettings()
             StartupRowKind.ARCORE_NOT_INSTALLED,
             StartupRowKind.ARCORE_TOO_OLD,
             -> requestArcoreInstall()
@@ -1147,7 +1182,8 @@ class RecordingActivity : Activity() {
         if (!mapError.isNullOrBlank()) notes += mapError!!
         notes += S("Scans: %1\$d", app.recorder.scanLines) +
             " " + S("Timeouts: %1\$d", app.recorder.scanTimeouts) +
-            " " + S("Refusals: %1\$d", app.recorder.scanRefusals)
+            " " + S("Refusals: %1\$d", app.recorder.scanRefusals) +
+            " " + S("Late ranges: %1\$d", app.recorder.lateRtt)
         if (!granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
             notes += S("Fine location is denied, so scans cannot be recorded.")
         }

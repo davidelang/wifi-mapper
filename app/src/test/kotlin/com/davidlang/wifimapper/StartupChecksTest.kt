@@ -85,6 +85,10 @@ class StartupChecksTest {
         assertFalse(startupRows(stepsOld).contains(StartupRowKind.ACTIVITY_RECOGNITION))
         assertEquals(true, startupChecksOf(stepsOld).activityRecognition)
         assertTrue(startupRows(passing()).isEmpty())
+        assertEquals(listOf(StartupRowKind.GNSS_FULL), startupRows(passing().copy(sdk = 28)))
+        assertFalse(startupRows(passing().copy(sdk = 31)).contains(StartupRowKind.GNSS_FULL))
+        assertTrue(startupRows(passing().copy(ntripEnabled = true)).contains(StartupRowKind.MOBILE_DATA))
+        assertFalse(startupRows(passing()).contains(StartupRowKind.MOBILE_DATA))
     }
 
     private fun passing() = StartupCheckInput(

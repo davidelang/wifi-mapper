@@ -26,6 +26,7 @@ data class StartupCheckInput(
     val bluetoothRecordOn: Boolean,
     val batteryUnrestricted: Boolean,
     val throttleOn: Boolean,
+    val ntripEnabled: Boolean = false,
 )
 
 enum class ArcoreAvailability {
@@ -49,6 +50,8 @@ enum class StartupRowKind {
     THROTTLE,
     ARCORE_NOT_INSTALLED,
     ARCORE_TOO_OLD,
+    GNSS_FULL,
+    MOBILE_DATA,
 }
 
 /** Run-line `checks`. A null [arcoreInstalled] omits that key. */
@@ -130,6 +133,8 @@ fun startupRows(input: StartupCheckInput): List<StartupRowKind> {
     if (input.sdk >= 30 && input.throttleOn) rows += StartupRowKind.THROTTLE
     if (input.arcore == ArcoreAvailability.NOT_INSTALLED) rows += StartupRowKind.ARCORE_NOT_INSTALLED
     if (input.arcore == ArcoreAvailability.TOO_OLD) rows += StartupRowKind.ARCORE_TOO_OLD
+    if (input.sdk in 26..30) rows += StartupRowKind.GNSS_FULL
+    if (input.ntripEnabled) rows += StartupRowKind.MOBILE_DATA
     return rows
 }
 
@@ -191,6 +196,7 @@ fun readStartupCheckInput(
         bluetoothRecordOn = bluetoothRecordOn,
         batteryUnrestricted = batteryUnrestricted(context),
         throttleOn = throttleOn(wifi),
+        ntripEnabled = WalkSettings.ntrip(context).host.isNotBlank(),
     )
 }
 

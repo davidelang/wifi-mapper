@@ -9,6 +9,9 @@ object WalkConstants {
     const val SCAN_TIMEOUT_MS = 15_000L
     const val RTT_TIMEOUT_MS = 5_000L
     const val PAUSE_MS = 5_000L
+    const val DWELL_MS = 250L
+    const val RTT_RETRY_MS = 200L
+    const val UWB_TIMEOUT_MS = 2_000L
     const val RTT_AT_AP_M = 8.0
     const val AT_AP_MOVE_M = 2.0
     const val LLDP_TIMEOUT_MS = 10_000L

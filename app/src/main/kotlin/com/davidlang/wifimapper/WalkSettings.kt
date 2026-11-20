@@ -48,6 +48,12 @@ object WalkSettings {
 
     fun bleWindowMs(context: Context): Long = choice(context, "ble_window_ms", WalkConstants.BLE_WINDOW_MS, bleWindowChoices())
 
+    fun dwellMs(context: Context): Long = prefs(context).getLong("dwell_ms", WalkConstants.DWELL_MS)
+
+    fun rttRetryMs(context: Context): Long = prefs(context).getLong("rtt_retry_ms", WalkConstants.RTT_RETRY_MS)
+
+    fun uwbTimeoutMs(context: Context): Long = prefs(context).getLong("uwb_timeout_ms", WalkConstants.UWB_TIMEOUT_MS)
+
     fun gpsOn(context: Context): Boolean = locationSourceOn(storedBool(context, "gps"), gpsReceiverPresent(context))
 
     fun stepsOn(context: Context): Boolean = locationSourceOn(storedBool(context, "steps"), stepCounterPresent(context))
@@ -63,6 +69,12 @@ object WalkSettings {
     fun setRttTimeoutMs(context: Context, value: Long) = putLong(context, "rtt_timeout_ms", value)
 
     fun setPauseMs(context: Context, value: Long) = putLong(context, "pause_ms", value)
+
+    fun setDwellMs(context: Context, value: Long) = putLong(context, "dwell_ms", value)
+
+    fun setRttRetryMs(context: Context, value: Long) = putLong(context, "rtt_retry_ms", value)
+
+    fun setUwbTimeoutMs(context: Context, value: Long) = putLong(context, "uwb_timeout_ms", value)
 
     /** Meters between samples that should still meet. Not stored in the walk file. */
     fun walkSpacingM(context: Context): Double = positive(context, "walk_spacing_m", 8.0)

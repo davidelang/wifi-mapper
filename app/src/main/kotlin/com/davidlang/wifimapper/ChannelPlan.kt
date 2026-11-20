@@ -47,20 +47,71 @@ fun dfsChannel(freqMhz: Int, channel: Int): Boolean {
     return channel in 52..144
 }
 
-fun outsideChannelPlan(freqMhz: Int, plan: ChannelPlan): Boolean {
+/** Skip a range. The device allowed list is not a filter. NO-OUTDOOR stays available. */
+fun skipRanging(freqMhz: Int, plan: ChannelPlan): Boolean {
     val channel = channelOfMhz(freqMhz)
     if (!plan.nonstandard && channel == null) return true
-    if (channel != null && !plan.dfs && dfsChannel(freqMhz, channel)) return true
-    val allowed = plan.allowedMhz
-    if (plan.mode != "superset" && allowed != null && freqMhz !in allowed) return true
+    if (!plan.dfs && channel != null && dfsChannel(freqMhz, channel)) return true
+    if (plan.mode == "superset") return false
+    val rules = regdbRules(plan.country) ?: return false
+    val covering = rulesCovering(rules, freqMhz)
+    if (covering.isEmpty()) return false
+    if (covering.all { it.noIr }) return true
+    if (!plan.dfs && covering.all { it.dfs }) return true
     return false
 }
 
-fun labelChannelPlan(observations: List<BssidObs>, plan: ChannelPlan): List<BssidObs> {
-    return observations.map { obs ->
-        val outside = outsideChannelPlan(obs.freqMhz, plan)
-        if (outside == (obs.outOfPlan == true)) obs else obs.copy(outOfPlan = if (outside) true else null)
+fun outsideChannelPlan(freqMhz: Int, plan: ChannelPlan): Boolean = skipRanging(freqMhz, plan)
+
+data class ChannelGroups(val both: List<Int>, val tableOnly: List<Int>, val deviceOnly: List<Int>)
+
+/** Popup groups. [useTable] is false for superset, which lists the phone only. */
+fun channelGroups(country: String?, deviceMhz: Set<Int>, useTable: Boolean): ChannelGroups {
+    val device = deviceMhz.toSortedSet()
+    if (!useTable) return ChannelGroups(emptyList(), emptyList(), device.toList())
+    val rules = regdbRules(country)
+    val centers = standardChannelMhz()
+    val universe = (centers + device).distinct().sorted()
+    fun inTable(mhz: Int): Boolean {
+        val rows = rules ?: return false
+        return rulesCovering(rows, mhz).isNotEmpty()
     }
+    return ChannelGroups(
+        both = universe.filter { it in device && inTable(it) },
+        tableOnly = centers.filter { it !in device && inTable(it) },
+        deviceOnly = device.filter { !inTable(it) },
+    )
+}
+
+fun channelGroupText(groups: ChannelGroups): String {
+    fun list(mhz: List<Int>): String = if (mhz.isEmpty()) S("none") else mhz.joinToString(", ")
+    return listOf(
+        S("In the table and on the phone: %1\$s", list(groups.both)),
+        S("Table only: %1\$s", list(groups.tableOnly)),
+        S("Phone only: %1\$s", list(groups.deviceOnly)),
+    ).joinToString("\n")
+}
+
+internal fun regdbRules(country: String?): List<Regdb.Rule>? {
+    val code = country?.trim()?.uppercase(java.util.Locale.US)?.takeIf { it.length == 2 } ?: return null
+    return Regdb.byCountry[code]
+}
+
+internal fun rulesCovering(rules: List<Regdb.Rule>, freqMhz: Int): List<Regdb.Rule> {
+    val khz = freqMhz.toLong() * 1000L
+    return rules.filter { khz >= it.startKhz && khz <= it.endKhz }
+}
+
+internal fun standardChannelMhz(): List<Int> {
+    val out = ArrayList<Int>()
+    var mhz = 2412
+    while (mhz <= 7115) {
+        if (channelOfMhz(mhz) != null) out += mhz
+        mhz += 5
+    }
+    if (2484 !in out && channelOfMhz(2484) != null) out += 2484
+    if (5935 !in out && channelOfMhz(5935) != null) out += 5935
+    return out.sorted()
 }
 
 fun channelPlanLabel(plan: ChannelPlan): String {
@@ -95,7 +146,7 @@ fun freezeChannelPlan(context: Context, mode: String, typedCountry: String, dfs:
         country = country,
         dfs = dfs,
         nonstandard = nonstandard,
-        allowedMhz = if (cleanMode == "superset") null else allowed,
+        allowedMhz = allowed,
         cellularIso = cellular,
         simIso = sim,
         countryIe = ie?.first,
@@ -122,8 +173,15 @@ private fun allowedFrequencies(context: Context): Set<Int>? {
         null
     } ?: return null
     val out = HashSet<Int>()
-    // WifiScanner bands getAllowedChannels accepts. 5 GHz must include DFS (6), not WIFI_BAND_5_GHZ (2).
-    val bands = intArrayOf(1, 6, 8)
+    // 5 GHz must include DFS band 6, not WIFI_BAND_5_GHZ (2). Band 16 is 60 GHz when the device has it.
+    val bands = ArrayList<Int>()
+    bands += 1
+    bands += 6
+    bands += 8
+    try {
+        if (wifi.is60GHzBandSupported()) bands += 16
+    } catch (_: Throwable) {
+    }
     for (band in bands) {
         try {
             val rows = wifi.getAllowedChannels(band, WifiAvailableChannel.OP_MODE_STA)
