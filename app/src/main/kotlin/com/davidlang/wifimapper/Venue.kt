@@ -507,6 +507,9 @@ fun buildVenue(
     picture: LevelDrawing,
     gpsLimitM: Double,
     drawn: (RecordedLine) -> Pair<Double, Double>?,
+    atApOffsetM: Double = WalkConstants.AT_AP_OFFSET_M,
+    atApOffsetSigmaM: Double = WalkConstants.AT_AP_OFFSET_SIGMA_M,
+    unknownZM: Double = WalkConstants.UNKNOWN_Z_M,
 ): VenueBuilt {
     val marked = LinkedHashSet<String>()
     for (ssid in markedSsids) {
@@ -647,8 +650,18 @@ fun buildVenue(
             val dist = obs.rtt?.distanceM ?: continue
             if (!dist.isFinite() || dist <= 0.0) continue
             val mac = realMac(obs.bssid) ?: continue
-            val known = radios.firstOrNull { it.bssid == mac || mac in it.members } ?: continue
-            val sigma = obs.rtt?.distanceStddevM?.takeIf { it.isFinite() && it > 0.0 } ?: WalkConstants.AT_AP_OFFSET_SIGMA_M
+            val known = radios.firstOrNull { it.bssid == mac || mac in it.members }
+            val group = if (known == null) heard.values.firstOrNull { mac in it.macs } else null
+            val bssid = known?.bssid ?: group?.let { realMac(it.bssid) } ?: mac
+            val members = known?.members ?: group?.macs?.filter { it != bssid }?.sorted() ?: emptyList()
+            val names = known?.ssids ?: group?.let { row -> marked.filter { it in row.ssids } } ?: emptyList()
+            val macs = when {
+                known != null -> (listOf(known.bssid) + known.members).toSet()
+                group != null -> group.macs
+                else -> setOf(mac)
+            }
+            val source = known?.sourceRun ?: sourceRun(lines, levelId, macs, null)
+            val sigma = obs.rtt?.distanceStddevM?.takeIf { it.isFinite() && it > 0.0 } ?: atApOffsetSigmaM
             val region = slantRegion(
                 point.first,
                 point.second,
@@ -656,12 +669,12 @@ fun buildVenue(
                 dist,
                 sigma,
                 null,
-                WalkConstants.AT_AP_OFFSET_M,
-                WalkConstants.AT_AP_OFFSET_SIGMA_M,
-                WalkConstants.UNKNOWN_Z_M,
+                atApOffsetM,
+                atApOffsetSigmaM,
+                unknownZM,
             )
             val incoming = VenueEntry(
-                id = "range-" + known.bssid,
+                id = "range-" + bssid,
                 mapId = levelId,
                 x = region.x,
                 y = region.y,
@@ -669,12 +682,12 @@ fun buildVenue(
                 sigmaH = region.sigmaH,
                 sigmaV = region.sigmaV,
                 kind = "estimated",
-                source = known.sourceRun,
-                bssid = known.bssid,
-                members = known.members,
-                ssids = known.ssids,
+                source = source,
+                bssid = bssid,
+                members = members,
+                ssids = names,
                 observations = listOf(
-                    VenueObservation(region.x, region.y, region.z, region.sigmaH, region.sigmaV, line.clocks.utcMs, known.sourceRun),
+                    VenueObservation(region.x, region.y, region.z, region.sigmaH, region.sigmaV, line.clocks.utcMs, source),
                 ),
             )
             val next = foldVenueEntry(folded, incoming, WalkConstants.DISPLAY_MERGE_M)

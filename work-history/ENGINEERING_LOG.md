@@ -459,3 +459,8 @@
 
 - Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
 - A better rank inside 300 mm keeps the new grade and solved nodes. The drawn coordinates stay.
+
+## 2026-11-20 - venue notice and slant settings
+
+- Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
+- The duplicate notice stays when a venue file opens. A planned row does not remain beside a real position. A public BLE address matches. A ranged BSSID is stored with the place settings for unknown z and the at-AP offset.

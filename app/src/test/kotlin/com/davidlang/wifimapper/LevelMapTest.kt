@@ -1117,10 +1117,10 @@ class LevelMapTest {
         val sim = Similarity(5.0, 0.0, 0.0, 1.0)
         val picture = pictureOf(lines).under(sim)
         val before = lines.map { it.toJson().toString() }
-        val built = buildVenue(lines, "L", strong(), listOf("quiet", "lobby"), picture, 15.0) { line ->
+        val built = buildVenue(lines, "L", strong(), listOf("quiet", "lobby"), picture, 15.0, drawn = { line ->
             val placed = placeSample(line) ?: return@buildVenue null
             sim.apply(placed.x, placed.y)
-        }
+        })
         assertEquals(before, lines.map { it.toJson().toString() })
         assertEquals(listOf("quiet", "lobby"), built.map.ssids)
         assertTrue(built.omitted.isEmpty())
@@ -1187,6 +1187,11 @@ class LevelMapTest {
         assertEquals("measured", replaced.entries[0].kind)
         assertEquals(5.0, replaced.entries[0].x, 0.0)
         assertTrue(replaced.entries[0].observations.none { it.x == 1.0 })
+        val beside = foldVenueEntry(listOf(real), planned, 0.3)
+        assertEquals(1, beside.entries.size)
+        assertEquals("r", beside.entries[0].id)
+        assertEquals("measured", beside.entries[0].kind)
+        assertEquals(5.0, beside.entries[0].x, 0.0)
         val first = entry("a", 0.0, 1.0, "measured")
         val close = foldVenueEntry(listOf(first), entry("b", 0.1, 0.2, "measured"), 0.3)
         assertEquals(0.0, close.entries.single().x, 0.0)
@@ -1261,7 +1266,7 @@ class LevelMapTest {
                 ),
             ),
         )
-        val built = buildVenue(lines, "L", strong(), listOf("lobby"), pictureOf(lines), 15.0) { 0.0 to 0.0 }
+        val built = buildVenue(lines, "L", strong(), listOf("lobby"), pictureOf(lines), 15.0, drawn = { 0.0 to 0.0 })
         val measured = built.map.entries.filter { it.kind == "measured" }
         val estimated = built.map.entries.filter { it.kind == "estimated" }
         assertEquals(1, measured.size)
@@ -1273,6 +1278,50 @@ class LevelMapTest {
         assertFalse(anchors.single().estimate)
         assertEquals(5.0, anchors.single().x, 0.01)
         assertEquals(0.0, anchors.single().y, 0.01)
+    }
+
+    @Test
+    fun aRangedBssidWithoutAPinUsesTheSlantSettings() {
+        val primary = "ee:ee:ee:ee:ee:05"
+        val member = "ee:ee:ee:ee:ee:06"
+        val alone = "ee:ee:ee:ee:ee:07"
+        val lines = listOf(
+            line(
+                1,
+                steps = step(1, 1.0, 1.0),
+                bssids = listOf(
+                    obs(primary, -40, 2412, ssid = "lobby", mbssid = listOf(MbssidProfile(member, "lobby"))),
+                    obs(member, -40, 2412, ssid = "lobby")
+                        .copy(rtt = RttFix(status = "success", distanceM = 0.2)),
+                    obs(alone, -40, 2412, ssid = "other")
+                        .copy(rtt = RttFix(status = "success", distanceM = 4.0, distanceStddevM = 0.3)),
+                ),
+            ),
+        )
+        val built = buildVenue(
+            lines,
+            "L",
+            strong(),
+            listOf("lobby"),
+            LevelDrawing.EMPTY,
+            15.0,
+            drawn = { 8.0 to 9.0 },
+            atApOffsetM = 2.5,
+            atApOffsetSigmaM = 0.7,
+            unknownZM = 3.25,
+        )
+        val grouped = built.map.entries.single { it.bssid == primary }
+        assertEquals("estimated", grouped.kind)
+        assertEquals(listOf(member), grouped.members)
+        assertEquals(8.0, grouped.x, 0.01)
+        assertEquals(9.0, grouped.y, 0.01)
+        assertEquals(0.7, grouped.sigmaH, 0.01)
+        assertEquals(3.25, grouped.sigmaV ?: -1.0, 0.01)
+        assertTrue(built.map.entries.none { it.bssid == member })
+        val other = built.map.entries.single { it.bssid == alone }
+        assertEquals("estimated", other.kind)
+        assertEquals(3.25, other.sigmaV ?: -1.0, 0.01)
+        assertTrue(anchorRadios(built.map.entries, "L").all { it.estimate })
     }
 
     @Test
@@ -1536,7 +1585,8 @@ class LevelMapTest {
             listOf("one"),
             LevelDrawing(emptyList(), emptyList(), estimates = listOf(estimate)),
             0.0,
-        ) { null }
+            drawn = { null },
+        )
         assertEquals("b", built.map.radios.single().sourceRun)
         val raw = drawLevel(listOf(scanA, scanB), "L", MapQuery(ShowMode.NONE), useStoredMap = false)
         val stored = drawLevel(listOf(scanA, scanB), "L", MapQuery(ShowMode.NONE))
@@ -1810,8 +1860,9 @@ class LevelMapTest {
 
     @Test
     fun aSavedFloorKeepsPriorEntriesAndPrivateBleDoesNotMatch() {
-        assertFalse(bleAddressStable("40:00:00:00:00:01"))
-        assertFalse(bleAddressStable("00:11:22:33:44:55"))
+        assertTrue(bleAddressStable("40:00:00:00:00:01"))
+        assertTrue(bleAddressStable("00:11:22:33:44:55"))
+        assertFalse(bleAddressStable("42:00:00:00:00:01"))
         assertTrue(bleAddressStable("c0:11:22:33:44:55"))
         assertTrue(bleAddressStable("80:11:22:33:44:55"))
         val random = VenueEntry(
@@ -1821,9 +1872,10 @@ class LevelMapTest {
             y = 0.0,
             sigmaH = 1.0,
             kind = "measured",
-            ble = "40:00:00:00:00:01",
+            ble = "42:00:00:00:00:01",
         )
         assertEquals("id:ble-a", venueMatchKey(random))
+        assertEquals("ble:00:11:22:33:44:55", venueMatchKey(random.copy(ble = "00:11:22:33:44:55")))
         val planned = VenueEntry(
             id = "plan",
             mapId = "L",
@@ -1864,6 +1916,19 @@ class LevelMapTest {
         val kept = merged.entries.single { it.bssid == "bb:bb:bb:bb:bb:02" && it.kind == "measured" }
         assertEquals(2, kept.observations.size)
         assertEquals(5.0, kept.x, 0.0)
+        val ontoReal = mergeVenueFloors(
+            existing.copy(entries = listOf(prior)),
+            VenueMap(
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                entries = listOf(prior.copy(id = "plan2", kind = "planned", x = 9.0, sigmaH = 1.0, observations = emptyList())),
+            ),
+            "L",
+            0.3,
+        )
+        assertEquals("measured", ontoReal.entries.single().kind)
+        assertEquals(0.0, ontoReal.entries.single().x, 0.0)
         val pair = listOf(prior, prior.copy(id = "second", x = 4.0, sigmaH = 3.0))
         val duplicate = mergeVenueFloors(
             existing.copy(entries = pair),

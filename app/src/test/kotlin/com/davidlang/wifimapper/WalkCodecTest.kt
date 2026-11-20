@@ -1825,7 +1825,7 @@ class WalkCodecTest {
         assertNull(parsed.ble[2].x)
         val round = VenueMap.parse(parsed.toJson().toString())
         assertEquals(parsed.ble, round.ble)
-        val built = buildVenue(emptyList(), "L", MapQuery(), emptyList(), LevelDrawing.EMPTY, 15.0) { null }
+        val built = buildVenue(emptyList(), "L", MapQuery(), emptyList(), LevelDrawing.EMPTY, 15.0, drawn = { null })
         assertTrue(built.map.ble.isEmpty())
         val kept = venueWithKeptBle(built.map.copy(ssids = listOf("hall")), parsed)
         assertEquals(listOf("hall"), kept.ssids)

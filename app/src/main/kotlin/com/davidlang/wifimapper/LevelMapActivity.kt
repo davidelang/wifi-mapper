@@ -541,7 +541,12 @@ class LevelMapActivity : Activity() {
         val movingLevel = movingLevelId()
         scaleNote.text = scaleCaption(level, movingLevel)
         refreshResidual(level, movingLevel)
-        if (compare != CompareMode.TOGETHER && compare != CompareMode.BASE && movingLines.isEmpty()) {
+        if (
+            compare != CompareMode.TOGETHER &&
+            compare != CompareMode.BASE &&
+            movingLines.isEmpty() &&
+            !venueNoticeShowing()
+        ) {
             residualView.text = S("Align another walk to compare.")
         }
         updateGroupReport()
@@ -1379,7 +1384,11 @@ class LevelMapActivity : Activity() {
         val pick = selectedStretch
         if (pick == null) {
             if (movingLines.isEmpty() || movingLevel == null) {
-                residualView.text = if (venueMissing) S("That venue file is missing.") else ""
+                residualView.text = when {
+                    venueMissing -> S("That venue file is missing.")
+                    venueNoticeShowing() -> residualView.text
+                    else -> ""
+                }
             }
             return
         }
@@ -1787,6 +1796,9 @@ class LevelMapActivity : Activity() {
         render()
     }
 
+    private fun venueNoticeShowing(): Boolean =
+        this::residualView.isInitialized && residualView.text.toString() == venueDuplicateNotice()
+
     private fun showVenueDuplicate(map: VenueMap, missing: Boolean) {
         if (!this::residualView.isInitialized) return
         val notice = venueDuplicateNotice()
@@ -1820,6 +1832,7 @@ class LevelMapActivity : Activity() {
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
         val (plain, _) = openWalk(level, filters, contention, floorDbm, marginDb)
+        val place = WalkSettings.placeSettings(this)
         val built = buildVenue(
             lines,
             level,
@@ -1827,7 +1840,11 @@ class LevelMapActivity : Activity() {
             markedSsids.toList(),
             plain,
             gpsLimit(),
-        ) { screenPoint(it) }
+            drawn = { screenPoint(it) },
+            atApOffsetM = place.atApOffsetM,
+            atApOffsetSigmaM = place.atApOffsetSigmaM,
+            unknownZM = place.unknownZM,
+        )
         val doc = selectedVenueDoc()
         val existing = doc?.map ?: VenueMap.empty()
         val kept = mergeVenueFloors(

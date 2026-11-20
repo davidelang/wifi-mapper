@@ -63,14 +63,12 @@ fun venueDuplicateNotice(): String =
 
 /**
  * Public or static Bluetooth address. A random private address does not match.
- * Top bits 00 and 01 are private even when the universal bit is clear. Top bits 11 are static.
+ * Top bits 11 are static. Any other universal address is public, including a first octet below 0x80.
  */
 fun bleAddressStable(address: String): Boolean {
     val mac = realMac(address) ?: return false
     val first = mac.substring(0, 2).toIntOrNull(16) ?: return false
-    val top = first and 0xC0
-    if (top == 0x00 || top == 0x40) return false
-    if (top == 0xC0) return true
+    if ((first and 0xC0) == 0xC0) return true
     return first and 0x02 == 0
 }
 
@@ -148,10 +146,13 @@ internal fun applySticky(entry: VenueEntry, incoming: VenueEntry, mergeM: Double
     )
 }
 
-/** Planned plus a real position replaces that one record. The old planned coordinates are dropped. */
+/** A real position replaces one planned record. A planned row does not sit beside that real position. */
 fun foldVenueEntry(entries: List<VenueEntry>, incoming: VenueEntry, mergeM: Double): VenueFold {
     val key = venueMatchKey(incoming)
     val same = entries.filter { venueMatchKey(it) == key }
+    if (incoming.kind == "planned" && same.any { it.kind != "planned" }) {
+        return VenueFold(entries, sameKindDuplicate(entries))
+    }
     if (incoming.kind != "planned") {
         val planned = same.firstOrNull { it.kind == "planned" }
         if (planned != null) {
