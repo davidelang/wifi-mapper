@@ -1272,7 +1272,11 @@ class RecordingActivity : Activity() {
         followButton.setOnClickListener {
             following = true
             followButton.text = S("Following")
-            mapView.follow = true
+            mapWait?.let { wait -> mapView.removeCallbacks(wait) }
+            mapWait = null
+            nextMapDrawAt = 0L
+            mapView.resumeFollow()
+            refreshMap()
         }
         findViewById<Button>(R.id.apply_thresholds).apply {
             text = S("Use these thresholds")

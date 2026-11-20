@@ -61,14 +61,14 @@ class LevelMapView @JvmOverloads constructor(
     private var drawn: Xform? = null
 
     private val unanchoredText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(97, 97, 97)
+        color = Color.rgb(224, 224, 224)
         textSize = dp(11f)
     }
     private val blob = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val openCircle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2f)
-        color = Color.rgb(97, 97, 97)
+        color = Color.rgb(224, 224, 224)
     }
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -80,7 +80,7 @@ class LevelMapView @JvmOverloads constructor(
     private val overlayLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(3f)
-        color = Color.rgb(224, 242, 241)
+        color = Color.rgb(255, 128, 255)
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -90,7 +90,7 @@ class LevelMapView @JvmOverloads constructor(
     }
     private val overlayDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.rgb(0, 105, 92)
+        color = Color.rgb(255, 128, 255)
     }
     private val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -104,10 +104,10 @@ class LevelMapView @JvmOverloads constructor(
     private val estimatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2f)
-        color = Color.rgb(0, 96, 100)
+        color = Color.rgb(128, 222, 255)
     }
     private val estimateText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(0, 96, 100)
+        color = Color.rgb(128, 222, 255)
         textSize = dp(11f)
     }
     private val phonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -146,6 +146,13 @@ class LevelMapView @JvmOverloads constructor(
         panX = 0f
         panY = 0f
         if (follow) follow = false else invalidate()
+    }
+
+    /** A drag leaves the camera where the finger stopped. Follow has to draw again. */
+    fun resumeFollow() {
+        panX = 0f
+        panY = 0f
+        if (follow) invalidate() else follow = true
     }
 
     /** Level switches use a new frame. Keep follow as it is. */
