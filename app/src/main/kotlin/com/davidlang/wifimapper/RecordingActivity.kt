@@ -596,6 +596,15 @@ class RecordingActivity : Activity() {
             notice = S("A run is already open.")
             refresh()
             return
+        } catch (_: com.davidlang.walkformat.WalkFullException) {
+            app.recorder.noteWalkFull()
+            app.endRecording()
+            refresh()
+            return
+        } catch (error: com.davidlang.walkformat.WalkEncodeException) {
+            app.recorder.noteEncodeFailure(error.message)
+            refresh()
+            return
         }
         hub.onLine = onRecorded
         hub.start(

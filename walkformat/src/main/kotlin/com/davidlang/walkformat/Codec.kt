@@ -234,8 +234,8 @@ class WalkWriter(val file: File, val header: Header) {
             while (true) {
                 val n = Engine.livePoses(handle, liveBuf, cap)
                 if (n < 0) {
-                    val need = if (-n > cap) -n else cap * 2
-                    cap = need
+                    if (-n <= cap) return null
+                    cap = -n
                     liveBuf = ByteBuffer.allocateDirect(cap).order(ByteOrder.LITTLE_ENDIAN)
                     continue
                 }
@@ -276,7 +276,12 @@ class WalkWriter(val file: File, val header: Header) {
         if (handle != 0L) return
         file.parentFile?.mkdirs()
         val opened = Engine.open(file.absolutePath, header.text, 0)
-        if (opened < 0) error("walk open " + (-opened))
+        if (opened < 0) {
+            val code = (-opened).toInt()
+            if (code == Engine.FULL) throw WalkFullException()
+            if (code == Engine.ENCODE) throw WalkEncodeException()
+            error("walk open " + code)
+        }
         handle = opened
     }
 }
@@ -313,8 +318,6 @@ fun decodeFrame(header: Header, raw: ByteArray): RawFrame {
     if (map["v"] == null) map["v"] = header.version
     return RawFrame(rec.name, map)
 }
-
-fun assemble(rows: List<RawFrame>): List<RawFrame> = rows
 
 class WalkFile(val header: Header, private val rows: List<RawFrame>) {
     fun pages(): List<PageView> = emptyList()

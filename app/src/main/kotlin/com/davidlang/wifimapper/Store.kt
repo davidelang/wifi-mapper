@@ -1008,8 +1008,8 @@ class WalkRecorder(
         joinPlacement()
         val closing = synchronized(this) {
             if (session != null) {
-                finishRtt()
-                flushUwb()
+                guardWrite { finishRtt() }
+                guardWrite { flushUwb() }
             }
             val open = session ?: return@synchronized null
             val run = openRunId

@@ -1001,14 +1001,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         main.removeCallbacks(positionTick)
         gate.cancel()
         ranging.abandonAll()
-        try {
-            recorder.finishRtt()
-        } catch (_: IllegalStateException) {
-        }
-        try {
-            recorder.flushUwb()
-        } catch (_: IllegalStateException) {
-        }
+        recorder.guardWrite { recorder.finishRtt() }
+        recorder.guardWrite { recorder.flushUwb() }
         val ranger = uwbRanger
         uwbRanger = null
         ranger?.stop()
@@ -1613,10 +1607,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 break
             }
         }
-        try {
-            recorder.sealUwbCycle()
-        } catch (_: IllegalStateException) {
-        }
+        recorder.guardWrite { recorder.sealUwbCycle() }
     }
 
     private fun awaitRanging(seq: Int, timeoutMs: Long) {
@@ -2044,11 +2035,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     private fun writeRtcm(receivedMs: Long, ageMs: Long?, payloadHex: String?, error: String?, gga: String) {
-        try {
-            recorder.addRtcm(clocks(), receivedMs, ageMs, payloadHex, error, gga)
-        } catch (_: IllegalStateException) {
-            return
-        }
+        if (!guardSensor { recorder.addRtcm(clocks(), receivedMs, ageMs, payloadHex, error, gga) }) return
         onLine?.let { main.post(it) }
     }
 
@@ -2748,10 +2735,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     remember(group.scanSeq, item.obs.bssid, fix)
                     writeRtt(group, item, fix, result)
                 }
-                try {
-                    recorder.finishRtt()
-                } catch (_: IllegalStateException) {
-                }
+                recorder.guardWrite { recorder.finishRtt() }
                 synchronized(lock) {
                     inflight.remove(id)
                     lock.notifyAll()
@@ -2819,10 +2803,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             for (item in group.peers) {
                 writeRtt(group, item, requestedFix(item, status), null)
             }
-            try {
-                recorder.finishRtt()
-            } catch (_: IllegalStateException) {
-            }
+            recorder.guardWrite { recorder.finishRtt() }
         }
 
         private fun writeRtt(group: Group, item: PendingAp, fix: RttFix, result: RangingResult?) {
@@ -2831,10 +2812,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val stamp = result?.let { rangingMonoUs(it) }
             val whenClocks = if (stamp != null) Clocks(now.utcMs, stamp, now.gpsUtcOffsetS) else now
             val location = if (stamp != null) recorder.bracketSnapshot(stamp) ?: group.scanSnap else trailSnapshot()
-            try {
-                recorder.noteRtt(whenClocks, item.obs.bssid, fix, location)
-            } catch (_: IllegalStateException) {
-            }
+            recorder.guardWrite { recorder.noteRtt(whenClocks, item.obs.bssid, fix, location) }
         }
 
         private fun rangingMonoUs(result: RangingResult): Long? {

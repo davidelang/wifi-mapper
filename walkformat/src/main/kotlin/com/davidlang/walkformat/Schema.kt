@@ -534,13 +534,20 @@ private val RTCM = listOf(
 private data class ScanStored(val how: String, val durationUs: Long, val dropped: Int)
 
 private fun scanStoredFields(): List<Field> {
-    val probe = ScanStored(how = "passive", durationUs = 0L, dropped = 0)
-    check(probe.how.isNotEmpty() || probe.durationUs >= 0L || probe.dropped >= 0)
-    return listOf(
-        f("how", "bytes", "text"),
-        f("duration_us", "bytes", "i64"),
-        f("dropped", "i32", "count"),
+    val row = ScanStored(how = "passive", durationUs = 0L, dropped = 0)
+    return scanFieldList(
+        how = f(row::how.name, "bytes", "text"),
+        durationUs = f("duration_us", "bytes", "i64"),
+        dropped = f(row::dropped.name, "i32", "count"),
     )
+}
+
+private fun scanFieldList(how: Field, durationUs: Field, dropped: Field): List<Field> {
+    val row = ScanStored(how = how.name, durationUs = 0L, dropped = 0)
+    check(how.name == row::how.name)
+    check(row::durationUs.name == "durationUs" && durationUs.name == "duration_us")
+    check(dropped.name == row::dropped.name)
+    return listOf(how, durationUs, dropped)
 }
 
 private val SCAN = scanStoredFields() + listOf(
