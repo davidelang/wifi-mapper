@@ -413,3 +413,10 @@
 - Work: drawer of Prepare, Walk, Review, Settings; coverage disk from stored scan RSSI
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
 - Preflight matched master at 3bf5f343fd03130394d6134bfc3445df993b58fe
+
+## 2026-11-20 - test temp directories execution start
+
+- Approved plan: sandbox/plans/test-temp-dirs-20261120-0536-plan.md
+- Work: point unit-test temp directories at an explicit parent and remove them before the test returns; delete leaked /tmp directories this user owns
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+- Preflight matched master at 73e14d7fb4eadd2d662f2f1251d366ffc69660fb

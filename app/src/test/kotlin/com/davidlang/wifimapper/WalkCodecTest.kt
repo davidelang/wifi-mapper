@@ -13,7 +13,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -97,6 +96,7 @@ class WalkCodecTest {
             rtt = true,
         )
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info, clocks())
         val run = JSONObject(h.runs.readLines(h.recorder.openRunId!!)[0])
@@ -117,6 +117,9 @@ class WalkCodecTest {
         assertFalse(run.has("location_services"))
         assertFalse(containsJsonNull(run))
         assertEquals("run", run.getString("type"))
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -134,6 +137,7 @@ class WalkCodecTest {
             arcoreInstalled = false,
         )
         val h = harness()
+        try {
         val level = h.recorder.createLevel("A")
         h.recorder.start(level, RunInfo(checks = checks, scanThrottle = true), clocks())
         val run = JSONObject(h.runs.readLines(h.recorder.openRunId!!)[0])
@@ -186,11 +190,15 @@ class WalkCodecTest {
         assertTrue(design.contains("appears only when a check fails"))
         assertTrue(design.contains("Continue starts nothing by itself"))
         assertTrue(design.contains("A missing ARCore install is not stored as the camera being off."))
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
     fun levelSwitchLeavesEarlierLinesAndSecondRunHasItsOwnFile() {
         val h = harness()
+        try {
         val lobbyA = h.recorder.createLevel("Lobby")
         val lobbyB = h.recorder.createLevel("Lobby")
         assertEquals("Lobby", h.catalog.label(lobbyA))
@@ -223,6 +231,9 @@ class WalkCodecTest {
         assertTrue(second.all { it.run == run2 })
         assertTrue(second.none { it.run == run1 })
         assertEquals(listOf("run", "level", "scan"), second.map { it.type })
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -245,6 +256,7 @@ class WalkCodecTest {
         assertEquals(113L, continued.raw)
 
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         h.recorder.noteSteps(100L, 0.0)
@@ -256,11 +268,15 @@ class WalkCodecTest {
         assertEquals(0.0, restarted!!.x, 0.0)
         assertEquals(0.0, restarted.y, 0.0)
         assertEquals(200L, restarted.raw)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
     fun markBssidIsOptional() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         h.recorder.addScan(
@@ -292,11 +308,15 @@ class WalkCodecTest {
         h.recorder.start(level, info(), clocks())
         assertTrue(h.recorder.latestScan.isEmpty())
         assertTrue(h.recorder.marks.isEmpty())
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
     fun pressurePromptDoesNotChangeLevelAndRearmsOnThePick() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel("Floor")
         h.recorder.start(level, info(), clocks())
         assertFalse(h.recorder.onPressure(0.0, 1000.0))
@@ -305,6 +325,7 @@ class WalkCodecTest {
         assertEquals(level, h.recorder.levelId)
 
         val spike = harness()
+        try {
         val spikeLevel = spike.recorder.createLevel(null)
         spike.recorder.start(spikeLevel, info(), clocks())
         assertFalse(spike.recorder.onPressure(0.0, 1000.0))
@@ -314,6 +335,7 @@ class WalkCodecTest {
         assertEquals(spikeLevel, spike.recorder.levelId)
 
         val fast = harness()
+        try {
         val fastLevel = fast.recorder.createLevel(null)
         fast.recorder.start(fastLevel, info(), clocks())
         assertFalse(fast.recorder.onPressure(0.0, 1000.0))
@@ -344,6 +366,15 @@ class WalkCodecTest {
         val levelLine = fast.runs.readLines(fast.recorder.openRunId!!).map { RecordedLine.parse(it) }.last { it.type == "level" }
         assertNull(levelLine.levelPrompt)
         assertEquals(fastLevel, levelLine.level)
+        } finally {
+            fast.root.deleteRecursively()
+        }
+        } finally {
+            spike.root.deleteRecursively()
+        }
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -476,7 +507,8 @@ class WalkCodecTest {
 
     @Test
     fun flushBeforeTheNextLineAndImportKeepsBytes() {
-        val dir = Files.createTempDirectory("wifi-flush").toFile()
+        val dir = TestTemp.create("wifi-flush")
+        try {
         val file = File(dir, "run.wm")
         val writer = com.davidlang.walkformat.WalkWriter(file, com.davidlang.walkformat.Schema.official())
         val one = mapOf(
@@ -502,6 +534,7 @@ class WalkCodecTest {
         assertTrue(file.length() >= synced)
 
         val h = harness("phone-device")
+        try {
         val level = h.recorder.createLevel("Imported")
         h.recorder.start(level, info(), clocks())
         h.recorder.addScan(clocks(), listOf(ap("dd:dd:dd:dd:dd:01", -10, 8L)), null)
@@ -515,6 +548,7 @@ class WalkCodecTest {
         assertNull(h.recorder.openRunId)
         val bytes = h.runs.readBytes(run)
         val other = harness("other-phone")
+        try {
         val dest = File(other.root, "imports/copy.wm")
         other.recorder.importFile(bytes, dest)
         assertArrayEquals(bytes, dest.readBytes())
@@ -527,6 +561,15 @@ class WalkCodecTest {
         assertEquals("Imported", other.catalog.label(level))
         val untouched = h.runs.readBytes(run)
         assertArrayEquals(bytes, untouched)
+        } finally {
+            other.root.deleteRecursively()
+        }
+        } finally {
+            h.root.deleteRecursively()
+        }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test
@@ -586,6 +629,7 @@ class WalkCodecTest {
         assertEquals(false to "fail", rttRequestOutcome(9, 0, anotherInFlight = false, open = true))
 
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         h.recorder.addScan(
@@ -603,6 +647,9 @@ class WalkCodecTest {
         assertEquals(true, parsed.cached)
         assertEquals(false, parsed.resultsUpdated)
         assertEquals("scan", parsed.type)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -616,6 +663,7 @@ class WalkCodecTest {
             addresses = listOf(IpAddress("192.168.1.9", 24, "unique-local")),
         )
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks(), recordAttempts = true)
         h.recorder.addScanAttempt(clocks(utc = 11L, mono = 12L), "timeout", true, linked, 15_000L, 9_000L)
@@ -641,6 +689,9 @@ class WalkCodecTest {
         assertEquals("timeout", again.outcome)
         assertEquals(15_000L, again.scanTimeoutMs)
         assertEquals("lobby", again.association!!.ssid)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -662,6 +713,7 @@ class WalkCodecTest {
         assertFalse(gone.associated)
         assertNull(gone.ssid)
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         val startFacts = associationFacts(true, "\"cafe\"", "AA:BB:CC:DD:EE:10", -55, 5745, listOf(IpAddress("fe80::2", 64, "link-local")))
         h.recorder.start(level, info(), clocks(), startFacts)
@@ -680,6 +732,9 @@ class WalkCodecTest {
         assertEquals("association", short.type)
         assertEquals(false, short.association!!.associated)
         assertFalse(short.text().contains("\"ssid\""))
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -735,6 +790,7 @@ class WalkCodecTest {
     @Test
     fun rttLineStoresTheBssidAndSnapshot() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         val place = LocationSnapshot(steps = StepSample(1L, null, 0.7, 4.0, 5.0))
@@ -754,11 +810,15 @@ class WalkCodecTest {
         assertNull(scan.scanSeq)
         val old = RecordedLine.parse(json.put("scan_seq", 3).toString())
         assertEquals(3, old.scanSeq)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
     fun finishRttKeepsThePublishedScanOnTheLiveSummary() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         val published = BssidObs(
@@ -791,6 +851,9 @@ class WalkCodecTest {
         assertEquals(3.5, stored.rtt!!.distanceM!!, 0.0)
         assertEquals(-42, stored.rssi)
         assertEquals("lobby", stored.ssid)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -808,6 +871,7 @@ class WalkCodecTest {
         assertNull(sourceUpdatingFlag(true, true))
         assertEquals(false, sourceUpdatingFlag(true, false))
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         h.recorder.addPosition(clocks(mono = 1_000L), LocationSnapshot(steps = StepSample(1L, null, 0.7, 0.0, 0.0)))
@@ -826,6 +890,9 @@ class WalkCodecTest {
         val again = RecordedLine.parse(text)
         assertEquals("position", again.type)
         assertEquals(0.0, again.location!!.steps!!.x, 0.0)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -865,6 +932,7 @@ class WalkCodecTest {
     @Test
     fun headingStaysMagneticWithStepsOffAndDeclinationStaysBesideIt() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         assertFalse(h.recorder.positionLost())
@@ -921,11 +989,15 @@ class WalkCodecTest {
         assertEquals(0.0, loc.gpsNorthM!!, 0.0)
         assertEquals("steps", loc.goodSource)
         assertFalse(h.recorder.positionLost())
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
     fun eachGenerationGetsOneAnchorAndDriftPicksTheGoodSource() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info().copy(stepDriftM = 10.0), clocks())
         val run = JSONObject(h.runs.readLines(h.recorder.openRunId!!)[0])
@@ -1019,11 +1091,15 @@ class WalkCodecTest {
         assertNull(scanLine.location)
         assertEquals("fail", scanLine.bssids.orEmpty().first { it.bssid == "aa:aa:aa:aa:aa:01" }.rtt!!.status)
         assertEquals(scan, range)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
     fun rttBracketDoesNotResetDriftOrWipeAGpsPlace() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         h.recorder.noteSteps(100L, 0.0)
@@ -1071,11 +1147,15 @@ class WalkCodecTest {
         h.recorder.addPosition(clocks(), LocationSnapshot(steps = StepSample(120L, 0.0, 0.75, 1.0, 1.0)))
         assertEquals("steps", h.recorder.latestPosition()!!.location!!.goodSource)
         assertEquals(0.0, h.recorder.latestPosition()!!.location!!.stepDriftM!!, 0.0)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
     fun absentGpsDoesNotInheritTheStopAndRttKeepsTheLastFailure() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         val still = StepSample(1L, 0.0, 0.7, 1.0, 2.0)
@@ -1185,11 +1265,15 @@ class WalkCodecTest {
         assertEquals(2, thenFail.attempts)
         assertEquals(1, thenFail.successes)
         assertEquals(true, thenFail.mc)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
     fun aFullFileStaysNotedUntilTheNextWalkStarts() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         assertFalse(h.recorder.walkFull)
@@ -1202,6 +1286,9 @@ class WalkCodecTest {
         assertFalse(h.recorder.walkFull)
         assertNotNull(h.recorder.openRunId)
         h.recorder.close()
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -1342,7 +1429,9 @@ class WalkCodecTest {
         assertEquals(1, kept.size)
         assertEquals("scan", kept[0].type)
         val plain = good.toByteArray(Charsets.UTF_8)
-        val walk = File(Files.createTempDirectory("wifi-names").toFile(), "walk.wm")
+        val namesDir = TestTemp.create("wifi-names")
+        try {
+        val walk = File(namesDir, "walk.wm")
         val writer = com.davidlang.walkformat.WalkWriter(walk, com.davidlang.walkformat.Schema.official())
         writer.append(
             "scan",
@@ -1376,11 +1465,15 @@ class WalkCodecTest {
             out.closeEntry()
         }
         assertEquals(listOf("one.wm", "notes/two.wm"), listWalkNames("bundle.zip", zip.toByteArray()))
+        } finally {
+            namesDir.deleteRecursively()
+        }
     }
 
     @Test
     fun runLineRecordsTimersVersionAndOffSourcesWithoutAnExtraStartLine() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         val facts = Association(associated = false)
         h.recorder.start(
@@ -1414,6 +1507,9 @@ class WalkCodecTest {
         assertFalse(run.has("steps_off"))
         assertEquals(false, run.getJSONObject("association").getBoolean("associated"))
         assertFalse(containsJsonNull(run))
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -1458,6 +1554,7 @@ class WalkCodecTest {
         assertNull(readLinkLldp())
 
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         val placed = h.recorder.addMark(
@@ -1501,6 +1598,9 @@ class WalkCodecTest {
         assertTrue(jsonEquals(later.toJson(), again.toJson()))
         val onMark = rows.last { it.seq == placed }
         assertEquals("chassis-1", RecordedLine.parse(onMark.text()).lldpChassis)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -1550,6 +1650,7 @@ class WalkCodecTest {
         assertFalse(rememberLldpListen(seen, LldpId(" ", null, null), "aa:aa:aa:aa:aa:01"))
 
         val h = harness()
+        try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
         val heard = h.recorder.addHeardLldp(
@@ -1668,6 +1769,9 @@ class WalkCodecTest {
         assertEquals(8L, stampedLine.toJson().getLong("mono_us"))
         val roundTrip = RecordedLine.parse(stampedLine.text())
         assertEquals(stamped, roundTrip.bleAds!!.single())
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -1753,6 +1857,7 @@ class WalkCodecTest {
         assertTrue(bleScanWanted(true, listOf("aa:bb:cc:dd:ee:ff")))
         assertFalse(bleScanWanted(false, listOf("aa:bb:cc:dd:ee:ff")))
         val h = harness()
+        try {
         val level = h.recorder.createLevel("A")
         h.recorder.setBleLive(false, listOf("aa:bb:cc:dd:ee:ff"))
         h.recorder.start(level, RunInfo(bleRecord = false, bleAllow = listOf("aa:bb:cc:dd:ee:ff")), clocks())
@@ -1775,6 +1880,7 @@ class WalkCodecTest {
         assertTrue(levelLine.getBoolean("ble_record"))
         assertFalse(levelLine.has("ble_reason"))
         val h2 = harness()
+        try {
         val level2 = h2.recorder.createLevel("C")
         h2.recorder.setBleLive(true, emptyList())
         h2.recorder.start(level2, RunInfo(bleRecord = true, bleAllow = emptyList()), clocks())
@@ -1815,11 +1921,18 @@ class WalkCodecTest {
         assertTrue(design.contains("Off leaves UWB and other Bluetooth use running."))
         assertTrue(design.contains("With no list, the box defaults off until the user turns it on."))
         assertTrue(design.contains("The user is never asked to type a MAC."))
+        } finally {
+            h2.root.deleteRecursively()
+        }
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
     fun startRecordsNoneOrTheChosenVenueFile() {
         val h = harness()
+        try {
         val level = h.recorder.createLevel("A")
         val ignored = VenueMap(listOf("lobby"), emptyList(), emptyList())
         h.recorder.start(level, RunInfo(venueNone = true), clocks(), venue = ignored)
@@ -1835,6 +1948,7 @@ class WalkCodecTest {
         assertTrue(h.recorder.venueForLevel(level).ssids.isEmpty())
         h.recorder.close()
         val h2 = harness()
+        try {
         val level2 = h2.recorder.createLevel("B")
         val map = VenueMap(listOf("lobby"), emptyList(), emptyList(), listOf(VenueBle("aa:bb:cc:dd:ee:ff")))
         h2.recorder.start(
@@ -1865,6 +1979,12 @@ class WalkCodecTest {
         assertFalse(levelLine.has("venue_source"))
         assertTrue(h2.recorder.venueForLevel(next).ssids.isEmpty())
         assertEquals(listOf("lobby"), h2.recorder.venueForLevel(level2).ssids)
+        } finally {
+            h2.root.deleteRecursively()
+        }
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -1949,6 +2069,7 @@ class WalkCodecTest {
 
     private fun sampleLinesOfEachType(): List<JSONObject> {
         val h = harness()
+        try {
         val level = h.recorder.createLevel("Floor 1")
         val assoc = Association(
             associated = true,
@@ -2136,6 +2257,9 @@ class WalkCodecTest {
             ),
         )
         return written + JSONObject(rich.text()) + combinedSamples()
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     private fun combinedSamples(): List<JSONObject> {
@@ -2538,7 +2662,7 @@ class WalkCodecTest {
     }
 
     private fun harness(device: String = "device-1"): Harness {
-        val root = Files.createTempDirectory("wifi-walk").toFile()
+        val root = TestTemp.create("wifi-walk")
         val runs = DirectoryRuns(File(root, "runs"))
         val catalog = LevelCatalog(File(root, "levels.json"))
         return Harness(root, runs, catalog, WalkRecorder(runs, catalog, device))

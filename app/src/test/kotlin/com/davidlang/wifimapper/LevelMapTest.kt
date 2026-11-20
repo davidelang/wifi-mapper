@@ -1,7 +1,6 @@
 package com.davidlang.wifimapper
 
 import java.io.File
-import java.nio.file.Files
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.cos
@@ -932,7 +931,7 @@ class LevelMapTest {
         assertTrue(lines.all { it.mapX == null && it.mapY == null })
         assertTrue(built.map.radios.none { it.bssid == "bb:bb:bb:bb:bb:02" })
         assertEquals(listOf("lobby"), built.map.ssids)
-        val dir = Files.createTempDirectory("venue-ssid").toFile()
+        val dir = TestTemp.create("venue-ssid")
         try {
             val first = VenueFiles.create(dir, "L", "Lobby", "saved", 10L, "id-l", built.map)
             val second = VenueFiles.create(dir, "M", "Other", "saved", 11L, "id-m", VenueMap(listOf("other"), emptyList(), emptyList()))
@@ -952,7 +951,7 @@ class LevelMapTest {
 
     @Test
     fun venueFilesAdoptImportAndKeepAnUnplacedRadio() {
-        val dir = Files.createTempDirectory("venue-files").toFile()
+        val dir = TestTemp.create("venue-files")
         val previous = VenueFiles.writeText
         try {
             val legacyMap = VenueMap(
@@ -972,7 +971,7 @@ class LevelMapTest {
             assertEquals("saved", adopted.source)
             assertEquals(expectedMs, adopted.savedMs)
             assertTrue(sameVenueBody(legacyMap, adopted.map))
-            val failedDir = Files.createTempDirectory("venue-fail").toFile()
+            val failedDir = TestTemp.create("venue-fail")
             try {
                 val old = File(failedDir, venueFileName("L"))
                 old.writeText(legacyMap.toJson().toString(), Charsets.UTF_8)

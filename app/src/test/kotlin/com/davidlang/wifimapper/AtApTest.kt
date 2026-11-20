@@ -7,7 +7,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import java.nio.file.Files
 
 class AtApTest {
     @Test
@@ -84,6 +83,7 @@ class AtApTest {
     @Test
     fun markRecordsWhetherRttOrRssiProposedIt() {
         val h = recorder()
+        try {
         val level = h.recorder.createLevel("A")
         h.recorder.start(level, RunInfo(), clocks())
         val inRange = AtApCandidate("aa:aa:aa:aa:aa:01", -80, 5955, "6", distanceM = 4.0)
@@ -115,6 +115,9 @@ class AtApTest {
         assertEquals("6", written[1].getJSONArray("candidates").getJSONObject(1).getString("band"))
         assertEquals("rtt", RecordedLine.parse(written[0].toString()).rank)
         assertEquals("rssi", RecordedLine.parse(written[1].toString()).rank)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -203,6 +206,7 @@ class AtApTest {
         assertEquals(0, choice!!.index)
         assertFalse(choice.markOverride)
         val h = recorder()
+        try {
         val level = h.recorder.createLevel("A")
         h.recorder.start(level, RunInfo(), clocks())
         if (choice != null) {
@@ -220,17 +224,24 @@ class AtApTest {
         val mark = marks(h).single()
         assertFalse(mark.getBoolean("override"))
         assertEquals("aa:aa:aa:aa:aa:01", mark.getString("chosen_bssid"))
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
     fun rejectedSearchWritesNoMark() {
         assertNull(atApChoice(confirmOn = true, pickedIndex = 1, left = true))
         val h = recorder()
+        try {
         val level = h.recorder.createLevel("A")
         h.recorder.start(level, RunInfo(), clocks())
         val choice = atApChoice(confirmOn = true, pickedIndex = 1, left = true)
         if (choice != null) h.recorder.addMark(clocks(), "x", null, "aa:aa:aa:aa:aa:01")
         assertTrue(marks(h).isEmpty())
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -312,6 +323,7 @@ class AtApTest {
         assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/AtAp.kt").readText().contains("no RTT"))
 
         val h = recorder()
+        try {
         val level = h.recorder.createLevel("A")
         h.recorder.start(level, RunInfo(), clocks())
         val generation = ArGeneration()
@@ -347,6 +359,9 @@ class AtApTest {
         assertEquals(3.0, written[0].location!!.arcore!!.pose.tx, 0.0)
         assertEquals(0.0, written[0].posStart!!.arcore!!.pose.tx, 0.0)
         assertNull(written[1].moved)
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     @Test
@@ -476,6 +491,7 @@ class AtApTest {
     @Test
     fun beaconPositionIsJudgedWhenTheScanIsStored() {
         val h = recorder()
+        try {
         val here = h.recorder.createLevel("L1")
         val other = h.recorder.createLevel("Elsewhere")
         val box = VenueMap(
@@ -570,6 +586,9 @@ class AtApTest {
         assertNull(old.bssids!!.single().beaconPositionReason)
         assertNull(old.bssids!!.single().apNameSource)
         assertEquals(1, old.toJson().getInt("v"))
+        } finally {
+            h.root.deleteRecursively()
+        }
     }
 
     private fun ciscoName(name: String): ByteArray {
@@ -664,15 +683,15 @@ class AtApTest {
     }
 
     private fun recorder(): Harness {
-        val root = Files.createTempDirectory("at-ap").toFile()
+        val root = TestTemp.create("at-ap")
         val runs = DirectoryRuns(File(root, "runs"))
         val catalog = LevelCatalog(File(root, "levels.json"))
-        return Harness(runs, WalkRecorder(runs, catalog, "device"))
+        return Harness(root, runs, WalkRecorder(runs, catalog, "device"))
     }
 
     private fun marks(h: Harness): List<JSONObject> {
         return h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }.filter { it.getString("type") == "mark" }
     }
 
-    private class Harness(val runs: DirectoryRuns, val recorder: WalkRecorder)
+    private class Harness(val root: File, val runs: DirectoryRuns, val recorder: WalkRecorder)
 }

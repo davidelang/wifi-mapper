@@ -8,7 +8,27 @@ fi
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 src="$here/lldp-listen.c"
 dest="$here/../jniLibs"
-tmp=$(mktemp -d)
+
+# TMPDIR unless that path is the ram disk (/tmp or /var/tmp); otherwise app/build.
+pick_parent() {
+  raw=${TMPDIR:-}
+  resolved=
+  if [ -n "$raw" ]; then
+    resolved=$(CDPATH= cd -- "$raw" 2>/dev/null && pwd -P) || resolved=
+  fi
+  case "$resolved" in
+    /tmp|/tmp/*|/var/tmp|/var/tmp/*|"")
+      fallback=$here/../../../build
+      mkdir -p "$fallback"
+      (CDPATH= cd -- "$fallback" && pwd -P)
+      ;;
+    *)
+      printf '%s\n' "$resolved"
+      ;;
+  esac
+}
+parent=$(pick_parent)
+tmp=$(mktemp -d "$parent/lldp-listen.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 build_one() {

@@ -8,7 +8,6 @@ import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.hypot
 import java.io.File
-import java.nio.file.Files
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -138,7 +137,8 @@ class GnssCorrectionTest {
         val wrapTow = 604_800_000L - 2_000L
         val wrapReceived = 315964800000L + 604_800_000L + 1_000L - leap * 1000L
         assertEquals(3_000L, rtcmAgeMs(wrapReceived, wrapTow, leap))
-        val root = Files.createTempDirectory("gnss-age").toFile()
+        val root = TestTemp.create("gnss-age")
+        try {
         val runs = DirectoryRuns(File(root, "runs"))
         val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "device")
         val level = recorder.createLevel("Floor")
@@ -160,6 +160,9 @@ class GnssCorrectionTest {
         assertEquals("gps", RecordedLine.parse(aged).rtcmGga)
         assertNull(RecordedLine.parse(plain).rtcmAgeMs)
         assertEquals("none", RecordedLine.parse(plain).rtcmGga)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -260,7 +263,8 @@ class GnssCorrectionTest {
         val result = correctionResult(garbage, epoch(1), null, 0L, 180_000L)
         assertEquals(1, result.messages.size)
         assertNull(result.fix)
-        val root = Files.createTempDirectory("gnss-rtcm").toFile()
+        val root = TestTemp.create("gnss-rtcm")
+        try {
         val runs = DirectoryRuns(File(root, "runs"))
         val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "device")
         val level = recorder.createLevel("Floor")
@@ -272,6 +276,9 @@ class GnssCorrectionTest {
         val run = lines.first { it.contains("\"type\":\"run\"") }
         assertTrue(run.contains("\"gnss_measurements\":false"))
         assertFalse(run.contains("\"gnss\""))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

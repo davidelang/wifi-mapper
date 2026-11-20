@@ -230,7 +230,8 @@ class StretchPlaceTest {
 
     @Test
     fun aLowerResidualGradeKeepsTheDrawnPlacementUntilAFitIsInsideTheLimit() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-residual").toFile()
+        val root = TestTemp.create("stretch-residual")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
@@ -270,6 +271,9 @@ class StretchPlaceTest {
         assertEquals(GRADE_SOLID, raised.grade)
         assertTrue((raised.movingCount ?: 0) > 2)
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -416,7 +420,8 @@ class StretchPlaceTest {
 
     @Test
     fun aLaterFieldDoesNotRewriteAnEarlierStretch() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-field").toFile()
+        val root = TestTemp.create("stretch-field")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
@@ -461,6 +466,9 @@ class StretchPlaceTest {
         assertEquals(placed.yawRad, written.yawRad)
         assertEquals(40.0, written.fieldUt!!, 0.0)
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -570,7 +578,8 @@ class StretchPlaceTest {
 
     @Test
     fun aSameRankGpsJumpDoesNotShiftTheMapAndRawSamplesStay() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-place").toFile()
+        val root = TestTemp.create("stretch-place")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
@@ -616,6 +625,9 @@ class StretchPlaceTest {
         val again = RecordedLine.parse(rows.last { it.type == "placement" }.text())
         assertEquals(placed.grade, again.placement!!.grade)
         assertEquals(placed.tx, again.placement!!.tx, 0.0)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -690,7 +702,8 @@ class StretchPlaceTest {
 
     @Test
     fun aGpsFixPastThreeSigmaStaysInTheFile() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-outlier").toFile()
+        val root = TestTemp.create("stretch-outlier")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
@@ -725,11 +738,15 @@ class StretchPlaceTest {
         assertTrue(rejected.residualM > 6.0)
         assertTrue(rows.any { it.type == "position" && it.seq == bad.seq && it.location!!.gps != null })
         assertTrue(rows.joinToString("\n") { it.text() }.contains("rejected_seq"))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
     fun aRecordedUwbRangeSolvesANode() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-uwb").toFile()
+        val root = TestTemp.create("stretch-uwb")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1_000L))
@@ -784,6 +801,9 @@ class StretchPlaceTest {
         assertEquals(placed.ty, latest.ty, 1e-6)
         val stored = after.last { it.location?.uwb.orEmpty().any { sight -> sight.distanceM == null } }
         assertEquals("arcore", stored.location!!.goodSource)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -816,7 +836,8 @@ class StretchPlaceTest {
 
     @Test
     fun openingWalkIsWeakAndSolid() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-open").toFile()
+        val root = TestTemp.create("stretch-open")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
@@ -874,11 +895,15 @@ class StretchPlaceTest {
         assertEquals(2, second.anchor!!.generation)
         assertEquals("magnetic", second.anchor!!.source)
         assertEquals(0.3, second.anchor!!.heading!!, 0.0)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
     fun aLaterGpsFixRefitsTheOpeningStretch() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-open-gps").toFile()
+        val root = TestTemp.create("stretch-open-gps")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
@@ -912,6 +937,9 @@ class StretchPlaceTest {
         assertEquals(5.0, raw.location!!.arcore!!.pose.tx, 0.0)
         assertFalse(recorder.positionLost())
         assertEquals(level, raw.level)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -980,7 +1008,8 @@ class StretchPlaceTest {
         assertTrue(placementLineDue(base, base.copy(nearLabel = "Hall"), 0.0, 0.0))
         assertFalse(placementLineDue(base, base.copy(residualM = 1.0), 0.0, 0.0))
 
-        val root = java.nio.file.Files.createTempDirectory("stretch-threshold").toFile()
+        val root = TestTemp.create("stretch-threshold")
+        try {
         val runs = DirectoryRuns(File(root, "runs"))
         val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
@@ -1056,11 +1085,15 @@ class StretchPlaceTest {
         assertEquals(written.tx, stayed.tx, 1e-6)
         assertEquals(written.ty, stayed.ty, 1e-6)
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
     fun manyPositionLinesDoNotSolveTheWholeWalkOnceEach() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-many").toFile()
+        val root = TestTemp.create("stretch-many")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1))
@@ -1080,11 +1113,15 @@ class StretchPlaceTest {
             countFullWalkSolves = false
             recorder.close()
         }
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
     fun appendReturnsWithoutWaitingAndALaterLineIsTheNextPass() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-worker").toFile()
+        val root = TestTemp.create("stretch-worker")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1))
@@ -1146,6 +1183,9 @@ class StretchPlaceTest {
         val placed = live.drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
         assertEquals(GRADE_STRONG, placed.grade)
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -1159,7 +1199,8 @@ class StretchPlaceTest {
 
     @Test
     fun aLineUpdatesItsStretchAndNotAnUnrelatedOne() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-touch").toFile()
+        val root = TestTemp.create("stretch-touch")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
@@ -1235,11 +1276,15 @@ class StretchPlaceTest {
         assertEquals(second.scale, moved.scale, 0.0)
         assertEquals(second.yawRad, moved.yawRad)
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
     fun aGpsFixUpdatesAStretchThatUsesItAsASurveyDistance() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-survey-gps").toFile()
+        val root = TestTemp.create("stretch-survey-gps")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         val venue = VenueMap(
@@ -1291,11 +1336,15 @@ class StretchPlaceTest {
         assertEquals(GRADE_WEAK, openPlace.grade)
         assertTrue(hypot(before.tx - openPlace.tx, before.ty - openPlace.ty) > PLACE_WRITE_M)
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
     fun aGpsFixThatMovesASampleAcrossTheSurveyGate() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-survey-sample").toFile()
+        val root = TestTemp.create("stretch-survey-sample")
+        try {
         val runs = DirectoryRuns(File(root, "runs"))
         val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
@@ -1397,6 +1446,9 @@ class StretchPlaceTest {
         } finally {
             countFullWalkSolves = false
             recorder.close()
+        }
+        } finally {
+            root.deleteRecursively()
         }
     }
 
@@ -1584,7 +1636,8 @@ class StretchPlaceTest {
 
     @Test
     fun theFirstFixWritesTheGpsOriginAndALaterFixKeepsIt() {
-        val root = java.nio.file.Files.createTempDirectory("gps-origin").toFile()
+        val root = TestTemp.create("gps-origin")
+        try {
         val runs = DirectoryRuns(File(root, "runs"))
         val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
@@ -1621,6 +1674,9 @@ class StretchPlaceTest {
         assertEquals(north, moved.gpsNorthM!!, 0.05)
         assertEquals(runBefore, runs.readLines(runId).first())
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -1813,7 +1869,8 @@ class StretchPlaceTest {
         assertEquals(true, placed(20.0).compassRejected)
         assertNull(placed(40.0).compassRejected)
         assertNull(placed(20.0, PlaceSettings(fieldUtMin = 10.0)).compassRejected)
-        val root = java.nio.file.Files.createTempDirectory("field-band").toFile()
+        val root = TestTemp.create("field-band")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(fieldUtMin = 20.0, fieldUtMax = 70.0), Clocks(1, 1))
@@ -1822,6 +1879,9 @@ class StretchPlaceTest {
         assertEquals(70.0, run.getDouble("field_ut_max"), 0.0)
         assertEquals(1, run.getInt("v"))
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -1991,7 +2051,8 @@ class StretchPlaceTest {
 
     @Test
     fun onePlacementErrorLinePerClassAndTheNextPassStillRuns() {
-        val root = java.nio.file.Files.createTempDirectory("placement-error").toFile()
+        val root = TestTemp.create("placement-error")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
@@ -2031,6 +2092,9 @@ class StretchPlaceTest {
         assertTrue(recorder.recordedLines().any { it.type == "placement" })
         recorder.placementPassHook = null
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -2210,7 +2274,8 @@ class StretchPlaceTest {
 
     @Test
     fun openSettingsStayOnTheRunLineAndASaveDoesNotRewriteIt() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-save").toFile()
+        val root = TestTemp.create("stretch-save")
+        try {
         val runs = DirectoryRuns(File(root, "runs"))
         val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
@@ -2254,11 +2319,15 @@ class StretchPlaceTest {
             countFullWalkSolves = false
             recorder.close()
         }
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
     fun waitLldpReturnsTheAppendedLineAndTimesOut() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-lldp").toFile()
+        val root = TestTemp.create("stretch-lldp")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1))
@@ -2275,11 +2344,15 @@ class StretchPlaceTest {
         assertEquals("lldp", found.get()!!.type)
         assertNull(recorder.awaitNextLldp(40))
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
     fun aSharedGpsTimeUsesTheBracketedPose() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-shared-time").toFile()
+        val root = TestTemp.create("stretch-shared-time")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
@@ -2339,11 +2412,15 @@ class StretchPlaceTest {
         assertEquals(item.headingDriftRadPerM, got.headingDriftRadPerM)
         assertEquals(item.into ?: INTO_WALK, got.into ?: INTO_WALK)
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
     fun aLongWalkStaysFastAndAgreesWithOneFullSolve() {
-        val root = java.nio.file.Files.createTempDirectory("stretch-long").toFile()
+        val root = TestTemp.create("stretch-long")
+        try {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
@@ -2443,6 +2520,9 @@ class StretchPlaceTest {
         assertEquals(item.placement.headingDriftRadPerM, got.headingDriftRadPerM)
         assertEquals(item.placement.into ?: INTO_WALK, got.into ?: INTO_WALK)
         recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     private fun solve(
