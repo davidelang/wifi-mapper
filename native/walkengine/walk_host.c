@@ -47,8 +47,11 @@ static const char HEADER[] =
     "bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n"
     "record scan 5 v u8 count seq i32 count utc_ms bytes i64 mono_us bytes i64 "
     "bssids list object (bssid bytes text rssi i8 dbm freq_mhz u16 mhz ssid bytes text channel_width bytes text "
-    "center_freq0_mhz i32 mhz center_freq1_mhz i32 mhz capabilities bytes text "
-    "ies list object (id i32 count hex bytes hex) rtt object (status bytes text distance_m f64 m attempts i32 count successes i32 count) "
+    "center_freq0_mhz i32 mhz center_freq1_mhz i32 mhz "
+    "freq_khz u32 khz centre0_khz u32 khz centre1_khz u32 khz width_khz u32 khz "
+    "capabilities bytes text "
+    "rtt object (status bytes text distance_m f64 m attempts i32 count successes i32 count) "
+    "ies list object (id i32 count hex bytes hex) "
     "heard_us bytes i64) "
     "uwb list object (address bytes text distance_m f64 m bssid bytes text)\n"
     "record note 6 seq i32 count\n"
@@ -402,6 +405,52 @@ static void expect_dump_stops_and_resyncs(const char *dir) {
     remove(path);
 }
 
+static void expect_prefix_mismatch_fails(const char *dir) {
+    char path[512];
+    Walk *w = NULL;
+    static const char bad[] =
+        "WMAP 2\n"
+        "byte_order little-endian\n"
+        "endian little\n"
+        "length_counts payload_bytes\n"
+        "frame u32le length, u16le type, payload[length], u32le crc32\n"
+        "checksum crc32 of the type u16 and the payload; the length is not covered\n"
+        "end_offset dual_slot u64le end, u32le crc32 of those 8 bytes, u32le generation; two slots; the higher valid generation wins\n"
+        "end_slots begin immediately after the header text\n"
+        "presence bitmap little-endian; bit 0 of byte 0 is field 0\n"
+        "compact u8 u16 u32 u64 i8 i16 i32 i64 f32 f64\n"
+        "bytes u32le count then octets\n"
+        "list u32le count then items\n"
+        "unknown_record skip by frame length when the checksum matches\n"
+        "bssid 6 octets\n"
+        "ssid u8 length then octets; 255 means omitted\n"
+        "rssi i8 dBm\n"
+        "channel u8\n"
+        "band 2 bits: 0=2.4 1=5 2=6; bit 2 marks a frequency escape\n"
+        "width u8 code\n"
+        "escape three u32le kHz values\n"
+        "capabilities u16 length then octets; 65535 means omitted\n"
+        "ies u32 count\n"
+        "rtt on the bssid: u8 present, then the rtt object\n"
+        "bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n"
+        "record scan 5 v u8 count seq i32 count utc_ms bytes i64 mono_us bytes i64 "
+        "bssids list object (bssid bytes text rssi i8 dbm freq_mhz u16 mhz ssid bytes text channel_width bytes text "
+        "center_freq0_mhz i32 mhz center_freq1_mhz i32 mhz "
+        "freq_khz u32 khz centre0_khz u32 khz centre1_khz u32 khz width_khz u32 khz "
+        "capabilities bytes text "
+        "ies list object (id i32 count hex bytes hex) "
+        "rtt object (status bytes text distance_m f64 m attempts i32 count successes i32 count) "
+        "heard_us bytes i64) "
+        "uwb list object (address bytes text distance_m f64 m bssid bytes text)\n"
+        "END-HEADER\n";
+    snprintf(path, sizeof(path), "%s/prefix.wm", dir);
+    remove(path);
+    expect(walk_open(&w, path, bad, 1 << 20) == WALK_OK, "prefix mismatch opens");
+    expect(append_val(w, "scan", scan_map()) == WALK_ENCODE, "prefix mismatch fails the round trip");
+    if (w != NULL) walk_close(w);
+    remove(path);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     char path[512];
@@ -647,6 +696,11 @@ int main(int argc, char **argv) {
     expect(walk_pos_read(got, 4) == 0, "give-up read reports failure");
     expect(got[0] == 9, "give-up read does not return a pose");
     walk_pos_test_repair();
+    walk_pos_test_churn();
+    got[0] = 9;
+    expect(walk_pos_read(got, 4) == 0, "changing even sequence reports failure");
+    expect(got[0] == 9, "changing even sequence does not return a pose");
+    walk_pos_test_repair();
     expect(walk_jni_len(12) == WALK_OK && walk_jni_len(1ull << 31) == WALK_ENCODE, "frame length that does not fit jint is encode");
     expect(walk_refilter_open(&filt, 100000) == WALK_OK, "refilter");
     expect(walk_refilter_step(filt, 8, &generation, &done) == WALK_OK, "step");
@@ -803,6 +857,7 @@ int main(int argc, char **argv) {
             free(dump);
         }
         expect_dump_stops_and_resyncs(dir);
+        expect_prefix_mismatch_fails(dir);
     }
     free(file);
     free(jsonl);

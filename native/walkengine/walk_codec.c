@@ -212,17 +212,32 @@ static int decode_fields(const Field *fields, int nfields, const uint8_t *p, int
 
 static int encode_one(const Field *field, const Val *value, Buf *b);
 
+static const char *const BSSID_PREFIX[] = {
+    "bssid", "rssi", "freq_mhz", "ssid", "channel_width", "center_freq0_mhz", "center_freq1_mhz",
+    "freq_khz", "centre0_khz", "centre1_khz", "width_khz", "capabilities", "rtt", "ies",
+};
+
+static int prefix_len(void) { return (int)(sizeof(BSSID_PREFIX) / sizeof(BSSID_PREFIX[0])); }
+
 static int compact_name(const char *name) {
-    static const char *names[] = {
-        "bssid", "rssi", "freq_mhz", "ssid", "channel_width", "center_freq0_mhz",
-        "center_freq1_mhz", "capabilities", "ies", "rtt",
-        "freq_khz", "centre0_khz", "centre1_khz", "width_khz", NULL
-    };
     int i;
-    for (i = 0; names[i] != NULL; i++) {
-        if (strcmp(name, names[i]) == 0) return 1;
+    for (i = 0; i < prefix_len(); i++) {
+        if (strcmp(name, BSSID_PREFIX[i]) == 0) return 1;
     }
     return 0;
+}
+
+/* The compact names, in field-list order, are the prefix layout. A different order or set fails. */
+static int prefix_matches(const Field *fields, int nfields) {
+    int i;
+    int k = 0;
+    int n = prefix_len();
+    for (i = 0; i < nfields; i++) {
+        if (!compact_name(fields[i].name)) continue;
+        if (k >= n || strcmp(fields[i].name, BSSID_PREFIX[k]) != 0) return 0;
+        k++;
+    }
+    return k == n;
 }
 
 static int field_known(const Field *fields, int n, const char *name) {
@@ -416,6 +431,7 @@ static int encode_bssid(const Field *fields, int nfields, const Val *map, Buf *b
     int tails;
     int ti;
     int bit_i;
+    if (!prefix_matches(fields, nfields)) return -1;
     if (reject_unknown(fields, nfields, map) != 0) return -1;
     if (parse_mac(as_str(val_map_get(map, "bssid")), mac) != 0) return -1;
     rssi = (int)as_i64(val_map_get(map, "rssi"), &ok);
@@ -818,6 +834,7 @@ static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int 
     uint8_t *bits = NULL;
     int ti;
     int bit_i;
+    if (!prefix_matches(fields, nfields)) return -1;
     if (*io + 7 > n) return -1;
     memcpy(mac, p + *io, 6);
     *io += 6;

@@ -582,7 +582,7 @@ class RecordingActivity : Activity() {
             uwbAzimuth = uwbAngles?.first,
             uwbElevation = uwbAngles?.second,
         )
-        try {
+        val started = try {
             app.recorder.start(
                 id,
                 caps,
@@ -596,13 +596,9 @@ class RecordingActivity : Activity() {
             notice = S("A run is already open.")
             refresh()
             return
-        } catch (_: com.davidlang.walkformat.WalkFullException) {
-            app.recorder.noteWalkFull()
-            app.endRecording()
-            refresh()
-            return
-        } catch (error: com.davidlang.walkformat.WalkEncodeException) {
-            app.recorder.noteEncodeFailure(error.message)
+        }
+        if (!started) {
+            if (app.recorder.walkFull) app.endRecording()
             refresh()
             return
         }

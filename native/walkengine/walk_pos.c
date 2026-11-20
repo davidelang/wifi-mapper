@@ -11,6 +11,7 @@ static struct {
 } slots[3];
 
 static uint32_t published;
+static int churn;
 
 void walk_pos_publish(const double *fields, int n) {
     uint32_t cur = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
@@ -37,23 +38,25 @@ int walk_pos_read(double *fields, int n) {
     double local[POS_FIELDS];
     if (n > POS_FIELDS) n = POS_FIELDS;
     if (n < 0) n = 0;
-    do {
+    while (spins <= 1000) {
         idx = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
         seq1 = __atomic_load_n(&slots[idx].seq, __ATOMIC_ACQUIRE);
-        if (seq1 & 1u) {
-            if (++spins > 1000) return 0;
-            continue;
+        if ((seq1 & 1u) == 0) {
+            for (i = 0; i < n; i++) local[i] = slots[idx].fields[i];
+            if (churn) __atomic_store_n(&slots[idx].seq, seq1 + 2, __ATOMIC_RELEASE);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            seq2 = __atomic_load_n(&slots[idx].seq, __ATOMIC_ACQUIRE);
+            if (seq1 == seq2 && (seq2 & 1u) == 0) {
+                for (i = 0; i < n; i++) fields[i] = local[i];
+                return 1;
+            }
         }
-        for (i = 0; i < n; i++) local[i] = slots[idx].fields[i];
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        seq2 = __atomic_load_n(&slots[idx].seq, __ATOMIC_ACQUIRE);
-        if (seq1 == seq2 && (seq2 & 1u) == 0) {
-            for (i = 0; i < n; i++) fields[i] = local[i];
-            return 1;
-        }
-    } while (spins <= 1000);
+        spins++;
+    }
     return 0;
 }
+
+void walk_pos_test_churn(void) { churn = 1; }
 
 void walk_pos_test_stuck(void) {
     uint32_t idx = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
@@ -63,7 +66,10 @@ void walk_pos_test_stuck(void) {
 }
 
 void walk_pos_test_repair(void) {
-    uint32_t idx = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
-    uint32_t seq = __atomic_load_n(&slots[idx].seq, __ATOMIC_RELAXED);
+    uint32_t idx;
+    uint32_t seq;
+    churn = 0;
+    idx = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
+    seq = __atomic_load_n(&slots[idx].seq, __ATOMIC_RELAXED);
     if (seq & 1u) __atomic_store_n(&slots[idx].seq, seq + 1, __ATOMIC_RELEASE);
 }

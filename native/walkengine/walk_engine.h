@@ -52,6 +52,7 @@ int walk_jsonl_scans(const uint8_t *file, int file_len, char **out, int *out_len
 void walk_pos_publish(const double *fields, int n);
 int walk_pos_read(double *fields, int n);
 void walk_pos_test_stuck(void);
+void walk_pos_test_churn(void);
 void walk_pos_test_repair(void);
 
 typedef struct StopFix {

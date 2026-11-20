@@ -300,7 +300,7 @@ class WalkRecorder(
         venue: VenueMap = VenueMap.empty(),
         fsync: Boolean = true,
         recordAttempts: Boolean = false,
-    ) {
+    ): Boolean {
         check(session == null) { "a run is already open" }
         walkFull = false
         steps.reset()
@@ -382,8 +382,10 @@ class WalkRecorder(
             attempts.parentFile?.mkdirs()
             attemptsWriter = com.davidlang.walkformat.WalkWriter(attempts, com.davidlang.walkformat.Schema.official())
         }
-        append("run", clocks, runInfo = stamped, association = association)
-        writeLevel(clocks)
+        return guardWrite {
+            append("run", clocks, runInfo = stamped, association = association)
+            writeLevel(clocks)
+        }
     }
 
     @Synchronized
