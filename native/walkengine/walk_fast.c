@@ -385,7 +385,8 @@ static int point_ok(const FastState *trial, const FastState *prev, const FastPoi
     double scale, tx, ty, turned_x, turned_y, err, limit;
     scale = state_scale(trial, gps_frame);
     if (!isfinite(scale) || scale <= 0.05) return 0;
-    if (ar_frame && (scale < settings[3] || scale > settings[4])) return 0;
+    if (!gps_frame && (scale < settings[3] || scale > settings[4])) return 0;
+    (void)ar_frame;
     state_translation(trial, yaw, scale, &tx, &ty);
     turned_x = scale * (cos(yaw) * point->lx - sin(yaw) * point->ly);
     turned_y = scale * (sin(yaw) * point->lx + cos(yaw) * point->ly);

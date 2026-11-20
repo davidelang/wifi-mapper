@@ -561,7 +561,7 @@ fun stretchNorthAnchored(
     }
 }
 
-/** Compass yaw drawing already applies: minus the anchor heading. Null when this stretch is not north-anchored. */
+/** Compass yaw drawing already applies: minus the anchor heading, plus a finite declination. Null when this stretch is not north-anchored. */
 fun anchorYawRadians(
     lines: List<RecordedLine>,
     sourceRun: String,
@@ -577,7 +577,45 @@ fun anchorYawRadians(
             line.anchor?.generation == generation &&
             line.anchor.heading?.isFinite() == true
     }?.anchor?.heading ?: return null
-    return -heading
+    return magneticYawPlusDeclination(-heading, finiteDeclinationDeg(lines, sourceRun, levelId))
+}
+
+/** Degrees east of magnetic north, from a pose on this level. Missing or non-finite stays null, not zero. */
+internal fun finiteDeclinationDeg(lines: List<RecordedLine>, sourceRun: String, levelId: String): Double? {
+    for (line in lines) {
+        if (line.level != levelId || sourceRunOf(line) != sourceRun) continue
+        val deg = line.location?.declinationDeg ?: continue
+        if (deg.isFinite()) return deg
+    }
+    return null
+}
+
+/** True yaw is magnetic plus declination. A missing declination leaves the magnetic yaw unchanged. */
+internal fun magneticYawPlusDeclination(magneticYaw: Double, declinationDeg: Double?): Double {
+    if (declinationDeg == null || !declinationDeg.isFinite()) return magneticYaw
+    val yaw = magneticYaw + Math.toRadians(declinationDeg)
+    return atan2(sin(yaw), cos(yaw))
+}
+
+/**
+ * Phone top (+Y of the Android sensor frame) in an ARCore session.
+ * [yaw] is clockwise from session -Z, the same sense as [arcoreYawRadians]. [up] is the session-up component.
+ */
+internal fun phoneTopInSession(qx: Double, qy: Double, qz: Double, qw: Double): Pair<Double, Double>? {
+    val n2 = qx * qx + qy * qy + qz * qz + qw * qw
+    if (!n2.isFinite() || n2 <= 0.0) return null
+    val n = sqrt(n2)
+    val x = qx / n
+    val y = qy / n
+    val z = qz / n
+    val w = qw / n
+    val wx = 2.0 * (x * y - w * z)
+    val wy = 1.0 - 2.0 * (x * x + z * z)
+    val wz = 2.0 * (y * z + w * x)
+    if (!wx.isFinite() || !wy.isFinite() || !wz.isFinite()) return null
+    val yaw = atan2(wx, -wz)
+    if (!yaw.isFinite()) return null
+    return yaw to wy
 }
 
 /** Steps and GPS as recorded. A north-anchored ARCore point after the compass yaw. Otherwise the raw pose. */

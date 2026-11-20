@@ -98,6 +98,87 @@ internal fun uprightHeadingRadians(rotation: FloatArray): Double {
     return atan2(out[1].toDouble(), out[4].toDouble())
 }
 
+/**
+ * Azimuth of the phone's top (+Y), clockwise from magnetic north.
+ * That axis stays horizontal when the screen tilts down. The back-camera axis does not.
+ */
+internal fun phoneTopHeadingRadians(rotation: FloatArray): Double {
+    return atan2(rotation.getOrElse(1) { 0f }.toDouble(), rotation.getOrElse(4) { 0f }.toDouble())
+}
+
+/** World-up component of the phone's top. 1 is straight up. */
+internal fun phoneTopUpComponent(rotation: FloatArray): Double = rotation.getOrElse(7) { 0f }.toDouble()
+
+internal fun circularMeanRadians(samples: List<Double>): Double? {
+    if (samples.isEmpty()) return null
+    var east = 0.0
+    var north = 0.0
+    for (sample in samples) {
+        if (!sample.isFinite()) return null
+        east += sin(sample)
+        north += cos(sample)
+    }
+    if (east == 0.0 && north == 0.0) return null
+    return atan2(east, north)
+}
+
+/**
+ * Magnetic offset of one ARCore generation: phone-top heading minus that axis's yaw in the session.
+ * The window is 2 s and wants 5 usable samples. Ending the generation early accepts 3. Fewer writes nothing.
+ * A sample whose top is within 20° of vertical is left out. Heading accuracy is not a reason to leave one out.
+ */
+internal class AnchorOffsetWindow(
+    private val windowNs: Long = 2_000_000_000L,
+    private val fullCount: Int = 5,
+    private val earlyCount: Int = 3,
+    private val verticalCos: Double = cos(Math.toRadians(20.0)),
+) {
+    private var generation = -1
+    private var open = false
+    private var startedNs = 0L
+    private val samples = ArrayList<Double>()
+
+    fun begin(generation: Int, nowNs: Long) {
+        if (open && this.generation == generation) return
+        this.generation = generation
+        open = true
+        startedNs = nowNs
+        samples.clear()
+    }
+
+    fun openGeneration(): Int? = if (open) generation else null
+
+    /** Null while the window stays open, or when it closes without enough samples. */
+    fun sample(generation: Int, nowNs: Long, magnetic: Double, arYaw: Double, up: Double): Double? {
+        if (!open || this.generation != generation) return null
+        if (nowNs - startedNs >= windowNs) return finish(fullCount)
+        accept(magnetic, arYaw, up)
+        return null
+    }
+
+    fun endEarly(generation: Int): Double? {
+        if (!open || this.generation != generation) return null
+        return finish(earlyCount)
+    }
+
+    fun expire(generation: Int): Double? {
+        if (!open || this.generation != generation) return null
+        return finish(fullCount)
+    }
+
+    private fun accept(magnetic: Double, arYaw: Double, up: Double) {
+        if (!magnetic.isFinite() || !arYaw.isFinite() || !up.isFinite()) return
+        if (abs(up) >= verticalCos) return
+        samples.add(atan2(sin(magnetic - arYaw), cos(magnetic - arYaw)))
+    }
+
+    private fun finish(need: Int): Double? {
+        open = false
+        if (samples.size < need) return null
+        return circularMeanRadians(samples)
+    }
+}
+
 internal fun rotationHeadingAccuracy(values: FloatArray): Double? {
     if (values.size < 5) return null
     val accuracy = values[4].toDouble()

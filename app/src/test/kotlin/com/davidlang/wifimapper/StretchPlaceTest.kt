@@ -328,6 +328,53 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun finiteDeclinationTurnsCompassTowardTrueNorth() {
+        val east = 10.0 * cos(Math.toRadians(25.0))
+        val north = 10.0 * sin(Math.toRadians(25.0))
+        fun rows(declination: Double?): List<RecordedLine> {
+            fun at(seq: Int, x: Double, e: Double, n: Double): RecordedLine {
+                val row = pose(seq, 1, x, 0.0, east = e, north = n, accuracy = 3.0)
+                if (declination == null) return row
+                return row.copy(location = row.location!!.copy(declinationDeg = declination))
+            }
+            return listOf(anchor(1, 1, 0.0), at(2, 0.0, 0.0, 0.0), at(3, 10.0, east, north))
+        }
+        val magnetic = solve(rows(null)).single().placement
+        val turned = solve(rows(9.5)).single().placement
+        assertNotEquals(GRADE_SOLID, magnetic.grade)
+        assertNull(magnetic.compassRejected)
+        assertEquals(GRADE_SOLID, turned.grade)
+        assertNull(turned.compassRejected)
+        val yaw = anchorYawRadians(rows(9.5), "r", "L", "ar:1")
+        assertEquals(Math.toRadians(9.5), yaw!!, 1e-9)
+        assertEquals(0.0, anchorYawRadians(rows(null), "r", "L", "ar:1")!!, 0.0)
+        val missing = rows(Double.NaN)
+        assertEquals(0.0, anchorYawRadians(missing, "r", "L", "ar:1")!!, 0.0)
+    }
+
+    @Test
+    fun stepsScaleOutsideTheGateIsNotSolid() {
+        fun at(seq: Int, x: Double, east: Double): RecordedLine {
+            return line(
+                seq,
+                "position",
+                location = LocationSnapshot(
+                    steps = StepSample(seq.toLong(), 0.0, 0.75, x, 0.0),
+                    goodSource = "steps",
+                    gps = Fix(1.0, 2.0, accuracyM = 1.0, timeMs = 1_000L + seq),
+                    gpsEastM = east,
+                    gpsNorthM = 0.0,
+                ),
+            )
+        }
+        val placement = solve(listOf(at(1, 0.0, 0.0), at(2, 20.0, 5.2))).single().placement
+        assertEquals("steps", placement.frame)
+        assertNotEquals(GRADE_SOLID, placement.grade)
+        assertEquals(1.0, placement.scale, 1e-6)
+        assertEquals(0.26, placement.rejectedScale!!, 1e-6)
+    }
+
+    @Test
     fun compassIsRejectedWhenTwoOtherDirectionsAgree() {
         val lines = listOf(
             anchor(1, 1, 0.0),
@@ -348,7 +395,7 @@ class StretchPlaceTest {
         val placement = solve(lines, venue).single().placement
         assertEquals(true, placement.compassRejected)
         assertEquals("two_directions", placement.rejectReason)
-        assertEquals(GRADE_SOLID, placement.grade)
+        assertEquals(GRADE_STRONG, placement.grade)
         assertTrue(placement.yawRad != null)
         assertTrue(abs(placement.yawRad!! - (-PI / 2.0)) < 1e-6)
         assertEquals(1.0, placement.scale, 1e-6)
@@ -1932,7 +1979,7 @@ class StretchPlaceTest {
             gpsAlong(2 + i, i.toDouble(), accuracy = 3.0)
         }
         val placement = solve(lines).single().placement
-        assertEquals(GRADE_SOLID, placement.grade)
+        assertEquals(GRADE_STRONG, placement.grade)
         assertEquals(true, placement.compassRejected)
         assertEquals("two_directions", placement.rejectReason)
         assertEquals(100, placement.movingCount)
@@ -2108,7 +2155,7 @@ class StretchPlaceTest {
         val wide = listOf(
             anchor(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0),
-            pose(3, 1, 4.0, 0.0, east = 8.0, north = 0.0, accuracy = 1.0),
+            pose(3, 1, 10.0, 0.0, east = 10.0, north = 3.5, accuracy = 1.0),
         )
         assertEquals(GRADE_STRONG, solve(wide).single().placement.grade)
         assertEquals(GRADE_SOLID, solve(wide, settings = PlaceSettings(gpsResidualRms = 3.0)).single().placement.grade)

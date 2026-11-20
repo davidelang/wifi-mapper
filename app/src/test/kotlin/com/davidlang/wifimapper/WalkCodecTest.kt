@@ -940,6 +940,59 @@ class WalkCodecTest {
         val collapsed = kotlin.math.atan2(tipped[1].toDouble(), tipped[4].toDouble())
         assertEquals(Math.PI / 2.0, collapsed, 1e-6)
         assertEquals(0.0, uprightHeadingRadians(tipped), 1e-4)
+        val flatTop = floatArrayOf(
+            1f, 0f, 0f,
+            0f, 1f, 0f,
+            0f, 0f, 1f,
+        )
+        assertEquals(0.0, phoneTopHeadingRadians(flatTop), 1e-6)
+        assertEquals(0.0, phoneTopUpComponent(flatTop), 1e-6)
+        val uprightTop = floatArrayOf(
+            1f, 0f, 0f,
+            0f, 0f, -1f,
+            0f, 1f, 0f,
+        )
+        assertEquals(1.0, phoneTopUpComponent(uprightTop), 1e-6)
+        val half = Math.sqrt(2.0) / 2.0
+        val level = phoneTopInSession(-half, 0.0, 0.0, half)
+        assertEquals(0.0, level!!.first, 1e-6)
+        assertEquals(0.0, level.second, 1e-6)
+        val window = AnchorOffsetWindow()
+        window.begin(1, 0L)
+        repeat(5) { assertNull(window.sample(1, 0L, Math.PI / 2.0, 0.0, 0.0)) }
+        val stored = window.expire(1)
+        assertEquals(Math.PI / 2.0, stored!!, 1e-6)
+        assertEquals(-stored, -(Math.PI / 2.0), 0.0)
+        val kept = AnchorOffsetWindow()
+        kept.begin(4, 0L)
+        repeat(5) {
+            assertNull(kept.sample(4, 100L, Math.PI / 2.0 + 0.3, 0.3, 0.0))
+        }
+        assertEquals(Math.PI / 2.0, kept.expire(4)!!, 1e-6)
+        val tilted = AnchorOffsetWindow()
+        tilted.begin(1, 0L)
+        val vertical = Math.cos(Math.toRadians(20.0))
+        repeat(4) { assertNull(tilted.sample(1, 0L, 0.0, 0.0, 0.0)) }
+        assertNull(tilted.sample(1, 0L, Math.PI, 0.0, vertical))
+        assertNull(tilted.expire(1))
+        val mixed = AnchorOffsetWindow()
+        mixed.begin(1, 0L)
+        repeat(5) { assertNull(mixed.sample(1, 0L, 0.2, 0.0, Math.cos(Math.toRadians(20.1)))) }
+        assertNull(mixed.sample(1, 0L, Math.PI, 0.0, vertical))
+        assertEquals(0.2, mixed.expire(1)!!, 1e-6)
+        val early = AnchorOffsetWindow()
+        early.begin(2, 0L)
+        repeat(3) { assertNull(early.sample(2, 10L, 1.0, 0.25, 0.0)) }
+        assertEquals(0.75, early.endEarly(2)!!, 1e-6)
+        val short = AnchorOffsetWindow()
+        short.begin(3, 0L)
+        assertNull(short.sample(3, 0L, 1.0, 0.0, 0.0))
+        assertNull(short.sample(3, 0L, 1.0, 0.0, 0.0))
+        assertNull(short.endEarly(3))
+        val thin = AnchorOffsetWindow()
+        thin.begin(5, 0L)
+        repeat(4) { assertNull(thin.sample(5, 1_000_000_000L, 0.4, 0.0, 0.0)) }
+        assertNull(thin.expire(5))
         assertNull(rotationHeadingAccuracy(floatArrayOf(1f, 2f, 3f, 4f)))
         assertNull(rotationHeadingAccuracy(floatArrayOf(0f, 0f, 0f, 0f, -1f)))
         assertEquals(0.2, rotationHeadingAccuracy(floatArrayOf(0f, 0f, 0f, 0f, 0.2f))!!, 1e-6)

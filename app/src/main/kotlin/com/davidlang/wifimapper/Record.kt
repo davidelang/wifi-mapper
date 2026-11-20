@@ -302,11 +302,16 @@ data class ArFix(
     val generation: Int,
     val pose: ArPose,
     val trackingFailure: String? = null,
+    val phoneTopYaw: Double? = null,
+    val phoneTopUp: Double? = null,
 ) {
     companion object
 }
 
-/** Magnetic north at the moment one ARCore generation enters TRACKING. It does not rotate poses. */
+/**
+ * Magnetic north offset of one ARCore generation: phone-top heading minus that axis's yaw in the session.
+ * Consumers subtract it. Declination is not baked in. It does not rotate poses by itself.
+ */
 data class NorthAnchor(
     val generation: Int,
     val heading: Double?,

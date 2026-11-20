@@ -134,6 +134,13 @@ class ArWalker(
         val tracking = camera.trackingState == TrackingState.TRACKING
         generation.onTracking(tracking)
         val pose = camera.pose
+        val sensorPose = frame.androidSensorPose
+        val phoneTop = phoneTopInSession(
+            sensorPose.qx().toDouble(),
+            sensorPose.qy().toDouble(),
+            sensorPose.qz().toDouble(),
+            sensorPose.qw().toDouble(),
+        )
         val failure = if (!tracking) {
             val reason = camera.trackingFailureReason
             if (reason != TrackingFailureReason.NONE) reason.name else null
@@ -154,6 +161,8 @@ class ArWalker(
                     qw = pose.qw().toDouble(),
                 ),
                 trackingFailure = failure,
+                phoneTopYaw = phoneTop?.first,
+                phoneTopUp = phoneTop?.second,
             ),
         )
     }

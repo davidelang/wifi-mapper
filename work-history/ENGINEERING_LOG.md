@@ -482,3 +482,15 @@
 - Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
 - A live pass appends new records into stretch groups. It does not regroup the whole walk.
 - Anchor poses and the position handoff share one writer mutex. One range is not published on the AP.
+
+## 2026-11-20 - walk north execution start
+
+- Plan: sandbox/plans/walk-north-20261120-0357-plan.md
+- Work: store the averaged phone-top magnetic north offset, add finite declination only where that yaw meets GPS or the map, and cap a rejected compass or out-of-gate steps scale below solid
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-20 - walk north landed
+
+- Plan: sandbox/plans/walk-north-20261120-0357-plan.md
+- An AR generation stores the averaged phone-top magnetic offset, and a finite declination is added only where that yaw meets GPS or the map.
+- A rejected compass or a steps scale outside the AR scale gate is at most strong.

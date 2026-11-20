@@ -273,9 +273,11 @@ internal class PlaceBook {
 
     private fun fitYaw(key: StretchRef): Double {
         if (key.frame == "steps" || key.frame == "gps") return 0.0
-        return compass[key] ?: 0.0
+        val magnetic = compass[key] ?: return 0.0
+        return magneticYawPlusDeclination(magnetic, finiteDeclinationDeg(lines, key.run, key.level))
     }
 
+    /** Minus the stored magnetic offset. A finite declination is added in [fitYaw], not here. */
     private fun noteCompass(line: RecordedLine) {
         val anchor = line.anchor ?: return
         val heading = anchor.heading ?: return

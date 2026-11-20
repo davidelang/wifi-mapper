@@ -667,7 +667,17 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var lastStepRaw: Long? = null
     @Volatile private var lastHeading: Double? = null
     @Volatile private var lastHeadingAccuracy: Double? = null
+    @Volatile private var phoneTopHeading: Double? = null
+    @Volatile private var phoneTopUp: Double? = null
     @Volatile private var lastOrient: PhoneQuaternion? = null
+    private val anchorLock = Any()
+    private val anchorWindow = AnchorOffsetWindow()
+    @Volatile private var anchorExpireGeneration = -1
+    private val anchorExpire = Runnable {
+        val generation = anchorExpireGeneration
+        val mean = synchronized(anchorLock) { anchorWindow.expire(generation) }
+        if (mean != null) writeAnchor(generation, mean)
+    }
     private val nan = mutableListOf<NanSighting>()
     @Volatile private var arFix: ArFix? = null
     @Volatile private var arElapsed: Long = 0L
@@ -685,10 +695,16 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val previous = arFix
             arFix = value
             arElapsed = if (value != null) SystemClock.elapsedRealtimeNanos() else 0L
-            val entered = value?.tracking == "TRACKING" &&
-                (previous?.tracking != "TRACKING" || previous.generation != value.generation)
-            if (entered) writeAnchor(value.generation)
-            if (previous?.tracking != value?.tracking || previous?.generation != value?.generation) {
+            val fix = value
+            val sameGeneration = fix != null && previous?.generation == fix.generation
+            if (fix == null || fix.tracking != "TRACKING" || !sameGeneration) finishAnchorEarly()
+            if (fix != null && fix.tracking == "TRACKING" &&
+                (previous?.tracking != "TRACKING" || !sameGeneration)
+            ) {
+                beginAnchor(fix.generation)
+            }
+            if (fix != null && fix.tracking == "TRACKING") offerAnchorSample()
+            if (previous?.tracking != fix?.tracking || previous?.generation != fix?.generation) {
                 writePositionNow()
             }
         }
@@ -754,9 +770,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     val heading = uprightHeadingRadians(r)
                     lastHeading = heading
                     lastHeadingAccuracy = rotationHeadingAccuracy(event.values)
+                    phoneTopHeading = phoneTopHeadingRadians(r)
+                    phoneTopUp = phoneTopUpComponent(r)
                     lastOrient = rotationVectorQuaternion(event.values)
                     recorder.noteHeading(heading)
                     if (stepsOn) publishSteps()
+                    offerAnchorSample()
                 }
                 Sensor.TYPE_MAGNETIC_FIELD -> {
                     val values = event.values
@@ -853,6 +872,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (options.uwb) startUwb()
         startNtrip()
         main.postDelayed(positionTick, WalkConstants.POSITION_INTERVAL_MS)
+        val already = arFix
+        if (arcoreOn && already?.tracking == "TRACKING") beginAnchor(already.generation)
         Thread({ scanLoop(gen) }, "wifi-scan").start()
     }
 
@@ -995,6 +1016,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     fun scanClock(): ScanClock = ScanClock(scanPhase, pauseEndsAt)
 
     fun stop() {
+        finishAnchorEarly()
         scanPhase = ScanPhase.IDLE
         recorder.onFileFull = null
         LinkNames.stop()
@@ -1137,9 +1159,48 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         )
     }
 
-    private fun writeAnchor(generation: Int) {
+    private fun beginAnchor(generation: Int) {
         if (!running) return
-        if (guardSensor { recorder.addAnchor(clocks(), generation, lastHeading, lastHeadingAccuracy) }) {
+        val now = SystemClock.elapsedRealtimeNanos()
+        synchronized(anchorLock) {
+            if (anchorWindow.openGeneration() == generation) return
+            anchorWindow.begin(generation, now)
+        }
+        anchorExpireGeneration = generation
+        main.removeCallbacks(anchorExpire)
+        main.postDelayed(anchorExpire, 2_000L)
+    }
+
+    private fun offerAnchorSample() {
+        val fix = arFix ?: return
+        if (fix.tracking != "TRACKING") return
+        val magnetic = phoneTopHeading ?: return
+        val yaw = fix.phoneTopYaw ?: return
+        val sessionUp = fix.phoneTopUp ?: return
+        val sensorUp = phoneTopUp ?: return
+        val up = if (Math.abs(sensorUp) >= Math.abs(sessionUp)) sensorUp else sessionUp
+        val now = SystemClock.elapsedRealtimeNanos()
+        val mean = synchronized(anchorLock) {
+            anchorWindow.sample(fix.generation, now, magnetic, yaw, up)
+        } ?: return
+        main.removeCallbacks(anchorExpire)
+        writeAnchor(fix.generation, mean)
+    }
+
+    private fun finishAnchorEarly() {
+        val generation: Int
+        val mean: Double?
+        synchronized(anchorLock) {
+            generation = anchorWindow.openGeneration() ?: return
+            mean = anchorWindow.endEarly(generation)
+        }
+        main.removeCallbacks(anchorExpire)
+        if (mean != null) writeAnchor(generation, mean)
+    }
+
+    private fun writeAnchor(generation: Int, heading: Double) {
+        if (!running || !heading.isFinite()) return
+        if (guardSensor { recorder.addAnchor(clocks(), generation, heading, lastHeadingAccuracy) }) {
             onLine?.let { main.post(it) }
         }
     }

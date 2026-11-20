@@ -3,6 +3,8 @@
 
 static bool starts_ar(const string &frame) { return frame.rfind("ar:", 0) == 0; }
 
+static bool scale_gated_frame(const string &frame) { return starts_ar(frame) || frame == "steps"; }
+
 static bool ieq(const string &a, const char *b) {
     size_t n = std::strlen(b);
     if (a.size() != n) return false;
@@ -383,7 +385,7 @@ static std::pair<vector<Constraint>, vector<Reject>> drop_gps_outliers(vector<Co
         if (!pair) return {rows, marked};
         double solved = (rows.size() >= 2 && key.frame != "gps") ? farthest_scale(rows) : 1;
         double scale = 1;
-        if (starts_ar(key.frame) && is_finite(solved) && (solved < settings.ar_min || solved > settings.ar_max)) scale = 1;
+        if (scale_gated_frame(key.frame) && is_finite(solved) && (solved < settings.ar_min || solved > settings.ar_max)) scale = 1;
         else if (key.frame == "gps") scale = 1;
         else if (is_finite(solved) && solved > 0.05) scale = solved;
         const Constraint &a = gps[pair->first];
@@ -918,9 +920,10 @@ static Place fit_constraints(const Ref &key, const vector<Line> &members, const 
         }
         double geometry_yaw = choice.yaw.ok ? choice.yaw.v : (compass.ok ? compass.v : 0);
         double solved_scale = (kept.size() >= 2 && key.frame != "gps") ? farthest_scale(kept) : 1;
-        bool arcore = starts_ar(key.frame);
         D rejected_scale = D::no();
-        if (arcore && is_finite(solved_scale) && (solved_scale < settings.ar_min || solved_scale > settings.ar_max)) rejected_scale = D::yes(solved_scale);
+        if (scale_gated_frame(key.frame) && is_finite(solved_scale) && (solved_scale < settings.ar_min || solved_scale > settings.ar_max)) {
+            rejected_scale = D::yes(solved_scale);
+        }
         double scale = 1;
         if (rejected_scale.ok) scale = 1;
         else if (key.frame == "gps") scale = 1;
@@ -958,6 +961,7 @@ static Place fit_constraints(const Ref &key, const vector<Line> &members, const 
             return closed_fit(rest, more, false);
         }
         string grade = combined_grade(gps_rows, other_rows, gps_residual, other_residual, choice, settings);
+        if (choice.rejected || rejected_scale.ok) grade = cap_grade(grade, GRADE_STRONG);
         vector<Reject> marked = rejected;
         marked.insert(marked.end(), dropped.begin(), dropped.end());
         if (other_residual.ok && other_residual.v > settings.res_solid && worst_other != NULL) {

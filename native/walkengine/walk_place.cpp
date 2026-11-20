@@ -166,6 +166,7 @@ struct Line {
     bool has_mark_label = false, has_mark_bssid = false;
     bool unplaced = false;
     Anchor anchor;
+    D declination;
 };
 
 struct Radio {
@@ -395,6 +396,7 @@ static Line line_from_val(const Val *m, const char *type_override) {
     line.step_drift = getd(m, "step_drift_m");
     line.east = getd(m, "gps_east_m");
     line.north = getd(m, "gps_north_m");
+    line.declination = getd(m, "declination_deg");
     line.good_source = gets(m, "good_source", &ok);
     line.has_loc = getm(m, "gps") || getm(m, "arcore") || getm(m, "steps") || getm(m, "uwb") ||
         line.heading.ok || line.step_drift.ok || line.east.ok || line.north.ok || !line.good_source.empty();
@@ -639,6 +641,16 @@ static vector<int> uniq_sorted(vector<int> xs) {
     return xs;
 }
 
+static D declination_deg(const vector<Line> &lines, const Ref &key) {
+    for (const Line &line : lines) {
+        if (line.level != key.level || source_run(line) != key.run) continue;
+        if (!line.declination.ok || !is_finite(line.declination.v)) continue;
+        return line.declination;
+    }
+    return D::no();
+}
+
+/** Minus the stored magnetic offset. A finite declination, degrees east, is added. Missing stays magnetic. */
 static D compass_yaw(const vector<Line> &lines, const Ref &key) {
     if (key.frame == "steps" || key.frame == "gps") return D::yes(0);
     if (key.frame.rfind("ar:", 0) != 0) return D::no();
@@ -651,7 +663,10 @@ static D compass_yaw(const vector<Line> &lines, const Ref &key) {
     for (const Line &line : lines) {
         if (line.level == key.level && source_run(line) == key.run && line.anchor.ok && line.anchor.generation == gen &&
             line.anchor.heading.ok) {
-            return D::yes(-line.anchor.heading.v);
+            double yaw = -line.anchor.heading.v;
+            D dec = declination_deg(lines, key);
+            if (dec.ok) yaw = wrap_pi(yaw + dec.v * PI / 180.0);
+            return D::yes(yaw);
         }
     }
     return D::no();
