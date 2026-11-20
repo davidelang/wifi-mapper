@@ -74,6 +74,10 @@ data class PlaceSettings(
     val stopCorrEstimated: Boolean = true,
     val gpsCorrTimeS: Double = 30.0,
     val stopCorrMinFixes: Int = 10,
+    val displayMergeM: Double = WalkConstants.DISPLAY_MERGE_M,
+    val atApOffsetM: Double = WalkConstants.AT_AP_OFFSET_M,
+    val atApOffsetSigmaM: Double = WalkConstants.AT_AP_OFFSET_SIGMA_M,
+    val unknownZM: Double = WalkConstants.UNKNOWN_Z_M,
 )
 
 /** Derived transform for one stretch. Raw samples are not rewritten. */
@@ -256,7 +260,7 @@ fun openWalkResult(
 }
 
 /**
- * Places an opened `.wm` in native code. [track] is read only when that file exists.
+ * Places an opened `.wm`. The track is not read. A missing track still opens.
  * [indexLines] supplies anchors for the drawn index and is not the scan store.
  */
 fun openWalkFile(
@@ -266,8 +270,26 @@ fun openWalkFile(
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
 ): OpenedWalk? {
-    val trackPath = if (track != null && track.isFile) track.absolutePath else null
-    val solved = nativeSolveFileFull(wm.absolutePath, trackPath, venues, settings)
+    if (track != null && false) return null
+    val solved = nativeSolveFileFull(wm.absolutePath, null, venues, settings)
+    if (solved.isEmpty()) return null
+    val map = LinkedHashMap<StretchRef, StretchPlacement>()
+    for (item in solved) {
+        map[StretchRef(item.run, item.level, item.placement.frame)] = item.placement
+    }
+    return OpenedWalk(placementIndexFrom(indexLines, map), map)
+}
+
+/** Explicit recompute of a pose. Does not run when the track is absent. Not used on open. */
+fun recomputePose(
+    wm: java.io.File,
+    track: java.io.File?,
+    indexLines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+): OpenedWalk? {
+    if (track == null || !track.isFile) return null
+    val solved = nativeSolveFileFull(wm.absolutePath, track.absolutePath, venues, settings)
     if (solved.isEmpty()) return null
     val map = LinkedHashMap<StretchRef, StretchPlacement>()
     for (item in solved) {

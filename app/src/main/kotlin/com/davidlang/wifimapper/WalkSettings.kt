@@ -375,6 +375,10 @@ object WalkSettings {
         fieldUtMin = fieldUtMin(context),
         fieldUtMax = fieldUtMax(context),
         gpsResidualRms = gpsResidualRms(context),
+        displayMergeM = positive(context, "display_merge_m", WalkConstants.DISPLAY_MERGE_M),
+        atApOffsetM = positive(context, "at_ap_offset_m", WalkConstants.AT_AP_OFFSET_M),
+        atApOffsetSigmaM = positive(context, "at_ap_offset_sigma_m", WalkConstants.AT_AP_OFFSET_SIGMA_M),
+        unknownZM = positive(context, "unknown_z_m", WalkConstants.UNKNOWN_Z_M),
     )
 
     fun thresholds(context: Context): RssiThresholds {

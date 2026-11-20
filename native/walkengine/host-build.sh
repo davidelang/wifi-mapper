@@ -7,15 +7,15 @@ cd "$ROOT/native/walkengine"
 gcc -std=c11 -Wall -Wextra -O2 -fPIC -c -D_FILE_OFFSET_BITS=64 \
     -I/usr/lib/jvm/java-17-openjdk-amd64/include \
     -I/usr/lib/jvm/java-17-openjdk-amd64/include/linux \
-    walk_crc.c walk_bag.c walk_schema.c walk_codec.c walk_radio.c walk_file.c walk_pos.c walk_stop.c walk_diff.c walk_rtcm.c walk_filter.c walk_fast.c walk_jni.c
+    walk_crc.c walk_bag.c walk_schema.c walk_codec.c walk_radio.c walk_file.c walk_pos.c walk_stop.c walk_anchor_pose.c walk_diff.c walk_rtcm.c walk_filter.c walk_fast.c walk_jni.c
 g++ -std=c++17 -Wall -Wextra -O2 -fPIC -c -D_FILE_OFFSET_BITS=64 walk_place.cpp
 g++ -shared -o "$OUT/libwalkengine.so" \
-    walk_crc.o walk_bag.o walk_schema.o walk_codec.o walk_radio.o walk_file.o walk_pos.o walk_stop.o walk_diff.o walk_rtcm.o walk_filter.o walk_fast.o walk_jni.o walk_place.o \
+    walk_crc.o walk_bag.o walk_schema.o walk_codec.o walk_radio.o walk_file.o walk_pos.o walk_stop.o walk_anchor_pose.o walk_diff.o walk_rtcm.o walk_filter.o walk_fast.o walk_jni.o walk_place.o \
     -pthread -lm
-rm -f walk_crc.o walk_bag.o walk_schema.o walk_codec.o walk_radio.o walk_file.o walk_pos.o walk_stop.o walk_diff.o walk_rtcm.o walk_filter.o walk_fast.o walk_jni.o walk_place.o
+rm -f walk_crc.o walk_bag.o walk_schema.o walk_codec.o walk_radio.o walk_file.o walk_pos.o walk_stop.o walk_anchor_pose.o walk_diff.o walk_rtcm.o walk_filter.o walk_fast.o walk_jni.o walk_place.o
 gcc -std=c11 -Wall -Wextra -O2 -o "$OUT/walk_host" \
     -D_FILE_OFFSET_BITS=64 \
-    walk_host.c walk_crc.c walk_bag.c walk_schema.c walk_codec.c walk_radio.c walk_file.c walk_pos.c walk_stop.c walk_diff.c walk_rtcm.c walk_filter.c \
+    walk_host.c walk_crc.c walk_bag.c walk_schema.c walk_codec.c walk_radio.c walk_file.c walk_pos.c walk_stop.c walk_anchor_pose.c walk_diff.c walk_rtcm.c walk_filter.c \
     -pthread -lm
 gcc -std=c11 -Wall -Wextra -O2 -o "$OUT/walk_dump" \
     -D_FILE_OFFSET_BITS=64 \

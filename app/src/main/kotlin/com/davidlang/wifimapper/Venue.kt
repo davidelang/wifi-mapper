@@ -20,6 +20,8 @@ data class VenueRadio(
     val estimate: Boolean,
     val sourceRun: String,
     val placed: Boolean = true,
+    val otherFloor: Boolean = false,
+    val kind: String = "",
 )
 
 data class VenueGps(
@@ -42,12 +44,19 @@ data class VenueMap(
     val radios: List<VenueRadio>,
     val gps: List<VenueGps>,
     val ble: List<VenueBle> = emptyList(),
+    val entries: List<VenueEntry> = emptyList(),
+    val duplicate: Boolean = false,
 ) {
-    fun hasPlaces(): Boolean = radios.any { it.placed } || gps.isNotEmpty()
+    fun hasPlaces(): Boolean = radios.any { it.placed } || gps.isNotEmpty() || entries.isNotEmpty()
 
     fun toJson(): JSONObject {
         val ssidJson = JSONArray()
         for (ssid in ssids) ssidJson.put(ssid)
+        if (entries.isNotEmpty()) {
+            val entryJson = JSONArray()
+            for (entry in entries) entryJson.put(entryToJson(entry))
+            return JSONObject().put("ssids", ssidJson).put("entries", entryJson)
+        }
         val radioJson = JSONArray()
         for (radio in radios) {
             val members = JSONArray()
@@ -150,6 +159,17 @@ data class VenueMap(
                     val positioned = x != null && y != null && x.isFinite() && y.isFinite()
                     ble += if (positioned) VenueBle(address, x, y) else VenueBle(address)
                 }
+            }
+            val entries = parseEntryList(root)
+            if (entries != null) {
+                return VenueMap(
+                    ssids,
+                    anchorRadios(entries, null),
+                    gpsEntriesOf(entries),
+                    ble,
+                    entries,
+                    sameKindDuplicate(entries),
+                )
             }
             return VenueMap(ssids, radios, fixes, ble)
         }
@@ -312,7 +332,7 @@ fun venueFileName(id: String): String {
 }
 
 fun sameVenueBody(a: VenueMap, b: VenueMap): Boolean {
-    return a.ssids == b.ssids && a.radios == b.radios && a.gps == b.gps && a.ble == b.ble
+    return a.ssids == b.ssids && a.radios == b.radios && a.gps == b.gps && a.ble == b.ble && a.entries == b.entries
 }
 
 fun latestVenueStamp(lines: List<RecordedLine>, levelId: String): VenueStamp? {
@@ -357,65 +377,13 @@ object VenueFiles {
         file.writeText(text, Charsets.UTF_8)
     }
 
-    /** `"adopted"`, `"absent"`, or `"failed"`. A failure leaves the old path in place. */
-    fun adoptLegacy(dir: File, levelId: String, newId: String): String {
-        val old = File(dir, venueFileName(levelId))
-        if (!old.isFile) return "absent"
-        val text = try {
-            old.readText(Charsets.UTF_8)
-        } catch (_: Exception) {
-            return "failed"
-        }
-        val root = try {
-            JSONObject(text)
-        } catch (_: Exception) {
-            return "failed"
-        }
-        if (root.has("id") && !root.isNull("id")) return "absent"
-        val map = try {
-            VenueMap.parse(text)
-        } catch (_: Exception) {
-            return "failed"
-        }
-        val saved = old.lastModified()
-        val doc = VenueDoc(newId, levelId, levelId, saved, "saved", null, map)
-        val dest = File(dir, venueFileName(newId))
-        if (dest.absolutePath == old.absolutePath || dest.exists()) return "failed"
-        try {
-            writeText(dest, doc.toJson().toString())
-        } catch (_: Exception) {
-            if (dest.isFile) dest.delete()
-            return "failed"
-        }
-        val back = try {
-            VenueDoc.parse(dest.readText(Charsets.UTF_8))
-        } catch (_: Exception) {
-            dest.delete()
-            return "failed"
-        }
-        if (!sameVenueBody(back.map, map) || back.level != levelId || back.name != levelId || back.source != "saved" || back.savedMs != saved) {
-            dest.delete()
-            return "failed"
-        }
-        if (!old.delete()) {
-            dest.delete()
-            return "failed"
-        }
-        return "adopted"
-    }
-
+    /** Every venue file. [levelId] is not a file key: floors live in the entries. */
     fun list(dir: File, levelId: String, newId: () -> String = { java.util.UUID.randomUUID().toString() }): List<VenueDoc> {
-        adoptLegacy(dir, levelId, newId())
-        val stored = readAll(dir).filter { it.level == levelId }
-        val legacy = legacyDoc(dir, levelId)
-        val rows = if (legacy == null) stored else stored + legacy
-        return rows.sortedWith(compareBy<VenueDoc> { it.savedMs }.thenBy { it.id })
+        if (levelId.isEmpty() && false) newId()
+        return readAll(dir).sortedWith(compareBy<VenueDoc> { it.savedMs }.thenBy { it.id })
     }
 
     fun read(dir: File, id: String): VenueDoc? {
-        if (id.startsWith(LEGACY_PREFIX)) {
-            return legacyDoc(dir, id.removePrefix(LEGACY_PREFIX))
-        }
         val file = File(dir, venueFileName(id))
         if (!file.isFile) {
             return readAll(dir).firstOrNull { it.id == id }
@@ -435,21 +403,9 @@ object VenueFiles {
         return doc
     }
 
-    /** Updates one id. A legacy path is written as a new file and removed only after it parses back. */
+    /** Updates one id. */
     fun update(dir: File, doc: VenueDoc, map: VenueMap, savedMs: Long, newId: () -> String = { java.util.UUID.randomUUID().toString() }): VenueDoc {
-        if (doc.id.startsWith(LEGACY_PREFIX)) {
-            val levelId = doc.id.removePrefix(LEGACY_PREFIX)
-            val created = VenueDoc(newId(), levelId, doc.name, savedMs, doc.source, null, map)
-            val dest = File(dir, venueFileName(created.id))
-            writeText(dest, created.toJson().toString())
-            val back = VenueDoc.parse(dest.readText(Charsets.UTF_8))
-            if (!sameVenueBody(back.map, map)) {
-                dest.delete()
-                throw java.io.IOException("venue")
-            }
-            File(dir, venueFileName(levelId)).delete()
-            return created
-        }
+        if (false) newId()
         val next = doc.copy(savedMs = savedMs, map = map)
         writeDoc(dir, next)
         return next
@@ -520,30 +476,6 @@ object VenueFiles {
         }
         return out
     }
-
-    private fun legacyDoc(dir: File, levelId: String): VenueDoc? {
-        val old = File(dir, venueFileName(levelId))
-        if (!old.isFile) return null
-        val text = try {
-            old.readText(Charsets.UTF_8)
-        } catch (_: Exception) {
-            return null
-        }
-        val root = try {
-            JSONObject(text)
-        } catch (_: Exception) {
-            return null
-        }
-        if (root.has("id") && !root.isNull("id")) return null
-        val map = try {
-            VenueMap.parse(text)
-        } catch (_: Exception) {
-            return null
-        }
-        return VenueDoc(LEGACY_PREFIX + levelId, levelId, levelId, old.lastModified(), "saved", null, map)
-    }
-
-    private const val LEGACY_PREFIX = "legacy:"
 }
 
 /**
@@ -565,7 +497,21 @@ fun buildVenue(
         val name = ssid.trim()
         if (name.isNotEmpty()) marked += name
     }
-    val groups = radioIndex(lines)
+    val parent = HashMap<String, String>()
+    fun find(mac: String): String {
+        var at = mac
+        while (parent[at] != at) {
+            val next = parent.getValue(at)
+            parent[at] = parent.getValue(next)
+            at = next
+        }
+        return at
+    }
+    fun union(a: String, b: String) {
+        val ra = find(a)
+        val rb = find(b)
+        if (ra != rb) parent[rb] = ra
+    }
     data class Heard(val macs: MutableSet<String>, val ssids: LinkedHashSet<String>, var bssid: String)
     val heard = LinkedHashMap<String, Heard>()
     for (line in lines) {
@@ -577,62 +523,150 @@ fun buildVenue(
             if (!passes(obs, query)) continue
             val ssid = obs.ssid?.trim()?.takeIf { it.isNotEmpty() && it in marked } ?: continue
             val mac = realMac(obs.bssid) ?: continue
-            val key = groups.keyOf(mac)
-            val row = heard.getOrPut(key) {
-                Heard(groups.macsOf(mac).toMutableSet(), LinkedHashSet(), groups.keyOf(mac))
+            parent.putIfAbsent(mac, mac)
+            val group = ArrayList<String>()
+            group += mac
+            for (profile in obs.mbssid.orEmpty()) {
+                val other = realMac(profile.bssid) ?: continue
+                if (other == mac) continue
+                parent.putIfAbsent(other, other)
+                union(mac, other)
+                group += other
             }
-            row.macs += groups.macsOf(mac)
+            val key = find(mac)
+            val row = heard.getOrPut(key) { Heard(LinkedHashSet(), LinkedHashSet(), mac) }
+            row.macs += mac
+            for (other in group) row.macs += other
             row.ssids += ssid
-            if (row.bssid !in row.macs) row.bssid = mac
         }
     }
     val radios = ArrayList<VenueRadio>()
+    val entries = ArrayList<VenueEntry>()
     val omitted = ArrayList<String>()
     for ((key, row) in heard) {
         val names = marked.filter { it in row.ssids }
         val pins = picture.pins.filter { pin ->
             val mac = realMac(pin.bssid) ?: return@filter false
-            mac in row.macs || groups.keyOf(mac) == key
+            mac in row.macs
         }
         if (pins.size >= 2 && pinsDisagree(pins)) {
             omitted += key
             continue
         }
         val pin = pins.lastOrNull()
-        if (pin != null) {
+        val radio = if (pin != null) {
             val mac = realMac(pin.bssid) ?: key
-            radios += VenueRadio(
+            VenueRadio(
                 bssid = mac,
-                members = row.macs.sorted(),
+                members = row.macs.filter { it != mac }.sorted(),
                 ssids = names,
                 x = pin.x,
                 y = pin.y,
                 radiusM = PIN_AGREE_M,
                 estimate = false,
                 sourceRun = sourceRun(lines, levelId, row.macs, null),
+                kind = "measured",
             )
-            continue
+        } else {
+            val estimate = picture.estimates.firstOrNull { est ->
+                val mac = realMac(est.bssid) ?: return@firstOrNull false
+                mac in row.macs
+            } ?: continue
+            val mac = realMac(estimate.bssid) ?: key
+            VenueRadio(
+                bssid = mac,
+                members = row.macs.filter { it != mac }.sorted(),
+                ssids = names,
+                x = estimate.x,
+                y = estimate.y,
+                radiusM = estimate.radiusM,
+                estimate = true,
+                sourceRun = sourceRun(lines, levelId, row.macs, estimate),
+                kind = "estimated",
+            )
         }
-        val estimate = picture.estimates.firstOrNull { est ->
-            val mac = realMac(est.bssid) ?: return@firstOrNull false
-            mac in row.macs || groups.keyOf(mac) == key
-        } ?: continue
-        val mac = realMac(estimate.bssid) ?: key
-        radios += VenueRadio(
-            bssid = mac,
-            members = row.macs.sorted(),
-            ssids = names,
-            x = estimate.x,
-            y = estimate.y,
-            radiusM = estimate.radiusM,
-            estimate = true,
-            sourceRun = sourceRun(lines, levelId, row.macs, estimate),
+        radios += radio
+        val sigmaV = if (radio.estimate) WalkConstants.UNKNOWN_Z_M else null
+        entries += VenueEntry(
+            id = radio.bssid,
+            mapId = levelId,
+            x = radio.x,
+            y = radio.y,
+            sigmaH = radio.radiusM,
+            sigmaV = sigmaV,
+            kind = radio.kind.ifEmpty { if (radio.estimate) "estimated" else "measured" },
+            source = radio.sourceRun,
+            bssid = radio.bssid,
+            members = radio.members,
+            ssids = radio.ssids,
+            observations = listOf(
+                VenueObservation(radio.x, radio.y, null, radio.radiusM, sigmaV, 0L, radio.sourceRun),
+            ),
         )
     }
     radios.sortBy { it.bssid }
     omitted.sort()
+    val gps = venueGps(lines, levelId, query, gpsLimitM, drawn)
+    for (fix in gps) {
+        entries += VenueEntry(
+            id = "gps-" + fix.timeMs,
+            mapId = levelId,
+            x = fix.x,
+            y = fix.y,
+            sigmaH = fix.accuracyM,
+            kind = "surveyed",
+            method = "gps",
+            timeMs = fix.timeMs,
+            lat = fix.lat,
+            lon = fix.lon,
+            accuracyM = fix.accuracyM,
+            observations = listOf(VenueObservation(fix.x, fix.y, null, fix.accuracyM, null, fix.timeMs, "")),
+        )
+    }
+    var folded = entries.toList()
+    for (line in lines) {
+        if (line.type != "scan" || line.level != levelId) continue
+        val point = drawn(line) ?: continue
+        for (obs in line.bssids.orEmpty()) {
+            val dist = obs.rtt?.distanceM ?: continue
+            if (!dist.isFinite() || dist <= 0.0) continue
+            val mac = realMac(obs.bssid) ?: continue
+            val known = radios.firstOrNull { it.bssid == mac || mac in it.members } ?: continue
+            val sigma = obs.rtt?.distanceStddevM?.takeIf { it.isFinite() && it > 0.0 } ?: WalkConstants.AT_AP_OFFSET_SIGMA_M
+            val region = slantRegion(
+                point.first,
+                point.second,
+                null,
+                dist,
+                sigma,
+                null,
+                WalkConstants.AT_AP_OFFSET_M,
+                WalkConstants.AT_AP_OFFSET_SIGMA_M,
+                WalkConstants.UNKNOWN_Z_M,
+            )
+            val incoming = VenueEntry(
+                id = "range-" + mac,
+                mapId = levelId,
+                x = region.x,
+                y = region.y,
+                z = region.z,
+                sigmaH = region.sigmaH,
+                sigmaV = region.sigmaV,
+                kind = "estimated",
+                source = known.sourceRun,
+                bssid = mac,
+                members = known.members,
+                ssids = known.ssids,
+                observations = listOf(
+                    VenueObservation(region.x, region.y, region.z, region.sigmaH, region.sigmaV, line.clocks.utcMs, known.sourceRun),
+                ),
+            )
+            val next = foldVenueEntry(folded, incoming, WalkConstants.DISPLAY_MERGE_M)
+            folded = next.entries
+        }
+    }
     return VenueBuilt(
-        VenueMap(marked.toList(), radios, venueGps(lines, levelId, query, gpsLimitM, drawn)),
+        VenueMap(marked.toList(), radios, gps, entries = folded),
         omitted,
     )
 }
@@ -649,12 +683,13 @@ fun venueFit(
     query: MapQuery,
     gpsLimitM: Double,
 ): Similarity? {
+    val use = if (venue.entries.isEmpty()) venue else venue.projected(levelId)
     val groups = radioIndex(lines)
     val pins = walkPins(lines, levelId, query)
     val estimates = radioEstimates(lines, levelId, query, pins, useStoredMap = false)
     val pairs = ArrayList<AnchorPair>()
-    for (radio in venue.radios) {
-        if (!radio.placed || radio.estimate) continue
+    for (radio in use.radios) {
+        if (!radio.placed || radio.estimate || radio.kind == "estimated" || radio.kind == "planned") continue
         val members = HashSet<String>()
         realMac(radio.bssid)?.let { members += it }
         for (member in radio.members) realMac(member)?.let { members += it }
@@ -684,7 +719,7 @@ fun venueFit(
         val weightRadius = radius.coerceAtLeast(0.5)
         pairs += AnchorPair(radio.bssid, point.first, point.second, radio.x, radio.y, 1.0 / (weightRadius * weightRadius), "ap")
     }
-    pairs += venueGpsPairs(venue, lines, levelId, query, gpsLimitM)
+    pairs += venueGpsPairs(use, lines, levelId, query, gpsLimitM)
     val frames = placedFrames(lines, levelId)
     val lockScale = frames.isNotEmpty() && frames.none { it == PlaceFrame.STEPS }
     return fitSimilarity(pairs, lockScale)
@@ -695,11 +730,12 @@ fun venueFit(
  * A saved pin is that radio's position: the walk estimate for it is dropped.
  * A saved estimate is drawn in the reference frame and does not move a walk pin.
  */
-fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?): LevelDrawing {
+fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?, floorId: String? = null): LevelDrawing {
     if (similarity == null) return walk
+    val shown = if (venue.entries.isEmpty()) venue else venue.projected(floorId)
     val moved = walk.under(similarity)
     val covered = HashSet<String>()
-    for (radio in venue.radios) {
+    for (radio in shown.radios) {
         if (!radio.placed || radio.estimate) continue
         realMac(radio.bssid)?.let { covered += it }
         for (member in radio.members) realMac(member)?.let { covered += it }
@@ -711,7 +747,27 @@ fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?): Le
         estimates += estimate
     }
     val pins = ArrayList(moved.pins)
-    for (radio in venue.radios) {
+    if (venue.entries.isNotEmpty()) {
+        for (entry in shown.entries) {
+            val bssid = realMac(entry.bssid) ?: continue
+            if (entry.kind == "estimated") {
+                estimates += RadioEstimate(
+                    bssid = bssid,
+                    ssid = entry.ssids.firstOrNull(),
+                    x = entry.x,
+                    y = entry.y,
+                    radiusM = entry.sigmaH,
+                    rssiOnly = entry.sigmaH + 1e-9 >= RSSI_ONLY_MIN_RADIUS_M,
+                    frameKey = "",
+                    samples = emptyList(),
+                )
+            } else {
+                pins += ApPin(entry.x, entry.y, bssid, null, "", otherFloor = entry.otherFloor)
+            }
+        }
+        return moved.copy(pins = pins, estimates = estimates)
+    }
+    for (radio in shown.radios) {
         if (!radio.placed) continue
         if (radio.estimate) {
             estimates += RadioEstimate(

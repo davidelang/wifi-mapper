@@ -717,7 +717,7 @@ private fun stretchIsLined(
 }
 
 /**
- * One JSONL walk whose positioned points are in the first run's frame for each level.
+ * One `.wm` combine whose positioned points are in the first run's frame for each level.
  * An unplaced stretch omits that level only. A weak placement is copied and keeps its grade.
  * Every other record is copied. A record with no position keeps its fields.
  * A UWB line may also gain `map_azimuth_deg`. A camera stretch uses ARCore yaw, not compass heading.

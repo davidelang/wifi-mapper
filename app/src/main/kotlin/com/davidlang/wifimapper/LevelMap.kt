@@ -92,6 +92,7 @@ data class ApPin(
     val lldp: String?,
     val frameKey: String = "",
     val sourceRun: String = "",
+    val otherFloor: Boolean = false,
 )
 
 data class LevelDrawing(

@@ -137,13 +137,19 @@ class WalkRecorder(
     private val venueMaps = HashMap<String, VenueMap>()
     private var venueLive: VenueStamp? = null
     var venueForLevel: (String) -> VenueMap = { level ->
-        synchronized(this) { venueMaps[level] ?: VenueMap.empty() }
+        synchronized(this) {
+            val direct = venueMaps[level]
+            val raw = direct ?: venueMaps.values.firstOrNull { map -> map.entries.any { it.mapId == level } } ?: VenueMap.empty()
+            raw.projected(level)
+        }
     }
     @Volatile var fieldUt: Double? = null
     private val fieldHeadings = ArrayDeque<Double>()
     private var pendingShift: PlacementShift? = null
     private var pendingUnusedFixM: Double? = null
-    private val pendingPlace = ArrayDeque<RecordedLine>()
+    private val pendingPlace = ArrayDeque<Int>()
+    private val pendingLines = HashMap<Int, RecordedLine>()
+    private var stopPacked = DoubleArray(128)
     private val book = PlaceBook()
     @Volatile private var publishedPlace = PublishedPlace(null, emptyMap())
     @Volatile var lastPassNanos: Long = 0L
@@ -336,6 +342,7 @@ class WalkRecorder(
             stopCorrSource = info.stopCorrSource ?: "estimated",
             gpsCorrTimeS = info.gpsCorrTimeS ?: 30.0,
             stopCorrMinFixes = info.stopCorrMinFixes ?: 10,
+            mapId = info.mapId ?: level,
         )
         runInfo = stamped
         suppressTrail = false
@@ -361,6 +368,7 @@ class WalkRecorder(
         venueLive = VenueStamp.from(stamped)
         placeStopped = false
         pendingPlace.clear()
+        pendingLines.clear()
         book.clear()
         book.snapshotLines = { emptyList() }
         book.fileSolve = { seqs, closedKnown, drawnKnown, venues, settings ->
@@ -368,7 +376,7 @@ class WalkRecorder(
             if (open == null) {
                 TouchedPlacements(closedKnown, drawnKnown)
             } else {
-                nativeSolveFile(open.file.path, open.trackFile.path, venues, settings, seqs, closedKnown, drawnKnown)
+                nativeSolveLive(open.file.path, venues, settings, seqs, closedKnown, drawnKnown)
             }
         }
         publishedPlace = PublishedPlace(null, emptyMap())
@@ -456,7 +464,8 @@ class WalkRecorder(
             obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
         }
         judged.forEach { distinct += it.bssid }
-        staged = StagedScan(clocks, judged, location, association, cached, resultsUpdated, requestedUs, how, durationUs, dropped, scanLines)
+        seq += 1
+        staged = StagedScan(clocks, judged, location, association, cached, resultsUpdated, requestedUs, how, durationUs, dropped, scanLines, seq)
         uwbAccept = true
         uwbBuf.clear()
         uwbExpected.clear()
@@ -493,6 +502,7 @@ class WalkRecorder(
             how = held.how,
             durationUs = held.durationUs,
             dropped = held.dropped,
+            presetSeq = held.recordSeq,
         )
         val elapsed = try {
             SystemClock.elapsedRealtime()
@@ -503,6 +513,7 @@ class WalkRecorder(
             obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
         }))
         while (scanLog.size > 8) scanLog.removeFirst()
+        offerAnchorPose(held.bssids, withUwb)
         return written
     }
 
@@ -689,10 +700,11 @@ class WalkRecorder(
     @Synchronized
     fun addUwb(clocks: Clocks, sighting: UwbSighting): Int {
         check(session != null) { "no open run" }
-        if (staged == null || !uwbAccept) return scanLog.lastOrNull()?.seq ?: 0
+        val held = staged
+        if (held == null || !uwbAccept) return 0
         uwbBuf += UwbNote(clocks, sighting)
         uwbSeen += sighting.address
-        return scanLog.lastOrNull()?.seq ?: 0
+        return held.recordSeq
     }
 
     /** Peers ranging in this cycle. Each one stays outstanding until a result or a failure. */
@@ -1036,6 +1048,7 @@ class WalkRecorder(
             placeStopped = true
             placeGeneration += 1
             pendingPlace.clear()
+            pendingLines.clear()
             (this as Object).notifyAll()
         }
         wakeLldp()
@@ -1061,6 +1074,7 @@ class WalkRecorder(
             rttNotes.clear()
             marksBySeq.clear()
             pendingPlace.clear()
+            pendingLines.clear()
             book.clear()
             publishedPlace = PublishedPlace(null, emptyMap())
             open to run
@@ -1157,6 +1171,7 @@ class WalkRecorder(
         errorClass: String? = null,
         errorText: String? = null,
         stampAs: String? = null,
+        presetSeq: Int? = null,
     ): Int {
         val session = checkNotNull(this.session)
         val level = levelOverride ?: checkNotNull(levelId)
@@ -1172,9 +1187,15 @@ class WalkRecorder(
         } else {
             null
         }
-        seq += 1
+        val lineSeq = if (presetSeq != null) {
+            if (presetSeq > seq) seq = presetSeq
+            presetSeq
+        } else {
+            seq += 1
+            seq
+        }
         val line = RecordedLine(
-            seq = seq,
+            seq = lineSeq,
             type = type,
             device = deviceId,
             run = run,
@@ -1237,6 +1258,7 @@ class WalkRecorder(
             venueSavedMs = if (venueStamp != null && venueStamp.none) null else venueStamp?.savedMs,
             venueSource = if (venueStamp != null && venueStamp.none) null else venueStamp?.source,
             venueNone = if (venueStamp?.none == true) true else null,
+            mapId = if (type == "level") level else null,
             gpsOriginLat = if (type == "level") gpsOriginLat else null,
             gpsOriginLon = if (type == "level") gpsOriginLon else null,
             levelBleRecord = if (type == "level") levelBleRecord else null,
@@ -1307,7 +1329,7 @@ class WalkRecorder(
         pendingStop = null
         if (stopRun.size < 2) return location
         val level = levelId ?: return location
-        val packed = ArrayList<Double>()
+        var packedN = 0
         fun push(east: Double, north: Double, fix: Fix, differential: Boolean) {
             val alt = fix.altitudeM
             val acc = fix.accuracyM
@@ -1320,14 +1342,17 @@ class WalkRecorder(
             if (hasAlt) flags = flags or 2
             if (hasV) flags = flags or 4
             if (differential) flags = flags or 8
-            packed.add(east)
-            packed.add(north)
-            packed.add(alt ?: 0.0)
-            packed.add(if (hasSigma) acc!! else 0.0)
-            packed.add(if (hasV) vacc!! else 0.0)
-            packed.add((fix.timeMs ?: 0L).toDouble())
-            packed.add(flags.toDouble())
-            packed.add(0.0)
+            val at = packedN * 8
+            if (at + 8 > stopPacked.size) stopPacked = stopPacked.copyOf(at + 64)
+            stopPacked[at] = east
+            stopPacked[at + 1] = north
+            stopPacked[at + 2] = alt ?: 0.0
+            stopPacked[at + 3] = if (hasSigma) acc!! else 0.0
+            stopPacked[at + 4] = if (hasV) vacc!! else 0.0
+            stopPacked[at + 5] = (fix.timeMs ?: 0L).toDouble()
+            stopPacked[at + 6] = flags.toDouble()
+            stopPacked[at + 7] = 0.0
+            packedN += 1
         }
         for (line in stopRun) {
             val fix = line.location?.gps ?: continue
@@ -1344,13 +1369,13 @@ class WalkRecorder(
                 push(east, north, held.fix, true)
             }
         }
-        val n = packed.size / 8
+        val n = packedN
         if (n == 0) return location
         val out = DoubleArray(12)
         val info = runInfo
         val estimated = if ((info?.stopCorrSource ?: "estimated") == "time") 0 else 1
         val rc = com.davidlang.walkformat.Engine.stopMean(
-            packed.toDoubleArray(),
+            stopPacked,
             n,
             estimated,
             info?.gpsCorrTimeS ?: 30.0,
@@ -1394,7 +1419,8 @@ class WalkRecorder(
 
     private fun schedulePlacement(line: RecordedLine) {
         if (placeStopped || session == null) return
-        pendingPlace.add(line)
+        pendingPlace.add(line.seq)
+        pendingLines[line.seq] = line
         startPlaceWorker()
         (this as Object).notifyAll()
     }
@@ -1436,7 +1462,11 @@ class WalkRecorder(
                 if (generation != placeGeneration) return
                 if (placeStopped && pendingPlace.isEmpty()) return
                 val batch = ArrayList<RecordedLine>(pendingPlace.size)
-                while (pendingPlace.isNotEmpty()) batch.add(pendingPlace.removeFirst())
+                while (pendingPlace.isNotEmpty()) {
+                    val seq = pendingPlace.removeFirst()
+                    val line = pendingLines.remove(seq) ?: continue
+                    batch.add(line)
+                }
                 val levels = HashSet(book.levels())
                 for (line in batch) levels.add(line.level)
                 val venues = HashMap<String, VenueMap>(levels.size)
@@ -1502,6 +1532,7 @@ class WalkRecorder(
                 val newRank = anchorRank(placement)
                 val venueTie = (prevMem.into ?: INTO_WALK) == INTO_VENUE &&
                     (placement.into ?: INTO_WALK) == INTO_VENUE
+                val movedM = shiftMeters(key, prevMem, placement) ?: 0.0
                 val move = com.davidlang.walkformat.Engine.anchorMove(
                     oldRank,
                     newRank,
@@ -1510,6 +1541,8 @@ class WalkRecorder(
                     if (venueTie) 1 else 0,
                     gradeRank(placement.grade),
                     gradeRank(prevMem.grade),
+                    movedM,
+                    job.settings.displayMergeM,
                 )
                 val worse = newRank != oldRank || gradeRank(placement.grade) < gradeRank(prevMem.grade)
                 if (move == 0 && worse) {
@@ -1656,7 +1689,42 @@ class WalkRecorder(
         val durationUs: Long?,
         val dropped: Int?,
         val seq: Int,
+        val recordSeq: Int,
     )
+
+    /** Ranges from the scan just written, against the mapped venue positions. Does not read the file. */
+    private fun offerAnchorPose(bssids: List<BssidObs>, location: LocationSnapshot?) {
+        val level = levelId ?: return
+        val venue = venueForLevel(level)
+        val packed = ArrayList<Double>(bssids.size * 4)
+        fun push(x: Double, y: Double, range: Double, sigma: Double) {
+            if (!x.isFinite() || !y.isFinite() || !range.isFinite() || range <= 0.0) return
+            val err = if (sigma.isFinite() && sigma > 0.0) sigma else range
+            packed.add(x)
+            packed.add(y)
+            packed.add(range)
+            packed.add(err)
+        }
+        for (obs in bssids) {
+            val radio = surveyedRadio(venue, obs.bssid) ?: continue
+            val rtt = obs.rtt
+            val distance = rtt?.distanceM
+            if (distance != null && distance > 0.0) {
+                push(radio.x, radio.y, distance, rtt.distanceStddevM ?: 1.0)
+            } else if (obs.rssi < 0) {
+                val d = Math.pow(10.0, (-40.0 - obs.rssi) / 20.0)
+                push(radio.x, radio.y, d, maxOf(d, 5.0))
+            }
+        }
+        for (sight in location?.uwb.orEmpty()) {
+            val distance = sight.distanceM ?: continue
+            val radio = venue.radios.firstOrNull { it.bssid == sight.address || sight.address in it.members }
+            if (radio == null) continue
+            push(radio.x, radio.y, distance, 0.3)
+        }
+        if (packed.isEmpty()) return
+        com.davidlang.walkformat.Engine.offerAnchorPose(packed.toDoubleArray())
+    }
 }
 
 private fun mergeRtt(prev: RttFix?, next: RttFix): RttFix {

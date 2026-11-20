@@ -438,3 +438,9 @@
 
 - Plan: sandbox/plans/walk-radio-20261120-0141-plan.md
 - A not-available pause holds groups already queued or waiting to retry. They are not started until the platform says RTT is back.
+
+## 2026-11-20 - venue and display execution start
+
+- Approved plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
+- Work: one venue file for every floor, sticky mapped positions, stop accuracy, live placement without the track, compass, anchor pose
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

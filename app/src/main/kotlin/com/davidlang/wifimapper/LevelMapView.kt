@@ -13,9 +13,11 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /** Blank canvas. Blobs are world-sized. The path is a thin line in the same frame only. */
 class LevelMapView @JvmOverloads constructor(
@@ -41,6 +43,7 @@ class LevelMapView @JvmOverloads constructor(
     var onNavigated: (() -> Unit)? = null
     var onLayerNudge: ((LayerNudge) -> Unit)? = null
     var onPin: ((Double, Double) -> Unit)? = null
+    var compassHeading: Double? = null
 
     private var drawing: LevelDrawing = LevelDrawing.EMPTY
     private var overlay: LevelDrawing = LevelDrawing.EMPTY
@@ -114,6 +117,11 @@ class LevelMapView @JvmOverloads constructor(
         style = Paint.Style.FILL
         color = Color.rgb(21, 101, 192)
     }
+    private val compassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2f)
+        color = Color.rgb(250, 250, 250)
+    }
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
     private val scaleDetector = ScaleGestureDetector(context, ScaleListener())
 
@@ -167,6 +175,7 @@ class LevelMapView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Color.BLACK)
         if (width < 2 || height < 2) return
+        drawCompass(canvas)
         val points = bounds()
         if (points.isEmpty()) return
         val transform = transform(points)
@@ -183,6 +192,23 @@ class LevelMapView @JvmOverloads constructor(
             val (sx, sy) = transform.toScreen(here.first, here.second)
             canvas.drawCircle(sx, sy, dp(6f), phonePaint)
         }
+    }
+
+    /** One icon. A slash when there is no direction. */
+    private fun drawCompass(canvas: Canvas) {
+        val cx = width - dp(28f)
+        val cy = dp(28f)
+        val radius = dp(12f)
+        canvas.drawCircle(cx, cy, radius, compassPaint)
+        val heading = compassHeading
+        if (heading == null || !heading.isFinite()) {
+            canvas.drawLine(cx - radius, cy - radius, cx + radius, cy + radius, compassPaint)
+            canvas.drawLine(cx - radius, cy + radius, cx + radius, cy - radius, compassPaint)
+            return
+        }
+        val dx = sin(heading).toFloat() * radius
+        val dy = -cos(heading).toFloat() * radius
+        canvas.drawLine(cx, cy, cx + dx, cy + dy, compassPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -427,8 +453,14 @@ class LevelMapView @JvmOverloads constructor(
         for (pin in pins) {
             val world = if (sim == null) pin.x to pin.y else sim.apply(pin.x, pin.y)
             val (sx, sy) = transform.toScreen(world.first, world.second)
-            canvas.drawLine(sx - arm, sy - arm, sx + arm, sy + arm, pinPaint)
-            canvas.drawLine(sx - arm, sy + arm, sx + arm, sy - arm, pinPaint)
+            if (pin.otherFloor) {
+                canvas.drawCircle(sx, sy, arm, pinPaint)
+                canvas.drawLine(sx - arm, sy - arm, sx + arm, sy + arm, pinPaint)
+                canvas.drawText(S("other floor"), sx + arm, sy, pinText)
+            } else {
+                canvas.drawLine(sx - arm, sy - arm, sx + arm, sy + arm, pinPaint)
+                canvas.drawLine(sx - arm, sy + arm, sx + arm, sy - arm, pinPaint)
+            }
             var y = sy + arm + pinText.textSize
             canvas.drawText(pin.bssid, sx + arm, y, pinText)
             val lldp = pin.lldp

@@ -6,6 +6,7 @@
 #include "walk_codec.h"
 #include "walk_crc.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -463,7 +464,7 @@ int main(int argc, char **argv) {
     uint8_t *file = NULL;
     long file_n = 0;
     FILE *fp;
-    StopFix fixes[3];
+    StopFix fixes[20];
     StopMean mean;
     double pos[4];
     double got[4];
@@ -677,13 +678,74 @@ int main(int argc, char **argv) {
     fixes[2].time_ms = 3000;
     expect(walk_stop_mean(fixes, 3, 0, 30, 10, &mean) == WALK_OK, "rho stop");
     expect(mean.ok && mean.n == 2 && mean.rho > 0.90 && mean.rho < 0.91, "rho uses the kept spacing");
-    expect(walk_anchor_move(1, 2, 5, 5, 0, 2, 1) == 1, "better rank moves");
-    expect(walk_anchor_move(2, 1, 5, 1, 0, 2, 2) == 0, "worse rank stays");
-    expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 2, 2) == 1, "same rank tighter accuracy moves");
-    expect(walk_anchor_move(2, 2, 2.0, 1.95, 1, 2, 2) == 0, "tie inside 10 cm or 5 percent stays");
-    expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 1, 2) == 0, "tie does not drop a grade");
-    expect(walk_anchor_move(3, 5, 5.0, 9.0, 0, 1, 3) == 1, "better rank moves when the grade is lower");
-    expect(walk_anchor_move(3, 3, 2.0, 1.0, 0, 3, 3) == 0, "same rank without a venue tie stays");
+    memset(fixes, 0, sizeof(fixes));
+    fixes[0].east = 3;
+    fixes[0].north = 4;
+    fixes[0].sigma = 2.5;
+    fixes[0].has_sigma = 1;
+    fixes[0].alt = 9;
+    fixes[0].v_sigma = 1.25;
+    fixes[0].has_alt = 1;
+    fixes[0].has_v_sigma = 1;
+    fixes[0].time_ms = 0;
+    expect(walk_stop_mean(fixes, 1, 1, 30, 10, &mean) == WALK_OK, "one sigma");
+    expect(mean.ok && mean.accuracy == 2.5 && mean.vertical_accuracy == 1.25, "one fix with sigma is that sigma");
+    memset(fixes, 0, sizeof(fixes));
+    fixes[0].east = 1;
+    fixes[0].north = 1;
+    fixes[0].time_ms = 0;
+    expect(walk_stop_mean(fixes, 1, 1, 30, 10, &mean) == WALK_OK, "one bare");
+    expect(!mean.ok && !isfinite(mean.accuracy), "one fix with no sigma is not an anchor");
+    memset(fixes, 0, sizeof(fixes));
+    fixes[0].east = 0;
+    fixes[0].sigma = 2;
+    fixes[0].has_sigma = 1;
+    fixes[0].time_ms = 0;
+    fixes[1].east = 4;
+    fixes[1].sigma = 2;
+    fixes[1].has_sigma = 1;
+    fixes[1].time_ms = 1000;
+    expect(walk_stop_mean(fixes, 2, 0, 30, 10, &mean) == WALK_OK, "equal weights");
+    expect(mean.ok && mean.east > 1.99 && mean.east < 2.01, "equal weights meet in the middle");
+    memset(fixes, 0, sizeof(fixes));
+    fixes[0].sigma = 1;
+    fixes[0].has_sigma = 1;
+    fixes[0].time_ms = 0;
+    fixes[1].sigma = 1;
+    fixes[1].has_sigma = 1;
+    fixes[1].time_ms = 1;
+    expect(walk_stop_mean(fixes, 2, 0, 30, 10, &mean) == WALK_OK, "rho clamp");
+    expect(mean.ok && mean.rho > 0.989 && mean.rho < 0.991, "rho clamps at 0.99");
+    memset(fixes, 0, sizeof(fixes));
+    {
+        int k;
+        for (k = 0; k < 10; k++) {
+            fixes[k].east = k;
+            fixes[k].sigma = 1;
+            fixes[k].has_sigma = 1;
+            fixes[k].time_ms = k;
+        }
+        for (k = 0; k < 10; k++) {
+            fixes[10 + k].east = k;
+            fixes[10 + k].sigma = 1;
+            fixes[10 + k].has_sigma = 1;
+            fixes[10 + k].has_alt = 1;
+            fixes[10 + k].has_v_sigma = 1;
+            fixes[10 + k].v_sigma = 1;
+            fixes[10 + k].alt = 0;
+            fixes[10 + k].time_ms = (int64_t)k * 30000;
+        }
+        expect(walk_stop_mean(fixes, 20, 0, 30, 10, &mean) == WALK_OK, "altitude rho");
+        expect(mean.has_alt && mean.vertical_accuracy > 0.3 && mean.vertical_accuracy < 0.55, "altitude uses its own rho");
+    }
+    expect(walk_anchor_move(1, 2, 5, 5, 0, 2, 1, 0, 0.3) == 1, "better rank moves");
+    expect(walk_anchor_move(2, 1, 5, 1, 0, 2, 2, 1, 0.3) == 0, "worse rank stays");
+    expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 2, 2, 0, 0.3) == 0, "accuracy alone does not move");
+    expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 2, 2, 0.29, 0.3) == 0, "under 300 mm stays");
+    expect(walk_anchor_move(2, 2, 2.0, 1.95, 1, 2, 2, 0.3, 0.3) == 1, "mapped move of the merge distance moves");
+    expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 1, 2, 1, 0.3) == 0, "tie does not drop a grade");
+    expect(walk_anchor_move(3, 5, 5.0, 9.0, 0, 1, 3, 0, 0.3) == 1, "better rank moves when the grade is lower");
+    expect(walk_anchor_move(3, 3, 2.0, 1.0, 0, 3, 3, 0, 0.3) == 0, "same rank without a mapped move stays");
     pos[0] = 1;
     pos[1] = 2;
     pos[2] = 3;
@@ -858,6 +920,21 @@ int main(int argc, char **argv) {
         }
         expect_dump_stops_and_resyncs(dir);
         expect_prefix_mismatch_fails(dir);
+    }
+    {
+        double anchors[8] = {0, 0, 1, 0.1, 2, 0, 1, 0.1};
+        double pose[6];
+        double ax = 0, ay = 0;
+        int spins;
+        expect(walk_anchor_pose_solve(anchors, 2, &ax, &ay) == 1, "anchor pose");
+        expect(ax > 0.8 && ax < 1.2 && ay > -0.3 && ay < 0.3, "two ranges meet");
+        memset(pose, 0, sizeof(pose));
+        walk_pos_anchor_offer(anchors, 2);
+        for (spins = 0; spins < 4000; spins++) {
+            if (walk_pos_read(pose, 6) == 1 && pose[4] == 3) break;
+        }
+        expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "pose thread publishes the anchor pose");
+        walk_pos_anchor_stop();
     }
     free(file);
     free(jsonl);

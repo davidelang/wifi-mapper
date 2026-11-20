@@ -18,6 +18,10 @@ object WalkConstants {
     const val AT_AP_BANDS = "2.4,5,6"
     const val BLE_WINDOW_MS = 1_000L
     const val THROTTLE_RETRY_MS = 30_000L
+    const val DISPLAY_MERGE_M = 0.3
+    const val AT_AP_OFFSET_M = 1.0
+    const val AT_AP_OFFSET_SIGMA_M = 0.5
+    const val UNKNOWN_Z_M = 1.5
     const val GPS_ANCHOR_ACCURACY_M = 15.0
     const val STEP_DRIFT_M = 10.0
     const val MOVE_NOTICE_M = 2.0

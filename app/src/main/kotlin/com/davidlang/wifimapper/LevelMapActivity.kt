@@ -528,6 +528,7 @@ class LevelMapActivity : Activity() {
             null
         }
         otherMap.visibility = if (compare == CompareMode.BESIDE) View.VISIBLE else View.GONE
+        map.compassHeading = lines.lastOrNull { it.level == level && it.anchor?.heading != null }?.anchor?.heading
         map.show(
             shown,
             thresholds,
@@ -1545,7 +1546,7 @@ class LevelMapActivity : Activity() {
         val venue = venueByLevel[level]
         if (venueSim != null && venue != null && venue.hasPlaces()) {
             val raw = presentWalk(mapLines(), level, filters, contention, floorDbm, marginDb, useStoredMap = false)
-            return raw.under(venueSim) to placeVenue(raw, venue, venueSim)
+            return raw.under(venueSim) to placeVenue(raw, venue, venueSim, level)
         }
         val stored = presentWalk(
             mapLines(),
@@ -1625,7 +1626,6 @@ class LevelMapActivity : Activity() {
             } catch (_: Exception) {
                 null
             }
-            if (result == null) writeOpenPlacementError(key)
             runOnUiThread {
                 if (isDestroyed || generation != openGeneration) return@runOnUiThread
                 if (result != null) {
@@ -1646,60 +1646,17 @@ class LevelMapActivity : Activity() {
         val file = item?.appFile
         val venues = venuesFor(snapshot)
         if (file != null && file.isFile) {
-            val track = trackFileFor(file)
-            return openWalkFile(file, if (track.isFile) track else null, snapshot, venues, settings)
+            return openWalkFile(file, null, snapshot, venues, settings)
         }
-        return openWalkResult(snapshot, venues, settings, rawFixesFor(key))
-    }
-
-    private fun rawFixesFor(key: String?): List<RecordedLine> {
-        if (key.isNullOrEmpty()) return emptyList()
-        return try {
-            val library = WalkLibrary(this)
-            val item = library.list().firstOrNull { it.key == key } ?: return emptyList()
-            val track = library.readTrack(item) ?: return emptyList()
-            readWalkBytes(null, track)
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun writeOpenPlacementError(key: String?) {
-        if (key.isNullOrEmpty()) return
-        try {
-            val library = WalkLibrary(this)
-            val item = library.list().firstOrNull { it.key == key } ?: return
-            val file = item.appFile ?: return
-            if (!file.isFile) return
-            val seq = (maxOf(lines.maxOfOrNull { it.seq } ?: 0, com.davidlang.walkformat.Engine.mapMaxSeq(mapHandle))) + 1
-            val sample = lines.firstOrNull { it.run.isNotEmpty() }
-            val session = WalkSession(file, trackFileFor(file))
-            try {
-                session.append(
-                    RecordedLine(
-                        seq = seq,
-                        type = "placement_error",
-                        device = sample?.device ?: "",
-                        run = sample?.run ?: "",
-                        level = sample?.level ?: "",
-                        clocks = Clocks(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtimeNanos() / 1000L),
-                        errorClass = "open",
-                        errorText = "solve",
-                    ),
-                )
-                session.sync()
-            } finally {
-                session.close()
-            }
-        } catch (_: Exception) {
-        }
+        return openWalkResult(snapshot, venues, settings, null)
     }
 
     private fun venuesFor(snapshot: List<RecordedLine>): Map<String, VenueMap> {
         val venues = HashMap<String, VenueMap>()
         for (choice in levelsOf(snapshot)) {
             val files = VenueFiles.list(venueDir(), choice.id)
-            venues[choice.id] = openVenue(snapshot, choice.id, files).doc?.map ?: VenueMap.empty()
+            val map = openVenue(snapshot, choice.id, files).doc?.map ?: VenueMap.empty()
+            venues[choice.id] = map.projected(choice.id)
         }
         return venues
     }
@@ -1721,7 +1678,6 @@ class LevelMapActivity : Activity() {
             } catch (_: Exception) {
                 null
             }
-            if (result == null) writeOpenPlacementError(key)
             runOnUiThread {
                 if (isDestroyed || generation != openGeneration) return@runOnUiThread
                 if (result != null) {
@@ -1864,7 +1820,12 @@ class LevelMapActivity : Activity() {
         ) { screenPoint(it) }
         val doc = selectedVenueDoc()
         val existing = doc?.map ?: VenueMap.empty()
-        val kept = keepUnplacedRadios(venueWithKeptBle(built.map, existing), existing)
+        val kept = mergeVenueFloors(
+            existing,
+            keepUnplacedRadios(venueWithKeptBle(built.map, existing), existing),
+            level,
+            WalkConstants.DISPLAY_MERGE_M,
+        )
         val wrote = if (doc == null) {
             try {
                 val created = VenueFiles.create(
@@ -1888,10 +1849,10 @@ class LevelMapActivity : Activity() {
             residualView.text = S("Could not save the building radios.")
             return
         }
-        residualView.text = if (built.omitted.isEmpty()) {
-            S("Saved for this level.")
-        } else {
-            S("These radios were left out because their pins disagree: %1\$s", built.omitted.joinToString(", "))
+        residualView.text = when {
+            kept.duplicate || sameKindDuplicate(kept.entries) -> venueDuplicateNotice()
+            built.omitted.isEmpty() -> S("Saved for this level.")
+            else -> S("These radios were left out because their pins disagree: %1\$s", built.omitted.joinToString(", "))
         }
     }
 

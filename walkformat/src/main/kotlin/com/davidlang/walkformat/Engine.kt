@@ -47,7 +47,11 @@ object Engine {
         venueTie: Int,
         newGrade: Int,
         oldGrade: Int,
+        movedM: Double,
+        mergeM: Double,
     ): Int
+
+    @JvmStatic external fun offerAnchorPose(packed: DoubleArray)
     @JvmStatic external fun refilterOpen(count: Int): Long
     @JvmStatic external fun refilterStep(handle: Long, budgetMs: Int, out: IntArray): Int
     @JvmStatic external fun refilterClose(handle: Long)
@@ -73,6 +77,7 @@ object Engine {
     ): Int
     @JvmStatic external fun solve(bag: ByteArray): ByteArray?
     @JvmStatic external fun solveFile(wmPath: String, trackPath: String?, extra: ByteArray): ByteArray?
+    @JvmStatic external fun solveLive(wmPath: String, extra: ByteArray): ByteArray?
 }
 
 class WalkFullException : RuntimeException()

@@ -106,8 +106,16 @@ int walk_solve_diff_bytes(
     double age_ms,
     double out[5]);
 
-/* 1 when the new anchor may replace the segment. A tie never drops a grade. */
-int walk_anchor_move(int old_rank, int new_rank, double old_accuracy, double new_accuracy, int venue_tie, int new_grade, int old_grade);
+/* 1 when the mapped position moves by at least merge_m, or the rank is better. Accuracy alone does not. A lower grade does not. */
+int walk_anchor_move(
+    int old_rank, int new_rank, double old_accuracy, double new_accuracy, int venue_tie, int new_grade, int old_grade,
+    double moved_m, double merge_m);
+
+/* packed is n quadruples: anchor x, anchor y, range metres, sigma metres. The pose thread publishes; it does not place the path. */
+int walk_anchor_pose_solve(const double *packed, int n, double *x_out, double *y_out);
+void walk_pos_anchor_start(void);
+void walk_pos_anchor_stop(void);
+void walk_pos_anchor_offer(const double *packed, int n);
 
 typedef struct Refilter Refilter;
 int walk_refilter_open(Refilter **out, int count);

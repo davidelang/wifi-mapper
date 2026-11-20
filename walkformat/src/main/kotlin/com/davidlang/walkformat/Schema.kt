@@ -495,6 +495,7 @@ private val RUN_BODY = listOf(
     f("channel_plan_country_ie_count", "i32", "count"),
     f("channel_plan_allowed", "bytes", "text"),
     f("channel_plan_locale", "bytes", "text"),
+    f("map_id", "bytes", "text"),
 ) + SAVE
 
 private val RUN_RADIO = listOf(
@@ -520,6 +521,7 @@ private val LEVEL = listOf(
     f("stop_corr_source", "bytes", "text"),
     f("gps_corr_time_s", "f64", "s"),
     f("stop_corr_min_fixes", "i32", "count"),
+    f("map_id", "bytes", "text"),
 )
 
 private val ANCHOR = listOf(

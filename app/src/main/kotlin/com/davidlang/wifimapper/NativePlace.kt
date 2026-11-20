@@ -39,6 +39,19 @@ internal fun nativeSolveFileFull(
     return solvedOf(Bags.unpackRoot(out))
 }
 
+internal fun nativeSolveLive(
+    wmPath: String,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+    freshSeqs: Set<Int>,
+    closedKnown: Map<StretchRef, StretchPlacement>,
+    drawnKnown: Map<StretchRef, StretchPlacement>,
+): TouchedPlacements {
+    val root = solveBag(emptyList(), venues, settings, null, "touched", freshSeqs, closedKnown, drawnKnown)
+    val out = Engine.solveLive(wmPath, Bags.packMap(root)) ?: return TouchedPlacements(closedKnown, drawnKnown)
+    return touchedOf(Bags.unpackRoot(out), closedKnown, drawnKnown)
+}
+
 internal fun nativeSolveFile(
     wmPath: String,
     trackPath: String?,

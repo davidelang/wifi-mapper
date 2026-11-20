@@ -935,9 +935,10 @@ class LevelMapTest {
         try {
             val first = VenueFiles.create(dir, "L", "Lobby", "saved", 10L, "id-l", built.map)
             val second = VenueFiles.create(dir, "M", "Other", "saved", 11L, "id-m", VenueMap(listOf("other"), emptyList(), emptyList()))
-            assertEquals(listOf("lobby"), VenueFiles.list(dir, "L").single().map.ssids)
-            assertEquals(listOf("other"), VenueFiles.list(dir, "M").single().map.ssids)
-            assertTrue(VenueFiles.list(dir, "missing").isEmpty())
+            assertEquals(listOf("id-l", "id-m"), VenueFiles.list(dir, "L").map { it.id })
+            assertEquals(listOf("id-l", "id-m"), VenueFiles.list(dir, "missing").map { it.id })
+            assertEquals(listOf("lobby"), VenueFiles.read(dir, "id-l")!!.map.ssids)
+            assertEquals(listOf("other"), VenueFiles.read(dir, "id-m")!!.map.ssids)
             val secondBytes = File(dir, venueFileName(second.id)).readBytes()
             val replacement = VenueMap(listOf("hall"), emptyList(), emptyList())
             VenueFiles.update(dir, first, replacement, 12L)
@@ -962,27 +963,21 @@ class LevelMapTest {
             val legacy = File(dir, venueFileName("L"))
             legacy.writeText(legacyMap.toJson().toString(), Charsets.UTF_8)
             legacy.setLastModified(1_700_000_000_000L)
-            val expectedMs = legacy.lastModified()
-            assertEquals("adopted", VenueFiles.adoptLegacy(dir, "L", "adopted-id"))
-            assertFalse(legacy.exists())
-            val adopted = VenueFiles.read(dir, "adopted-id")!!
+            assertTrue(VenueFiles.list(dir, "L").isEmpty())
+            assertTrue(legacy.isFile)
+            val adopted = VenueFiles.create(dir, "L", "L", "saved", legacy.lastModified(), "adopted-id", legacyMap)
             assertEquals("L", adopted.name)
             assertEquals("L", adopted.level)
             assertEquals("saved", adopted.source)
-            assertEquals(expectedMs, adopted.savedMs)
             assertTrue(sameVenueBody(legacyMap, adopted.map))
             val failedDir = TestTemp.create("venue-fail")
             try {
                 val old = File(failedDir, venueFileName("L"))
                 old.writeText(legacyMap.toJson().toString(), Charsets.UTF_8)
-                VenueFiles.writeText = { _, _ -> throw java.io.IOException("full") }
-                assertEquals("failed", VenueFiles.adoptLegacy(failedDir, "L", "new-id"))
+                assertTrue(VenueFiles.list(failedDir, "L").isEmpty())
                 assertTrue(old.isFile)
                 assertFalse(File(failedDir, "new-id.json").exists())
-                assertEquals(listOf("lobby"), VenueFiles.list(failedDir, "L") { "again" }.single().map.ssids)
-                assertTrue(old.isFile)
             } finally {
-                VenueFiles.writeText = previous
                 failedDir.deleteRecursively()
             }
             val kept = File(dir, venueFileName("adopted-id")).readBytes()
@@ -1132,7 +1127,7 @@ class LevelMapTest {
         assertEquals(2, built.map.radios.size)
         val pinned = built.map.radios.first { it.bssid == "aa:aa:aa:aa:aa:02" }
         assertFalse(pinned.estimate)
-        assertEquals(listOf("aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02"), pinned.members)
+        assertEquals(listOf("aa:aa:aa:aa:aa:01"), pinned.members)
         assertEquals(listOf("lobby"), pinned.ssids)
         assertEquals(7.0, pinned.x, 0.01)
         assertEquals(0.0, pinned.y, 0.01)
@@ -1149,13 +1144,14 @@ class LevelMapTest {
         assertEquals(5.0, built.map.gps[0].accuracyM, 0.0)
         assertEquals(11L, built.map.gps[1].timeMs)
         val text = built.map.toJson().toString()
-        assertTrue(text.contains("\"estimate\":false"))
-        assertTrue(text.contains("\"estimate\":true"))
-        assertTrue(text.contains("\"radius_m\""))
-        assertTrue(text.contains("\"source_run\""))
+        assertTrue(text.contains("\"map_id\""))
+        assertTrue(text.contains("\"sigma_h\""))
+        assertTrue(text.contains("\"kind\""))
+        assertTrue(text.contains("\"observations\""))
         assertTrue(text.contains("\"time_ms\""))
         assertTrue(text.contains("\"accuracy_m\""))
         assertTrue(text.contains("\"members\""))
+        assertFalse(text.contains("\"estimate\""))
         assertFalse(text.contains("map_x"))
         assertFalse(text.contains("map_y"))
         val parsed = VenueMap.parse(text)
@@ -1169,6 +1165,62 @@ class LevelMapTest {
         val omitted = buildVenue(apart, "L", strong(), listOf("lobby"), pictureOf(apart), 15.0, ::storedPoint)
         assertTrue(omitted.map.radios.isEmpty())
         assertEquals(listOf("dd:dd:dd:dd:dd:04"), omitted.omitted)
+    }
+
+    @Test
+    fun mappedPositionStaysUntilATighterEstimateIsFarEnough() {
+        val mac = "aa:aa:aa:aa:aa:01"
+        fun entry(id: String, x: Double, sigma: Double, kind: String) = VenueEntry(
+            id = id,
+            mapId = "L",
+            x = x,
+            y = 0.0,
+            sigmaH = sigma,
+            kind = kind,
+            bssid = mac,
+            observations = listOf(VenueObservation(x, 0.0, null, sigma)),
+        )
+        val planned = entry("p", 1.0, 1.0, "planned")
+        val real = entry("r", 5.0, 0.4, "measured")
+        val replaced = foldVenueEntry(listOf(planned), real, 0.3)
+        assertEquals(1, replaced.entries.size)
+        assertEquals("measured", replaced.entries[0].kind)
+        assertEquals(5.0, replaced.entries[0].x, 0.0)
+        assertTrue(replaced.entries[0].observations.none { it.x == 1.0 })
+        val first = entry("a", 0.0, 1.0, "measured")
+        val close = foldVenueEntry(listOf(first), entry("b", 0.1, 0.2, "measured"), 0.3)
+        assertEquals(0.0, close.entries.single().x, 0.0)
+        assertEquals(1.0, close.entries.single().sigmaH, 0.0)
+        assertEquals(2, close.entries.single().observations.size)
+        val far = foldVenueEntry(listOf(first), entry("c", 2.0, 0.2, "measured"), 0.3)
+        assertEquals(2.0, far.entries.single().x, 0.0)
+        val loose = foldVenueEntry(listOf(first), entry("d", 4.0, 2.0, "measured"), 0.3)
+        assertEquals(0.0, loose.entries.single().x, 0.0)
+        val second = entry("e", 5.0, 1.0, "measured")
+        val dup = foldVenueEntry(listOf(first, second), entry("f", 0.05, 0.1, "measured"), 0.3)
+        assertEquals(2, dup.entries.size)
+        assertTrue(dup.duplicate)
+        assertEquals(venueDuplicateNotice(), S("This venue file has more than one entry of the same kind for one device."))
+        val other = entry("g", 0.0, 1.0, "measured").copy(bssid = "bb:bb:bb:bb:bb:02")
+        assertEquals(2, foldVenueEntry(listOf(first), other, 0.3).entries.size)
+        val marks = visibleEntries(listOf(entry("n", 0.0, 0.2, "estimated"), entry("m", 0.1, 1.0, "estimated")), 0.3, "L")
+        assertEquals(1, marks.size)
+        val apart = visibleEntries(listOf(entry("n", 0.0, 0.2, "estimated"), entry("m", 1.0, 1.0, "estimated")), 0.3, "L")
+        assertEquals(2, apart.size)
+        val anchors = anchorRadios(apart, "L")
+        assertEquals(1, anchors.size)
+        assertEquals(0.0, anchors[0].x, 0.0)
+        val upstairs = entry("up", 3.0, 0.4, "measured").copy(mapId = "M", bssid = "cc:cc:cc:cc:cc:03")
+        val shown = visibleEntries(listOf(first, upstairs), 0.3, "L")
+        assertTrue(shown.first { it.mapId == "M" }.otherFloor)
+        val region = slantRegion(0.0, 0.0, null, 2.0, 0.2, null, 1.0, 0.5, 1.5)
+        assertEquals(0.0, region.x, 0.0)
+        assertEquals(2.0, region.sigmaH, 0.0)
+        assertEquals(1.5, region.sigmaV, 0.0)
+        val aimed = slantRegion(0.0, 0.0, null, 0.2, 0.2, 0.0, 1.0, 0.5, 1.5)
+        assertEquals(0.0, aimed.x, 0.01)
+        assertEquals(1.0, aimed.y, 0.01)
+        assertEquals(0.5, aimed.sigmaH, 0.0)
     }
 
     @Test

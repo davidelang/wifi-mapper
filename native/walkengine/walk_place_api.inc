@@ -461,6 +461,38 @@ extern "C" void walk_place_unbind(void *walk) {
     }
 }
 
+static bool path_ends(const string &path, const char *suffix) {
+    size_t n = std::strlen(suffix);
+    return path.size() >= n && path.compare(path.size() - n, n, suffix) == 0;
+}
+
+static void push_synthetics(vector<Line> &dst, const Line &line) {
+    if (line.type != "scan") return;
+    int n = 0;
+    for (const Obs &obs : line.bssids) {
+        if (!obs.rtt.ok) continue;
+        n += 1;
+        Line copy = line;
+        copy.seq = 1000000000 + line.seq * 1000 + n;
+        copy.type = "rtt";
+        copy.bssids.clear();
+        copy.rtt = obs.rtt;
+        copy.rtt_bssid = obs.bssid;
+        copy.has_rtt_bssid = true;
+        dst.push_back(std::move(copy));
+    }
+    for (const Uwb &sight : line.uwb) {
+        n += 1;
+        Line copy = line;
+        copy.seq = 1000000000 + line.seq * 1000 + n;
+        copy.type = "uwb";
+        copy.bssids.clear();
+        copy.uwb_result = sight;
+        copy.uwb.clear();
+        dst.push_back(std::move(copy));
+    }
+}
+
 extern "C" void walk_place_note(void *walk, const char *type, const uint8_t *bag, int bag_len) {
     if (walk == NULL || type == NULL || bag == NULL || bag_len < 0) return;
     Val *val = NULL;
@@ -471,7 +503,13 @@ extern "C" void walk_place_note(void *walk, const char *type, const uint8_t *bag
     std::lock_guard<std::mutex> lock(g_mu);
     auto it = g_walk_path.find(walk);
     if (it == g_walk_path.end()) return;
-    g_lines[it->second].push_back(std::move(line));
+    const string &path = it->second;
+    if (track_type(line.type) && path_ends(path, ".track")) {
+        string wm = path.substr(0, path.size() - 6) + ".wm";
+        if (g_open.count(wm)) g_lines[wm].push_back(line);
+    }
+    g_lines[path].push_back(line);
+    push_synthetics(g_lines[path], g_lines[path].back());
 }
 
 extern "C" int walk_place_solve(const uint8_t *bag, int bag_len, uint8_t **out, int *out_len) {
@@ -513,6 +551,32 @@ extern "C" int walk_place_solve_files(const char *wm_path, const char *track_pat
         raw_ptr = &raw;
     }
     lines = prepare_lines(lines, raw_ptr);
+    int rc = solve_prepared(lines, venues_of(root), settings_of(root), root, out, out_len);
+    val_free(root);
+    return rc;
+}
+
+extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, int extra_len, uint8_t **out, int *out_len) {
+    if (wm_path == NULL || out == NULL || out_len == NULL) return WALK_ENCODE;
+    *out = NULL;
+    *out_len = 0;
+    Val *root = NULL;
+    int used = 0;
+    if (extra != NULL && extra_len > 0) {
+        if (bag_parse(extra, extra_len, &root, &used) != 0 || root == NULL) return WALK_ENCODE;
+    } else {
+        root = vmap();
+    }
+    string key(wm_path);
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        if (g_open.count(key)) {
+            int rc = solve_prepared(g_lines[key], venues_of(root), settings_of(root), root, out, out_len);
+            val_free(root);
+            return rc;
+        }
+    }
+    vector<Line> lines = carried(lines_for_path(key));
     int rc = solve_prepared(lines, venues_of(root), settings_of(root), root, out, out_len);
     val_free(root);
     return rc;

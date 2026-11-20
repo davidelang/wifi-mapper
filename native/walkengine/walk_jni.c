@@ -154,6 +154,30 @@ JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_solveFile(JNIE
     return bytes_of(env, out, out_n);
 }
 
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_solveLive(JNIEnv *env, jclass cls, jstring wm, jbyteArray extra) {
+    const char *cwm;
+    jbyte *raw = NULL;
+    jsize n = 0;
+    uint8_t *out = NULL;
+    int out_n = 0;
+    int rc;
+    (void)cls;
+    if (wm == NULL) return NULL;
+    cwm = (*env)->GetStringUTFChars(env, wm, NULL);
+    if (extra != NULL) {
+        n = (*env)->GetArrayLength(env, extra);
+        raw = (*env)->GetByteArrayElements(env, extra, NULL);
+    }
+    rc = walk_place_solve_live(cwm, raw == NULL ? NULL : (const uint8_t *)raw, (int)n, &out, &out_n);
+    if (raw != NULL) (*env)->ReleaseByteArrayElements(env, extra, raw, JNI_ABORT);
+    (*env)->ReleaseStringUTFChars(env, wm, cwm);
+    if (rc != WALK_OK || out == NULL) {
+        free(out);
+        return NULL;
+    }
+    return bytes_of(env, out, out_n);
+}
+
 JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_parse(JNIEnv *env, jclass cls, jbyteArray file) {
     jbyte *raw;
     jsize n;
@@ -290,10 +314,22 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_solveDiff(
 
 JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_anchorMove(
     JNIEnv *env, jclass cls, jint old_rank, jint new_rank, jdouble old_accuracy, jdouble new_accuracy,
-    jint venue_tie, jint new_grade, jint old_grade) {
+    jint venue_tie, jint new_grade, jint old_grade, jdouble moved_m, jdouble merge_m) {
     (void)env;
     (void)cls;
-    return walk_anchor_move(old_rank, new_rank, old_accuracy, new_accuracy, venue_tie, new_grade, old_grade);
+    return walk_anchor_move(old_rank, new_rank, old_accuracy, new_accuracy, venue_tie, new_grade, old_grade, moved_m, merge_m);
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_offerAnchorPose(JNIEnv *env, jclass cls, jdoubleArray packed) {
+    jdouble *raw;
+    int n;
+    (void)cls;
+    if (packed == NULL) return;
+    n = (*env)->GetArrayLength(env, packed) / 4;
+    if (n <= 0) return;
+    raw = (*env)->GetDoubleArrayElements(env, packed, NULL);
+    walk_pos_anchor_offer(raw, n);
+    (*env)->ReleaseDoubleArrayElements(env, packed, raw, JNI_ABORT);
 }
 
 JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_refilterOpen(JNIEnv *env, jclass cls, jint count) {

@@ -25,6 +25,9 @@ int walk_place_solve_files(
     uint8_t **out,
     int *out_len);
 
+/* Open walk cache. Does not copy g_lines and does not read the track. */
+int walk_place_solve_live(const char *wm_path, const uint8_t *extra, int extra_len, uint8_t **out, int *out_len);
+
 #ifdef __cplusplus
 }
 #endif

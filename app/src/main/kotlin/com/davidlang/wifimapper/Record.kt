@@ -111,6 +111,7 @@ data class RunInfo(
     val uwbTimeoutMs: Long? = null,
     val regdbVersion: String? = null,
     val bleActive: Boolean? = null,
+    val mapId: String? = null,
 ) {
     companion object
 }
@@ -466,6 +467,7 @@ data class RecordedLine(
     val how: String? = null,
     val durationUs: Long? = null,
     val dropped: Int? = null,
+    val mapId: String? = null,
 ) {
     /** Field values for the native writer. This does not go through [toJson]. */
     fun toWalkMap(): LinkedHashMap<String, Any?> {
@@ -554,6 +556,7 @@ data class RecordedLine(
             }
             o.putValue("gps_origin_lat", gpsOriginLat)
             o.putValue("gps_origin_lon", gpsOriginLon)
+            o.putValue("map_id", mapId)
         }
         if (unplaced == true) o.put("unplaced", true)
         if (type == "anchor" && anchor != null) anchor.write(o)
@@ -684,6 +687,7 @@ data class RecordedLine(
                 venueNone = if (type == "level" && o.optBoolOrNull("venue_none") == true) true else null,
                 gpsOriginLat = if (type == "level") o.optDoubleOrNull("gps_origin_lat") else null,
                 gpsOriginLon = if (type == "level") o.optDoubleOrNull("gps_origin_lon") else null,
+                mapId = if (type == "level" || type == "run") o.optStringOrNull("map_id") else null,
                 levelBleRecord = if (type == "level") o.optBoolOrNull("ble_record") else null,
                 errorClass = if (type == "placement_error") o.optStringOrNull("error_class") else null,
                 errorText = if (type == "placement_error") o.optStringOrNull("error") else null,
@@ -768,6 +772,7 @@ private fun RunInfo.write(o: JSONObject) {
         o.putValue("venue_saved_ms", venueSavedMs)
         o.putValue("venue_source", venueSource)
     }
+    o.putValue("map_id", mapId)
     o.putValue("rtt_max_stddev_m", rttMaxStddevM)
     o.putValue("rtt_min_successes", rttMinSuccesses)
     o.putValue("rtt_max_m", rttMaxM)
@@ -876,6 +881,7 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     venueSavedMs = if (o.optBoolOrNull("venue_none") == true) null else o.optLongOrNull("venue_saved_ms"),
     venueSource = if (o.optBoolOrNull("venue_none") == true) null else o.optStringOrNull("venue_source"),
     venueNone = if (o.optBoolOrNull("venue_none") == true) true else null,
+    mapId = o.optStringOrNull("map_id"),
     rttMaxStddevM = o.optDoubleOrNull("rtt_max_stddev_m"),
     rttMinSuccesses = o.optIntOrNull("rtt_min_successes"),
     rttMaxM = o.optDoubleOrNull("rtt_max_m"),
