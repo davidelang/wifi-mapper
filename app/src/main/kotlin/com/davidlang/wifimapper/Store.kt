@@ -1544,8 +1544,10 @@ class WalkRecorder(
                     movedM,
                     job.settings.displayMergeM,
                 )
-                val worse = newRank != oldRank || gradeRank(placement.grade) < gradeRank(prevMem.grade)
-                if (move == 0 && worse) {
+                val rankUp = newRank > oldRank
+                val rankDown = newRank < oldRank
+                val gradeDown = gradeRank(placement.grade) < gradeRank(prevMem.grade)
+                if (move == 0 && (rankDown || (!rankUp && gradeDown))) {
                     val unused = placement.rejected.filter { it.reason == REJECT_RESIDUAL }.maxByOrNull { it.residualM }
                     if (unused != null && (pendingUnusedFixM == null || unused.residualM > pendingUnusedFixM!!)) {
                         pendingUnusedFixM = unused.residualM

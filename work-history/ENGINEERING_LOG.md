@@ -454,3 +454,8 @@
 
 - Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
 - A live segment stays when the mapped position moves less than 300 mm, including a better rank. An estimated slant does not replace the pin or become a hard anchor, and a range on a member BSSID stays the same device.
+
+## 2026-11-20 - venue anchor grade stays with the segment
+
+- Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
+- A better rank inside 300 mm keeps the new grade and solved nodes. The drawn coordinates stay.
