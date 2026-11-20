@@ -1527,21 +1527,32 @@ class RecordingActivity : Activity() {
     private fun armScanClock() {
         if (!::scanClock.isInitialized || isDestroyed) return
         scanClock.removeCallbacks(scanClockTick)
-        if (app.recorder.openRunId != null) scanClock.postDelayed(scanClockTick, 250)
+        if (app.recorder.openRunId == null) {
+            scanClock.text = ""
+            return
+        }
+        paintScanClock()
+        scanClock.postDelayed(scanClockTick, 250)
     }
 
     private fun onScanClockTick() {
+        if (isDestroyed || app.recorder.openRunId == null) {
+            if (::scanClock.isInitialized) scanClock.text = ""
+            return
+        }
         paintScanClock()
         if (!isDestroyed && app.recorder.openRunId != null) scanClock.postDelayed(scanClockTick, 250)
     }
 
     private fun paintScanClock() {
+        if (!::scanClock.isInitialized) return
         val hub = app.hub
-        scanClock.text = if (app.recorder.openRunId == null || hub == null) {
-            ""
-        } else {
-            scanClockLabel(hub.scanClock(), SystemClock.elapsedRealtime())
+        if (app.recorder.openRunId == null || hub == null) {
+            scanClock.removeCallbacks(scanClockTick)
+            scanClock.text = ""
+            return
         }
+        scanClock.text = scanClockLabel(hub.scanClock(), SystemClock.elapsedRealtime())
     }
 
     private fun streamUri(intent: Intent): Uri? {
