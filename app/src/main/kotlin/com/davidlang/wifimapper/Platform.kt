@@ -614,6 +614,23 @@ fun leExtendedAdvertising(context: Context): Boolean? {
     }
 }
 
+enum class ScanPhase { IDLE, RUNNING, PAUSING }
+
+data class ScanClock(val phase: ScanPhase, val pauseEndsAt: Long)
+
+/** Blank while idle. Running has no countdown. The pause counts down to the next startScan. */
+fun scanClockLabel(clock: ScanClock, now: Long): String {
+    return when (clock.phase) {
+        ScanPhase.IDLE -> ""
+        ScanPhase.RUNNING -> S("Scan running")
+        ScanPhase.PAUSING -> {
+            val remainMs = (clock.pauseEndsAt - now).coerceAtLeast(0L)
+            val seconds = ((remainMs + 999L) / 1000L).toInt()
+            S("Next scan in %1\$d s", seconds)
+        }
+    }
+}
+
 class SourceHub(private val context: Context, private val recorder: WalkRecorder) {
     private val main = Handler(Looper.getMainLooper())
     private val callbacks: ExecutorService = Executors.newSingleThreadExecutor()
@@ -659,6 +676,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     @Volatile private var steps: StepSample? = null
     @Volatile private var stepsElapsed: Long = 0L
     @Volatile private var lastAttemptDoneElapsed: Long = 0L
+    @Volatile private var scanPhase = ScanPhase.IDLE
+    @Volatile private var pauseEndsAt = 0L
     private var lastRaw: Long? = null
     private var lastStepRaw: Long? = null
     @Volatile private var lastHeading: Double? = null
@@ -983,7 +1002,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (wrote != null) synchronized(joinLock) { lldpWritten += markSeq }
     }
 
+    fun scanClock(): ScanClock = ScanClock(scanPhase, pauseEndsAt)
+
     fun stop() {
+        scanPhase = ScanPhase.IDLE
         recorder.onFileFull = null
         LinkNames.stop()
         releaseApJoin()
@@ -1260,9 +1282,11 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 sleepMs(retry, gen)
                 continue
             }
+            scanPhase = ScanPhase.RUNNING
             val requestedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
             val deadline = SystemClock.elapsedRealtime() + scanTimeoutMs
             val got = gate.awaitDelivery(deadline) { running && generation == gen }
+            scanPhase = ScanPhase.IDLE
             if (!running || generation != gen) {
                 gate.closeAttempt()
                 return
@@ -1325,17 +1349,23 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun sleepMs(ms: Long, gen: Int) {
         val end = SystemClock.elapsedRealtime() + ms
+        pauseEndsAt = end
+        scanPhase = ScanPhase.PAUSING
         val seen = atApKick
-        synchronized(sleepLock) {
-            while (running && generation == gen && SystemClock.elapsedRealtime() < end) {
-                if (atApKick != seen && !joinHeld) return
-                val remain = end - SystemClock.elapsedRealtime()
-                if (remain <= 0L) break
-                try {
-                    sleepLock.wait(remain)
-                } catch (_: InterruptedException) {
+        try {
+            synchronized(sleepLock) {
+                while (running && generation == gen && SystemClock.elapsedRealtime() < end) {
+                    if (atApKick != seen && !joinHeld) return
+                    val remain = end - SystemClock.elapsedRealtime()
+                    if (remain <= 0L) break
+                    try {
+                        sleepLock.wait(remain)
+                    } catch (_: InterruptedException) {
+                    }
                 }
             }
+        } finally {
+            if (scanPhase == ScanPhase.PAUSING) scanPhase = ScanPhase.IDLE
         }
     }
 

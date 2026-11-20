@@ -370,7 +370,7 @@ class AtApTest {
         val activity = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText()
         val refresh = activity.substring(activity.indexOf("private fun refreshMap()"), activity.indexOf("private fun liveQuery"))
         assertTrue(refresh.contains("suppressTrail"))
-        val card = activity.substring(activity.indexOf("private fun atAp("), activity.indexOf("private fun shareSelected"))
+        val card = activity.substring(activity.indexOf("private fun atAp("), activity.indexOf("private fun wireBle"))
         assertFalse(card.contains("onHostPause"))
         assertFalse(card.contains("Session"))
         assertFalse(card.contains(".pause("))

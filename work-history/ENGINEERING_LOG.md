@@ -406,3 +406,10 @@
 - Approved plan: sandbox/plans/walk-file-format-20261120-0141-plan.md
 - Work: mapping and handle lifetime, record layout, channel and width codes, lock-free readers, position handoff, Linux decode tool
 - Preflight matched master at 676abfe1ce8863f06bb17ee71c58b5b9bf63e56e
+
+## 2026-11-20 - walk screens execution start
+
+- Approved plan: sandbox/plans/walk-screens-20261120-0324-plan.md
+- Work: drawer of Prepare, Walk, Review, Settings; coverage disk from stored scan RSSI
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+- Preflight matched master at 3bf5f343fd03130394d6134bfc3445df993b58fe

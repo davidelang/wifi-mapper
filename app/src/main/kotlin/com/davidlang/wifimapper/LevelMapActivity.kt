@@ -50,12 +50,6 @@ class LevelMapActivity : Activity() {
     private lateinit var timeTo: SeekBar
     private lateinit var timeFromLabel: TextView
     private lateinit var timeToLabel: TextView
-    private lateinit var greenEdit: EditText
-    private lateinit var yellowEdit: EditText
-    private lateinit var orangeEdit: EditText
-    private lateinit var hideSsidEdit: EditText
-    private lateinit var hideBssidEdit: EditText
-    private lateinit var hiddenList: LinearLayout
     private lateinit var ssidBlock: View
     private lateinit var bssidBlock: View
     private var widthBoxes: List<CheckBox> = emptyList()
@@ -109,13 +103,12 @@ class LevelMapActivity : Activity() {
     private lateinit var moveNorth: EditText
     private lateinit var moveDegrees: EditText
     private lateinit var moveScale: EditText
-    private lateinit var gpsAccuracy: EditText
     private lateinit var movingLevelPick: Spinner
     private lateinit var hideFloor: CheckBox
     private lateinit var gestureCaption: TextView
-    private lateinit var floorEdit: EditText
-    private lateinit var marginEdit: EditText
     private lateinit var showContention: CheckBox
+    private lateinit var walksView: LinearLayout
+    private lateinit var transfer: WalkTransfer
     private lateinit var groupSsidPick: Spinner
     private lateinit var groupRolePick: Spinner
     private lateinit var groupReport: TextView
@@ -182,15 +175,42 @@ class LevelMapActivity : Activity() {
         }
         buildFilters()
         buildAlign()
-        val thresholds = WalkSettings.thresholds(this)
-        writeThresholds(thresholds, greenEdit, yellowEdit, orangeEdit)
-        legend.text = legendText(thresholds)
-        refreshHidden()
+        legend.text = coverageLegend()
+        wireDrawer()
+        findViewById<Button>(R.id.tools).apply {
+            text = S("Tools")
+            setOnClickListener {
+                val panel = findViewById<View>(R.id.tools_panel)
+                panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+        }
+        findViewById<Button>(R.id.criteria).apply {
+            text = S("Mapping criteria")
+            setOnClickListener { openCriteria() }
+        }
+        walksView = findViewById(R.id.walks)
+        transfer = WalkTransfer(this, io) { note -> detail.text = note }
+        transfer.onOpen = { item ->
+            intent.putExtra(EXTRA_KEY, item.key)
+            findViewById<View>(R.id.tools_panel).visibility = View.GONE
+            loadWalk(item.key)
+        }
+        wireWalkButtons(transfer, walksView)
+        transfer.refresh(walksView)
+        val shared = savedInstanceState == null &&
+            (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) &&
+            intent.data != null
+        if (shared) transfer.ingest(intent.data!!, walksView)
         val key = intent.getStringExtra(EXTRA_KEY)
         if (key.isNullOrEmpty()) {
-            detail.text = S("Could not read that file.")
+            if (!shared) detail.text = S("Open a walk.")
+            findViewById<View>(R.id.tools_panel).visibility = View.VISIBLE
             return
         }
+        loadWalk(key)
+    }
+
+    private fun loadWalk(key: String) {
         io.execute {
             val parsed = try {
                 val library = WalkLibrary(this)
@@ -247,8 +267,14 @@ class LevelMapActivity : Activity() {
         super.onDestroy()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (ready) render()
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (::transfer.isInitialized && transfer.onActivityResult(requestCode, resultCode, data, walksView)) return
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         if (requestCode == REQ_VENUE_IMPORT) {
@@ -321,9 +347,48 @@ class LevelMapActivity : Activity() {
         reloadChoices()
     }
 
-    private fun refreshHidden() {
-        fillHiddenList(this, hiddenList) { refreshHidden() }
-        if (ready || lines.isNotEmpty()) reloadChoices() else if (this::hiddenList.isInitialized) Unit
+    private fun openCriteria() {
+        val hiddenSsids = WalkSettings.hiddenSsids(this)
+        val hiddenBssids = WalkSettings.hiddenBssids(this)
+        val heard = if (mapHandle != 0L) {
+            val poses = com.davidlang.walkformat.Engine.mapPoses(mapHandle, -1)
+            if (poses == null) heardChoices(lines, hiddenSsids, hiddenBssids) else heardFromPoses(decodeMappedPoses(poses), hiddenSsids, hiddenBssids)
+        } else {
+            heardChoices(lines, hiddenSsids, hiddenBssids)
+        }
+        val mode = when (modePick.selectedItemPosition) {
+            1 -> ShowMode.SSID
+            2 -> ShowMode.BSSID
+            3 -> ShowMode.BAND
+            else -> ShowMode.ALL
+        }
+        val band = when (bandPick.selectedItemPosition) {
+            1 -> "2.4"
+            2 -> "5"
+            3 -> "6"
+            else -> null
+        }
+        val ssid = ssidEdit.text?.toString()?.trim()?.ifEmpty { null }
+        val bssid = radios.getOrNull(bssidPick.selectedItemPosition)?.bssid
+        showCoverageDialog(this, heard, mode, ssid, bssid, band) { next, nextSsid, nextBssid, nextBand ->
+            modePick.setSelection(when (next) {
+                ShowMode.SSID -> 1
+                ShowMode.BSSID -> 2
+                ShowMode.BAND -> 3
+                else -> 0
+            })
+            if (!nextSsid.isNullOrEmpty()) ssidEdit.setText(nextSsid)
+            val bssidAt = radios.indexOfFirst { it.bssid.equals(nextBssid, ignoreCase = true) }
+            if (bssidAt >= 0) bssidPick.setSelection(bssidAt)
+            if (next == ShowMode.BAND && nextBand != null) {
+                bandPick.setSelection(when (nextBand) {
+                    "5" -> 2
+                    "6" -> 3
+                    else -> 1
+                })
+            }
+            if (ready) render()
+        }
     }
 
     private fun reloadChoices() {
@@ -449,8 +514,8 @@ class LevelMapActivity : Activity() {
         val tintContention = contention && filters.mode == ShowMode.SSID && !filters.ssid.isNullOrEmpty()
         legend.text = when {
             compare == CompareMode.DIFFERENCE -> differenceLegend(FAR_SAMPLE_M)
-            tintContention -> legendText(thresholds) + " " + contentionLegend()
-            else -> legendText(thresholds)
+            tintContention -> coverageLegend() + " " + contentionLegend()
+            else -> coverageLegend()
         }
         val bitmap = floorBitmap
         val floorOverlay = if (
@@ -485,18 +550,27 @@ class LevelMapActivity : Activity() {
 
     private fun query(): MapQuery {
         val mode = when (modePick.selectedItemPosition) {
-            0 -> ShowMode.SSID
-            1 -> ShowMode.BSSID
-            else -> ShowMode.STRONGEST
+            1 -> ShowMode.SSID
+            2 -> ShowMode.BSSID
+            3 -> ShowMode.BAND
+            else -> ShowMode.ALL
         }
         val ssid = ssidEdit.text?.toString()?.trim()?.ifEmpty { null }
         val bssid = radios.getOrNull(bssidPick.selectedItemPosition)?.bssid
-        val bands = when (bandPick.selectedItemPosition) {
-            1 -> setOf("2.4")
-            2 -> setOf("5")
-            3 -> setOf("6")
-            else -> emptySet()
+        val band = when (bandPick.selectedItemPosition) {
+            1 -> "2.4"
+            2 -> "5"
+            3 -> "6"
+            else -> null
         }
+        val signal = coverageQuery(
+            mode,
+            ssid,
+            bssid,
+            band,
+            WalkSettings.hiddenSsids(this),
+            WalkSettings.hiddenBssids(this),
+        )
         val channelText = channelEdit.text?.toString()?.trim().orEmpty()
         val channels = when {
             channelText.isEmpty() -> emptySet()
@@ -504,10 +578,17 @@ class LevelMapActivity : Activity() {
             else -> setOf(Int.MIN_VALUE)
         }
         val (from, to) = selectedSpan()
-        return MapQuery(
-            mode = mode,
-            ssid = if (mode == ShowMode.SSID) ssid else null,
-            bssid = if (mode == ShowMode.BSSID) bssid else null,
+        val bands = if (signal.mode == ShowMode.BAND) {
+            signal.bands
+        } else {
+            when (bandPick.selectedItemPosition) {
+                1 -> setOf("2.4")
+                2 -> setOf("5")
+                3 -> setOf("6")
+                else -> emptySet()
+            }
+        }
+        return signal.copy(
             bands = bands,
             channels = channels,
             widths = checked(widthBoxes, WIDTHS),
@@ -516,8 +597,6 @@ class LevelMapActivity : Activity() {
             rssiMax = bound(rssiMaxEdit),
             fromUtcMs = from,
             toUtcMs = to,
-            hiddenSsids = WalkSettings.hiddenSsids(this),
-            hiddenBssids = WalkSettings.hiddenBssids(this),
             minSamples = positiveBound(minSamplesEdit),
         )
     }
@@ -550,8 +629,8 @@ class LevelMapActivity : Activity() {
     }
 
     private fun selectedModeVisibility() {
-        val ssid = modePick.selectedItemPosition == 0
-        val bssid = modePick.selectedItemPosition == 1
+        val ssid = modePick.selectedItemPosition == 1
+        val bssid = modePick.selectedItemPosition == 2
         ssidBlock.visibility = if (ssid) View.VISIBLE else View.GONE
         bssidBlock.visibility = if (bssid) View.VISIBLE else View.GONE
     }
@@ -559,8 +638,8 @@ class LevelMapActivity : Activity() {
     private fun buildFilters() {
         val parent = findViewById<LinearLayout>(R.id.filters)
         parent.addView(caption(S("Show")))
-        modePick = spinnerView(listOf(S("SSID"), S("BSSID"), S("Strongest heard")))
-        modePick.setSelection(2)
+        modePick = spinnerView(listOf(S("All"), S("SSID"), S("BSSID"), S("Band")))
+        modePick.setSelection(0)
         parent.addView(modePick)
         ssidBlock = block()
         ssidEdit = field(S("SSID"))
@@ -637,72 +716,6 @@ class LevelMapActivity : Activity() {
         parent.addView(timeTo)
         timeToLabel = caption("")
         parent.addView(timeToLabel)
-        parent.addView(caption(S("Thresholds")))
-        greenEdit = numberField()
-        yellowEdit = numberField()
-        orangeEdit = numberField()
-        parent.addView(greenEdit)
-        parent.addView(yellowEdit)
-        parent.addView(orangeEdit)
-        parent.addView(Button(this).apply {
-            text = S("Use these thresholds")
-            setOnClickListener {
-                val next = readThresholds(greenEdit, yellowEdit, orangeEdit)
-                if (next == null) {
-                    writeThresholds(WalkSettings.thresholds(this@LevelMapActivity), greenEdit, yellowEdit, orangeEdit)
-                    return@setOnClickListener
-                }
-                WalkSettings.setThresholds(this@LevelMapActivity, next)
-                render()
-            }
-        })
-        parent.addView(caption(S("Hidden")))
-        hideSsidEdit = field(S("SSID"))
-        parent.addView(hideSsidEdit)
-        parent.addView(Button(this).apply {
-            text = S("Hide SSID")
-            setOnClickListener {
-                WalkSettings.hideSsid(this@LevelMapActivity, hideSsidEdit.text?.toString().orEmpty())
-                hideSsidEdit.setText("")
-                refreshHidden()
-            }
-        })
-        hideBssidEdit = field(S("BSSID"))
-        parent.addView(hideBssidEdit)
-        parent.addView(Button(this).apply {
-            text = S("Hide BSSID")
-            setOnClickListener {
-                WalkSettings.hideBssid(this@LevelMapActivity, hideBssidEdit.text?.toString().orEmpty())
-                hideBssidEdit.setText("")
-                refreshHidden()
-            }
-        })
-        hiddenList = LinearLayout(this)
-        hiddenList.orientation = LinearLayout.VERTICAL
-        parent.addView(hiddenList)
-        parent.addView(caption(S("Contention floor")))
-        floorEdit = numberField()
-        floorEdit.setText(WalkSettings.contentionFloor(this).toString())
-        parent.addView(floorEdit)
-        parent.addView(caption(S("Contention margin")))
-        marginEdit = numberField()
-        marginEdit.setText(WalkSettings.contentionMargin(this).toString())
-        parent.addView(marginEdit)
-        parent.addView(Button(this).apply {
-            text = S("Use this floor and margin")
-            setOnClickListener {
-                val floor = floorEdit.text?.toString()?.trim()?.toIntOrNull()
-                val margin = marginEdit.text?.toString()?.trim()?.toIntOrNull()
-                if (floor == null || margin == null) {
-                    floorEdit.setText(WalkSettings.contentionFloor(this@LevelMapActivity).toString())
-                    marginEdit.setText(WalkSettings.contentionMargin(this@LevelMapActivity).toString())
-                    return@setOnClickListener
-                }
-                WalkSettings.setContention(this@LevelMapActivity, floor, margin)
-                marginEdit.setText(WalkSettings.contentionMargin(this@LevelMapActivity).toString())
-                render()
-            }
-        })
         showContention = CheckBox(this)
         showContention.text = S("Show contention")
         showContention.setOnCheckedChangeListener { _, _ -> if (ready) onFilterChanged() }
@@ -851,86 +864,7 @@ class LevelMapActivity : Activity() {
         writeMoveFields()
         parent.addView(button(S("Propose from anchors")) { propose() }, 19)
         parent.addView(button(S("Save map points")) { saveMapPoints() }, 20)
-        parent.addView(caption(S("Use a GPS fix within")), 21)
-        gpsAccuracy = decimalField()
-        gpsAccuracy.setText(trimNumber(WalkSettings.gpsAnchorAccuracyM(this)))
-        gpsAccuracy.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                val meters = s?.toString()?.trim()?.toDoubleOrNull() ?: return
-                if (meters <= 0.0) return
-                WalkSettings.setGpsAnchorAccuracyM(this@LevelMapActivity, meters)
-                if (ready) render()
-            }
-        })
-        parent.addView(gpsAccuracy, 22)
-        parent.addView(caption(S("meters")), 23)
-        val caster = WalkSettings.ntrip(this)
-        parent.addView(caption(S("Caster host")), 24)
-        parent.addView(savedText(caster.host) { WalkSettings.setNtripHost(this, it) }, 25)
-        parent.addView(caption(S("Caster port")), 26)
-        parent.addView(savedText(caster.port.toString(), number = true) { text ->
-            val port = text.toIntOrNull() ?: return@savedText
-            WalkSettings.setNtripPort(this, port)
-        }, 27)
-        parent.addView(caption(S("Mount point")), 28)
-        parent.addView(savedText(caster.mount) { WalkSettings.setNtripMount(this, it) }, 29)
-        parent.addView(caption(S("Caster user")), 30)
-        parent.addView(savedText(caster.username) { WalkSettings.setNtripUsername(this, it) }, 31)
-        parent.addView(caption(S("Caster password")), 32)
-        parent.addView(savedText(caster.password, password = true) { WalkSettings.setNtripPassword(this, it) }, 33)
-        parent.addView(caption(S("Correction interval (s)")), 34)
-        parent.addView(savedText(trimNumber(caster.intervalMs / 1000.0), decimal = true) { text ->
-            val seconds = text.toDoubleOrNull() ?: return@savedText
-            if (!seconds.isFinite() || seconds <= 0.0) return@savedText
-            WalkSettings.setNtripIntervalMs(this, (seconds * 1000.0).toLong())
-        }, 35)
-        parent.addView(caption(S("Minimum correction interval (s)")), 36)
-        parent.addView(savedText(trimNumber(caster.minIntervalMs / 1000.0), decimal = true) { text ->
-            val seconds = text.toDoubleOrNull() ?: return@savedText
-            if (!seconds.isFinite() || seconds <= 0.0) return@savedText
-            WalkSettings.setNtripMinIntervalMs(this, (seconds * 1000.0).toLong())
-        }, 37)
-        parent.addView(caption(S("Move notice")), 38)
-        parent.addView(placeField(WalkSettings.moveNoticeM(this)) { WalkSettings.setMoveNoticeM(this, it) }, 39)
-        parent.addView(caption(S("ARCore scale min")), 40)
-        parent.addView(placeField(WalkSettings.arcoreScaleMin(this)) { WalkSettings.setArcoreScaleMin(this, it) }, 41)
-        parent.addView(caption(S("ARCore scale max")), 42)
-        parent.addView(placeField(WalkSettings.arcoreScaleMax(this)) { WalkSettings.setArcoreScaleMax(this, it) }, 43)
-        parent.addView(caption(S("GPS pair factor")), 44)
-        parent.addView(placeField(WalkSettings.gpsPairFactor(this)) { WalkSettings.setGpsPairFactor(this, it) }, 45)
-        parent.addView(caption(S("Direction disagree")), 46)
-        parent.addView(placeField(WalkSettings.directionDisagreeDeg(this)) { WalkSettings.setDirectionDisagreeDeg(this, it) }, 47)
-        parent.addView(caption(S("Outlier sigma")), 48)
-        parent.addView(placeField(WalkSettings.outlierSigma(this)) { WalkSettings.setOutlierSigma(this, it) }, 49)
-        parent.addView(caption(S("Venue max")), 50)
-        parent.addView(placeField(WalkSettings.venueMaxM(this)) { WalkSettings.setVenueMaxM(this, it) }, 51)
-        parent.addView(caption(S("RTT max stddev")), 52)
-        parent.addView(placeField(WalkSettings.rttMaxStddevM(this)) { WalkSettings.setRttMaxStddevM(this, it) }, 53)
-        parent.addView(caption(S("RTT min successes")), 54)
-        parent.addView(placeField(WalkSettings.rttMinSuccesses(this).toDouble()) { WalkSettings.setRttMinSuccesses(this, it) }, 55)
-        parent.addView(caption(S("RTT max")), 56)
-        parent.addView(placeField(WalkSettings.rttMaxM(this)) { WalkSettings.setRttMaxM(this, it) }, 57)
-        parent.addView(caption(S("Fit strong")), 58)
-        parent.addView(placeField(WalkSettings.fitStrongM(this)) { WalkSettings.setFitStrongM(this, it) }, 59)
-        parent.addView(caption(S("Fit weak")), 60)
-        parent.addView(placeField(WalkSettings.fitWeakM(this)) { WalkSettings.setFitWeakM(this, it) }, 61)
-        parent.addView(caption(S("UWB max error")), 62)
-        parent.addView(placeField(WalkSettings.uwbMaxErrorM(this)) { WalkSettings.setUwbMaxErrorM(this, it) }, 63)
-        parent.addView(caption(S("UWB min count")), 64)
-        parent.addView(placeField(WalkSettings.uwbMinCount(this).toDouble()) { WalkSettings.setUwbMinCount(this, it) }, 65)
-        parent.addView(caption(S("UWB off axis")), 66)
-        parent.addView(placeField(WalkSettings.uwbOffAxisDeg(this)) { WalkSettings.setUwbOffAxisDeg(this, it) }, 67)
-        parent.addView(caption(S("UWB angle weight")), 68)
-        parent.addView(placeField(WalkSettings.uwbAngleWeight(this)) { WalkSettings.setUwbAngleWeight(this, it) }, 69)
-        parent.addView(caption(S("RSSI min APs")), 70)
-        parent.addView(placeField(WalkSettings.rssiMinAps(this).toDouble()) { WalkSettings.setRssiMinAps(this, it) }, 71)
-        parent.addView(caption(S("RSSI min")), 72)
-        parent.addView(signedField(WalkSettings.rssiMinDbm(this).toDouble()) { WalkSettings.setRssiMinDbm(this, it) }, 73)
-        parent.addView(caption(S("RSSI agree")), 74)
-        parent.addView(placeField(WalkSettings.rssiAgreeDb(this)) { WalkSettings.setRssiAgreeDb(this, it) }, 75)
-        parent.addView(button(S("Import floor plan")) { importFloor() }, 76)
+        parent.addView(button(S("Import floor plan")) { importFloor() }, 21)
         hideFloor = CheckBox(this)
         hideFloor.text = S("Hide floor plan")
         hideFloor.setOnCheckedChangeListener { _, checked ->
@@ -943,18 +877,18 @@ class LevelMapActivity : Activity() {
             saveFloor()
             if (ready) render()
         }
-        parent.addView(hideFloor, 77)
+        parent.addView(hideFloor, 22)
         parent.addView(button(S("Clear pins")) {
             if (floorEditBlocked(floorWriteAllowed())) return@button
             floorPins.clear()
             saveFloor()
             render()
-        }, 78)
+        }, 23)
         parent.addView(
             caption(S("The first pin is one corner. The second is the next corner. The third is optional.")),
-            79,
+            24,
         )
-        parent.addView(caption(S("Compare")), 80)
+        parent.addView(caption(S("Compare")), 25)
         comparePick = spinnerView(
             listOf(
                 S("Together"),
@@ -965,8 +899,8 @@ class LevelMapActivity : Activity() {
             ),
         )
         comparePick.onItemSelectedListener = changeListener { render() }
-        parent.addView(comparePick, 81)
-        parent.addView(button(S("Same conditions")) { markSameConditions() }, 82)
+        parent.addView(comparePick, 26)
+        parent.addView(button(S("Same conditions")) { markSameConditions() }, 27)
         parent.addView(caption(S("SSID group")))
         groupSsidPick = spinnerView(emptyList())
         groupRolePick = spinnerView(listOf(S("Unchanged"), S("Test"), S("Exclude")))

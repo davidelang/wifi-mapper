@@ -9,7 +9,7 @@ import kotlin.math.hypot
  * RTT does not place the phone. A stored map point is not the recorded pose.
  * When both map coordinates are present, drawing uses that point.
  */
-enum class ShowMode { NONE, SSID, BSSID, STRONGEST }
+enum class ShowMode { NONE, SSID, BSSID, STRONGEST, BAND, ALL }
 
 enum class PlaceFrame { CAMERA, STEPS, GPS, MAP }
 
@@ -136,6 +136,72 @@ fun channelOfMhz(freqMhz: Int): Int? {
         if (channel in 1..233 && channel % 4 == 1) return channel
     }
     return null
+}
+
+/**
+ * Coverage disk color. Red at -80 dBm, then orange, yellow, and green, to cyan at -30 dBm.
+ * This is not [rssiColor]. Compare and contention keep those names.
+ */
+fun coverageColor(rssi: Int): Int {
+    val stops = arrayOf(
+        -80 to intArrayOf(0xE5, 0x39, 0x35),
+        -68 to intArrayOf(0xFB, 0x8C, 0x00),
+        -55 to intArrayOf(0xFD, 0xD8, 0x35),
+        -42 to intArrayOf(0x43, 0xA0, 0x47),
+        -30 to intArrayOf(0x00, 0xE5, 0xFF),
+    )
+    if (rssi <= stops.first().first) return packCoverage(stops.first().second)
+    if (rssi >= stops.last().first) return packCoverage(stops.last().second)
+    for (i in 0 until stops.size - 1) {
+        val (lo, from) = stops[i]
+        val (hi, to) = stops[i + 1]
+        if (rssi > hi) continue
+        val span = (hi - lo).toFloat()
+        val t = if (span <= 0f) 0f else (rssi - lo) / span
+        val rgb = IntArray(3) { channel ->
+            (from[channel] + (to[channel] - from[channel]) * t).toInt().coerceIn(0, 255)
+        }
+        return packCoverage(rgb)
+    }
+    return packCoverage(stops.last().second)
+}
+
+private fun packCoverage(rgb: IntArray): Int {
+    return (0xC0 shl 24) or (rgb[0] shl 16) or (rgb[1] shl 8) or rgb[2]
+}
+
+/** Disk radius is half the walk spacing, so two samples one spacing apart meet at the edge. */
+fun diskRadiusM(spacingM: Double): Float = (spacingM / 2.0).toFloat()
+
+/**
+ * The signal a coverage disk paints. An empty SSID, BSSID, or band does not become [ShowMode.NONE].
+ * [ShowMode.NONE] is only the mode a caller asks for.
+ */
+fun coverageQuery(
+    mode: ShowMode,
+    ssid: String?,
+    bssid: String?,
+    band: String?,
+    hiddenSsids: Set<String> = emptySet(),
+    hiddenBssids: Set<String> = emptySet(),
+): MapQuery {
+    val hidden = MapQuery(hiddenSsids = hiddenSsids, hiddenBssids = hiddenBssids)
+    return when (mode) {
+        ShowMode.NONE -> hidden.copy(mode = ShowMode.NONE)
+        ShowMode.SSID -> {
+            val name = ssid?.trim()?.takeIf { it.isNotEmpty() } ?: return hidden.copy(mode = ShowMode.ALL)
+            hidden.copy(mode = ShowMode.SSID, ssid = name)
+        }
+        ShowMode.BSSID -> {
+            val mac = bssid?.trim()?.takeIf { it.isNotEmpty() } ?: return hidden.copy(mode = ShowMode.ALL)
+            hidden.copy(mode = ShowMode.BSSID, bssid = mac)
+        }
+        ShowMode.BAND -> {
+            val picked = band?.trim()?.takeIf { it.isNotEmpty() } ?: return hidden.copy(mode = ShowMode.ALL)
+            hidden.copy(mode = ShowMode.BAND, bands = setOf(picked))
+        }
+        else -> hidden.copy(mode = ShowMode.ALL)
+    }
 }
 
 /** Green at [RssiThresholds.green] and stronger, then yellow, then orange, then red weaker than orange. */

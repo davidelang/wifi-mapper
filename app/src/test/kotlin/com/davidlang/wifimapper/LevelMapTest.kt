@@ -1673,6 +1673,38 @@ class LevelMapTest {
         assertEquals(10.0, stepped.second, 1e-6)
     }
 
+    @Test
+    fun coverageUsesStoredSignalAndHalfTheSpacing() {
+        assertEquals(0xC0E53935.toInt(), coverageColor(-90))
+        assertEquals(0xC0E53935.toInt(), coverageColor(-80))
+        assertEquals(0xC0FDD835.toInt(), coverageColor(-55))
+        assertEquals(0xC000E5FF.toInt(), coverageColor(-30))
+        assertEquals(0xC000E5FF.toInt(), coverageColor(-10))
+        assertEquals(4.0, diskRadiusM(8.0).toDouble(), 0.0)
+        assertEquals(6.0, diskRadiusM(12.0).toDouble(), 0.0)
+        val scan = line(
+            1,
+            ar = tracking(1, 1.0, 9.0, 3.0),
+            bssids = listOf(
+                obs("aa:aa:aa:aa:aa:01", -70, 2412, ssid = "lobby"),
+                obs("aa:aa:aa:aa:aa:02", -40, 5180, ssid = "lobby"),
+                obs("bb:bb:bb:bb:bb:03", -20, 5180, ssid = "other"),
+            ),
+        )
+        val all = drawLevel(listOf(scan), "L", coverageQuery(ShowMode.ALL, null, null, null))
+        assertEquals(-20, all.samples[0].blobRssi)
+        val five = drawLevel(listOf(scan), "L", coverageQuery(ShowMode.BAND, null, null, "5"))
+        assertEquals(-20, five.samples[0].blobRssi)
+        val two = drawLevel(listOf(scan), "L", coverageQuery(ShowMode.BAND, null, null, "2.4"))
+        assertEquals(-70, two.samples[0].blobRssi)
+        val empty = coverageQuery(ShowMode.SSID, null, null, null)
+        assertEquals(ShowMode.ALL, empty.mode)
+        assertEquals(ShowMode.NONE, coverageQuery(ShowMode.NONE, null, null, null).mode)
+        assertEquals("", scanClockLabel(ScanClock(ScanPhase.IDLE, 0L), 0L))
+        assertEquals(S("Scan running"), scanClockLabel(ScanClock(ScanPhase.RUNNING, 0L), 0L))
+        assertEquals(S("Next scan in %1\$d s", 3), scanClockLabel(ScanClock(ScanPhase.PAUSING, 2500L), 0L))
+    }
+
     private fun northAnchor(seq: Int, generation: Int, heading: Double): RecordedLine {
         return line(seq).copy(
             type = "anchor",

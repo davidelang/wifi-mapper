@@ -8,11 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.net.wifi.WifiManager
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.View
 import android.view.WindowManager
 import android.widget.AdapterView
@@ -24,29 +21,24 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.util.AttributeSet
-import androidx.core.content.FileProvider
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
 import java.io.File
 import java.util.concurrent.Executors
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 class RecordingActivity : Activity() {
     private lateinit var app: WifiMapperApp
     private lateinit var status: TextView
-    private lateinit var positionWarning: TextView
+    private lateinit var scanClock: TextView
     private lateinit var recordingRoot: View
-    private lateinit var counts: TextView
-    private lateinit var permissionNote: TextView
-    private lateinit var prompt: TextView
+    private lateinit var startStop: Button
     private lateinit var levels: Spinner
     private lateinit var venuePick: Spinner
     private lateinit var levelLabel: EditText
     private lateinit var markLabel: EditText
     private lateinit var markBssidPick: Spinner
     private lateinit var marks: TextView
-    private lateinit var walks: LinearLayout
+    private lateinit var markCard: View
     private lateinit var blankCover: View
     private lateinit var gpsOn: CheckBox
     private lateinit var bleOn: CheckBox
@@ -65,18 +57,21 @@ class RecordingActivity : Activity() {
     private var cameraChecks = 0
     private val cameraDefaultRetry = Runnable { settleCameraDefault() }
     private var blanked = false
-    private var walkItems: List<WalkItem> = emptyList()
-    private val selected = HashSet<String>()
-    private var listGen = 0
     private var mapGen = 0
+    private var page = "walk"
+    private var positionNote = ""
+    private var mapError: String? = null
+    private var statusNotes: List<String> = emptyList()
+    private val scanClockTick = Runnable { onScanClockTick() }
+    private var coverageMode = ShowMode.ALL
+    private var coverageSsid: String? = null
+    private var coverageBssid: String? = null
+    private var coverageBand: String? = null
     private val io = Executors.newSingleThreadExecutor()
     private lateinit var mapView: LevelMapView
     private lateinit var mapLevel: TextView
     private lateinit var mapLegend: TextView
     private lateinit var mapDetail: TextView
-    private lateinit var showMode: Spinner
-    private lateinit var showPick: Spinner
-    private lateinit var showSsid: EditText
     private lateinit var followButton: Button
     private lateinit var atApButton: Button
     private lateinit var atApCard: View
@@ -93,11 +88,6 @@ class RecordingActivity : Activity() {
     private lateinit var thresholdYellow: EditText
     private lateinit var thresholdOrange: EditText
     private var heard = HeardLists(emptyList(), emptyList())
-    private var choiceKey = ""
-    private var choiceMode = -1
-    private var showBind = false
-    private var showPickFromUser = false
-    private var selectedBssid: String? = null
     private var following = true
     private var shownLevel: String? = null
     private var nextMapDrawAt = 0L
@@ -126,17 +116,15 @@ class RecordingActivity : Activity() {
         applySystemBarInsets()
         title = S("Wi-Fi Mapper")
         status = findViewById(R.id.status)
-        positionWarning = findViewById(R.id.position_warning)
+        scanClock = findViewById(R.id.scan_clock)
         recordingRoot = findViewById(R.id.recording_root)
-        counts = findViewById(R.id.counts)
-        permissionNote = findViewById(R.id.permission_note)
-        prompt = findViewById(R.id.prompt)
         levels = findViewById(R.id.levels)
         venuePick = findViewById(R.id.venue_files)
         levelLabel = findViewById(R.id.level_label)
         markLabel = findViewById(R.id.mark_label)
         markBssidPick = findViewById(R.id.mark_bssid)
         marks = findViewById(R.id.marks)
+        markCard = findViewById(R.id.mark_card)
         markBssidPick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (markBind) return
@@ -145,66 +133,44 @@ class RecordingActivity : Activity() {
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
-        walks = findViewById(R.id.walks)
         blankCover = findViewById(R.id.blank_cover)
         findViewById<TextView>(R.id.level_caption).text = S("Level")
         findViewById<TextView>(R.id.venue_caption).text = S("Venue file")
         findViewById<TextView>(R.id.marks_caption).text = S("Marks")
-        findViewById<TextView>(R.id.walks_caption).text = S("Walks")
         levelLabel.hint = S("Label")
         markLabel.hint = S("Label")
+        wireDrawer()
         findViewById<Button>(R.id.use_level).apply {
             text = S("Use this level")
             setOnClickListener { useLevel() }
         }
-        findViewById<Button>(R.id.start).apply {
-            text = S("Start")
-            setOnClickListener { onStartClicked() }
-        }
-        findViewById<Button>(R.id.stop).apply {
-            text = S("Stop")
-            setOnClickListener {
+        startStop = findViewById(R.id.start)
+        startStop.setOnClickListener {
+            if (app.recorder.openRunId != null) {
                 notice = null
                 app.endRecording()
                 refresh()
-                refreshWalks()
+            } else {
+                onStartClicked()
             }
         }
         findViewById<Button>(R.id.mark).apply {
             text = S("Mark")
+            setOnClickListener {
+                markCard.visibility = if (markCard.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+        }
+        findViewById<Button>(R.id.mark_save).apply {
+            text = S("Save mark")
             setOnClickListener { mark() }
-        }
-        findViewById<Button>(R.id.export_run).apply {
-            text = S("Share")
-            setOnClickListener { shareSelected() }
-        }
-        findViewById<Button>(R.id.delete_walks).apply {
-            text = S("Delete")
-            setOnClickListener { deleteSelected() }
-        }
-        findViewById<Button>(R.id.import_run).apply {
-            text = S("Import")
-            setOnClickListener { import() }
-        }
-        findViewById<Button>(R.id.choose_folder).apply {
-            text = S("Choose folder")
-            setOnClickListener { chooseFolder() }
         }
         findViewById<Button>(R.id.blank).apply {
             text = S("Blank the screen")
             setOnClickListener { setBlank(true) }
         }
-        findViewById<Button>(R.id.help).apply {
-            text = S("Help")
-            setOnClickListener {
-                startActivity(Intent(this@RecordingActivity, HelpActivity::class.java))
-            }
-        }
-        findViewById<Button>(R.id.about).apply {
-            text = S("About")
-            setOnClickListener {
-                startActivity(Intent(this@RecordingActivity, AboutActivity::class.java))
-            }
+        findViewById<Button>(R.id.criteria).apply {
+            text = S("Mapping criteria")
+            setOnClickListener { openCriteria() }
         }
         gpsOn = findViewById(R.id.gps_on)
         bleOn = findViewById(R.id.ble_on)
@@ -322,6 +288,41 @@ class RecordingActivity : Activity() {
         val showThrottle = Build.VERSION.SDK_INT >= 30 && throttleOn(wifi)
         throttle.text = throttleScreenText(Build.VERSION.SDK_INT, showThrottle)
         if (showThrottle) throttle.setOnClickListener { openDeveloperSettings() }
+        findViewById<TextView>(R.id.contention_floor_caption).text = S("Contention floor")
+        findViewById<TextView>(R.id.contention_margin_caption).text = S("Contention margin")
+        val floorEdit = findViewById<EditText>(R.id.contention_floor)
+        val marginEdit = findViewById<EditText>(R.id.contention_margin)
+        floorEdit.setText(WalkSettings.contentionFloor(this).toString())
+        marginEdit.setText(WalkSettings.contentionMargin(this).toString())
+        findViewById<Button>(R.id.apply_contention).apply {
+            text = S("Use this floor and margin")
+            setOnClickListener {
+                val floor = floorEdit.text?.toString()?.trim()?.toIntOrNull()
+                val margin = marginEdit.text?.toString()?.trim()?.toIntOrNull()
+                if (floor == null || margin == null) {
+                    floorEdit.setText(WalkSettings.contentionFloor(this@RecordingActivity).toString())
+                    marginEdit.setText(WalkSettings.contentionMargin(this@RecordingActivity).toString())
+                    return@setOnClickListener
+                }
+                WalkSettings.setContention(this@RecordingActivity, floor, margin)
+                marginEdit.setText(WalkSettings.contentionMargin(this@RecordingActivity).toString())
+                refreshMap()
+            }
+        }
+        addSolverSettings(this, findViewById(R.id.settings_solver))
+        if (savedInstanceState != null) {
+            coverageMode = when (savedInstanceState.getString("coverage_mode")) {
+                "ssid" -> ShowMode.SSID
+                "bssid" -> ShowMode.BSSID
+                "band" -> ShowMode.BAND
+                else -> ShowMode.ALL
+            }
+            coverageSsid = savedInstanceState.getString("coverage_ssid")
+            coverageBssid = savedInstanceState.getString("coverage_bssid")
+            coverageBand = savedInstanceState.getString("coverage_band")
+            page = savedInstanceState.getString("page") ?: "walk"
+        }
+        showNamedPage(page)
         findViewById<TextView>(R.id.startup_title).text = S("Some checks failed.")
         findViewById<Button>(R.id.startup_continue).apply {
             text = S("Continue")
@@ -338,16 +339,24 @@ class RecordingActivity : Activity() {
         }
         reloadLevels(app.recorder.levelId)
         if (app.recorder.openRunId != null && arcoreOn.isChecked) ensureAr()
+        val opening = savedInstanceState?.getString("page") ?: intent.getStringExtra(EXTRA_PAGE)
+        if (!opening.isNullOrEmpty()) showNamedPage(opening)
         refresh()
-        refreshWalks()
         if (savedInstanceState == null) takeShared(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString("show_ssid", showSsid.text?.toString())
-        outState.putInt("show_mode", showMode.selectedItemPosition)
-        outState.putString("show_bssid", selectedBssid)
+        outState.putString("page", page)
+        outState.putString("coverage_mode", when (coverageMode) {
+            ShowMode.SSID -> "ssid"
+            ShowMode.BSSID -> "bssid"
+            ShowMode.BAND -> "band"
+            else -> "all"
+        })
+        outState.putString("coverage_ssid", coverageSsid)
+        outState.putString("coverage_bssid", coverageBssid)
+        outState.putString("coverage_band", coverageBand)
         outState.putBoolean("follow", following)
         outState.putBoolean("checks_absent", checksAbsent)
         outState.putBoolean("checks_continued", checksContinued)
@@ -375,6 +384,8 @@ class RecordingActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val named = intent.getStringExtra(EXTRA_PAGE)
+        if (!named.isNullOrEmpty()) showNamedPage(named)
         takeShared(intent)
     }
 
@@ -387,16 +398,19 @@ class RecordingActivity : Activity() {
         refreshStartupChecks()
         applyScreen()
         refresh()
-        refreshWalks()
+        scanClock.removeCallbacks(scanClockTick)
+        if (app.recorder.openRunId != null) scanClock.postDelayed(scanClockTick, 250)
     }
 
     override fun onPause() {
+        scanClock.removeCallbacks(scanClockTick)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         arWalker?.onHostPause()
         super.onPause()
     }
 
     override fun onDestroy() {
+        if (::scanClock.isInitialized) scanClock.removeCallbacks(scanClockTick)
         if (::arcoreOn.isInitialized) arcoreOn.removeCallbacks(cameraDefaultRetry)
         arWalker?.stop()
         io.shutdown()
@@ -640,7 +654,6 @@ class RecordingActivity : Activity() {
         }
         reloadLevels(id)
         refresh()
-        refreshWalks()
         applyScreen()
     }
 
@@ -755,204 +768,15 @@ class RecordingActivity : Activity() {
         if (::atApCard.isInitialized) atApCard.visibility = View.GONE
     }
 
-    private fun shareSelected() {
-        val chosen = walkItems.filter { it.key in selected }
-        if (chosen.isEmpty()) {
-            notice = S("Select a walk to share.")
-            refresh()
-            return
-        }
-        val library = WalkLibrary(this)
-        io.execute {
-            try {
-                val dir = File(cacheDir, "share")
-                dir.mkdirs()
-                val payload = if (chosen.size == 1) {
-                    val bytes = library.readBytes(chosen[0]) ?: throw IllegalStateException("empty")
-                    val track = library.readTrack(chosen[0])
-                    if (track == null) {
-                        val name = shareName(chosen[0].label, zip = false)
-                        val file = File(dir, name)
-                        file.writeBytes(bytes)
-                        file to "application/octet-stream"
-                    } else {
-                        val file = File(dir, "walk.zip")
-                        ZipOutputStream(file.outputStream()).use { zip ->
-                            val name = shareName(chosen[0].label, zip = false)
-                            zip.putNextEntry(ZipEntry(name))
-                            zip.write(bytes)
-                            zip.closeEntry()
-                            zip.putNextEntry(ZipEntry(name.removeSuffix(".wm") + ".track"))
-                            zip.write(track)
-                            zip.closeEntry()
-                        }
-                        file to "application/zip"
-                    }
-                } else {
-                    val file = File(dir, "walks.zip")
-                    ZipOutputStream(file.outputStream()).use { zip ->
-                        val used = HashSet<String>()
-                        for (item in chosen) {
-                            val bytes = library.readBytes(item) ?: continue
-                            var name = shareName(item.label, zip = false)
-                            var n = 2
-                            while (!used.add(name)) {
-                                name = shareName(item.label, zip = false).removeSuffix(".wm") + "-$n.wm"
-                                n += 1
-                            }
-                            zip.putNextEntry(ZipEntry(name))
-                            zip.write(bytes)
-                            zip.closeEntry()
-                            val track = library.readTrack(item)
-                            if (track != null) {
-                                zip.putNextEntry(ZipEntry(name.removeSuffix(".wm") + ".track"))
-                                zip.write(track)
-                                zip.closeEntry()
-                            }
-                        }
-                    }
-                    file to "application/zip"
-                }
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    val uri = FileProvider.getUriForFile(this, "$packageName.files", payload.first)
-                    val send = Intent(Intent.ACTION_SEND)
-                    send.type = payload.second
-                    send.putExtra(Intent.EXTRA_STREAM, uri)
-                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    startActivity(Intent.createChooser(send, S("Share")))
-                }
-            } catch (_: Exception) {
-                runOnUiThread {
-                    notice = S("Could not write that file.")
-                    refresh()
-                }
-            }
-        }
-    }
-
-    private fun deleteSelected() {
-        val chosen = walkItems.filter { it.key in selected }
-        if (chosen.isEmpty()) return
-        val open = app.recorder.openRunId?.let { app.runs.file(it) }
-        val library = WalkLibrary(this)
-        io.execute {
-            var unlisted = false
-            var busy = false
-            for (item in chosen) {
-                when (library.delete(item, open)) {
-                    "unlisted" -> unlisted = true
-                    "busy" -> busy = true
-                }
-            }
-            runOnUiThread {
-                if (busy) notice = S("Stop the run before deleting it.")
-                else if (unlisted) notice = S("That file stays where it is. It was removed from this list.")
-                else notice = null
-                selected.clear()
-                refresh()
-                refreshWalks()
-            }
-        }
-    }
-
-    private fun import() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
-        intent.addCategory(Intent.CATEGORY_OPENABLE)
-        intent.type = "*/*"
-        startActivityForResult(intent, REQ_IMPORT)
-    }
-
-    private fun chooseFolder() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        startActivityForResult(intent, REQ_TREE)
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK) return
-        val uri = data?.data ?: return
-        if (requestCode == REQ_TREE) {
-            try {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: SecurityException) {
-            }
-            WalkLibrary(this).setTree(uri.toString())
-            refreshWalks()
-        } else if (requestCode == REQ_IMPORT) {
-            ingest(uri)
-        }
-    }
-
     private fun takeShared(intent: Intent?) {
         if (intent == null) return
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_VIEW) return
         val uri = streamUri(intent) ?: return
-        ingest(uri)
-    }
-
-    private fun ingest(uri: Uri) {
-        val name = displayName(uri)
-        io.execute {
-            try {
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes == null) {
-                    runOnUiThread {
-                        notice = S("Could not read that file.")
-                        refresh()
-                    }
-                    return@execute
-                }
-                WalkLibrary(this).import(name, bytes) { dest, data ->
-                    app.recorder.importFile(data, dest)
-                }
-                runOnUiThread {
-                    notice = null
-                    reloadLevels(app.recorder.levelId)
-                    refreshWalks()
-                }
-            } catch (_: Exception) {
-                runOnUiThread {
-                    notice = S("Could not read that file.")
-                    refresh()
-                }
-            }
-        }
-    }
-
-    private fun refreshWalks() {
-        val gen = ++listGen
-        val library = WalkLibrary(this)
-        io.execute {
-            val items = try {
-                library.list()
-            } catch (_: Exception) {
-                emptyList()
-            }
-            runOnUiThread {
-                if (gen != listGen || isDestroyed) return@runOnUiThread
-                walkItems = items
-                walks.removeAllViews()
-                for (item in items) {
-                    val row = LinearLayout(this)
-                    row.orientation = LinearLayout.HORIZONTAL
-                    val box = CheckBox(this)
-                    box.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    box.text = item.label
-                    box.isChecked = item.key in selected
-                    box.setOnCheckedChangeListener { _, checked ->
-                        if (checked) selected.add(item.key) else selected.remove(item.key)
-                    }
-                    val open = Button(this)
-                    open.text = S("Open")
-                    open.setOnClickListener { openWalk(item) }
-                    row.addView(box)
-                    row.addView(open)
-                    walks.addView(row)
-                }
-            }
-        }
+        val review = Intent(this, LevelMapActivity::class.java)
+        review.action = Intent.ACTION_VIEW
+        review.data = uri
+        review.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(review)
     }
 
     private fun wireBle() {
@@ -1074,6 +898,7 @@ class RecordingActivity : Activity() {
                 ),
             )
         }
+        showNamedPage("prepare")
         findViewById<View>(R.id.startup_checks).visibility = View.VISIBLE
     }
 
@@ -1306,7 +1131,9 @@ class RecordingActivity : Activity() {
             )
         }
         val recording = app.recorder.openRunId != null
-        status.text = notice ?: when {
+        startStop.text = if (recording) S("Stop") else S("Start")
+        val notes = ArrayList<String>()
+        notes += notice ?: when {
             recording -> S("Recording")
             walkPathUnavailable(
                 arcoreOn.isChecked,
@@ -1316,12 +1143,9 @@ class RecordingActivity : Activity() {
             ) -> S("Neither camera tracking nor steps will produce a path.")
             else -> S("Not recording")
         }
-        counts.text = S("Scans: %1\$d", app.recorder.scanLines) +
-            "\n" + S("Timeouts: %1\$d", app.recorder.scanTimeouts) +
-            "\n" + S("Refusals: %1\$d", app.recorder.scanRefusals) +
-            "\n" + S("BSSID observations: %1\$d", app.recorder.observations) +
-            "\n" + S("Distinct BSSIDs: %1\$d", app.recorder.distinctBssids)
-        val notes = ArrayList<String>()
+        notes += S("Scans: %1\$d", app.recorder.scanLines) +
+            " " + S("Timeouts: %1\$d", app.recorder.scanTimeouts) +
+            " " + S("Refusals: %1\$d", app.recorder.scanRefusals)
         if (!granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
             notes += S("Fine location is denied, so scans cannot be recorded.")
         }
@@ -1337,12 +1161,11 @@ class RecordingActivity : Activity() {
                 channelPlanLabel(channelPlanOf(planInfo)),
             )
         }
-        permissionNote.text = notes.joinToString("\n")
-        prompt.text = if (app.recorder.promptOpen) {
-            S("The air pressure changed. Pick the level you are on. You can pick the current level.")
-        } else {
-            ""
+        if (app.recorder.promptOpen) {
+            notes += S("The air pressure changed. Pick the level you are on. You can pick the current level.")
         }
+        if (!mapError.isNullOrBlank()) notes += mapError!!
+        statusNotes = notes
         refreshMarkChoices()
         atApButton.isEnabled = recording && !atApRunning
         val listed = app.recorder.marks
@@ -1356,6 +1179,11 @@ class RecordingActivity : Activity() {
         }
         applyScreen()
         paintPosition()
+        val lines = ArrayList<String>()
+        if (positionNote.isNotBlank()) lines += positionNote
+        lines += statusNotes
+        status.text = lines.filter { it.isNotBlank() }.joinToString("\n")
+        paintScanClock()
         refreshMap()
     }
 
@@ -1365,31 +1193,26 @@ class RecordingActivity : Activity() {
         val near = app.recorder.nearHint()
         if (lost) {
             recordingRoot.setBackgroundColor(Color.RED)
-            positionWarning.visibility = View.VISIBLE
-            positionWarning.text = if (near != null) {
+            positionNote = if (near != null) {
                 S("You may be near %1\$s", near)
             } else {
                 S("You have no position. Go back to a good position and continue.")
             }
         } else if (near != null) {
             recordingRoot.setBackgroundColor(Color.TRANSPARENT)
-            positionWarning.visibility = View.VISIBLE
-            positionWarning.text = S("You may be near %1\$s", near)
+            positionNote = S("You may be near %1\$s", near)
         } else {
             recordingRoot.setBackgroundColor(Color.TRANSPARENT)
-            positionWarning.visibility = View.GONE
-            positionWarning.text = ""
+            positionNote = ""
         }
     }
 
     private fun bindMap(saved: Bundle?) {
         mapView = findViewById(R.id.level_map)
+        mapView.gesture = LevelMapView.Gesture.PAN
         mapLevel = findViewById(R.id.map_level)
         mapLegend = findViewById(R.id.map_legend)
         mapDetail = findViewById(R.id.map_detail)
-        showMode = findViewById(R.id.show_mode)
-        showPick = findViewById(R.id.show_pick)
-        showSsid = findViewById(R.id.show_ssid)
         followButton = findViewById(R.id.follow_map)
         hiddenList = findViewById(R.id.hidden_list)
         thresholdGreen = findViewById(R.id.threshold_green)
@@ -1397,60 +1220,29 @@ class RecordingActivity : Activity() {
         thresholdOrange = findViewById(R.id.threshold_orange)
         findViewById<TextView>(R.id.thresholds_caption).text = S("Thresholds")
         findViewById<TextView>(R.id.hidden_caption).text = S("Hidden")
-        showSsid.hint = S("SSID")
-        if (saved != null) {
-            following = saved.getBoolean("follow", true)
-            selectedBssid = saved.getString("show_bssid")
-            showSsid.setText(saved.getString("show_ssid").orEmpty())
-        }
-        val modeLabels = listOf(S("SSID"), S("BSSID"))
-        val modeAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, modeLabels)
-        modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        showBind = true
-        showMode.adapter = modeAdapter
-        showMode.setSelection(saved?.getInt("show_mode") ?: 0)
-        showBind = false
-        showMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (showBind) return
-                choiceKey = ""
-                applyShowMode()
-                updateChoices(heard)
+        val hideSsid = findViewById<EditText>(R.id.hide_ssid)
+        hideSsid.hint = S("SSID")
+        findViewById<Button>(R.id.hide_ssid_button).apply {
+            text = S("Hide SSID")
+            setOnClickListener {
+                WalkSettings.hideSsid(this@RecordingActivity, hideSsid.text?.toString().orEmpty())
+                hideSsid.setText("")
+                refreshHidden()
                 refreshMap()
             }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
-        showPick.setOnTouchListener { _, _ ->
-            showPickFromUser = true
-            false
-        }
-        showPick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                // A rebuilt adapter selects position 0 after showBind is cleared. That is not a pick.
-                // A tap on the row that is already selected does not change position, so SameRowSpinner reports it.
-                if (showBind) return
-                val sameRow = (parent as? SameRowSpinner)?.sameRowPick == true
-                if (!sameRow && !showPickFromUser) return
-                showPickFromUser = false
-                if (showMode.selectedItemPosition == 0) {
-                    val name = heard.ssids.getOrNull(position) ?: return
-                    if (showSsid.text?.toString() != name) showSsid.setText(name)
-                } else {
-                    selectedBssid = heard.radios.getOrNull(position)?.bssid
-                    refreshMap()
-                }
+        val hideBssid = findViewById<EditText>(R.id.hide_bssid)
+        hideBssid.hint = S("BSSID")
+        findViewById<Button>(R.id.hide_bssid_button).apply {
+            text = S("Hide BSSID")
+            setOnClickListener {
+                WalkSettings.hideBssid(this@RecordingActivity, hideBssid.text?.toString().orEmpty())
+                hideBssid.setText("")
+                refreshHidden()
+                refreshMap()
             }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
-        showSsid.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                if (!showBind) refreshMap()
-            }
-        })
+        if (saved != null) following = saved.getBoolean("follow", true)
         atApButton = findViewById(R.id.at_ap)
         atApButton.text = S("I am at an AP")
         atApButton.setOnClickListener { atAp() }
@@ -1481,10 +1273,6 @@ class RecordingActivity : Activity() {
             followButton.text = S("Following")
             mapView.follow = true
         }
-        findViewById<Button>(R.id.hide_show).apply {
-            text = S("Hide")
-            setOnClickListener { hideCurrent() }
-        }
         findViewById<Button>(R.id.apply_thresholds).apply {
             text = S("Use these thresholds")
             setOnClickListener {
@@ -1508,50 +1296,34 @@ class RecordingActivity : Activity() {
         writeThresholds(WalkSettings.thresholds(this), thresholdGreen, thresholdYellow, thresholdOrange)
         mapView.follow = following
         followButton.text = if (following) S("Following") else S("Follow")
-        mapView.onSample = { mapDetail.text = formatSample(it) }
+        mapView.onSample = {
+            mapDetail.visibility = View.VISIBLE
+            mapDetail.text = formatSample(it)
+        }
         mapView.onNavigated = {
             following = false
             followButton.text = S("Follow")
         }
-        applyShowMode()
         refreshHidden()
         updateLegend(WalkSettings.thresholds(this))
     }
 
     private fun refreshHidden() {
         fillHiddenList(this, hiddenList) {
-            choiceKey = ""
             refreshHidden()
             refreshMap()
         }
     }
 
-    private fun applyShowMode() {
-        showSsid.visibility = if (showMode.selectedItemPosition == 0) View.VISIBLE else View.GONE
-    }
-
-    private fun hideCurrent() {
-        if (showMode.selectedItemPosition == 0) {
-            val name = showSsid.text?.toString()?.trim().orEmpty()
-            if (name.isEmpty()) return
-            WalkSettings.hideSsid(this, name)
-            showBind = true
-            showSsid.setText("")
-            showBind = false
-        } else {
-            val bssid = selectedBssid ?: return
-            WalkSettings.hideBssid(this, bssid)
-            selectedBssid = null
+    private fun openCriteria() {
+        showCoverageDialog(this, heard, coverageMode, coverageSsid, coverageBssid, coverageBand) { mode, ssid, bssid, band ->
+            coverageMode = mode
+            coverageSsid = ssid
+            coverageBssid = bssid
+            coverageBand = band
+            mapView.invalidate()
+            refreshMap()
         }
-        choiceKey = ""
-        refreshHidden()
-        refreshMap()
-    }
-
-    private fun openWalk(item: WalkItem) {
-        val intent = Intent(this, LevelMapActivity::class.java)
-        intent.putExtra(LevelMapActivity.EXTRA_KEY, item.key)
-        startActivity(intent)
     }
 
     private fun refreshMap() {
@@ -1590,7 +1362,7 @@ class RecordingActivity : Activity() {
         val marginDb = WalkSettings.contentionMargin(this)
         updateLegend(thresholds)
         if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
-            mapLegend.text = legendText(thresholds) + " " + contentionLegend()
+            mapLegend.text = coverageLegend() + " " + contentionLegend()
         }
         mapLevel.text = levelCaption(levelId)
         if (shownLevel != levelId) {
@@ -1609,7 +1381,8 @@ class RecordingActivity : Activity() {
             app.recorder.drawSnapshot()
         } catch (error: Throwable) {
             app.recorder.noteDrawFailure(error)
-            positionWarning.text = S("The map hit an error. Recording continues.")
+            mapError = S("The map hit an error. Recording continues.")
+            status.text = listOf(mapError).plus(statusNotes).filter { !it.isNullOrBlank() }.joinToString("\n")
             return
         }
         val index = app.recorder.liveIndex()
@@ -1644,67 +1417,32 @@ class RecordingActivity : Activity() {
             } catch (error: Throwable) {
                 app.recorder.noteDrawFailure(error)
                 runOnUiThread {
-                    if (!isDestroyed) positionWarning.text = S("The map hit an error. Recording continues.")
+                    if (!isDestroyed) {
+                    mapError = S("The map hit an error. Recording continues.")
+                    status.text = listOf(mapError).plus(statusNotes).filter { !it.isNullOrBlank() }.joinToString("\n")
+                }
                 }
             }
         }
     }
 
     private fun liveQuery(): MapQuery {
-        val hiddenSsids = WalkSettings.hiddenSsids(this)
-        val hiddenBssids = WalkSettings.hiddenBssids(this)
-        return if (showMode.selectedItemPosition == 0) {
-            val ssid = showSsid.text?.toString()?.trim()?.ifEmpty { null }
-            if (ssid == null) {
-                MapQuery(mode = ShowMode.NONE, hiddenSsids = hiddenSsids, hiddenBssids = hiddenBssids)
-            } else {
-                MapQuery(mode = ShowMode.SSID, ssid = ssid, hiddenSsids = hiddenSsids, hiddenBssids = hiddenBssids)
-            }
-        } else {
-            val bssid = selectedBssid
-            if (bssid.isNullOrEmpty()) {
-                MapQuery(mode = ShowMode.NONE, hiddenSsids = hiddenSsids, hiddenBssids = hiddenBssids)
-            } else {
-                MapQuery(mode = ShowMode.BSSID, bssid = bssid, hiddenSsids = hiddenSsids, hiddenBssids = hiddenBssids)
-            }
-        }
+        return coverageQuery(
+            coverageMode,
+            coverageSsid,
+            coverageBssid,
+            coverageBand,
+            WalkSettings.hiddenSsids(this),
+            WalkSettings.hiddenBssids(this),
+        )
     }
 
     private fun updateChoices(next: HeardLists) {
         heard = next
-        val mode = showMode.selectedItemPosition
-        val key = next.ssids.joinToString("\u0000") + "\u0001" + next.radios.joinToString("\u0000") { it.bssid }
-        if (key == choiceKey && mode == choiceMode) return
-        choiceKey = key
-        choiceMode = mode
-        showPickFromUser = false
-        showBind = true
-        val labels = if (mode == 0) next.ssids else next.radios.map { radioLabel(it) }
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        showPick.adapter = adapter
-        var assigned = false
-        if (mode == 0) {
-            val current = showSsid.text?.toString().orEmpty()
-            val keep = next.ssids.indexOf(current)
-            if (keep >= 0) showPick.setSelection(keep)
-        } else if (next.radios.isNotEmpty()) {
-            val keep = next.radios.indexOfFirst { it.bssid.equals(selectedBssid, ignoreCase = true) }
-            if (keep >= 0) {
-                showPick.setSelection(keep)
-            } else {
-                showPick.setSelection(0)
-                selectedBssid = next.radios[0].bssid
-                assigned = true
-            }
-        }
-        showBind = false
-        applyShowMode()
-        if (assigned) refreshMap()
     }
 
     private fun updateLegend(thresholds: RssiThresholds) {
-        mapLegend.text = legendText(thresholds)
+        mapLegend.text = coverageLegend()
     }
 
     private fun levelCaption(levelId: String?): String {
@@ -1772,15 +1510,30 @@ class RecordingActivity : Activity() {
         return names
     }
 
-    private fun displayName(uri: Uri): String {
-        val cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        cursor?.use {
-            if (it.moveToFirst()) {
-                val name = it.getString(0)
-                if (!name.isNullOrBlank()) return name
-            }
+    internal fun showNamedPage(name: String?) {
+        page = when (name) {
+            "prepare" -> "prepare"
+            "settings" -> "settings"
+            else -> "walk"
         }
-        return uri.lastPathSegment ?: "walk.wm"
+        findViewById<View>(R.id.page_walk).visibility = if (page == "walk") View.VISIBLE else View.GONE
+        findViewById<View>(R.id.page_prepare).visibility = if (page == "prepare") View.VISIBLE else View.GONE
+        findViewById<View>(R.id.page_settings).visibility = if (page == "settings") View.VISIBLE else View.GONE
+        closeDrawer()
+    }
+
+    private fun onScanClockTick() {
+        paintScanClock()
+        if (!isDestroyed && app.recorder.openRunId != null) scanClock.postDelayed(scanClockTick, 250)
+    }
+
+    private fun paintScanClock() {
+        val hub = app.hub
+        scanClock.text = if (app.recorder.openRunId == null || hub == null) {
+            ""
+        } else {
+            scanClockLabel(hub.scanClock(), SystemClock.elapsedRealtime())
+        }
     }
 
     private fun streamUri(intent: Intent): Uri? {
@@ -1793,19 +1546,10 @@ class RecordingActivity : Activity() {
         return stream ?: intent.data
     }
 
-    private fun shareName(label: String, zip: Boolean): String {
-        val cleaned = label.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifEmpty { "walk" }
-        if (zip) return "walks.zip"
-        val lower = cleaned.lowercase()
-        if (lower.endsWith(".wm") || lower.endsWith(".zip") || lower.endsWith(".track")) return cleaned
-        return "$cleaned.wm"
-    }
-
     companion object {
+        const val EXTRA_PAGE = "page"
         private const val REQ_PERMISSIONS = 1
-        private const val REQ_IMPORT = 3
         private const val REQ_CAMERA = 4
-        private const val REQ_TREE = 5
     }
 }
 

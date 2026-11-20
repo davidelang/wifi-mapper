@@ -72,15 +72,15 @@ class LevelMapView @JvmOverloads constructor(
     }
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dp(2f)
-        color = Color.rgb(66, 66, 66)
+        strokeWidth = dp(3f)
+        color = Color.rgb(250, 250, 250)
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
     private val overlayLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dp(2f)
-        color = Color.rgb(0, 121, 107)
+        strokeWidth = dp(3f)
+        color = Color.rgb(224, 242, 241)
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -119,6 +119,7 @@ class LevelMapView @JvmOverloads constructor(
 
     init {
         isClickable = true
+        setBackgroundColor(Color.BLACK)
     }
 
     fun show(
@@ -156,7 +157,7 @@ class LevelMapView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(Color.WHITE)
+        canvas.drawColor(Color.BLACK)
         if (width < 2 || height < 2) return
         val points = bounds()
         if (points.isEmpty()) return
@@ -305,7 +306,7 @@ class LevelMapView @JvmOverloads constructor(
             val rssi = sample.blobRssi
             val world = worldOf(sample, sim)
             val (sx, sy) = transform.toScreen(world.first, world.second)
-            val radius = transform.scale * BLOB_RADIUS_M
+            val radius = transform.scale * coverageRadius()
             if (name == DIFF_NONE) {
                 canvas.drawCircle(sx, sy, radius, openCircle)
                 continue
@@ -316,7 +317,7 @@ class LevelMapView @JvmOverloads constructor(
                 DIFF_SAME -> (0xA0 shl 24) or 0x757575
                 CONTEND_FLOOR -> (0xC0 shl 24) or 0x3949AB
                 CONTEND_MARGIN -> (0xC0 shl 24) or 0xC2185B
-                null -> blobColor(rssiColor(rssi!!, thresholds))
+                null -> coverageColor(rssi!!)
                 else -> blobColor(name)
             }
             canvas.drawCircle(sx, sy, radius, blob)
@@ -331,22 +332,35 @@ class LevelMapView @JvmOverloads constructor(
             val (lx, ly) = transform.toScreen(world.first, world.second)
             canvas.drawText(word, lx + dp(6f), ly - dp(6f), unanchoredText)
         }
-        for (path in level.paths) {
-            if (path.size < 2) continue
-            val paint = if (samples[path[0]].dashed) dashed(pathPaint) else pathPaint
-            for (i in 1 until path.size) {
-                val a = worldOf(samples[path[i - 1]], sim)
-                val b = worldOf(samples[path[i]], sim)
-                val (x1, y1) = transform.toScreen(a.first, a.second)
-                val (x2, y2) = transform.toScreen(b.first, b.second)
-                canvas.drawLine(x1, y1, x2, y2, paint)
-            }
-        }
+        drawRoute(canvas, transform, samples, sim, pathPaint)
         if (!lastDot) return
         val lastSample = pathTail(level) ?: return
         val last = worldOf(lastSample, sim)
         val (dx, dy) = transform.toScreen(last.first, last.second)
         canvas.drawCircle(dx, dy, dp(5f), dotPaint)
+    }
+
+    /** A light line on top of the disks, broken when the frame changes. */
+    private fun drawRoute(
+        canvas: Canvas,
+        transform: Xform,
+        samples: List<MapSample>,
+        sim: Similarity?,
+        pathPaint: Paint,
+    ) {
+        var previous: MapSample? = null
+        for (sample in samples) {
+            val prior = previous
+            if (prior != null && prior.frameKey == sample.frameKey && prior.sourceRun == sample.sourceRun) {
+                val paint = if (prior.dashed || sample.dashed) dashed(pathPaint) else pathPaint
+                val a = worldOf(prior, sim)
+                val b = worldOf(sample, sim)
+                val (x1, y1) = transform.toScreen(a.first, a.second)
+                val (x2, y2) = transform.toScreen(b.first, b.second)
+                canvas.drawLine(x1, y1, x2, y2, paint)
+            }
+            previous = sample
+        }
     }
 
     private fun dashed(base: Paint): Paint {
@@ -440,8 +454,8 @@ class LevelMapView @JvmOverloads constructor(
             for (sample in samples) {
                 val world = worldOf(sample, sim)
                 val (x, y) = transform.toScreen(world.first, world.second)
-                val reach = if (sample.blobRssi != null) {
-                    max(dp(28f), transform.scale * BLOB_RADIUS_M)
+                val reach = if (sample.blobRssi != null || sample.colorName != null) {
+                    max(dp(28f), transform.scale * coverageRadius())
                 } else {
                     dp(28f)
                 }
@@ -552,6 +566,8 @@ class LevelMapView @JvmOverloads constructor(
 
     private fun midY(event: MotionEvent): Float = (event.getY(0) + event.getY(1)) / 2f
 
+    private fun coverageRadius(): Float = diskRadiusM(WalkSettings.walkSpacingM(context))
+
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
     private inner class ScaleListener : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -591,7 +607,4 @@ class LevelMapView @JvmOverloads constructor(
         val hidden: Boolean,
     )
 
-    companion object {
-        private const val BLOB_RADIUS_M = 1.2f
-    }
 }

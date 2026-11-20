@@ -64,6 +64,11 @@ object WalkSettings {
 
     fun setPauseMs(context: Context, value: Long) = putLong(context, "pause_ms", value)
 
+    /** Meters between samples that should still meet. Not stored in the walk file. */
+    fun walkSpacingM(context: Context): Double = positive(context, "walk_spacing_m", 8.0)
+
+    fun setWalkSpacingM(context: Context, meters: Double) = putPositive(context, "walk_spacing_m", meters)
+
     fun setBleWindowMs(context: Context, value: Long) = putLong(context, "ble_window_ms", value)
 
     fun setGpsOn(context: Context, value: Boolean) = putBool(context, "gps", value)
