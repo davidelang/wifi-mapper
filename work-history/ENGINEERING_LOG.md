@@ -449,3 +449,8 @@
 
 - Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
 - A live pass does not pack the position history. Each position, gps, and gnss sample is noted once on the open placement cache, and the live solve does not append those rows again.
+
+## 2026-11-20 - venue anchor review
+
+- Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
+- A live segment stays when the mapped position moves less than 300 mm, including a better rank. An estimated slant does not replace the pin or become a hard anchor, and a range on a member BSSID stays the same device.

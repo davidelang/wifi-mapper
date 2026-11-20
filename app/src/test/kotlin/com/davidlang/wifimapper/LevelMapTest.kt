@@ -1210,6 +1210,21 @@ class LevelMapTest {
         val anchors = anchorRadios(apart, "L")
         assertEquals(1, anchors.size)
         assertEquals(0.0, anchors[0].x, 0.0)
+        assertTrue(anchors[0].estimate)
+        val pin = entry("pin", 4.0, 2.0, "measured").copy(members = listOf("bb:bb:bb:bb:bb:02"))
+        val slant = entry("slant", 0.0, 0.5, "estimated").copy(bssid = mac, members = listOf("bb:bb:bb:bb:bb:02"))
+        val radios = anchorRadios(listOf(slant, pin), "L")
+        assertEquals(1, radios.size)
+        assertFalse(radios[0].estimate)
+        assertEquals("measured", radios[0].kind)
+        assertEquals(4.0, radios[0].x, 0.0)
+        val shownPin = visibleEntries(listOf(slant, pin), 0.3, "L")
+        assertEquals(2, shownPin.size)
+        assertTrue(shownPin.any { it.kind == "measured" && it.x == 4.0 })
+        val near = entry("near", 4.1, 0.5, "estimated").copy(bssid = mac, members = listOf("bb:bb:bb:bb:bb:02"))
+        val oneMark = visibleEntries(listOf(near, pin), 0.3, "L")
+        assertEquals("measured", oneMark.single().kind)
+        assertEquals(4.0, oneMark.single().x, 0.0)
         val upstairs = entry("up", 3.0, 0.4, "measured").copy(mapId = "M", bssid = "cc:cc:cc:cc:cc:03")
         val shown = visibleEntries(listOf(first, upstairs), 0.3, "L")
         assertTrue(shown.first { it.mapId == "M" }.otherFloor)
@@ -1221,6 +1236,43 @@ class LevelMapTest {
         assertEquals(0.0, aimed.x, 0.01)
         assertEquals(1.0, aimed.y, 0.01)
         assertEquals(0.5, aimed.sigmaH, 0.0)
+    }
+
+    @Test
+    fun aMemberRangeStaysOnThePinAndIsNotASecondDevice() {
+        val primary = "aa:aa:aa:aa:aa:01"
+        val member = "aa:aa:aa:aa:aa:02"
+        val lines = listOf(
+            line(
+                1,
+                steps = step(1, 0.0, 0.0),
+                bssids = listOf(
+                    obs(primary, -40, 2412, ssid = "lobby", mbssid = listOf(MbssidProfile(member, "lobby")))
+                        .copy(rtt = RttFix(status = "success", distanceM = 0.2, distanceStddevM = 0.2)),
+                ),
+            ),
+            pinLine(2, 5.0, 0.0, primary),
+            line(
+                3,
+                steps = step(3, 0.0, 0.0),
+                bssids = listOf(
+                    obs(member, -40, 2412, ssid = "lobby")
+                        .copy(rtt = RttFix(status = "success", distanceM = 0.2, distanceStddevM = 0.2)),
+                ),
+            ),
+        )
+        val built = buildVenue(lines, "L", strong(), listOf("lobby"), pictureOf(lines), 15.0) { 0.0 to 0.0 }
+        val measured = built.map.entries.filter { it.kind == "measured" }
+        val estimated = built.map.entries.filter { it.kind == "estimated" }
+        assertEquals(1, measured.size)
+        assertEquals(1, estimated.size)
+        assertEquals(venueMatchKey(measured.single()), venueMatchKey(estimated.single()))
+        assertEquals(primary, estimated.single().bssid)
+        val anchors = anchorRadios(built.map.entries, "L")
+        assertEquals(1, anchors.size)
+        assertFalse(anchors.single().estimate)
+        assertEquals(5.0, anchors.single().x, 0.01)
+        assertEquals(0.0, anchors.single().y, 0.01)
     }
 
     @Test

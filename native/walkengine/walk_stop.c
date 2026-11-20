@@ -257,16 +257,15 @@ int walk_stop_mean(const StopFix *fixes, int n, int estimated, double tau_s, int
     }
 }
 
-/* A live segment moves for a better rank, or when the mapped position moves by at least merge_m. Accuracy alone does not. */
+/* The segment stays unless the mapped position moves by at least merge_m. A better rank or a tighter accuracy at the same point does not move it. A worse rank stays. A same-rank grade drop stays. */
 int walk_anchor_move(
     int old_rank, int new_rank, double old_accuracy, double new_accuracy, int venue_tie, int new_grade, int old_grade,
     double moved_m, double merge_m) {
     (void)old_accuracy;
     (void)new_accuracy;
     (void)venue_tie;
-    if (new_rank > old_rank) return 1;
-    if (new_rank < old_rank) return 0;
-    if (new_grade < old_grade) return 0;
     if (!(moved_m >= merge_m)) return 0;
+    if (new_rank < old_rank) return 0;
+    if (new_rank == old_rank && new_grade < old_grade) return 0;
     return 1;
 }

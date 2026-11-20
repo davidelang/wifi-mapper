@@ -661,7 +661,7 @@ fun buildVenue(
                 WalkConstants.UNKNOWN_Z_M,
             )
             val incoming = VenueEntry(
-                id = "range-" + mac,
+                id = "range-" + known.bssid,
                 mapId = levelId,
                 x = region.x,
                 y = region.y,
@@ -670,7 +670,7 @@ fun buildVenue(
                 sigmaV = region.sigmaV,
                 kind = "estimated",
                 source = known.sourceRun,
-                bssid = mac,
+                bssid = known.bssid,
                 members = known.members,
                 ssids = known.ssids,
                 observations = listOf(

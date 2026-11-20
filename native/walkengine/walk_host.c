@@ -749,13 +749,15 @@ int main(int argc, char **argv) {
         expect(walk_stop_mean(fixes, 20, 0, 30, 10, &mean) == WALK_OK, "altitude rho");
         expect(mean.has_alt && mean.vertical_accuracy > 0.3 && mean.vertical_accuracy < 0.55, "altitude uses its own rho");
     }
-    expect(walk_anchor_move(1, 2, 5, 5, 0, 2, 1, 0, 0.3) == 1, "better rank moves");
+    expect(walk_anchor_move(1, 2, 5, 5, 0, 2, 1, 0, 0.3) == 0, "better rank under 300 mm stays");
+    expect(walk_anchor_move(1, 2, 5, 5, 0, 2, 1, 0.3, 0.3) == 1, "better rank moves with the mapped position");
     expect(walk_anchor_move(2, 1, 5, 1, 0, 2, 2, 1, 0.3) == 0, "worse rank stays");
     expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 2, 2, 0, 0.3) == 0, "accuracy alone does not move");
     expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 2, 2, 0.29, 0.3) == 0, "under 300 mm stays");
     expect(walk_anchor_move(2, 2, 2.0, 1.95, 1, 2, 2, 0.3, 0.3) == 1, "mapped move of the merge distance moves");
     expect(walk_anchor_move(2, 2, 2.0, 1.0, 1, 1, 2, 1, 0.3) == 0, "tie does not drop a grade");
-    expect(walk_anchor_move(3, 5, 5.0, 9.0, 0, 1, 3, 0, 0.3) == 1, "better rank moves when the grade is lower");
+    expect(walk_anchor_move(3, 5, 5.0, 9.0, 0, 1, 3, 0, 0.3) == 0, "better rank under 300 mm stays when the grade is lower");
+    expect(walk_anchor_move(3, 5, 5.0, 9.0, 0, 1, 3, 0.3, 0.3) == 1, "better rank moves when the map moved");
     expect(walk_anchor_move(3, 3, 2.0, 1.0, 0, 3, 3, 0, 0.3) == 0, "same rank without a mapped move stays");
     pos[0] = 1;
     pos[1] = 2;

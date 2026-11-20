@@ -205,32 +205,41 @@ fun mergeVenueFloors(existing: VenueMap, built: VenueMap, mapId: String, mergeM:
 }
 
 /**
- * One mark per match key inside [mergeM] of a tighter mark. Z is not a reason to keep a second mark.
- * Another floor is kept and flagged.
+ * One mark per match key inside [mergeM]. A mapped pin stays; an estimated slant does not replace it.
+ * Z is not a reason to keep a second mark. Another floor is kept and flagged.
  */
 fun visibleEntries(entries: List<VenueEntry>, mergeM: Double, floorId: String?): List<VenueEntry> {
-    val sorted = entries.sortedBy { it.sigmaH }
+    val rows = entries.filter { it.kind != "planned" }
     val kept = ArrayList<VenueEntry>()
-    for (row in sorted) {
-        if (row.kind == "planned") continue
+    fun take(row: VenueEntry) {
         val key = venueMatchKey(row)
         val near = kept.any { venueMatchKey(it) == key && hypot(it.x - row.x, it.y - row.y) < mergeM }
-        if (near) continue
+        if (near) return
         val other = floorId != null && row.mapId.isNotEmpty() && row.mapId != floorId
         kept += if (other) row.copy(otherFloor = true) else row.copy(otherFloor = false)
     }
+    for (row in rows.filter { it.kind != "estimated" }.sortedBy { it.sigmaH }) take(row)
+    for (row in rows.filter { it.kind == "estimated" }.sortedBy { it.sigmaH }) take(row)
     return kept
 }
 
-/** The tightest non-planned position for each radio. The looser mark is not an anchor. */
+private fun preferAnchor(row: VenueEntry, prev: VenueEntry): Boolean {
+    val rowHard = row.kind != "estimated"
+    val prevHard = prev.kind != "estimated"
+    if (rowHard != prevHard) return rowHard
+    return row.sigmaH < prev.sigmaH
+}
+
+/** The mapped pin for each radio. An estimated slant is not a hard anchor and does not replace the pin. */
 fun anchorRadios(entries: List<VenueEntry>, floorId: String?): List<VenueRadio> {
     val best = LinkedHashMap<String, VenueEntry>()
     for (row in entries) {
         if (row.kind == "planned") continue
         val bssid = realMac(row.bssid) ?: continue
         val key = venueMatchKey(row)
+        val norm = row.copy(bssid = bssid)
         val prev = best[key]
-        if (prev == null || row.sigmaH < prev.sigmaH) best[key] = row.copy(bssid = bssid)
+        if (prev == null || preferAnchor(norm, prev)) best[key] = norm
     }
     return best.values.map { row ->
         val other = floorId != null && row.mapId.isNotEmpty() && row.mapId != floorId
@@ -241,7 +250,7 @@ fun anchorRadios(entries: List<VenueEntry>, floorId: String?): List<VenueRadio> 
             x = row.x,
             y = row.y,
             radiusM = row.sigmaH,
-            estimate = false,
+            estimate = row.kind == "estimated",
             sourceRun = row.source,
             placed = true,
             otherFloor = other,
