@@ -458,7 +458,7 @@ extern "C" void walk_place_unbind(void *walk) {
     if (open->second <= 0) {
         g_open.erase(open);
         g_lines.erase(key);
-        g_pass.erase(key);
+        g_keep.erase(key);
         g_live_at.erase(key);
     }
 }
@@ -563,6 +563,7 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
     string key(wm_path);
     vector<Line> incoming = lines_of_list(getm(root, "lines"), NULL);
     bool open = false;
+    vector<Line> delta;
     {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_open.count(key)) {
@@ -571,21 +572,45 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
             auto mark = g_live_at.find(key);
             if (mark != g_live_at.end()) at = mark->second;
             if (at > src.size()) at = 0;
-            auto &kept = g_pass[key];
-            size_t before = kept.size();
-            kept.insert(kept.end(), src.begin() + (ptrdiff_t)at, src.end());
+            delta.insert(delta.end(), src.begin() + (ptrdiff_t)at, src.end());
             for (const Line &line : incoming) {
-                if (track_type(line.type)) kept.push_back(line);
+                if (track_type(line.type)) delta.push_back(line);
             }
-            std::stable_sort(kept.begin() + (ptrdiff_t)before, kept.end(), [](const Line &a, const Line &b) {
-                return a.seq < b.seq;
-            });
+            LiveKeep &live = g_keep[key];
+            for (const Line &line : delta) {
+                group_append_line(live.groups, live.side, line);
+                if (kept_aside(line) || !place_sample(line)) continue;
+                auto placed = place_sample(line);
+                if (!placed) continue;
+                Ref ref{source_run(line), line.level, placed->key};
+                string run = source_run(line);
+                auto known = live.open_run.find(run);
+                if (known == live.open_run.end() || line.seq < known->second.second) {
+                    if (known != live.open_run.end()) live.opening.erase(known->second.first);
+                    live.open_run[run] = {ref, line.seq};
+                    live.opening[ref] = true;
+                }
+            }
             g_live_at[key] = src.size();
             open = true;
         }
     }
     if (open) {
-        int rc = solve_prepared(g_pass[key], venues_of(root), settings_of(root), root, out, out_len);
+        LiveKeep &live = g_keep[key];
+        std::set<int> fresh_seqs = ints_of(getm(root, "fresh"));
+        vector<Line> fresh;
+        for (const Line &line : delta) {
+            if (fresh_seqs.count(line.seq)) fresh.push_back(line);
+        }
+        Touched touched = solve_touched(live.side, venues_of(root), settings_of(root), fresh_seqs, places_of(root, "closed"), places_of(root, "drawn"), &live.groups, &fresh, &live.opening);
+        Val *bag = vmap();
+        Val *closed = vlist();
+        Val *drawn = vlist();
+        for (const auto &item : touched.closed) ladd(closed, solved_row(item.first, item.second));
+        for (const auto &item : touched.drawn) ladd(drawn, solved_row(item.first, item.second));
+        val_put(bag, "closed", closed);
+        val_put(bag, "drawn", drawn);
+        int rc = bag_out(bag, out, out_len);
         val_free(root);
         return rc;
     }

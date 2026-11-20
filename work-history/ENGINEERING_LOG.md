@@ -476,3 +476,9 @@
 - A live pass appends the records added since the last pass. It does not copy the open cache and it does not read the track.
 - An anchor pose is published over an AR or steps pose, including a range to an estimate or a UWB entry.
 - An estimated mark on another floor keeps the other-floor mark.
+
+## 2026-11-20 - venue live groups and anchor pose
+
+- Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
+- A live pass appends new records into stretch groups. It does not regroup the whole walk.
+- Anchor poses and the position handoff share one writer mutex. One range is not published on the AP.

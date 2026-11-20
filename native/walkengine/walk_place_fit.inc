@@ -598,6 +598,18 @@ static D step_heading_drift(const vector<Line> &members, const vector<Constraint
 }
 
 static bool earlier_stretch(const Ref &key, const vector<Line> &members, const vector<Line> &lines) {
+    if (g_extra_groups != NULL) {
+        if (members.empty()) return false;
+        int start = members[0].seq;
+        auto known = g_extra_groups->first_seq.find(key);
+        if (known != g_extra_groups->first_seq.end()) start = known->second;
+        for (const Ref &other : g_extra_groups->inserted) {
+            if (other.run != key.run || other.level != key.level || other.frame == key.frame) continue;
+            auto seq = g_extra_groups->first_seq.find(other);
+            if (seq != g_extra_groups->first_seq.end() && seq->second < start) return true;
+        }
+        return false;
+    }
     if (members.empty()) return false;
     int start = members[0].seq;
     for (const Line &line : members) start = std::min(start, line.seq);
@@ -613,6 +625,30 @@ static bool earlier_stretch(const Ref &key, const vector<Line> &members, const v
 }
 
 static std::optional<std::pair<Place, const Line *>> previous_stretch(const Ref &key, const vector<Line> &members, const vector<Line> &lines, const std::map<Ref, Place> &known) {
+    if (g_extra_groups != NULL) {
+        if (members.empty()) return std::nullopt;
+        int start = members[0].seq;
+        auto fs = g_extra_groups->first_seq.find(key);
+        if (fs != g_extra_groups->first_seq.end()) start = fs->second;
+        std::map<Ref, const Line *> seen;
+        for (const Ref &other : g_extra_groups->inserted) {
+            if (other.run != key.run || other.level != key.level || other.frame == key.frame) continue;
+            for (const Line &line : g_extra_groups->by.at(other)) {
+                if (line.seq >= start) continue;
+                auto placed = place_sample(line);
+                if (!placed || placed->key == key.frame) continue;
+                auto it = seen.find(other);
+                if (it == seen.end() || line.seq >= it->second->seq) seen[other] = &line;
+            }
+        }
+        std::optional<std::pair<Place, const Line *>> best;
+        for (const auto &item : seen) {
+            auto it = known.find(item.first);
+            if (it == known.end() || it->second.grade == GRADE_UNPLACED) continue;
+            if (!best || item.second->seq > best->second->seq) best = std::pair<Place, const Line *>{it->second, item.second};
+        }
+        return best;
+    }
     if (members.empty()) return std::nullopt;
     int start = members[0].seq;
     for (const Line &line : members) start = std::min(start, line.seq);
@@ -740,17 +776,23 @@ static std::optional<Radio> beacon_anchor(const vector<Line> &lines, const Line 
 static D nearest_walk_fix(double x, double y, const Ref &key, const vector<Line> &lines, const Venue &venue, const Settings &settings) {
     double best = 1e300;
     bool any = false;
-    for (const Line &line : lines) {
-        if (source_run(line) != key.run || line.level != key.level) continue;
-        if (!line.gps.ok || !line.gps.acc.ok) continue;
+    auto consider = [&](const Line &line) {
+        if (source_run(line) != key.run || line.level != key.level) return;
+        if (!line.gps.ok || !line.gps.acc.ok) return;
         double acc = line.gps.acc.v;
-        if (!is_finite(acc) || acc < 0 || acc > settings.gps_anchor) continue;
-        if (!is_finite(line.gps.lat) || !is_finite(line.gps.lon)) continue;
+        if (!is_finite(acc) || acc < 0 || acc > settings.gps_anchor) return;
+        if (!is_finite(line.gps.lat) || !is_finite(line.gps.lon)) return;
         auto world = venue_tie(line.gps.lat, line.gps.lon, venue.gps);
-        if (!world) continue;
+        if (!world) return;
         double distance = std::hypot(world->first - x, world->second - y);
         any = true;
         if (distance < best) best = distance;
+    };
+    for (const Line &line : lines) consider(line);
+    if (g_extra_groups != NULL) {
+        for (const auto &item : g_extra_groups->by) {
+            for (const Line &line : item.second) consider(line);
+        }
     }
     if (!any) return D::no();
     return D::yes(best);
@@ -816,7 +858,7 @@ static vector<Constraint> absolute_constraints(const Ref &key, const vector<Line
     vector<Constraint> gps = assemble_gps(fixes, members, settings);
     bool tied = !venue.gps.empty();
     vector<Constraint> survey;
-    for (const Line &line : lines) {
+    for (const Line &line : members) {
         if (line.type != "mark" || line.level != key.level || source_run(line) != key.run) continue;
         auto local = place_sample(line);
         if (!local || local->key != key.frame) continue;
@@ -1057,15 +1099,37 @@ vector<Constraint> shared_constraints(const Ref &key, const Groups &groups, cons
     return out;
 }
 
+static void note_group_seq(Groups &groups, const Ref &key, int seq) {
+    auto it = groups.first_seq.find(key);
+    if (it == groups.first_seq.end() || seq < it->second) groups.first_seq[key] = seq;
+}
+
+static bool kept_aside(const Line &line) {
+    return line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan";
+}
+
+static void group_append_line(Groups &groups, vector<Line> &side, const Line &line) {
+    if (kept_aside(line)) {
+        side.push_back(line);
+        return;
+    }
+    auto placed = place_sample(line);
+    if (!placed) {
+        side.push_back(line);
+        return;
+    }
+    Ref key{source_run(line), line.level, placed->key};
+    if (!groups.by.count(key)) groups.inserted.push_back(key);
+    groups.by[key].push_back(line);
+    note_group_seq(groups, key, line.seq);
+}
+
 Groups group_stretches(const vector<Line> &lines) {
     Groups groups;
+    vector<Line> ignored;
     for (const Line &line : lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan") continue;
-        auto placed = place_sample(line);
-        if (!placed) continue;
-        Ref key{source_run(line), line.level, placed->key};
-        if (!groups.by.count(key)) groups.inserted.push_back(key);
-        groups.by[key].push_back(line);
+        if (kept_aside(line) || !place_sample(line)) continue;
+        group_append_line(groups, ignored, line);
     }
     return groups;
 }
@@ -1073,11 +1137,22 @@ Groups group_stretches(const vector<Line> &lines) {
 vector<Ref> order_groups(const Groups &groups) {
     vector<Ref> order = groups.inserted;
     std::stable_sort(order.begin(), order.end(), [&](const Ref &a, const Ref &b) {
-        int sa = groups.by.at(a)[0].seq;
-        int sb = groups.by.at(b)[0].seq;
-        for (const Line &line : groups.by.at(a)) sa = std::min(sa, line.seq);
-        for (const Line &line : groups.by.at(b)) sb = std::min(sb, line.seq);
-        return sa < sb;
+        auto sa = groups.first_seq.find(a);
+        auto sb = groups.first_seq.find(b);
+        if (sa != groups.first_seq.end() && sb != groups.first_seq.end()) return sa->second < sb->second;
+        int aseq = groups.by.at(a)[0].seq;
+        int bseq = groups.by.at(b)[0].seq;
+        if (sa == groups.first_seq.end()) {
+            for (const Line &line : groups.by.at(a)) aseq = std::min(aseq, line.seq);
+        } else {
+            aseq = sa->second;
+        }
+        if (sb == groups.first_seq.end()) {
+            for (const Line &line : groups.by.at(b)) bseq = std::min(bseq, line.seq);
+        } else {
+            bseq = sb->second;
+        }
+        return aseq < bseq;
     });
     return order;
 }

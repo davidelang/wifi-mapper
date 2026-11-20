@@ -250,16 +250,23 @@ static bool strong_stretch(const std::map<Ref, Place> &placed, const Ref &key) {
 static std::optional<Placed> trail_at(const vector<Line> &lines, const string &level, int64_t time_us) {
     std::map<string, const Line *> before, after;
     std::map<string, string> frame_of;
-    for (const Line &line : lines) {
-        if (line.type != "position" || line.level != level) continue;
+    auto consider = [&](const Line &line) {
+        if (line.type != "position" || line.level != level) return;
         auto placed = place_sample(line);
-        if (!placed) continue;
+        if (!placed) return;
         string bracket = source_run(line) + string(1, '\0') + placed->key;
         frame_of[bracket] = placed->key;
         auto lo = before.find(bracket);
         if (line.mono <= time_us && (lo == before.end() || line.mono >= lo->second->mono)) before[bracket] = &line;
         auto hi = after.find(bracket);
         if (line.mono >= time_us && (hi == after.end() || line.mono <= hi->second->mono)) after[bracket] = &line;
+    };
+    if (g_extra_groups != NULL) {
+        for (const auto &item : g_extra_groups->by) {
+            for (const Line &line : item.second) consider(line);
+        }
+    } else {
+        for (const Line &line : lines) consider(line);
     }
     string best;
     int64_t best_span = INT64_MAX;
@@ -1238,15 +1245,32 @@ static std::map<Ref, bool> touched_closure(const vector<Line> &lines, const Grou
     return dirty;
 }
 
-Touched solve_touched(const vector<Line> &lines, const std::map<string, Venue> &venues, const Settings &settings, const std::set<int> &fresh_seqs, const std::map<Ref, Place> &closed_known, const std::map<Ref, Place> &drawn_known) {
-    Groups groups = group_stretches(lines);
-    vector<Ref> order = order_groups(groups);
-    std::map<Ref, bool> opening = opening_set(lines);
-    if (order.empty()) return {closed_known, drawn_known};
-    vector<Line> fresh;
-    for (const Line &line : lines) {
-        if (fresh_seqs.count(line.seq)) fresh.push_back(line);
+Touched solve_touched(const vector<Line> &lines, const std::map<string, Venue> &venues, const Settings &settings, const std::set<int> &fresh_seqs, const std::map<Ref, Place> &closed_known, const std::map<Ref, Place> &drawn_known, const Groups *ready, const vector<Line> *fresh_lines, const std::map<Ref, bool> *ready_opening) {
+    Groups owned;
+    const Groups *gp = ready;
+    if (gp == NULL) {
+        owned = group_stretches(lines);
+        gp = &owned;
     }
+    const Groups &groups = *gp;
+    vector<Ref> order = order_groups(groups);
+    std::map<Ref, bool> opening = ready_opening != NULL ? *ready_opening : opening_set(lines);
+    if (order.empty()) return {closed_known, drawn_known};
+    vector<Line> fresh_owned;
+    if (fresh_lines == NULL) {
+        for (const Line &line : lines) {
+            if (fresh_seqs.count(line.seq)) fresh_owned.push_back(line);
+        }
+        fresh_lines = &fresh_owned;
+    }
+    const vector<Line> &fresh = *fresh_lines;
+    const Groups *saved_groups = g_extra_groups;
+    if (ready != NULL) g_extra_groups = ready;
+    struct RestoreGroups {
+        const Groups *saved;
+        bool active;
+        ~RestoreGroups() { if (active) g_extra_groups = saved; }
+    } restore{saved_groups, ready != NULL};
     std::map<Ref, bool> active = touched_closure(lines, groups, fresh, closed_known, venues, settings);
     for (const Ref &key : order) {
         if (!closed_known.count(key)) active[key] = true;
@@ -1259,7 +1283,7 @@ Touched solve_touched(const vector<Line> &lines, const std::map<string, Venue> &
             std::map<Ref, Place> so_far = closed;
             for (const auto &item : next) so_far[item.first] = item.second;
             vector<Constraint> shared = shared_constraints(key, groups, so_far, venues, lines);
-            next[key] = solve_one(key, groups.by[key], lines, venues, settings, shared, so_far, opening.count(key) != 0);
+            next[key] = solve_one(key, groups.by.at(key), lines, venues, settings, shared, so_far, opening.count(key) != 0);
         }
         bool changed = false;
         for (const auto &item : active) {

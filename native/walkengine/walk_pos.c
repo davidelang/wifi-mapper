@@ -1,9 +1,12 @@
 #include "walk_engine.h"
 
+#include <pthread.h>
 #include <string.h>
 
-/* Triple buffer. The reader copies one slot into caller memory. No lock is shared with the writer. */
+/* Triple buffer. Writers share one mutex. The reader copies one slot and does not take that mutex. */
 enum { POS_FIELDS = 16 };
+
+static pthread_mutex_t pos_write_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static struct {
     uint32_t seq;
@@ -14,6 +17,7 @@ static uint32_t published;
 static int churn;
 
 void walk_pos_publish(const double *fields, int n) {
+    pthread_mutex_lock(&pos_write_mu);
     uint32_t cur = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
     uint32_t next = (cur + 1) % 3;
     uint32_t odd;
@@ -28,6 +32,7 @@ void walk_pos_publish(const double *fields, int n) {
     for (; i < POS_FIELDS; i++) slots[next].fields[i] = 0;
     __atomic_store_n(&slots[next].seq, odd + 1, __ATOMIC_RELEASE);
     __atomic_store_n(&published, next, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&pos_write_mu);
 }
 
 int walk_pos_read(double *fields, int n) {

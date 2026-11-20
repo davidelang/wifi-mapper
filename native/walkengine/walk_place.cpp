@@ -248,7 +248,6 @@ struct Choice {
 static std::mutex g_mu;
 static std::unordered_map<void *, string> g_walk_path;
 static std::unordered_map<string, vector<Line>> g_lines;
-static std::unordered_map<string, vector<Line>> g_pass;
 static std::unordered_map<string, size_t> g_live_at;
 static std::unordered_map<string, int> g_open;
 
@@ -1254,6 +1253,7 @@ static vector<Constraint> assemble_gps(const vector<FixObs> &fixes, const vector
 struct Groups {
     vector<Ref> inserted;
     std::map<Ref, vector<Line>> by;
+    std::map<Ref, int> first_seq;
 };
 
 struct Touched {
@@ -1268,7 +1268,17 @@ std::map<Ref, bool> opening_set(const vector<Line> &lines);
 vector<Constraint> shared_constraints(const Ref &key, const Groups &groups, const std::map<Ref, Place> &known, const std::map<string, Venue> &venues, const vector<Line> &lines);
 bool placement_changed(const Place *prev, const Place &next);
 std::map<Ref, Place> joint_placements(const vector<Line> &lines, const std::map<string, Venue> &venues, const Settings &settings, const vector<Ref> &order, const Groups &groups, const std::map<Ref, Place> &closed, const std::map<Ref, bool> *limit, const std::map<Ref, Place> &drawn);
-Touched solve_touched(const vector<Line> &lines, const std::map<string, Venue> &venues, const Settings &settings, const std::set<int> &fresh, const std::map<Ref, Place> &closed_known, const std::map<Ref, Place> &drawn_known);
+Touched solve_touched(const vector<Line> &lines, const std::map<string, Venue> &venues, const Settings &settings, const std::set<int> &fresh, const std::map<Ref, Place> &closed_known, const std::map<Ref, Place> &drawn_known, const Groups *ready = NULL, const vector<Line> *fresh_lines = NULL, const std::map<Ref, bool> *ready_opening = NULL);
+
+struct LiveKeep {
+    Groups groups;
+    vector<Line> side;
+    std::map<Ref, bool> opening;
+    std::map<string, std::pair<Ref, int>> open_run;
+};
+
+static std::unordered_map<string, LiveKeep> g_keep;
+static const Groups *g_extra_groups = NULL;
 
 static Venue venue_of(const std::map<string, Venue> &venues, const string &level) {
     auto it = venues.find(level);

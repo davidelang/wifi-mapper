@@ -935,10 +935,13 @@ int main(int argc, char **argv) {
         expect_prefix_mismatch_fails(dir);
     }
     {
+        double one[4] = {4, 5, 2, 0.2};
+        double ox = 1, oy = 1;
         double anchors[8] = {0, 0, 1, 0.1, 2, 0, 1, 0.1};
         double pose[6];
         double ax = 0, ay = 0;
         int spins;
+        expect(walk_anchor_pose_solve(one, 1, &ox, &oy) == 0, "one range is not a pose");
         expect(walk_anchor_pose_solve(anchors, 2, &ax, &ay) == 1, "anchor pose");
         expect(ax > 0.8 && ax < 1.2 && ay > -0.3 && ay < 0.3, "two ranges meet");
         memset(pose, 0, sizeof(pose));

@@ -25,7 +25,7 @@ int walk_place_solve_files(
     uint8_t **out,
     int *out_len);
 
-/* Open walk cache. A pass appends the records added since the last pass. It does not copy the cache and does not read the track. */
+/* Open walk cache. A pass appends the records added since the last pass into stretch groups. It does not regroup the walk and does not read the track. */
 int walk_place_solve_live(const char *wm_path, const uint8_t *extra, int extra_len, uint8_t **out, int *out_len);
 
 #ifdef __cplusplus

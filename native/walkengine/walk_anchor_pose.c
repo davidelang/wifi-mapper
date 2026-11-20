@@ -26,13 +26,20 @@ int walk_anchor_pose_solve(const double *packed, int n, double *x_out, double *y
     double y = 0;
     int i;
     int iter;
+    int usable = 0;
+    int stepped = 0;
     if (packed == NULL || x_out == NULL || y_out == NULL || n <= 0) return 0;
     for (i = 0; i < n; i++) {
+        double range = packed[i * 4 + 2];
+        double sigma = packed[i * 4 + 3];
+        if (!(sigma > 0) || !isfinite(range)) continue;
+        usable += 1;
         x += packed[i * 4];
         y += packed[i * 4 + 1];
     }
-    x /= n;
-    y /= n;
+    if (usable < 2) return 0;
+    x /= usable;
+    y /= usable;
     for (iter = 0; iter < 8; iter++) {
         double a00 = 0, a01 = 0, a11 = 0, bx = 0, by = 0;
         double det, sx, sy;
@@ -62,6 +69,7 @@ int walk_anchor_pose_solve(const double *packed, int n, double *x_out, double *y
         }
         det = a00 * a11 - a01 * a01;
         if (fabs(det) < 1e-18) break;
+        stepped = 1;
         sx = (a11 * bx - a01 * by) / det;
         sy = (a00 * by - a01 * bx) / det;
         x -= sx;
@@ -69,6 +77,24 @@ int walk_anchor_pose_solve(const double *packed, int n, double *x_out, double *y
         if (hypot(sx, sy) < 1e-4) break;
     }
     if (!isfinite(x) || !isfinite(y)) return 0;
+    if (!stepped) {
+        int apart = 0;
+        int j;
+        for (i = 0; i < n; i++) {
+            double ax = packed[i * 4];
+            double ay = packed[i * 4 + 1];
+            double range = packed[i * 4 + 2];
+            double sigma = packed[i * 4 + 3];
+            double err;
+            if (!(sigma > 0) || !isfinite(range)) continue;
+            err = fabs(hypot(x - ax, y - ay) - range);
+            if (err > fmax(0.05, 0.25 * fabs(range))) return 0;
+            for (j = 0; j < i; j++) {
+                if (hypot(ax - packed[j * 4], ay - packed[j * 4 + 1]) > 1e-3) apart = 1;
+            }
+        }
+        if (!apart) return 0;
+    }
     *x_out = x;
     *y_out = y;
     return 1;
