@@ -70,7 +70,11 @@ internal class PlaceBook {
     }
 
     fun placementIndex(): PlacementIndex {
-        return PlacementIndex(HashMap(drawn), HashMap(compass), opening)
+        val yaw = HashMap<StretchRef, Double>(compass.size)
+        for ((key, magnetic) in compass) {
+            yaw[key] = magneticYawPlusDeclination(magnetic, finiteDeclinationDeg(lines, key.run, key.level))
+        }
+        return PlacementIndex(HashMap(drawn), yaw, opening)
     }
 
     fun canFast(batch: List<RecordedLine>, venues: Map<String, VenueMap>): Boolean {
@@ -85,6 +89,7 @@ internal class PlaceBook {
             val key = placeKey(line) ?: continue
             if (com.davidlang.walkformat.Engine.fastHas(fastId(key)) == 0) return false
             val placed = drawn[key] ?: return false
+            if (placed.compassRejected == true) return false
             if (placed.grade != GRADE_STRONG && placed.grade != GRADE_SOLID) return false
             if (placed.headingDriftRadPerM != null) return false
             if ((placed.into ?: INTO_WALK) != INTO_WALK) return false
@@ -110,6 +115,7 @@ internal class PlaceBook {
         for (line in batch) {
             val key = placeKey(line) ?: continue
             touched.add(key)
+            if (drawn[key]?.compassRejected == true) return failFast(batch, settings)
             if (com.davidlang.walkformat.Engine.fastHas(fastId(key)) == 0) return failFast(batch, settings)
             val gps = line.location?.gps ?: continue
             if (fixMeters(line, settings) == null) continue
@@ -212,7 +218,7 @@ internal class PlaceBook {
         for ((key, placement) in drawn) {
             if (placement.grade != GRADE_STRONG && placement.grade != GRADE_SOLID) continue
             if (placement.headingDriftRadPerM != null || placement.bridge == true) continue
-            if (placement.rejected.isNotEmpty()) continue
+            if (placement.rejected.isNotEmpty() || placement.compassRejected == true) continue
             if ((placement.into ?: INTO_WALK) != INTO_WALK) continue
             val venue = venues[key.level] ?: VenueMap.empty()
             if (venue.gps.isNotEmpty() || venue.radios.isNotEmpty()) continue

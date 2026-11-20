@@ -219,13 +219,23 @@ internal fun placeSettingsFromRun(lines: List<RecordedLine>, fallback: PlaceSett
 
 /** Compass yaw from anchors, placements from [solved]. File placement lines are not read. */
 fun placementIndexFrom(lines: List<RecordedLine>, solved: Map<StretchRef, StretchPlacement>): PlacementIndex {
+    return PlacementIndex(HashMap(solved), compassYawForDraw(lines), openingRefs(lines))
+}
+
+/**
+ * Minus the stored magnetic offset. A finite declination is added here, where the AR frame meets the map.
+ * A placement that stored [StretchPlacement.yawRad] does not use this value.
+ */
+internal fun compassYawForDraw(lines: List<RecordedLine>): Map<StretchRef, Double> {
     val yaw = HashMap<StretchRef, Double>()
     for (line in lines) {
         val anchor = line.anchor ?: continue
         val heading = anchor.heading ?: continue
-        yaw[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = -heading
+        val run = sourceRunOf(line)
+        val key = StretchRef(run, line.level, "ar:" + anchor.generation)
+        yaw[key] = magneticYawPlusDeclination(-heading, finiteDeclinationDeg(lines, run, line.level))
     }
-    return PlacementIndex(HashMap(solved), yaw, openingRefs(lines))
+    return yaw
 }
 
 data class OpenedWalk(
@@ -323,13 +333,7 @@ fun placementIndexOf(lines: List<RecordedLine>): PlacementIndex? {
         val prev = by[key]
         if (prev == null || placement.version >= prev.version) by[key] = placement
     }
-    val yaw = HashMap<StretchRef, Double>()
-    for (line in lines) {
-        val anchor = line.anchor ?: continue
-        val heading = anchor.heading ?: continue
-        yaw[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = -heading
-    }
-    return PlacementIndex(by, yaw, openingRefs(lines))
+    return PlacementIndex(by, compassYawForDraw(lines), openingRefs(lines))
 }
 
 fun applyPlacement(placement: StretchPlacement, x: Double, y: Double, yaw: Double): Pair<Double, Double> {

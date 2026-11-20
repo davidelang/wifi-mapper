@@ -1607,7 +1607,8 @@ class WalkRecorder(
 
     private fun compassOf(key: StretchRef): Double {
         if (key.frame == "steps" || key.frame == "gps") return 0.0
-        return book.compass[key] ?: 0.0
+        val magnetic = book.compass[key] ?: return 0.0
+        return magneticYawPlusDeclination(magnetic, finiteDeclinationDeg(book.lines, key.run, key.level))
     }
 
     private fun shiftMeters(key: StretchRef, prev: StretchPlacement, next: StretchPlacement): Double? {

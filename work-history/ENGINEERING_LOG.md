@@ -494,3 +494,9 @@
 - Plan: sandbox/plans/walk-north-20261120-0357-plan.md
 - An AR generation stores the averaged phone-top magnetic offset, and a finite declination is added only where that yaw meets GPS or the map.
 - A rejected compass or a steps scale outside the AR scale gate is at most strong.
+
+## 2026-11-20 - walk north review fix
+
+- Plan: sandbox/plans/walk-north-20261120-0357-plan.md
+- A drawn AR frame adds a finite declination when the placement stores no yaw. The stored anchor heading stays magnetic.
+- A compass-rejected placement stays off the fast grade, so it cannot become solid.

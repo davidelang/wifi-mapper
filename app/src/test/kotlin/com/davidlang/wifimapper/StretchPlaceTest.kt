@@ -353,6 +353,91 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun finiteDeclinationTurnsTheDrawnFrame() {
+        fun rows(declination: Double?): List<RecordedLine> {
+            val row = pose(2, 1, 1.0, 0.0)
+            val located = if (declination == null) row else row.copy(location = row.location!!.copy(declinationDeg = declination))
+            return listOf(anchor(1, 1, 0.0), located)
+        }
+        val accepted = StretchPlacement(1, "ar:1", GRADE_SOLID, 0.0, 0.0, 1.0)
+        fun drawn(declination: Double?): Placed {
+            val lines = rows(declination)
+            val index = placementIndexFrom(lines, mapOf(StretchRef("r", "L", "ar:1") to accepted))
+            val fromFile = placementIndexOf(lines + line(3, "placement", placement = accepted))!!
+            val liveBook = PlaceBook()
+            liveBook.note(lines)
+            liveBook.drawn[StretchRef("r", "L", "ar:1")] = accepted
+            val a = drawPlace(lines[1], index)!!
+            val b = drawPlace(lines[1], fromFile)!!
+            val c = drawPlace(lines[1], liveBook.placementIndex())!!
+            assertEquals(a.x, b.x, 1e-9)
+            assertEquals(a.y, b.y, 1e-9)
+            assertEquals(a.x, c.x, 1e-9)
+            assertEquals(a.y, c.y, 1e-9)
+            return a
+        }
+        val magnetic = drawn(null)
+        assertEquals(1.0, magnetic.x, 1e-9)
+        assertEquals(0.0, magnetic.y, 1e-9)
+        val turned = drawn(90.0)
+        assertEquals(0.0, turned.x, 1e-6)
+        assertEquals(1.0, turned.y, 1e-6)
+        val nan = drawn(Double.NaN)
+        assertEquals(1.0, nan.x, 1e-9)
+        assertEquals(0.0, nan.y, 1e-9)
+        val replaced = accepted.copy(yawRad = 0.0, compassRejected = true)
+        val kept = drawPlace(rows(90.0)[1], placementIndexFrom(rows(90.0), mapOf(StretchRef("r", "L", "ar:1") to replaced)))!!
+        assertEquals(1.0, kept.x, 1e-9)
+        assertEquals(0.0, kept.y, 1e-9)
+    }
+
+    @Test
+    fun aRejectedCompassDoesNotTakeTheFastGrade() {
+        val book = PlaceBook()
+        val key = StretchRef("r", "L", "ar:1")
+        val id = "r\u001fL\u001far:1"
+        try {
+            book.note(listOf(anchor(1, 1, 0.0), pose(2, 1, 1.0, 0.0)))
+            val capped = StretchPlacement(
+                version = 1,
+                frame = "ar:1",
+                grade = GRADE_STRONG,
+                tx = 0.0,
+                ty = 0.0,
+                scale = 1.0,
+                yawRad = -PI / 2.0,
+                compassRejected = true,
+                rejectReason = "two_directions",
+            )
+            book.drawn[key] = capped
+            book.closed[key] = capped
+            val points = doubleArrayOf(
+                0.0, 0.0, 0.0, 0.0, 3.0, 2.0, 1000.0,
+                10.0, 0.0, 10.0, 0.0, 3.0, 3.0, 2000.0,
+            )
+            assertEquals(1, com.davidlang.walkformat.Engine.fastSeed(id, points, 2, doubleArrayOf(3.0, 3.0, 1.5, 0.9, 1.1, 20.0), 0.0, 0))
+            assertEquals(1, com.davidlang.walkformat.Engine.fastHas(id))
+            val batch = listOf(pose(4, 1, 12.0, 0.0))
+            assertFalse(book.canFast(batch, emptyMap()))
+            book.drawn[key] = capped.copy(compassRejected = null)
+            assertTrue(book.canFast(batch, emptyMap()))
+            book.drawn[key] = capped
+            var solved = false
+            book.fileSolve = { _, _, _, _, _, _ ->
+                solved = true
+                TouchedPlacements(hashMapOf(key to capped), hashMapOf(key to capped))
+            }
+            val touched = book.fast(batch, PlaceSettings())
+            assertTrue(solved)
+            assertEquals(GRADE_STRONG, touched.drawn[key]!!.grade)
+            assertEquals(true, touched.drawn[key]!!.compassRejected)
+            assertEquals(-PI / 2.0, touched.drawn[key]!!.yawRad!!, 1e-9)
+        } finally {
+            com.davidlang.walkformat.Engine.fastClear()
+        }
+    }
+
+    @Test
     fun stepsScaleOutsideTheGateIsNotSolid() {
         fun at(seq: Int, x: Double, east: Double): RecordedLine {
             return line(
