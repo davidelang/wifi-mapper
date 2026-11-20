@@ -528,7 +528,7 @@ class StretchPlaceTest {
         assertEquals(2, placement.fixCount)
         assertEquals(1_500L, placement.spanMs)
         assertEquals(0.6923076923076923, placement.spreadM!!, 1e-6)
-        assertEquals(21.051584902883345, placement.accuracyM!!, 1e-4)
+        assertEquals(4.3930591928819895, placement.accuracyM!!, 1e-6)
         assertEquals(listOf(2, 3), placement.seqs)
         assertEquals(0.0, lines[1].location!!.gpsEastM!!, 0.0)
         assertEquals(1.0, lines[2].location!!.gpsEastM!!, 0.0)
@@ -606,18 +606,19 @@ class StretchPlaceTest {
             ),
         )
         recorder.joinPlacement()
-        assertNull(recorder.takeMapShift())
+        val shift = recorder.takeMapShift()
+        assertEquals(5.0, shift!!.meters, 1e-4)
         val rows = recorder.recordedLines()
         val latest = rows.last { it.type == "position" }
         assertEquals(0.05, latest.location!!.arcore!!.pose.tx, 0.0)
         assertEquals(0.0, latest.location!!.heading!!, 0.0)
         val placed = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
-        assertEquals(held.tx, placed.tx, 1e-6)
+        assertEquals(held.tx + shift.meters, placed.tx, 1e-4)
         assertEquals(held.ty, placed.ty, 1e-6)
         assertEquals(held.grade, placed.grade)
         val drawn = recorder.liveWalk().drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
-        assertEquals(held.tx, drawn.tx, 1e-6)
-        assertEquals(held.ty, drawn.ty, 1e-6)
+        assertEquals(placed.tx, drawn.tx, 1e-6)
+        assertEquals(placed.ty, drawn.ty, 1e-6)
         assertEquals(40.0, placed.fieldUt!!, 0.0)
         assertFalse(rows.last { it.type == "placement" }.text().contains("yaw_rad"))
         assertTrue(rows.all { it.toJson().getInt("v") == 1 })
@@ -1079,11 +1080,11 @@ class StretchPlaceTest {
         at(6, 1.0, 0.5, true)
         recorder.joinPlacement()
         val moved = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
-        assertEquals(written.tx, moved.tx, 1e-6)
+        assertEquals(1.0, moved.tx, 1e-6)
         assertEquals(written.ty, moved.ty, 1e-6)
         val stayed = recorder.liveWalk().drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
-        assertEquals(written.tx, stayed.tx, 1e-6)
-        assertEquals(written.ty, stayed.ty, 1e-6)
+        assertEquals(moved.tx, stayed.tx, 1e-6)
+        assertEquals(moved.ty, stayed.ty, 1e-6)
         recorder.close()
         } finally {
             root.deleteRecursively()
@@ -2047,7 +2048,7 @@ class StretchPlaceTest {
         )
         val placement = solve(lines).single().placement
         assertEquals(2, placement.fixCount)
-        assertEquals(13.85704793412249, placement.verticalAccuracyM!!, 1e-6)
+        assertEquals(2.1693045781865616, placement.verticalAccuracyM!!, 1e-6)
     }
 
     @Test
