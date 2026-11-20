@@ -105,13 +105,12 @@ internal fun rulesCovering(rules: List<Regdb.Rule>, freqMhz: Int): List<Regdb.Ru
 internal fun standardChannelMhz(): List<Int> {
     val out = ArrayList<Int>()
     var mhz = 2412
+    // 2.4 GHz centers are 2 mod 5. 5 and 6 GHz centers are 0 mod 5. Step 1 hits both.
     while (mhz <= 7115) {
         if (channelOfMhz(mhz) != null) out += mhz
-        mhz += 5
+        mhz += 1
     }
-    if (2484 !in out && channelOfMhz(2484) != null) out += 2484
-    if (5935 !in out && channelOfMhz(5935) != null) out += 5935
-    return out.sorted()
+    return out
 }
 
 fun channelPlanLabel(plan: ChannelPlan): String {

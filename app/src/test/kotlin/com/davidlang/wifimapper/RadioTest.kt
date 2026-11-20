@@ -108,7 +108,7 @@ class RadioTest {
         assertTrue(uwbDropped(false, 0, 0L, 10_000L))
         assertEquals(0, uwbMissesAfterRound(2, heard = true))
         assertEquals(3, uwbMissesAfterRound(2, heard = false))
-        assertFalse(bleScanPassive(36, 36_000_000))
+        assertFalse(bleScanPassive(36, 3_600_000))
         assertTrue(bleScanPassive(36, 3_600_001))
         assertFalse(bleScanPassive(35, 3_600_001))
         assertTrue(gnssFullTracking(31))
