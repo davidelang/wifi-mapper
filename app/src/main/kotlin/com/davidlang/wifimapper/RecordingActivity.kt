@@ -1266,7 +1266,11 @@ class RecordingActivity : Activity() {
             setOnClickListener {
                 following = false
                 followButton.text = S("Follow")
+                mapWait?.let { wait -> mapView.removeCallbacks(wait) }
+                mapWait = null
+                nextMapDrawAt = 0L
                 mapView.fit()
+                refreshMap()
             }
         }
         followButton.setOnClickListener {

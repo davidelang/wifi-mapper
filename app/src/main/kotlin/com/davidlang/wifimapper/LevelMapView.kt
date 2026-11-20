@@ -145,7 +145,8 @@ class LevelMapView @JvmOverloads constructor(
         userScale = 1f
         panX = 0f
         panY = 0f
-        if (follow) follow = false else invalidate()
+        if (follow) follow = false
+        invalidate()
     }
 
     /** A drag leaves the camera where the finger stopped. Follow has to draw again. */
@@ -347,7 +348,10 @@ class LevelMapView @JvmOverloads constructor(
         canvas.drawCircle(dx, dy, dp(5f), dotPaint)
     }
 
-    /** A light line on top of the disks, broken when the frame changes. */
+    /**
+     * A light line on top of the disks, one stretch per frame.
+     * Sample-list order is not the route: review prepends mapped poses, and a live snapshot appends marks after the scans.
+     */
     private fun drawRoute(
         canvas: Canvas,
         transform: Xform,
@@ -355,10 +359,17 @@ class LevelMapView @JvmOverloads constructor(
         sim: Similarity?,
         pathPaint: Paint,
     ) {
-        var previous: MapSample? = null
+        val groups = LinkedHashMap<String, MutableList<MapSample>>()
         for (sample in samples) {
-            val prior = previous
-            if (prior != null && prior.frameKey == sample.frameKey && prior.sourceRun == sample.sourceRun) {
+            val key = sample.sourceRun + "\u0000" + sample.frameKey
+            groups.getOrPut(key) { ArrayList() }.add(sample)
+        }
+        for (group in groups.values) {
+            if (group.size < 2) continue
+            group.sortWith(compareBy({ it.utcMs }, { it.seq }))
+            for (i in 1 until group.size) {
+                val prior = group[i - 1]
+                val sample = group[i]
                 val paint = if (prior.dashed || sample.dashed) dashed(pathPaint) else pathPaint
                 val a = worldOf(prior, sim)
                 val b = worldOf(sample, sim)
@@ -366,7 +377,6 @@ class LevelMapView @JvmOverloads constructor(
                 val (x2, y2) = transform.toScreen(b.first, b.second)
                 canvas.drawLine(x1, y1, x2, y2, paint)
             }
-            previous = sample
         }
     }
 
@@ -379,7 +389,14 @@ class LevelMapView @JvmOverloads constructor(
     private fun pathTail(level: LevelDrawing): MapSample? {
         val index = level.paths.lastOrNull()?.lastOrNull()
         if (index != null) return level.samples.getOrNull(index)
-        return level.samples.lastOrNull()
+        var best: MapSample? = null
+        for (sample in level.samples) {
+            val chosen = best
+            if (chosen == null || sample.utcMs > chosen.utcMs || (sample.utcMs == chosen.utcMs && sample.seq >= chosen.seq)) {
+                best = sample
+            }
+        }
+        return best
     }
 
     private fun worldOf(sample: MapSample, sim: Similarity?): Pair<Double, Double> {
