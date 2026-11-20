@@ -1,8 +1,11 @@
 #include "walk_codec.h"
 
 #include "walk_crc.h"
+#include "walk_engine.h"
+#include "walk_radio.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -212,7 +215,8 @@ static int encode_one(const Field *field, const Val *value, Buf *b);
 static int compact_name(const char *name) {
     static const char *names[] = {
         "bssid", "rssi", "freq_mhz", "ssid", "channel_width", "center_freq0_mhz",
-        "center_freq1_mhz", "capabilities", "ies", "rtt", NULL
+        "center_freq1_mhz", "capabilities", "ies", "rtt",
+        "freq_khz", "centre0_khz", "centre1_khz", "width_khz", NULL
     };
     int i;
     for (i = 0; names[i] != NULL; i++) {
@@ -221,69 +225,25 @@ static int compact_name(const char *name) {
     return 0;
 }
 
-static int channel_of(int mhz, int *band, int *escape) {
-    *escape = 0;
-    if (mhz == 2484) {
-        *band = 0;
-        return 14;
-    }
-    if (mhz >= 2412 && mhz <= 2472 && (mhz - 2412) % 5 == 0) {
-        *band = 0;
-        return (mhz - 2412) / 5 + 1;
-    }
-    if (mhz >= 5000 && mhz <= 5924 && (mhz - 5000) % 5 == 0) {
-        *band = 1;
-        return (mhz - 5000) / 5;
-    }
-    if (mhz == 5935) {
-        *band = 3;
-        *escape = 1;
-        return 2;
-    }
-    if (mhz >= 5955 && (mhz - 5950) % 5 == 0) {
-        int ch = (mhz - 5950) / 5;
-        if (ch >= 1 && ch <= 233) {
-            *band = 2;
-            return ch;
-        }
-    }
-    *band = 3;
-    *escape = 1;
-    return 0;
-}
-
-static int freq_of(int band, int channel) {
-    if (band == 0) {
-        if (channel == 14) return 2484;
-        if (channel >= 1 && channel <= 13) return 2407 + 5 * channel;
-    } else if (band == 1) {
-        if (channel >= 1 && channel <= 196) return 5000 + 5 * channel;
-    } else if (band == 2) {
-        if (channel >= 1 && channel <= 233) return 5950 + 5 * channel;
+static int field_known(const Field *fields, int n, const char *name) {
+    int i;
+    for (i = 0; i < n; i++) {
+        if (strcmp(fields[i].name, name) == 0) return 1;
     }
     return 0;
 }
 
-static int width_code(const char *label) {
-    if (label == NULL || label[0] == 0 || strcmp(label, "20") == 0) return 0;
-    if (strcmp(label, "40") == 0) return 1;
-    if (strcmp(label, "80") == 0) return 2;
-    if (strcmp(label, "80+80") == 0) return 3;
-    if (strcmp(label, "160") == 0) return 4;
-    if (strcmp(label, "320") == 0) return 5;
-    return 255;
-}
-
-static const char *width_label(int code) {
-    switch (code) {
-        case 0: return "20";
-        case 1: return "40";
-        case 2: return "80";
-        case 3: return "80+80";
-        case 4: return "160";
-        case 5: return "320";
-        default: return NULL;
+static int reject_unknown(const Field *fields, int nfields, const Val *map) {
+    int i;
+    if (map == NULL || map->tag != BAG_MAP) return -1;
+    for (i = 0; i + 1 < map->nkids; i += 2) {
+        const char *key;
+        if (map->kids[i] == NULL || map->kids[i]->tag != BAG_STR || map->kids[i]->s == NULL) return -1;
+        key = map->kids[i]->s;
+        if (strcmp(key, "type") == 0) continue;
+        if (!field_known(fields, nfields, key)) return -1;
     }
+    return 0;
 }
 
 static int encode_bytes(const Field *field, const Val *value, Buf *b) {
@@ -424,44 +384,60 @@ static const Field *find_field(const Field *fields, int n, const char *name) {
     return NULL;
 }
 
+static int take_opt_i64(const Val *map, const char *name, int64_t *out, int *has) {
+    int ok = 0;
+    const Val *v = val_map_get(map, name);
+    if (v == NULL) {
+        *has = 0;
+        *out = 0;
+        return 0;
+    }
+    *out = as_i64(v, &ok);
+    if (!ok) return -1;
+    *has = 1;
+    return 0;
+}
+
 static int encode_bssid(const Field *fields, int nfields, const Val *map, Buf *b) {
     uint8_t mac[6];
     int ok = 0;
-    int mhz = (int)as_i64(val_map_get(map, "freq_mhz"), &ok);
-    int rssi = (int)as_i64(val_map_get(map, "rssi"), &ok);
-    int band = 3;
-    int escape = 1;
-    int channel = 0;
-    int code;
-    int64_t center0 = 0;
-    int64_t center1 = 0;
-    int has0 = 0;
-    int has1 = 0;
+    int rssi;
+    RadioEnc radio;
+    int64_t freq_khz = 0, freq_mhz = 0, c0m = 0, c1m = 0, c0k = 0, c1k = 0, wk = 0;
+    int has_fk = 0, has_fm = 0, has_c0m = 0, has_c1m = 0, has_c0k = 0, has_c1k = 0, has_wk = 0;
+    const Val *width_val;
     const char *ssid;
     const char *caps;
-    const char *width;
+    const char *width = NULL;
+    int width_is_int = 0;
+    int width_int = 0;
     const Field *rtt_field;
-    uint8_t *tail_bits;
+    uint8_t tail_bits[128];
     int tails;
     int ti;
     int bit_i;
-    if (!ok && val_map_get(map, "freq_mhz") == NULL) mhz = 0;
-    ok = 0;
+    if (reject_unknown(fields, nfields, map) != 0) return -1;
     if (parse_mac(as_str(val_map_get(map, "bssid")), mac) != 0) return -1;
     rssi = (int)as_i64(val_map_get(map, "rssi"), &ok);
     if (!ok) rssi = 0;
-    if (val_map_get(map, "freq_mhz") != NULL) {
-        ok = 0;
-        mhz = (int)as_i64(val_map_get(map, "freq_mhz"), &ok);
-        if (!ok) return -1;
-        channel = channel_of(mhz, &band, &escape);
+    if (take_opt_i64(map, "freq_khz", &freq_khz, &has_fk) != 0) return -1;
+    if (take_opt_i64(map, "freq_mhz", &freq_mhz, &has_fm) != 0) return -1;
+    if (take_opt_i64(map, "center_freq0_mhz", &c0m, &has_c0m) != 0) return -1;
+    if (take_opt_i64(map, "center_freq1_mhz", &c1m, &has_c1m) != 0) return -1;
+    if (take_opt_i64(map, "centre0_khz", &c0k, &has_c0k) != 0) return -1;
+    if (take_opt_i64(map, "centre1_khz", &c1k, &has_c1k) != 0) return -1;
+    if (take_opt_i64(map, "width_khz", &wk, &has_wk) != 0) return -1;
+    width_val = val_map_get(map, "channel_width");
+    if (width_val != NULL && (width_val->tag == BAG_I32 || width_val->tag == BAG_I64)) {
+        width_is_int = 1;
+        width_int = (int)width_val->i;
+    } else {
+        width = as_str(width_val);
     }
-    width = as_str(val_map_get(map, "channel_width"));
-    code = width_code(width);
-    center0 = as_i64(val_map_get(map, "center_freq0_mhz"), &has0);
-    center1 = as_i64(val_map_get(map, "center_freq1_mhz"), &has1);
-    if (code == 255 || (has0 && center0 != mhz) || (has1 && center1 != 0)) escape = 1;
-    if (escape) band = 3;
+    if (radio_encode(freq_khz, has_fk, freq_mhz, has_fm, c0m, has_c0m, c1m, has_c1m, c0k, has_c0k, c1k, has_c1k, wk, has_wk,
+            width, width_is_int, width_int, &radio) != 0) {
+        return -1;
+    }
     if (buf_bytes(b, mac, 6) != 0) return -1;
     ssid = as_str(val_map_get(map, "ssid"));
     if (ssid == NULL) {
@@ -472,22 +448,15 @@ static int encode_bssid(const Field *fields, int nfields, const Val *map, Buf *b
         if (buf_u8(b, (unsigned)n) != 0 || buf_bytes(b, ssid, n) != 0) return -1;
     }
     if (buf_u8(b, (unsigned)(rssi & 0xff)) != 0) return -1;
-    if (buf_u8(b, (unsigned)(channel & 0xff)) != 0) return -1;
-    {
-        /* Two band flag bits, six pad bits, then the width as the next u8. */
-        uint8_t packed[2];
-        packed[0] = (uint8_t)(band & 3);
-        packed[1] = (uint8_t)(code & 0xff);
-        if (buf_bytes(b, packed, 2) != 0) return -1;
-    }
-    if (escape) {
-        unsigned raw = code == 255 ? 255u : (unsigned)code;
-        if (!has0) center0 = mhz;
-        if (!has1) center1 = 0;
-        if (buf_u16(b, (unsigned)(mhz & 0xffff)) != 0) return -1;
-        if (buf_u16(b, (unsigned)(center0 & 0xffff)) != 0) return -1;
-        if (buf_u16(b, (unsigned)(center1 & 0xffff)) != 0) return -1;
-        if (buf_u8(b, raw) != 0) return -1;
+    if (buf_u8(b, (unsigned)(radio.channel & 0xff)) != 0) return -1;
+    if (buf_u8(b, (unsigned)((radio.band & 3) | (radio.escape ? RADIO_ESCAPE_BIT : 0))) != 0) return -1;
+    if (buf_u8(b, (unsigned)(radio.width & 0xff)) != 0) return -1;
+    if (radio.width == 6 && buf_u8(b, (unsigned)(radio.seg2 & 0xff)) != 0) return -1;
+    if (radio.width == 255 && buf_u32(b, radio.width_khz) != 0) return -1;
+    if (radio.escape) {
+        if (buf_u32(b, radio.freq_khz) != 0) return -1;
+        if (buf_u32(b, radio.c0_khz) != 0) return -1;
+        if (buf_u32(b, radio.c1_khz) != 0) return -1;
     }
     caps = as_str(val_map_get(map, "capabilities"));
     if (caps == NULL) {
@@ -502,19 +471,15 @@ static int encode_bssid(const Field *fields, int nfields, const Val *map, Buf *b
     if (rtt_field == NULL) return -1;
     if (encode_rtt(rtt_field, val_map_get(map, "rtt"), b) != 0) return -1;
     tails = tail_count(fields, nfields);
-    tail_bits = (uint8_t *)calloc(1, (size_t)((tails + 7) / 8 + 1));
-    if (tail_bits == NULL) return -1;
+    if ((tails + 7) / 8 > (int)sizeof(tail_bits)) return -1;
+    memset(tail_bits, 0, sizeof(tail_bits));
     bit_i = 0;
     for (ti = 0; ti < nfields; ti++) {
         if (compact_name(fields[ti].name)) continue;
         if (val_map_get(map, fields[ti].name) != NULL) tail_bits[bit_i / 8] |= (uint8_t)(1u << (bit_i % 8));
         bit_i++;
     }
-    if (write_bits(b, tail_bits, tails) != 0) {
-        free(tail_bits);
-        return -1;
-    }
-    free(tail_bits);
+    if (write_bits(b, tail_bits, tails) != 0) return -1;
     for (ti = 0; ti < nfields; ti++) {
         const Val *child;
         if (compact_name(fields[ti].name)) continue;
@@ -526,19 +491,16 @@ static int encode_bssid(const Field *fields, int nfields, const Val *map, Buf *b
 }
 
 static int encode_fields(const Field *fields, int nfields, const Val *map, Buf *b) {
-    uint8_t *bits;
+    uint8_t bits[128];
     int i;
     if (map->tag != BAG_MAP) return -1;
-    bits = (uint8_t *)calloc(1, (size_t)((nfields + 7) / 8 + 1));
-    if (bits == NULL) return -1;
+    if (reject_unknown(fields, nfields, map) != 0) return -1;
+    if ((nfields + 7) / 8 > (int)sizeof(bits)) return -1;
+    memset(bits, 0, sizeof(bits));
     for (i = 0; i < nfields; i++) {
         if (val_map_get(map, fields[i].name) != NULL) bits[i / 8] |= (uint8_t)(1u << (i % 8));
     }
-    if (write_bits(b, bits, nfields) != 0) {
-        free(bits);
-        return -1;
-    }
-    free(bits);
+    if (write_bits(b, bits, nfields) != 0) return -1;
     for (i = 0; i < nfields; i++) {
         const Val *child = val_map_get(map, fields[i].name);
         if (child == NULL) continue;
@@ -836,14 +798,16 @@ static int decode_ies(const uint8_t *p, int n, int *io, Val **out) {
     return 0;
 }
 
+static int put_i32(Val *map, const char *key, int v) {
+    return map_put(map, key, val_i32(v));
+}
+
 static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int n, int *io, Val **out) {
     uint8_t mac[6];
-    int rssi, channel, band, width;
+    int rssi, channel, band, width, seg2 = 0;
     int escape;
-    int mhz;
-    int c0 = 0;
-    int c1 = 0;
-    int raw = 0;
+    int mhz = -1;
+    uint32_t freq_khz = 0, c0_khz = 0, c1_khz = 0, width_khz = 0;
     Val *map;
     char *macs;
     int ssid_len;
@@ -900,27 +864,50 @@ static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int 
         unsigned b0 = p[(*io)++];
         unsigned b1 = p[(*io)++];
         band = (int)(b0 & 3u);
+        escape = (b0 & RADIO_ESCAPE_BIT) != 0;
         width = (int)b1;
     }
-    escape = band == 3 || width == 255;
-    if (escape) {
-        if (*io + 7 > n) {
+    if (width == 6) {
+        if (*io >= n) {
             val_free(map);
             return -1;
         }
-        mhz = p[*io] | (p[*io + 1] << 8);
-        c0 = p[*io + 2] | (p[*io + 3] << 8);
-        c1 = p[*io + 4] | (p[*io + 5] << 8);
-        raw = p[*io + 6];
-        *io += 7;
+        seg2 = p[(*io)++];
+    }
+    if (width == 255) {
+        if (*io + 4 > n) {
+            val_free(map);
+            return -1;
+        }
+        width_khz = (uint32_t)p[*io] | ((uint32_t)p[*io + 1] << 8) | ((uint32_t)p[*io + 2] << 16) | ((uint32_t)p[*io + 3] << 24);
+        *io += 4;
+    }
+    if (escape) {
+        if (*io + 12 > n) {
+            val_free(map);
+            return -1;
+        }
+        freq_khz = (uint32_t)p[*io] | ((uint32_t)p[*io + 1] << 8) | ((uint32_t)p[*io + 2] << 16) | ((uint32_t)p[*io + 3] << 24);
+        c0_khz = (uint32_t)p[*io + 4] | ((uint32_t)p[*io + 5] << 8) | ((uint32_t)p[*io + 6] << 16) | ((uint32_t)p[*io + 7] << 24);
+        c1_khz = (uint32_t)p[*io + 8] | ((uint32_t)p[*io + 9] << 8) | ((uint32_t)p[*io + 10] << 16) | ((uint32_t)p[*io + 11] << 24);
+        *io += 12;
+        if (freq_khz % 1000u == 0) mhz = (int)(freq_khz / 1000u);
     } else {
-        mhz = freq_of(band, channel);
+        mhz = radio_primary_mhz(band, channel);
+        if (mhz < 0) {
+            val_free(map);
+            return -1;
+        }
     }
     if (map_put(map, "rssi", val_i32(rssi)) != 0) {
         val_free(map);
         return -1;
     }
-    if (map_put(map, "freq_mhz", val_i32(mhz)) != 0) {
+    if (mhz >= 0 && put_i32(map, "freq_mhz", mhz) != 0) {
+        val_free(map);
+        return -1;
+    }
+    if (escape && put_i32(map, "freq_khz", (int)freq_khz) != 0) {
         val_free(map);
         return -1;
     }
@@ -954,8 +941,8 @@ static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int 
         map->kids[map->nkids - 1]->s = text;
     }
     {
-        const char *label = width_label(escape ? raw : width);
-        if (label != NULL && strcmp(label, "20") != 0 && !(escape && raw == 255)) {
+        char label[32];
+        if (radio_width_text(width, label, (int)sizeof(label))) {
             Val *w = val_str(label);
             if (w == NULL || map_put(map, "channel_width", w) != 0) {
                 val_free(w);
@@ -963,14 +950,42 @@ static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int 
                 return -1;
             }
         }
-        if (escape) {
-            if (!(c0 == mhz) && map_put(map, "center_freq0_mhz", val_i32(c0)) != 0) {
-                val_free(map);
-                return -1;
+        if (width == 255 && put_i32(map, "width_khz", (int)width_khz) != 0) {
+            val_free(map);
+            return -1;
+        }
+        if (!escape) {
+            int dc0 = 0, dc1 = 0;
+            if (radio_derived_centres(band, channel, width, seg2, &dc0, &dc1)) {
+                if (dc0 > 0 && put_i32(map, "center_freq0_mhz", dc0) != 0) {
+                    val_free(map);
+                    return -1;
+                }
+                if (dc1 > 0 && put_i32(map, "center_freq1_mhz", dc1) != 0) {
+                    val_free(map);
+                    return -1;
+                }
             }
-            if (c1 != 0 && map_put(map, "center_freq1_mhz", val_i32(c1)) != 0) {
-                val_free(map);
-                return -1;
+        } else {
+            if (c0_khz != 0) {
+                if (put_i32(map, "centre0_khz", (int)c0_khz) != 0) {
+                    val_free(map);
+                    return -1;
+                }
+                if (c0_khz % 1000u == 0 && put_i32(map, "center_freq0_mhz", (int)(c0_khz / 1000u)) != 0) {
+                    val_free(map);
+                    return -1;
+                }
+            }
+            if (c1_khz != 0) {
+                if (put_i32(map, "centre1_khz", (int)c1_khz) != 0) {
+                    val_free(map);
+                    return -1;
+                }
+                if (c1_khz % 1000u == 0 && put_i32(map, "center_freq1_mhz", (int)(c1_khz / 1000u)) != 0) {
+                    val_free(map);
+                    return -1;
+                }
             }
         }
     }
@@ -1041,22 +1056,25 @@ int walk_decode_record(const Rec *rec, const uint8_t *payload, int len, Val **ou
 int walk_frame(int type_code, const uint8_t *payload, int payload_len, Buf *out) {
     uint8_t type[2];
     uint32_t crc;
+    if (payload_len < 0) return -1;
+    if ((uint64_t)payload_len > 0xffffffffull) return -1;
     type[0] = (uint8_t)type_code;
     type[1] = (uint8_t)(type_code >> 8);
     crc = walk_crc32_2(type, 2, payload, payload_len);
     if (buf_u32(out, (uint32_t)payload_len) != 0) return -1;
     if (buf_bytes(out, type, 2) != 0) return -1;
-    if (buf_bytes(out, payload, payload_len) != 0) return -1;
+    if (payload_len > 0 && buf_bytes(out, payload, payload_len) != 0) return -1;
     return buf_u32(out, crc);
 }
 
-int walk_check_frame(const uint8_t *frame, int len, int *type, const uint8_t **payload, int *payload_len) {
+int walk_check_frame(const uint8_t *frame, size_t len, int *type, const uint8_t **payload, int *payload_len) {
     uint32_t length;
     uint32_t got;
     uint32_t crc;
     if (len < 10) return -1;
     length = (uint32_t)frame[0] | ((uint32_t)frame[1] << 8) | ((uint32_t)frame[2] << 16) | ((uint32_t)frame[3] << 24);
-    if ((uint64_t)length + 10u > (uint64_t)len) return -1;
+    if ((size_t)length > (size_t)INT_MAX) return -1;
+    if ((size_t)length + 10u > len) return -1;
     *type = frame[4] | (frame[5] << 8);
     *payload = frame + 6;
     *payload_len = (int)length;
@@ -1064,4 +1082,9 @@ int walk_check_frame(const uint8_t *frame, int len, int *type, const uint8_t **p
         ((uint32_t)frame[9 + length] << 24);
     crc = walk_crc32_2(frame + 4, 2, frame + 6, (int)length);
     return crc == got ? 0 : -1;
+}
+
+int walk_jni_len(size_t n) {
+    if (n > (size_t)INT_MAX) return WALK_ENCODE;
+    return WALK_OK;
 }

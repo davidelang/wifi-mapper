@@ -17,7 +17,7 @@ object Engine {
     }
 
     @JvmStatic external fun open(path: String, header: String, reserve: Long): Long
-    @JvmStatic external fun append(handle: Long, type: String, bag: ByteArray): Int
+    @JvmStatic external fun append(handle: Long, typeCode: Int, bag: java.nio.ByteBuffer, len: Int): Int
     @JvmStatic external fun records(handle: Long): ByteArray?
     @JvmStatic external fun pending(handle: Long): Int
     @JvmStatic external fun sync(handle: Long, doFsync: Int): Int
@@ -26,7 +26,7 @@ object Engine {
     @JvmStatic external fun readFile(path: String): ByteArray?
     @JvmStatic external fun defaultReserve(): Long
     @JvmStatic external fun publishPosition(fields: DoubleArray)
-    @JvmStatic external fun readPosition(fields: DoubleArray)
+    @JvmStatic external fun readPosition(fields: DoubleArray): Int
     @JvmStatic external fun stopMean(
         packed: DoubleArray,
         n: Int,
@@ -56,7 +56,7 @@ object Engine {
     @JvmStatic external fun mapScanCount(handle: Long): Int
     @JvmStatic external fun mapMaxSeq(handle: Long): Int
     @JvmStatic external fun mapPoses(handle: Long, limit: Int): ByteArray?
-    @JvmStatic external fun livePoses(handle: Long): ByteArray?
+    @JvmStatic external fun livePoses(handle: Long, dst: java.nio.ByteBuffer, cap: Int): Int
     @JvmStatic external fun mapClose(handle: Long)
     @JvmStatic external fun fastClear()
     @JvmStatic external fun fastHas(key: String): Int
@@ -77,7 +77,7 @@ object Engine {
 
 class WalkFullException : RuntimeException()
 
-class WalkEncodeException : RuntimeException()
+class WalkEncodeException(message: String? = null) : RuntimeException(message)
 
 object Bags {
     private const val I32 = 1
@@ -89,9 +89,20 @@ object Bags {
     private const val I64 = 7
 
     fun packMap(map: Map<String, Any?>): ByteArray {
-        val out = ArrayList<Byte>(256)
-        writeValue(out, map)
-        return out.toByteArray()
+        var buf = java.nio.ByteBuffer.allocate(256).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        while (true) {
+            try {
+                buf.clear()
+                writeValue(buf, map)
+                val n = buf.position()
+                val out = ByteArray(n)
+                buf.position(0)
+                buf.get(out)
+                return out
+            } catch (_: java.nio.BufferOverflowException) {
+                buf = java.nio.ByteBuffer.allocate(buf.capacity() * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            }
+        }
     }
 
     fun unpackRoot(bytes: ByteArray): Any? {
@@ -125,58 +136,60 @@ object Bags {
         return rows
     }
 
-    private fun writeValue(out: ArrayList<Byte>, value: Any?) {
+    fun writeInto(out: java.nio.ByteBuffer, value: Any?) = writeValue(out, value)
+
+    private fun writeValue(out: java.nio.ByteBuffer, value: Any?) {
         when (value) {
             null -> return
             is Boolean -> {
-                out += BOOL.toByte()
-                out += if (value) 1 else 0
+                out.put(BOOL.toByte())
+                out.put(if (value) 1 else 0)
             }
             is Int -> {
-                out += I32.toByte()
+                out.put(I32.toByte())
                 writeInt(out, value)
             }
             is Long -> {
-                out += I64.toByte()
+                out.put(I64.toByte())
                 writeLong(out, value)
             }
             is Float -> {
-                out += F64.toByte()
+                out.put(F64.toByte())
                 writeLong(out, java.lang.Double.doubleToRawLongBits(value.toDouble()))
             }
             is Double -> {
-                out += F64.toByte()
+                out.put(F64.toByte())
                 writeLong(out, java.lang.Double.doubleToRawLongBits(value))
             }
             is String -> {
                 val raw = value.toByteArray(StandardCharsets.UTF_8)
-                out += STR.toByte()
+                out.put(STR.toByte())
                 writeInt(out, raw.size)
-                raw.forEach { out += it }
+                out.put(raw)
             }
             is Map<*, *> -> {
                 val pairs = ArrayList<Pair<String, Any>>()
                 for ((key, item) in value) {
                     if (key != null && item != null) pairs += key.toString() to item
                 }
-                out += MAP.toByte()
+                out.put(MAP.toByte())
                 writeInt(out, pairs.size)
                 for ((key, item) in pairs) {
                     val raw = key.toByteArray(StandardCharsets.UTF_8)
                     writeShort(out, raw.size)
-                    raw.forEach { out += it }
+                    out.put(raw)
                     writeValue(out, item)
                 }
             }
             is List<*> -> {
                 val items = value.filterNotNull()
-                out += LIST.toByte()
+                out.put(LIST.toByte())
                 writeInt(out, items.size)
                 for (item in items) writeValue(out, item)
             }
             is Short -> writeValue(out, value.toInt())
             is Byte -> writeValue(out, value.toInt())
-            else -> writeValue(out, value.toString())
+            else -> throw WalkEncodeException()
         }
     }
 
@@ -214,19 +227,19 @@ object Bags {
         }
     }
 
-    private fun writeShort(out: ArrayList<Byte>, value: Int) {
-        out += (value and 0xff).toByte()
-        out += ((value shr 8) and 0xff).toByte()
+    private fun writeShort(out: java.nio.ByteBuffer, value: Int) {
+        out.put((value and 0xff).toByte())
+        out.put(((value shr 8) and 0xff).toByte())
     }
 
-    private fun writeInt(out: ArrayList<Byte>, value: Int) {
-        out += (value and 0xff).toByte()
-        out += ((value shr 8) and 0xff).toByte()
-        out += ((value shr 16) and 0xff).toByte()
-        out += ((value shr 24) and 0xff).toByte()
+    private fun writeInt(out: java.nio.ByteBuffer, value: Int) {
+        out.put((value and 0xff).toByte())
+        out.put(((value shr 8) and 0xff).toByte())
+        out.put(((value shr 16) and 0xff).toByte())
+        out.put(((value shr 24) and 0xff).toByte())
     }
 
-    private fun writeLong(out: ArrayList<Byte>, value: Long) {
-        for (i in 0 until 8) out += ((value shr (8 * i)) and 0xff).toByte()
+    private fun writeLong(out: java.nio.ByteBuffer, value: Long) {
+        for (i in 0 until 8) out.put(((value shr (8 * i)) and 0xff).toByte())
     }
 }

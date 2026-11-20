@@ -267,6 +267,7 @@ private val RTT = listOf(
     f("successes", "i32", "count"),
     f("11mc", "u8", "bool"),
     f("11az", "u8", "bool"),
+    f("via_bssid", "bytes", "text"),
     obj(
         "responder_location",
         listOf(
@@ -280,7 +281,6 @@ private val RTT = listOf(
 private val IE = listOf(
     f("id", "i32", "count"),
     f("hex", "bytes", "hex"),
-    f("cont", "u8", "bool"),
 )
 
 private val BSSID = listOf(
@@ -292,6 +292,10 @@ private val BSSID = listOf(
     f("channel_width", "bytes", "text"),
     f("center_freq0_mhz", "i32", "mhz"),
     f("center_freq1_mhz", "i32", "mhz"),
+    f("freq_khz", "u32", "khz"),
+    f("centre0_khz", "u32", "khz"),
+    f("centre1_khz", "u32", "khz"),
+    f("width_khz", "u32", "khz"),
     f("standard", "bytes", "text"),
     f("capabilities", "bytes", "text"),
     listObj("chains", listOf(f("id", "i32", "count"), f("rssi", "i32", "dbm"))),
@@ -321,7 +325,7 @@ private val BSSID = listOf(
     f("beacon_version", "bytes", "text"),
     f("beacon_position", "bytes", "text"),
     f("beacon_position_reason", "bytes", "text"),
-    f("out_of_plan", "u8", "bool"),
+    f("punct_bitmap", "u16", "bitmap"),
 )
 
 private val CANDIDATE = listOf(
@@ -525,10 +529,21 @@ private val RTCM = listOf(
     f("payload_hex", "bytes", "hex"),
     f("error", "bytes", "text"),
     f("gga", "bytes", "text"),
-    f("cont", "u8", "bool"),
 )
 
-private val SCAN = listOf(
+private data class ScanStored(val how: String, val durationUs: Long, val dropped: Int)
+
+private fun scanStoredFields(): List<Field> {
+    val probe = ScanStored(how = "passive", durationUs = 0L, dropped = 0)
+    check(probe.how.isNotEmpty() || probe.durationUs >= 0L || probe.dropped >= 0)
+    return listOf(
+        f("how", "bytes", "text"),
+        f("duration_us", "bytes", "i64"),
+        f("dropped", "i32", "count"),
+    )
+}
+
+private val SCAN = scanStoredFields() + listOf(
     listObj("bssids", BSSID),
     obj("association", ASSOC),
     f("cached", "u8", "bool"),
@@ -538,8 +553,6 @@ private val SCAN = listOf(
     f("grade", "bytes", "text"),
     f("yaw_rad", "f64", "rad"),
     f("scan_seq", "i32", "count"),
-    f("part_index", "i32", "count"),
-    f("part_last", "u8", "bool"),
     f("stop_n", "i32", "count"),
     f("stop_n_eff", "f64", "count"),
     f("stop_rho", "f64", "count"),
@@ -601,33 +614,89 @@ object Schema {
 
     fun track(pageSize: Int = PAGE): Header = header(pageSize, trackRecords())
 
-    fun officialRecords(): List<RecordDef> = listOf(
-        RecordDef("run", 1, ID + RUN_BODY),
-        RecordDef("level", 2, ID + LEVEL),
-        RecordDef("anchor", 3, ID + ANCHOR),
-        RecordDef("rtcm", 4, ID + RTCM),
-        RecordDef("scan", 5, ID + SCAN),
-        RecordDef("scan_attempt", 6, ID + ATTEMPT),
-        RecordDef("association", 7, ID + listOf(obj("association", ASSOC))),
-        RecordDef("uwb_state", 8, ID + listOf(f("uwb_ranging", "u8", "bool"))),
-        RecordDef("mark", 9, ID + MARK),
-        RecordDef("lldp", 10, ID + LLDP),
-        RecordDef("ble", 11, ID + BLE_LINE),
-        RecordDef("ble_state", 12, ID + listOf(f("reason", "bytes", "text"), f("error", "i32", "count"))),
-        RecordDef("placement", 13, ID + PLACE),
-        RecordDef("placement_save", 14, ID + SAVE),
-        RecordDef(
-            "placement_error",
-            15,
-            ID + listOf(f("error_class", "bytes", "text"), f("error", "bytes", "text")),
-        ),
-    )
+    fun officialRecords(): List<RecordDef> = walkKinds().map { RecordDef(it.wire, it.code, it.schemaFields()) }
 
-    fun trackRecords(): List<RecordDef> = listOf(
-        RecordDef("position", 1, ID + LOC),
-        RecordDef("gps", 2, ID + LOC),
-        RecordDef("gnss", 3, ID + listOf(obj("gnss", GNSS))),
-    )
+    fun trackRecords(): List<RecordDef> = trackKinds().map { RecordDef(it.wire, it.code, it.schemaFields()) }
+}
+
+sealed class WalkKind(val wire: String, val code: Int) {
+    data object Run : WalkKind("run", 1)
+    data object Level : WalkKind("level", 2)
+    data object Anchor : WalkKind("anchor", 3)
+    data object Rtcm : WalkKind("rtcm", 4)
+    data object Scan : WalkKind("scan", 5)
+    data object ScanAttempt : WalkKind("scan_attempt", 6)
+    data object Association : WalkKind("association", 7)
+    data object UwbState : WalkKind("uwb_state", 8)
+    data object Mark : WalkKind("mark", 9)
+    data object Lldp : WalkKind("lldp", 10)
+    data object Ble : WalkKind("ble", 11)
+    data object BleState : WalkKind("ble_state", 12)
+    data object Placement : WalkKind("placement", 13)
+    data object PlacementSave : WalkKind("placement_save", 14)
+    data object PlacementError : WalkKind("placement_error", 15)
+
+    fun schemaFields(): List<Field> = when (this) {
+        Run -> ID + RUN_BODY
+        Level -> ID + LEVEL
+        Anchor -> ID + ANCHOR
+        Rtcm -> ID + RTCM
+        Scan -> ID + SCAN
+        ScanAttempt -> ID + ATTEMPT
+        Association -> ID + listOf(obj("association", ASSOC))
+        UwbState -> ID + listOf(f("uwb_ranging", "u8", "bool"))
+        Mark -> ID + MARK
+        Lldp -> ID + LLDP
+        Ble -> ID + BLE_LINE
+        BleState -> ID + listOf(f("reason", "bytes", "text"), f("error", "i32", "count"))
+        Placement -> ID + PLACE
+        PlacementSave -> ID + SAVE
+        PlacementError -> ID + listOf(f("error_class", "bytes", "text"), f("error", "bytes", "text"))
+    }
+}
+
+fun walkKinds(): List<WalkKind> = listOf(
+    WalkKind.Run, WalkKind.Level, WalkKind.Anchor, WalkKind.Rtcm, WalkKind.Scan, WalkKind.ScanAttempt,
+    WalkKind.Association, WalkKind.UwbState, WalkKind.Mark, WalkKind.Lldp, WalkKind.Ble, WalkKind.BleState,
+    WalkKind.Placement, WalkKind.PlacementSave, WalkKind.PlacementError,
+)
+
+fun encodeWalkKind(kind: WalkKind): List<Field> = when (kind) {
+    WalkKind.Run -> kind.schemaFields()
+    WalkKind.Level -> kind.schemaFields()
+    WalkKind.Anchor -> kind.schemaFields()
+    WalkKind.Rtcm -> kind.schemaFields()
+    WalkKind.Scan -> kind.schemaFields()
+    WalkKind.ScanAttempt -> kind.schemaFields()
+    WalkKind.Association -> kind.schemaFields()
+    WalkKind.UwbState -> kind.schemaFields()
+    WalkKind.Mark -> kind.schemaFields()
+    WalkKind.Lldp -> kind.schemaFields()
+    WalkKind.Ble -> kind.schemaFields()
+    WalkKind.BleState -> kind.schemaFields()
+    WalkKind.Placement -> kind.schemaFields()
+    WalkKind.PlacementSave -> kind.schemaFields()
+    WalkKind.PlacementError -> kind.schemaFields()
+}
+
+sealed class TrackKind(val wire: String, val code: Int) {
+    data object Position : TrackKind("position", 1)
+    data object Gps : TrackKind("gps", 2)
+    data object Gnss : TrackKind("gnss", 3)
+
+    fun schemaFields(): List<Field> = when (this) {
+        Position -> ID + LOC
+        Gps -> ID + LOC
+        Gnss -> ID + listOf(obj("gnss", GNSS))
+    }
+}
+
+fun trackKinds(): List<TrackKind> = listOf(TrackKind.Position, TrackKind.Gps, TrackKind.Gnss)
+
+fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
+    TrackKind.Position -> kind.schemaFields()
+    TrackKind.Gps -> kind.schemaFields()
+    TrackKind.Gnss -> kind.schemaFields()
 }
 
 @Suppress("UNUSED_PARAMETER")
@@ -650,9 +719,9 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("ssid u8 length then octets; 255 means omitted\n")
     body.append("rssi i8 dBm\n")
     body.append("channel u8\n")
-    body.append("band 2 bits: 0=2.4 1=5 2=6 3=escape\n")
-    body.append("width u8 code: 0=20 1=40 2=80 3=80+80 4=160 5=320 255=escape\n")
-    body.append("escape u16 freq_mhz, u16 center0_mhz, u16 center1_mhz, u8 raw_width; used when band is escape, including 5935 MHz and a non-standard channel\n")
+    body.append("band 2 bits: 0=2.4 1=5 2=6; bit 2 marks a frequency escape\n")
+    body.append("width u8 code: 0=unknown 1=20 2=40+ 3=40- 4=80 5=160 6=80+80 7=320-1 8=320-2 9=5 10=10 11-15=1,2,4,8,16 16-21=60 GHz widths 22-254=reserved 255=u32le width_khz; code 6 then seg2 u8\n")
+    body.append("escape three u32le kHz values freq, centre0, centre1; 0 means none; 5935 is 6 GHz channel 2; 5960 and 60 GHz escape\n")
     body.append("capabilities u16 length then octets; 65535 means omitted; stored in full\n")
     body.append("ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n")
     body.append("rtt on the bssid: u8 present, then the rtt object\n")

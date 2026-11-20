@@ -1129,7 +1129,6 @@ class LevelMapActivity : Activity() {
                     row.freq,
                     0L,
                     ssid = row.ssid.ifEmpty { null },
-                    outOfPlan = if (row.outOfPlan) true else null,
                 )
             }
             val blob = loudest(observations, query) ?: continue

@@ -132,7 +132,6 @@ internal fun posesToScanLines(rows: List<MappedPose>): List<RecordedLine> {
                     freqMhz = row.freq,
                     heardUs = 0L,
                     ssid = row.ssid.ifEmpty { null },
-                    outOfPlan = if (row.outOfPlan) true else null,
                 )
             }
             j++
@@ -187,7 +186,6 @@ internal class MappedPose(
     val rssi: Int,
     val freq: Int,
     val unplaced: Boolean,
-    val outOfPlan: Boolean,
     val frame: String,
     val level: String,
     val run: String,
@@ -210,13 +208,12 @@ internal fun decodeMappedPoses(bytes: ByteArray): List<MappedPose> {
         val rssi = buf.int
         val freq = buf.int
         val unplaced = buf.get().toInt() != 0
-        val outOfPlan = buf.get().toInt() != 0
         val frame = readZ(buf)
         val level = readZ(buf)
         val run = readZ(buf)
         val bssid = readZ(buf)
         val ssid = readZ(buf)
-        rows += MappedPose(seq, scanIndex, utc, x, y, rssi, freq, unplaced, outOfPlan, frame, level, run, bssid, ssid)
+        rows += MappedPose(seq, scanIndex, utc, x, y, rssi, freq, unplaced, frame, level, run, bssid, ssid)
     }
     return rows
 }
@@ -244,7 +241,6 @@ internal fun heardFromPoses(rows: List<MappedPose>, hiddenSsids: Set<String>, hi
             row.freq,
             0L,
             ssid = row.ssid.ifEmpty { null },
-            outOfPlan = if (row.outOfPlan) true else null,
         )
         if (hiddenObs(obs, hiddenSsids, hiddenBssids)) continue
         if (!obs.ssid.isNullOrEmpty()) ssids += obs.ssid
@@ -256,12 +252,15 @@ internal fun heardFromPoses(rows: List<MappedPose>, hiddenSsids: Set<String>, hi
     return HeardLists(ssids.toList(), radios.values.toList())
 }
 
+internal var decodeFailures: Int = 0
+
 private fun framesToLines(rows: List<com.davidlang.walkformat.RawFrame>): List<RecordedLine> {
     val out = ArrayList<RecordedLine>(rows.size)
     for (row in rows) {
         try {
             out += RecordedLine.parse(mapToJson(row.map))
         } catch (_: Exception) {
+            decodeFailures += 1
         }
     }
     return out
@@ -273,8 +272,7 @@ private fun fitFields(fields: List<Field>, values: Map<String, Any?>): Map<Strin
     val out = LinkedHashMap<String, Any?>()
     for ((key, value) in values) {
         if (value == null || key == "type") continue
-        val field = known[key]
-        if (field == null) continue
+        val field = known[key] ?: throw com.davidlang.walkformat.WalkEncodeException(key)
         out[key] = fitValue(field, value)
     }
     return out

@@ -806,6 +806,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             recorder.stepDriftLimitM,
         )
         recorder.placeSettings = { frozen }
+        recorder.onFileFull = { fileFilled() }
         scanTimeoutMs = options.scanTimeoutMs
         rttWaitMs = options.rttTimeoutMs
         pauseMs = options.pauseMs
@@ -983,6 +984,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     fun stop() {
+        recorder.onFileFull = null
         LinkNames.stop()
         releaseApJoin()
         synchronized(sleepLock) {
@@ -1042,7 +1044,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 }
             },
             onResult = { sighting ->
-                try {
+                guardSensor {
                     val orient = lastOrient
                     recorder.addUwb(
                         clocks(),
@@ -1055,19 +1057,11 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                             orientFrame = if (orient != null) "magnetic" else null,
                         ),
                     )
-                } catch (_: IllegalStateException) {
-                } catch (_: com.davidlang.walkformat.WalkFullException) {
-                    fileFilled()
-                } catch (error: com.davidlang.walkformat.WalkEncodeException) {
-                    recorder.noteEncodeFailure(error.message)
                 }
                 onLine?.let { main.post(it) }
             },
             onProbeDone = { address ->
-                try {
-                    recorder.noteUwbProbe(address)
-                } catch (_: IllegalStateException) {
-                }
+                guardSensor { recorder.noteUwbProbe(address) }
             },
         )
         uwbRanger = ranger
@@ -1312,7 +1306,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 )
             }
             if (cycle == null) return
-            val responders = labelled.filter { it.responder != null && it.obs.outOfPlan != true }
+            val responders = labelled.filter { it.responder != null }
             val waitRtt = canRange() && responders.isNotEmpty()
             if (waitRtt) ranging.submit(cycle, responders, snap)
             val uwbPeers = uwbRanger?.peerAddresses().orEmpty()
@@ -1662,18 +1656,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     /** An encode or full-file failure stays on the walk. It does not leave the callback. */
     private fun guardSensor(block: () -> Unit): Boolean {
         if (recorder.openRunId == null) return false
-        return try {
-            block()
-            true
-        } catch (_: IllegalStateException) {
-            false
-        } catch (_: com.davidlang.walkformat.WalkFullException) {
-            fileFilled()
-            false
-        } catch (error: com.davidlang.walkformat.WalkEncodeException) {
-            recorder.noteEncodeFailure(error.message)
-            false
-        }
+        return recorder.guardWrite(block)
     }
 
     private fun writeSeq(block: () -> Int): Int? {

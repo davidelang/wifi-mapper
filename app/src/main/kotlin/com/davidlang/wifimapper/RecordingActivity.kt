@@ -625,11 +625,10 @@ class RecordingActivity : Activity() {
                 } catch (_: Throwable) {
                     sampled.copy(ptrOutcome = "not_available", dhcpOutcome = "not_observed", dhcpHostnameUnavailable = true)
                 }
-                try {
-                    if (runAtLookup != null && app.recorder.openRunId == runAtLookup) {
+                if (runAtLookup != null && app.recorder.openRunId == runAtLookup) {
+                    app.recorder.guardWrite {
                         app.recorder.addAssociation(app.hub?.clocks() ?: nowClocks(null), named)
                     }
-                } catch (_: IllegalStateException) {
                 }
                 runOnUiThread { if (!isDestroyed) refresh() }
             }
@@ -675,7 +674,9 @@ class RecordingActivity : Activity() {
         notice = null
         val clocks = app.hub?.clocks() ?: nowClocks(null)
         val snap = app.hub?.snapshot()
-        app.recorder.addMark(clocks, markLabel.text?.toString(), snap, chosenMarkBssid)
+        app.recorder.guardWrite {
+            app.recorder.addMark(clocks, markLabel.text?.toString(), snap, chosenMarkBssid)
+        }
         refresh()
     }
 
@@ -1330,8 +1331,6 @@ class RecordingActivity : Activity() {
                 "Channel plan: %1\$s. The phone still scanned its regulatory set.",
                 channelPlanLabel(channelPlanOf(planInfo)),
             )
-            val outside = app.recorder.outOfPlanCount
-            if (outside > 0) notes += S("%1\$s results are outside the channel plan.", outside)
         }
         permissionNote.text = notes.joinToString("\n")
         prompt.text = if (app.recorder.promptOpen) {
@@ -1550,10 +1549,13 @@ class RecordingActivity : Activity() {
         startActivity(intent)
     }
 
-    private val poseRead = DoubleArray(16)
-
     private fun refreshMap() {
-        com.davidlang.walkformat.Engine.readPosition(poseRead)
+        val pose = DoubleArray(16)
+        val phone = if (com.davidlang.walkformat.Engine.readPosition(pose) == 1 && pose[0] == 1.0) {
+            pose[1] to pose[2]
+        } else {
+            null
+        }
         if (app.recorder.suppressTrail) return
         val runId = app.recorder.openRunId
         val levelId = app.recorder.levelId
@@ -1594,7 +1596,7 @@ class RecordingActivity : Activity() {
         }
         if (runId == null || levelId == null) {
             mapView.follow = following
-            mapView.show(LevelDrawing.EMPTY, thresholds)
+            mapView.show(LevelDrawing.EMPTY, thresholds, phone = phone)
             updateChoices(HeardLists(emptyList(), emptyList()))
             return
         }
@@ -1623,10 +1625,11 @@ class RecordingActivity : Activity() {
                     drawn
                 }
                 val names = heardChoices(parsed, query.hiddenSsids, query.hiddenBssids)
+                val marker = phone
                 runOnUiThread {
                     if (gen != mapGen || isDestroyed) return@runOnUiThread
                     mapView.follow = following
-                    mapView.show(drawing, thresholds)
+                    mapView.show(drawing, thresholds, phone = marker)
                     updateChoices(names)
                 }
             } catch (error: Throwable) {

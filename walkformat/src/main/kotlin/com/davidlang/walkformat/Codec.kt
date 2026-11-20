@@ -8,7 +8,7 @@ import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.util.zip.CRC32
 
-private val STRIP = setOf("part_index", "part_last", "cont")
+private val STRIP = emptySet<String>()
 
 fun encodePayload(rec: RecordDef, values: Map<String, Any?>): ByteArray {
     val out = ByteArrayOutputStream()
@@ -167,102 +167,6 @@ fun crcOk(frame: ByteArray): Boolean {
 
 data class RawFrame(val type: String, val map: Map<String, Any?>)
 
-fun splitRecord(header: Header, type: String, values: Map<String, Any?>, room: Int): List<Map<String, Any?>> {
-    val rec = header.byName[type] ?: throw IllegalArgumentException(type)
-    val cleaned = LinkedHashMap<String, Any?>()
-    for ((k, v) in values) if (v != null && k != "type") cleaned[k] = v
-    val parts = ArrayList<Map<String, Any?>>()
-    halve(header, rec, cleaned, room - 64, parts)
-    if (parts.size == 1) return parts
-    val follow = cleaned["part_last"] == false || cleaned["part_last"] == 0
-    val seq = cleaned["seq"]
-    return parts.mapIndexed { index, part ->
-        val copy = LinkedHashMap(part)
-        copy["part_index"] = index
-        copy["part_last"] = if (index == parts.lastIndex && !follow) true else false
-        if (copy["scan_seq"] == null && seq != null) copy["scan_seq"] = seq
-        copy
-    }
-}
-
-private fun halve(header: Header, rec: RecordDef, values: Map<String, Any?>, room: Int, out: MutableList<Map<String, Any?>>) {
-    val payload = encodePayload(rec, values)
-    if (10 + payload.size <= room) {
-        out += values
-        return
-    }
-    val pieces = cut(values) ?: throw IllegalArgumentException("record does not fit on a page")
-    for (piece in pieces) halve(header, rec, piece, room, out)
-}
-
-private fun cut(values: Map<String, Any?>): List<Map<String, Any?>>? {
-    var bestName: String? = null
-    var best = 1
-    for ((name, value) in values) {
-        val list = value as? List<*> ?: continue
-        if (list.size > best) {
-            best = list.size
-            bestName = name
-        }
-    }
-    if (bestName != null) {
-        val list = values.getValue(bestName) as List<*>
-        val mid = list.size / 2
-        return listOf(replaced(values, bestName, list.take(mid)), replaced(values, bestName, list.drop(mid)))
-    }
-    return cutBytes(values)
-}
-
-private fun cutBytes(values: Map<String, Any?>): List<Map<String, Any?>>? {
-    for ((name, value) in values) {
-        val list = value as? List<*> ?: continue
-        if (list.size != 1) continue
-        val element = list[0] as? Map<*, *> ?: continue
-        val hexName = element.keys.firstOrNull { key ->
-            val text = element[key] as? String ?: return@firstOrNull false
-            key == "hex" && text.length > 2
-        } as? String ?: continue
-        val hex = element[hexName] as String
-        val mid = hex.length / 2
-        val even = if (mid % 2 == 0) mid else mid - 1
-        if (even <= 0 || even >= hex.length) continue
-        val left = LinkedHashMap<String, Any?>()
-        val right = LinkedHashMap<String, Any?>()
-        for ((k, v) in element) {
-            val key = k as String
-            if (key == hexName) continue
-            if (key != "cont") {
-                left[key] = v
-                right[key] = v
-            }
-        }
-        left[hexName] = hex.substring(0, even)
-        left["cont"] = true
-        right[hexName] = hex.substring(even)
-        return listOf(replaced(values, name, listOf(left)), replaced(values, name, listOf(right)))
-    }
-    for ((name, value) in values) {
-        val text = value as? String ?: continue
-        if (name != "payload_hex" || text.length < 4) continue
-        val mid = text.length / 2
-        val even = if (mid % 2 == 0) mid else mid - 1
-        val left = LinkedHashMap(values)
-        val right = LinkedHashMap(values)
-        left[name] = text.substring(0, even)
-        left["cont"] = true
-        right[name] = text.substring(even)
-        right.remove("cont")
-        return listOf(left, right)
-    }
-    return null
-}
-
-private fun replaced(values: Map<String, Any?>, name: String, item: Any): Map<String, Any?> {
-    val copy = LinkedHashMap(values)
-    copy[name] = item
-    return copy
-}
-
 data class PageView(val buf: ByteBuffer, val used: Int)
 
 data class Snapshot(val pages: List<PageView>, val pending: List<ByteArray>)
@@ -270,58 +174,100 @@ data class Snapshot(val pages: List<PageView>, val pending: List<ByteArray>)
 class WalkWriter(val file: File, val header: Header) {
     private val lock = Any()
     private var handle: Long = 0
+    private var closed = false
+    private var scratch = ByteBuffer.allocateDirect(65536).order(ByteOrder.LITTLE_ENDIAN)
+    private var liveBuf = ByteBuffer.allocateDirect(65536).order(ByteOrder.LITTLE_ENDIAN)
+    var lateAppends: Int = 0
+        private set
     var retainedRecords: Int = 0
         private set
 
-    fun pendingCount(): Int {
-        val open = synchronized(lock) { handle }
-        return if (open == 0L) 0 else Engine.pending(open)
+    fun pendingCount(): Int = synchronized(lock) {
+        if (closed || handle == 0L) 0 else Engine.pending(handle)
     }
 
     fun append(type: String, values: Map<String, Any?>): Int {
-        if (type !in header.byName) throw IllegalArgumentException(type)
-        val bag = Bags.packMap(values)
+        val rec = header.byName[type] ?: throw WalkEncodeException()
+        val cleaned = LinkedHashMap<String, Any?>()
+        for ((key, value) in values) {
+            if (key == "type" || value == null) continue
+            cleaned[key] = value
+        }
         val rc = synchronized(lock) {
+            if (closed) {
+                lateAppends += 1
+                throw WalkEncodeException()
+            }
             ensureOpen()
-            Engine.append(handle, type, bag)
+            val n = pack(cleaned)
+            Engine.append(handle, rec.code, scratch, n)
         }
         if (rc == Engine.FULL) throw WalkFullException()
         if (rc != Engine.OK) throw WalkEncodeException()
         return 1
     }
 
-    /** fsync off the writer lock. The record bytes are already published. */
     fun sync(fsync: Boolean = true) {
-        val open = synchronized(lock) { handle }
-        if (open != 0L) Engine.sync(open, if (fsync) 1 else 0)
+        synchronized(lock) {
+            if (!closed && handle != 0L) Engine.sync(handle, if (fsync) 1 else 0)
+        }
     }
 
     fun close(fsync: Boolean = true) {
-        val open = synchronized(lock) {
-            val current = handle
+        synchronized(lock) {
+            val open = handle
             handle = 0
-            current
-        }
-        if (open != 0L) {
-            Engine.sync(open, if (fsync) 1 else 0)
-            Engine.close(open)
+            closed = true
+            if (open != 0L) {
+                Engine.sync(open, if (fsync) 1 else 0)
+                Engine.close(open)
+            }
         }
     }
 
     fun snapshot(): Snapshot = Snapshot(emptyList(), emptyList())
 
-    fun livePoses(): ByteArray? {
-        val open = synchronized(lock) { handle }
-        if (open == 0L) return null
-        return Engine.livePoses(open)
+    fun <T> readLive(block: (ByteBuffer) -> T): T? = synchronized(lock) {
+        if (closed || handle == 0L) return null
+        var cap = liveBuf.capacity()
+        while (true) {
+            val n = Engine.livePoses(handle, liveBuf, cap)
+            if (n < 0) {
+                val need = if (-n > cap) -n else cap * 2
+                cap = need
+                liveBuf = ByteBuffer.allocateDirect(cap).order(ByteOrder.LITTLE_ENDIAN)
+                continue
+            }
+            liveBuf.position(0)
+            liveBuf.limit(n)
+            return block(liveBuf)
+        }
+    }
+
+    fun livePoses(): ByteArray? = readLive { buf ->
+        val out = ByteArray(buf.remaining())
+        buf.get(out)
+        out
     }
 
     fun readMaps(): List<RawFrame> {
         val blob = synchronized(lock) {
-            if (handle == 0L) return emptyList()
+            if (closed || handle == 0L) return emptyList()
             Engine.records(handle)
         } ?: return emptyList()
-        return assemble(Bags.unpackRecords(blob))
+        return Bags.unpackRecords(blob)
+    }
+
+    private fun pack(values: Map<String, Any?>): Int {
+        while (true) {
+            try {
+                scratch.clear()
+                Bags.writeInto(scratch, values)
+                return scratch.position()
+            } catch (_: java.nio.BufferOverflowException) {
+                scratch = ByteBuffer.allocateDirect(scratch.capacity() * 2).order(ByteOrder.LITTLE_ENDIAN)
+            }
+        }
     }
 
     private fun ensureOpen() {
@@ -366,133 +312,7 @@ fun decodeFrame(header: Header, raw: ByteArray): RawFrame {
     return RawFrame(rec.name, map)
 }
 
-fun assemble(rows: List<RawFrame>): List<RawFrame> {
-    val output = ArrayList<RawFrame?>(rows.size)
-    val groups = LinkedHashMap<Long, MutableList<RawFrame>>()
-    val at = HashMap<Long, Int>()
-    for (row in rows) {
-        if (row.type != "scan") {
-            output += row
-            continue
-        }
-        val key = scanGroup(row.map)
-        val list = groups[key]
-        if (list == null) {
-            groups[key] = mutableListOf(row)
-            at[key] = output.size
-            output += null
-        } else {
-            list += row
-        }
-    }
-    for ((key, parts) in groups) {
-        output[at.getValue(key)] = mergeScan(key, parts)
-    }
-    return output.map { it!! }
-}
-
-private fun scanGroup(map: Map<String, Any?>): Long {
-    val scanSeq = map["scan_seq"] as? Number
-    if (scanSeq != null) return scanSeq.toLong()
-    return (map["seq"] as? Number)?.toLong() ?: 0L
-}
-
-private fun mergeScan(key: Long, parts: List<RawFrame>): RawFrame {
-    val ordered = parts.sortedWith(compareBy<RawFrame> { (it.map["part_index"] as? Number)?.toInt() ?: 0 }.thenBy { (it.map["seq"] as? Number)?.toLong() ?: 0L })
-    val primary = ordered.firstOrNull { (it.map["seq"] as? Number)?.toLong() == key } ?: ordered.first()
-    val map = LinkedHashMap<String, Any?>()
-    for ((name, value) in primary.map) {
-        if (name !in STRIP && name != "scan_seq") map[name] = value
-    }
-    map["seq"] = key.toInt()
-    map["type"] = "scan"
-    for (part in ordered) {
-        if (part === primary) continue
-        for ((name, value) in part.map) {
-            if (value == null || name in STRIP || name == "scan_seq" || name == "seq" || name == "type") continue
-            when (name) {
-                "bssids" -> map[name] = mergeBssids(map[name] as? List<*>, value as List<*>)
-                "uwb", "ads", "ble", "nan", "candidates" -> map[name] = concat(map[name] as? List<*>, value as List<*>)
-                else -> if (map[name] == null) map[name] = value
-            }
-        }
-    }
-    val bssids = map["bssids"] as? List<*>
-    if (bssids != null) map["bssids"] = bssids.map { joinCont(it as Map<*, *>) }
-    return RawFrame("scan", map)
-}
-
-private fun mergeBssids(left: List<*>?, right: List<*>): List<MutableMap<String, Any?>> {
-    val out = ArrayList<MutableMap<String, Any?>>()
-    if (left != null) {
-        for (item in left) out += LinkedHashMap(item as Map<String, Any?>)
-    }
-    for (item in right) {
-        val row = item as Map<*, *>
-        val mac = (row["bssid"] as? String)?.lowercase()
-        val hit = if (mac == null) -1 else out.indexOfFirst { (it["bssid"] as? String)?.lowercase() == mac }
-        if (hit < 0) {
-            out += LinkedHashMap<String, Any?>().apply {
-                for ((k, v) in row) if (k != "cont") put(k as String, v)
-            }
-        } else {
-            val dest = out[hit]
-            for ((k, v) in row) {
-                val key = k as String
-                if (v == null || key == "cont") continue
-                if (key == "ies" || key == "vendor") dest[key] = concat(dest[key] as? List<*>, v as List<*>)
-                else if (key == "rtt" || dest[key] == null) dest[key] = v
-            }
-        }
-    }
-    return out
-}
-
-private fun concat(left: List<*>?, right: List<*>): List<Any?> {
-    val out = ArrayList<Any?>()
-    if (left != null) out.addAll(left)
-    out.addAll(right)
-    return out
-}
-
-@Suppress("UNCHECKED_CAST")
-private fun joinCont(row: Map<*, *>): Map<String, Any?> {
-    val out = LinkedHashMap<String, Any?>()
-    for ((k, v) in row) {
-        val key = k as String
-        if ((key == "ies" || key == "vendor") && v is List<*>) out[key] = joinContList(v) else out[key] = v
-    }
-    return out
-}
-
-private fun joinContList(items: List<*>): List<Map<String, Any?>> {
-    val out = ArrayList<Map<String, Any?>>()
-    var acc: LinkedHashMap<String, Any?>? = null
-    var hex = ""
-    for (item in items) {
-        val row = item as Map<*, *>
-        val piece = row["hex"] as? String ?: ""
-        val cont = row["cont"] == true
-        if (acc == null) {
-            acc = LinkedHashMap()
-            for ((k, v) in row) if (k != "cont" && k != "hex") acc[k as String] = v
-            hex = piece
-        } else {
-            hex += piece
-        }
-        if (!cont) {
-            acc["hex"] = hex
-            out += acc
-            acc = null
-            hex = ""
-        }
-    }
-    if (acc != null) {
-        acc["hex"] = hex
-        out += acc
-    }
-    return out
-}
+fun assemble(rows: List<RawFrame>): List<RawFrame> = rows
 
 class WalkFile(val header: Header, private val rows: List<RawFrame>) {
     fun pages(): List<PageView> = emptyList()
@@ -524,7 +344,7 @@ class WalkFile(val header: Header, private val rows: List<RawFrame>) {
             if (at < 0) error("missing END-HEADER")
             val header = parseHeader(String(bytes, 0, at + marker.size, Charsets.UTF_8))
             val blob = Engine.parse(bytes) ?: ByteArray(0)
-            return WalkFile(header, assemble(Bags.unpackRecords(blob)))
+            return WalkFile(header, Bags.unpackRecords(blob))
         }
 
         fun open(file: File): WalkFile {
@@ -539,7 +359,7 @@ class WalkFile(val header: Header, private val rows: List<RawFrame>) {
             if (at < 0) error("missing END-HEADER")
             val header = parseHeader(String(prefix, 0, at + marker.size, Charsets.UTF_8))
             val blob = Engine.readFile(file.absolutePath) ?: ByteArray(0)
-            return WalkFile(header, assemble(Bags.unpackRecords(blob)))
+            return WalkFile(header, Bags.unpackRecords(blob))
         }
     }
 }
@@ -652,13 +472,11 @@ fun main(args: Array<String>) {
         System.err.println("usage: walkformat <file.wm> [file.track]")
         return
     }
-    val rows = ArrayList<RawFrame>()
     for (name in args) {
         val file = File(name)
         if (!file.isFile) continue
-        rows += WalkFile.open(file).frames()
+        for (row in WalkFile.open(file).frames()) println(toJson(row.map))
     }
-    print(projectJsonl(rows))
 }
 
 fun frameBytes(file: File): List<ByteArray> {

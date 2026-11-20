@@ -23,7 +23,18 @@ uint64_t walk_default_reserve(void);
 /* reserve 0 selects the production reservation. A finished file is mapped read-only. */
 int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve);
 int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len);
+int walk_append_code(Walk *w, int code, const uint8_t *bag, int bag_len);
+const char *walk_type_name(Walk *w, int code);
 int walk_records(Walk *w, uint8_t **out, int *out_len);
+int walk_handle_add(Walk *w);
+Walk *walk_handle_get(int id);
+void walk_handle_release(int id);
+void walk_test_fallocate(int fail);
+int walk_decode_failures(void);
+void walk_decode_failures_reset(void);
+int walk_dump(const uint8_t *file, size_t file_len, int resync, char **out, int *out_len);
+int walk_jni_len(size_t n);
+int walk_live_poses_into(Walk *w, uint8_t *dst, int cap, int *out_n);
 int walk_sync(Walk *w, int do_fsync);
 int walk_pending(Walk *w);
 void walk_close(Walk *w);
@@ -39,7 +50,9 @@ int walk_parse(const uint8_t *bytes, int len, uint8_t **out, int *out_len);
 int walk_jsonl_scans(const uint8_t *file, int file_len, char **out, int *out_len);
 
 void walk_pos_publish(const double *fields, int n);
-void walk_pos_read(double *fields, int n);
+int walk_pos_read(double *fields, int n);
+void walk_pos_test_stuck(void);
+void walk_pos_test_repair(void);
 
 typedef struct StopFix {
     double east;

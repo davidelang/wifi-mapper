@@ -7,7 +7,7 @@ import org.junit.Test
 
 class WalkFormatTest {
     @Test
-    fun headerRoundTripAndOneOfEachOfficialTypePlusASplitScanAndATrack() {
+    fun headerRoundTripAndOneOfEachOfficialTypeAndATrack() {
         val dir = scratch("one-each")
         try {
             val official = Schema.official(4096)
@@ -35,16 +35,20 @@ class WalkFormatTest {
             }
             val scan = identity("scan", seq)
             val big = "ab".repeat(3000)
+            scan["how"] = "passive"
+            scan["duration_us"] = 1000L
+            scan["dropped"] = 2
             scan["bssids"] = listOf(
                 mapOf(
                     "bssid" to "aa:bb:cc:dd:ee:01",
                     "rssi" to -40,
                     "freq_mhz" to 2412,
                     "heard_us" to 10L,
+                    "punct_bitmap" to 3,
                     "ies" to listOf(mapOf("id" to 0, "hex" to big)),
+                    "rtt" to mapOf("status" to "ok", "via_bssid" to "aa:bb:cc:dd:ee:02"),
                 ),
             )
-            scan["part_last"] = true
             writer.append("scan", scan)
             writer.sync()
             assertEquals(0, writer.retainedRecords)
@@ -58,10 +62,16 @@ class WalkFormatTest {
             }
             val scans = decoded.filter { it.type == "scan" }
             assertEquals(1, scans.size)
-            val ies = ((scans[0].map["bssids"] as List<*>)[0] as Map<*, *>)["ies"] as List<*>
+            val radio = (scans[0].map["bssids"] as List<*>)[0] as Map<*, *>
+            val ies = radio["ies"] as List<*>
             val hex = (ies.single() as Map<*, *>)["hex"]
             assertEquals(big, hex)
             assertTrue((ies.single() as Map<*, *>).containsKey("cont").not())
+            assertEquals("passive", scans[0].map["how"])
+            assertEquals(2, (scans[0].map["dropped"] as Number).toInt())
+            assertEquals(3, (radio["punct_bitmap"] as Number).toInt())
+            assertEquals("aa:bb:cc:dd:ee:02", (radio["rtt"] as Map<*, *>)["via_bssid"])
+            assertTrue(scans[0].map.containsKey("cont").not())
             val trackFile = File(dir, "walk.track")
             val track = WalkWriter(trackFile, Schema.track(4096))
             val position = identity("position", 1)

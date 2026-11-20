@@ -27,6 +27,9 @@ class LevelMapTest {
         assertEquals(1, channelOfMhz(5955))
         assertEquals(2, channelOfMhz(5935))
         assertNull(channelOfMhz(2413))
+        assertNull(channelOfMhz(5960))
+        assertNull(channelOfMhz(5000))
+        assertNull(channelOfMhz(5965))
     }
 
     @Test

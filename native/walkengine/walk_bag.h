@@ -35,6 +35,7 @@ typedef struct Buf {
 } Buf;
 
 void buf_init(Buf *b);
+void buf_reset(Buf *b);
 void buf_free(Buf *b);
 int buf_reserve(Buf *b, int more);
 int buf_u8(Buf *b, unsigned v);

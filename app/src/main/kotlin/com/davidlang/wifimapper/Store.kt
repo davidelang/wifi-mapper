@@ -187,8 +187,6 @@ class WalkRecorder(
     private var session: WalkSession? = null
     private var attemptsWriter: com.davidlang.walkformat.WalkWriter? = null
     private var recordAttempts: Boolean = false
-    var outOfPlanCount: Int = 0
-        private set
     private val trail = ArrayList<RecordedLine>()
     private val markLines = ArrayList<RecordedLine>()
     private val pauseBle = ArrayList<RecordedLine>()
@@ -209,6 +207,8 @@ class WalkRecorder(
     @Volatile var encodeFailure: String? = null
         private set
     private var encodeNoted = false
+    private var drawNoted = false
+    @Volatile var onFileFull: (() -> Unit)? = null
     private var appendedSinceLog = 0
     @Volatile var batchWindowMs: Long = WalkConstants.BLE_WINDOW_MS
         private set
@@ -838,12 +838,41 @@ class WalkRecorder(
         out
     }
 
+    @Synchronized
     fun noteDrawFailure(error: Throwable) {
         if (drawFailure == null) drawFailure = error.javaClass.name
+        if (drawNoted || session == null) return
+        drawNoted = true
+        try {
+            append("placement_error", Clocks(0L, 0L), errorClass = "draw", errorText = error.javaClass.name)
+        } catch (_: com.davidlang.walkformat.WalkFullException) {
+            noteWalkFull()
+            onFileFull?.invoke()
+        } catch (encode: com.davidlang.walkformat.WalkEncodeException) {
+            noteEncodeFailure(encode.message)
+        } catch (_: Throwable) {
+        }
     }
 
     fun noteWalkFull() {
         walkFull = true
+    }
+
+    /** One guard for sensor writes, marks, association, and placement errors. */
+    fun guardWrite(block: () -> Unit): Boolean {
+        return try {
+            block()
+            true
+        } catch (_: com.davidlang.walkformat.WalkFullException) {
+            noteWalkFull()
+            onFileFull?.invoke()
+            false
+        } catch (error: com.davidlang.walkformat.WalkEncodeException) {
+            noteEncodeFailure(error.message)
+            false
+        } catch (_: IllegalStateException) {
+            false
+        }
     }
 
     @Synchronized
@@ -853,6 +882,9 @@ class WalkRecorder(
         encodeNoted = true
         try {
             append("placement_error", Clocks(0L, 0L), errorClass = "encode", errorText = encodeFailure)
+        } catch (_: com.davidlang.walkformat.WalkFullException) {
+            noteWalkFull()
+            onFileFull?.invoke()
         } catch (_: Throwable) {
         }
     }
@@ -1077,8 +1109,6 @@ class WalkRecorder(
         rdns: String? = null,
         rdnsOutcome: String? = null,
         rdnsReason: String? = null,
-        partIndex: Int? = null,
-        partLast: Boolean? = null,
         rtcmReceivedMs: Long? = null,
         rtcmAgeMs: Long? = null,
         payloadHex: String? = null,
@@ -1208,16 +1238,9 @@ class WalkRecorder(
             markLines += graded
         }
         if (type == "anchor" && anchor != null) anchorByGeneration[anchor.generation] = anchor
-        if (type == "scan") {
-            for (obs in graded.bssids.orEmpty()) {
-                if (obs.outOfPlan == true) outOfPlanCount += 1
-            }
-        }
         if (type == "ble" && graded.bleAds.orEmpty().any { it.duringPause == true }) pauseBle += graded
         appendedSinceLog += 1
         val extras = LinkedHashMap<String, Any>()
-        if (partIndex != null) extras["part_index"] = partIndex
-        if (partLast != null) extras["part_last"] = partLast
         if (type == "scan_attempt" && attemptsWriter != null) {
             attemptsWriter!!.append(type, graded.toWalkMap())
         } else {
@@ -1406,12 +1429,14 @@ class WalkRecorder(
                     val name = t.javaClass.name
                     if (placementErrors.add(name)) {
                         val clocks = job.batch.lastOrNull()?.clocks ?: Clocks(0L, 0L)
-                        append(
-                            "placement_error",
-                            clocks,
-                            errorClass = name,
-                            errorText = t.message,
-                        )
+                        guardWrite {
+                            append(
+                                "placement_error",
+                                clocks,
+                                errorClass = name,
+                                errorText = t.message,
+                            )
+                        }
                     }
                     solvingNow = false
                     (this as Object).notifyAll()

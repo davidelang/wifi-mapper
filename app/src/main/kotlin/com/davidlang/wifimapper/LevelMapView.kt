@@ -48,6 +48,7 @@ class LevelMapView @JvmOverloads constructor(
     private var floor: FloorOverlay? = null
     private var thresholds: RssiThresholds = RssiThresholds()
     private var markLast = true
+    private var phone: Pair<Double, Double>? = null
     private var userScale = 1f
     private var panX = 0f
     private var panY = 0f
@@ -109,6 +110,10 @@ class LevelMapView @JvmOverloads constructor(
         color = Color.rgb(0, 96, 100)
         textSize = dp(11f)
     }
+    private val phonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.rgb(21, 101, 192)
+    }
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
     private val scaleDetector = ScaleGestureDetector(context, ScaleListener())
 
@@ -123,6 +128,7 @@ class LevelMapView @JvmOverloads constructor(
         overlaySimilarity: Similarity = Similarity.IDENTITY,
         floorOverlay: FloorOverlay? = null,
         markLast: Boolean = true,
+        phone: Pair<Double, Double>? = null,
     ) {
         drawing = next
         thresholds = nextThresholds
@@ -130,6 +136,7 @@ class LevelMapView @JvmOverloads constructor(
         overlayTransform = overlaySimilarity
         floor = floorOverlay
         this.markLast = markLast
+        this.phone = phone
         invalidate()
     }
 
@@ -162,6 +169,11 @@ class LevelMapView @JvmOverloads constructor(
         drawEstimates(canvas, transform, overlay.estimates, overlayTransform)
         drawApPins(canvas, transform, drawing.pins, null)
         drawApPins(canvas, transform, overlay.pins, overlayTransform)
+        val here = phone
+        if (here != null) {
+            val (sx, sy) = transform.toScreen(here.first, here.second)
+            canvas.drawCircle(sx, sy, dp(6f), phonePaint)
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -407,6 +419,8 @@ class LevelMapView @JvmOverloads constructor(
             points += plan.transform.apply(0.0, h)
             for (pin in plan.pins) points += pin
         }
+        val here = phone
+        if (here != null) points += here
         return points
     }
 

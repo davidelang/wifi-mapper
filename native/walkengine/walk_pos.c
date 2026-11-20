@@ -15,32 +15,55 @@ static uint32_t published;
 void walk_pos_publish(const double *fields, int n) {
     uint32_t cur = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
     uint32_t next = (cur + 1) % 3;
+    uint32_t odd;
     int i;
     if (n > POS_FIELDS) n = POS_FIELDS;
     if (n < 0) n = 0;
-    __atomic_store_n(&slots[next].seq, slots[next].seq + 1, __ATOMIC_RELEASE);
+    odd = slots[next].seq + 1;
+    if ((odd & 1u) == 0) odd++;
+    __atomic_store_n(&slots[next].seq, odd, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
     for (i = 0; i < n; i++) slots[next].fields[i] = fields[i];
     for (; i < POS_FIELDS; i++) slots[next].fields[i] = 0;
-    __atomic_store_n(&slots[next].seq, slots[next].seq + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&slots[next].seq, odd + 1, __ATOMIC_RELEASE);
     __atomic_store_n(&published, next, __ATOMIC_RELEASE);
 }
 
-void walk_pos_read(double *fields, int n) {
+int walk_pos_read(double *fields, int n) {
     uint32_t seq1, seq2;
     uint32_t idx;
     int spins = 0;
     int i;
+    double local[POS_FIELDS];
     if (n > POS_FIELDS) n = POS_FIELDS;
     if (n < 0) n = 0;
     do {
         idx = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
         seq1 = __atomic_load_n(&slots[idx].seq, __ATOMIC_ACQUIRE);
         if (seq1 & 1u) {
-            if (++spins > 1000) break;
+            if (++spins > 1000) return 0;
             continue;
         }
-        for (i = 0; i < n; i++) fields[i] = slots[idx].fields[i];
+        for (i = 0; i < n; i++) local[i] = slots[idx].fields[i];
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         seq2 = __atomic_load_n(&slots[idx].seq, __ATOMIC_ACQUIRE);
-    } while (seq1 != seq2 || (seq2 & 1u));
+        if (seq1 == seq2 && (seq2 & 1u) == 0) {
+            for (i = 0; i < n; i++) fields[i] = local[i];
+            return 1;
+        }
+    } while (spins <= 1000);
+    return 0;
+}
+
+void walk_pos_test_stuck(void) {
+    uint32_t idx = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
+    uint32_t seq = __atomic_load_n(&slots[idx].seq, __ATOMIC_RELAXED);
+    if ((seq & 1u) == 0) seq++;
+    __atomic_store_n(&slots[idx].seq, seq, __ATOMIC_RELEASE);
+}
+
+void walk_pos_test_repair(void) {
+    uint32_t idx = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
+    uint32_t seq = __atomic_load_n(&slots[idx].seq, __ATOMIC_RELAXED);
+    if (seq & 1u) __atomic_store_n(&slots[idx].seq, seq + 1, __ATOMIC_RELEASE);
 }

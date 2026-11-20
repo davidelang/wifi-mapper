@@ -181,6 +181,7 @@ data class RttFix(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val altitudeM: Double? = null,
+    val viaBssid: String? = null,
 ) {
     companion object
 }
@@ -225,6 +226,7 @@ data class BssidObs(
     val beaconPosition: String? = null,
     val beaconPositionReason: String? = null,
     val outOfPlan: Boolean? = null,
+    val punctBitmap: Int? = null,
 ) {
     companion object
 }
@@ -456,6 +458,9 @@ data class RecordedLine(
     val stopRho: Double? = null,
     val stopSource: String? = null,
     val stopSpanS: Double? = null,
+    val how: String? = null,
+    val durationUs: Long? = null,
+    val dropped: Int? = null,
 ) {
     /** Field values for the native writer. This does not go through [toJson]. */
     fun toWalkMap(): LinkedHashMap<String, Any?> {
@@ -519,6 +524,9 @@ data class RecordedLine(
             o.putValue("error", bleError)
         }
         if (type == "scan") {
+            o.putValue("how", how)
+            o.putValue("duration_us", durationUs)
+            o.putValue("dropped", dropped)
             o.putValue("grade", stretchGrade)
             o.putValue("yaw_rad", stretchYaw)
             o.putValue("stop_n", stopN)
@@ -682,6 +690,9 @@ data class RecordedLine(
                 stopRho = if (type == "scan") o.optDoubleOrNull("stop_rho") else null,
                 stopSource = if (type == "scan") o.optStringOrNull("stop_source") else null,
                 stopSpanS = if (type == "scan") o.optDoubleOrNull("stop_span_s") else null,
+                how = if (type == "scan") o.optStringOrNull("how") else null,
+                durationUs = if (type == "scan") o.optLongOrNull("duration_us") else null,
+                dropped = if (type == "scan") o.optIntOrNull("dropped") else null,
             )
         }
     }
@@ -957,7 +968,7 @@ private fun BssidObs.toJson(): JSONObject {
     o.putValue("beacon_version", beaconVersion)
     o.putValue("beacon_position", beaconPosition)
     o.putValue("beacon_position_reason", beaconPositionReason)
-    if (outOfPlan == true) o.put("out_of_plan", true)
+    o.putValue("punct_bitmap", punctBitmap)
     return o
 }
 
@@ -1031,6 +1042,7 @@ private fun BssidObs.Companion.parse(o: JSONObject): BssidObs {
         beaconPosition = o.optStringOrNull("beacon_position"),
         beaconPositionReason = o.optStringOrNull("beacon_position_reason"),
         outOfPlan = if (o.optBoolOrNull("out_of_plan") == true) true else null,
+        punctBitmap = o.optIntOrNull("punct_bitmap"),
     )
 }
 
@@ -1063,6 +1075,7 @@ private fun RttFix.toJson(): JSONObject {
     o.putValue("successes", successes)
     o.putValue("11mc", mc)
     o.putValue("11az", az)
+    o.putValue("via_bssid", viaBssid)
     if (latitude != null && longitude != null) {
         val loc = JSONObject().put("latitude", latitude).put("longitude", longitude)
         loc.putValue("altitude_m", altitudeM)
@@ -1084,6 +1097,7 @@ private fun RttFix.Companion.parse(o: JSONObject): RttFix {
         latitude = loc?.optDoubleOrNull("latitude"),
         longitude = loc?.optDoubleOrNull("longitude"),
         altitudeM = loc?.optDoubleOrNull("altitude_m"),
+        viaBssid = o.optStringOrNull("via_bssid"),
     )
 }
 

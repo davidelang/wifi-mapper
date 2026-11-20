@@ -400,3 +400,9 @@
 - Approved plan: sandbox/plans/native-walk-engine-20261119-0408-plan.md
 - Work: native walk file, position, placement, filter, and differential; Kotlin keeps UI and Android calls
 - Preflight matched master at e09e4ea41fd92d4a0291742c4c6941ae0d38ea64
+
+## 2026-11-20 - walk file integrity and format
+
+- Approved plan: sandbox/plans/walk-file-format-20261120-0141-plan.md
+- Work: mapping and handle lifetime, record layout, channel and width codes, lock-free readers, position handoff, Linux decode tool
+- Preflight matched master at 676abfe1ce8863f06bb17ee71c58b5b9bf63e56e

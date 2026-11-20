@@ -112,13 +112,29 @@ fun bandOfMhz(freqMhz: Int): String = when {
     else -> "6"
 }
 
+private val FIVE_GHZ_PRIMARIES = intArrayOf(
+    36, 40, 44, 48, 52, 56, 60, 64,
+    100, 104, 108, 112, 116, 120, 124, 128,
+    132, 136, 140, 144, 149, 153, 157, 161,
+    165, 169, 173, 177,
+)
+
 /** Primary channel from the stored frequency. A frequency that is not a channel center is absent. */
 fun channelOfMhz(freqMhz: Int): Int? {
     if (freqMhz == 2484) return 14
-    if (freqMhz in 2412..2472 && (freqMhz - 2412) % 5 == 0) return (freqMhz - 2412) / 5 + 1
-    if (freqMhz in 5000..5924 && (freqMhz - 5000) % 5 == 0) return (freqMhz - 5000) / 5
+    if (freqMhz in 2412..2472 && (freqMhz - 2412) % 5 == 0) {
+        val channel = (freqMhz - 2412) / 5 + 1
+        if (channel in 1..13) return channel
+    }
+    if (freqMhz in 5180..5885 && (freqMhz - 5000) % 5 == 0) {
+        val channel = (freqMhz - 5000) / 5
+        if (FIVE_GHZ_PRIMARIES.any { it == channel }) return channel
+    }
     if (freqMhz == 5935) return 2
-    if (freqMhz >= 5955 && (freqMhz - 5950) % 5 == 0) return (freqMhz - 5950) / 5
+    if (freqMhz in 5955..7115 && (freqMhz - 5950) % 5 == 0) {
+        val channel = (freqMhz - 5950) / 5
+        if (channel in 1..233 && channel % 4 == 1) return channel
+    }
     return null
 }
 
@@ -157,7 +173,6 @@ fun heardChoices(lines: List<RecordedLine>, hiddenSsids: Set<String>, hiddenBssi
     val radios = LinkedHashMap<String, HeardRadio>()
     for (line in lines) {
         for (obs in line.bssids.orEmpty()) {
-            if (obs.outOfPlan == true) continue
             if (hiddenObs(obs, hiddenSsids, hiddenBssids)) continue
             if (!obs.ssid.isNullOrEmpty()) ssids += obs.ssid
             val key = obs.bssid.lowercase()
@@ -209,7 +224,6 @@ internal fun passingRadioCounts(lines: List<RecordedLine>, levelId: String, quer
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
         val keys = LinkedHashSet<String>()
         for (obs in line.bssids.orEmpty()) {
-            if (obs.outOfPlan == true) continue
             if (!passes(obs, query)) continue
             val mac = realMac(obs.bssid) ?: continue
             keys += radios.keyOf(mac)
@@ -337,7 +351,6 @@ private fun pauseBleRssi(line: RecordedLine): Int? {
 fun loudest(observations: List<BssidObs>, query: MapQuery): BssidObs? {
     var best: BssidObs? = null
     for (obs in observations) {
-        if (obs.outOfPlan == true) continue
         if (!passes(obs, query)) continue
         val current = best
         if (current == null || obs.rssi > current.rssi) best = obs

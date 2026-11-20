@@ -9,6 +9,7 @@ add_library(walkengine SHARED
     ${WALK_SRC}/walk_bag.c
     ${WALK_SRC}/walk_schema.c
     ${WALK_SRC}/walk_codec.c
+    ${WALK_SRC}/walk_radio.c
     ${WALK_SRC}/walk_file.c
     ${WALK_SRC}/walk_pos.c
     ${WALK_SRC}/walk_stop.c

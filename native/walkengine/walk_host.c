@@ -3,11 +3,13 @@
 #include "walk_engine.h"
 
 #include "walk_bag.h"
+#include "walk_codec.h"
 #include "walk_crc.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static int failures;
 
@@ -36,9 +38,9 @@ static const char HEADER[] =
     "ssid u8 length then octets; 255 means omitted\n"
     "rssi i8 dBm\n"
     "channel u8\n"
-    "band 2 bits: 0=2.4 1=5 2=6 3=escape\n"
-    "width u8 code: 0=20 1=40 2=80 3=80+80 4=160 5=320 255=escape\n"
-    "escape u16 freq_mhz, u16 center0_mhz, u16 center1_mhz, u8 raw_width; used when band is escape, including 5935 MHz and a non-standard channel\n"
+    "band 2 bits: 0=2.4 1=5 2=6; bit 2 marks a frequency escape\n"
+    "width u8 code: 0=unknown 1=20 2=40+ 3=40- 4=80 5=160 6=80+80 7=320-1 8=320-2 9=5 10=10 11-15=1,2,4,8,16 16-21=60 GHz widths 22-254=reserved 255=u32le width_khz; code 6 then seg2 u8\n"
+    "escape three u32le kHz values freq, centre0, centre1; 0 means none; 5935 is 6 GHz channel 2; 5960 and 60 GHz escape\n"
     "capabilities u16 length then octets; 65535 means omitted; stored in full\n"
     "ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n"
     "rtt on the bssid: u8 present, then the rtt object\n"
@@ -259,7 +261,14 @@ static void expect_known_decode_failure_keeps_the_tail(const char *dir) {
     if (nframes == 3) {
         uint32_t len = ru32(file + frames[1]);
         uint32_t crc;
-        file[frames[1] + 6] = 0;
+        file[frames[1] + 4] = 5;
+        file[frames[1] + 6] = 0x10;
+        if (len >= 5) {
+            file[frames[1] + 7] = 1;
+            file[frames[1] + 8] = 0;
+            file[frames[1] + 9] = 0;
+            file[frames[1] + 10] = 0;
+        }
         crc = walk_crc32_2(file + frames[1] + 4, 2, file + frames[1] + 6, (int)len);
         wu32(file + frames[1] + 6 + len, crc);
         fseek(fp, 0, SEEK_SET);
@@ -279,10 +288,116 @@ static void expect_known_decode_failure_keeps_the_tail(const char *dir) {
         if (file == NULL || fread(file, 1, (size_t)file_n, fp) != (size_t)file_n) file_n = 0;
         fclose(fp);
     }
+    walk_decode_failures_reset();
     expect(file != NULL && walk_parse(file, (int)file_n, &bags, &bags_n) == WALK_OK, "parse keep");
-    expect(bags != NULL && ru32(bags) == 3, "checksum-valid known record stays, and so does the tail");
+    expect(bags != NULL && ru32(bags) == 2, "checksum-valid decode failure is counted and the tail stays");
+    expect(walk_decode_failures() >= 1, "decode failure counted");
     expect(bags != NULL && find_i32(bags, bags_n, 1) && find_i32(bags, bags_n, 3), "notes around the record stay");
     free(bags);
+    free(file);
+    remove(path);
+}
+
+static int count_lines(const char *s) {
+    int n = 0;
+    if (s == NULL || s[0] == 0) return 0;
+    n = 1;
+    for (; *s; s++) if (*s == '\n') n++;
+    return n;
+}
+
+static void expect_dump_stops_and_resyncs(const char *dir) {
+    char path[512];
+    Walk *w = NULL;
+    uint8_t *file = NULL;
+    uint8_t *bad = NULL;
+    long file_n = 0;
+    FILE *fp;
+    int hend = 0;
+    uint64_t end = 0, end0 = 0, end1 = 0;
+    uint32_t gen0 = 0, gen1 = 0;
+    int ok0, ok1;
+    uint64_t cursor;
+    uint64_t frames[3];
+    int nframes = 0;
+    char *dump = NULL;
+    int dump_n = 0;
+    snprintf(path, sizeof(path), "%s/dump.wm", dir);
+    remove(path);
+    expect(walk_open(&w, path, HEADER, 1 << 20) == WALK_OK, "dump open");
+    {
+        Val *a = val_new(BAG_MAP);
+        Val *b = val_new(BAG_MAP);
+        Val *c = val_new(BAG_MAP);
+        val_put(a, "seq", i32(11));
+        val_put(b, "seq", i32(22));
+        val_put(c, "seq", i32(33));
+        expect(append_val(w, "note", a) == WALK_OK, "dump note 1");
+        expect(append_val(w, "note", b) == WALK_OK, "dump note 2");
+        expect(append_val(w, "note", c) == WALK_OK, "dump note 3");
+    }
+    walk_close(w);
+    fp = fopen(path, "rb");
+    expect(fp != NULL, "dump file");
+    if (fp == NULL) return;
+    fseek(fp, 0, SEEK_END);
+    file_n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    file = (uint8_t *)malloc((size_t)file_n);
+    if (file == NULL || fread(file, 1, (size_t)file_n, fp) != (size_t)file_n) {
+        expect(0, "dump slurp");
+        fclose(fp);
+        free(file);
+        return;
+    }
+    fclose(fp);
+    while (hend + 11 <= file_n && memcmp(file + hend, "END-HEADER\n", 11) != 0) hend++;
+    hend += 11;
+    ok0 = slot_end(file + hend, &end0, &gen0);
+    ok1 = slot_end(file + hend + 16, &end1, &gen1);
+    if (ok0 && (!ok1 || gen0 >= gen1)) end = end0;
+    else end = end1;
+    cursor = (uint64_t)hend + 32;
+    while (cursor + 10 <= end && nframes < 3) {
+        uint32_t length = ru32(file + cursor);
+        frames[nframes++] = cursor;
+        cursor += 10ull + length;
+    }
+    expect(nframes == 3, "dump three notes");
+    if (nframes == 3) {
+        size_t full = (size_t)frames[2] + 10u + ru32(file + frames[2]);
+        size_t cut = full > 4 ? full - 4 : full;
+        expect(cut > (size_t)frames[2] + 10 && cut < (size_t)file_n, "partial cut is inside the last record");
+        expect(walk_dump(file, cut, 0, &dump, &dump_n) == WALK_OK, "partial last record stops");
+        expect(dump != NULL && strstr(dump, "\"seq\":11") != NULL, "partial keeps the first note");
+        expect(dump != NULL && strstr(dump, "\"seq\":33") == NULL, "partial last record is not decoded");
+        expect(count_lines(dump) == 2, "partial stops after complete records");
+        free(dump);
+        dump = NULL;
+        expect(walk_dump(file, cut, 1, &dump, &dump_n) == WALK_OK, "partial resync");
+        expect(dump != NULL && strstr(dump, "skipped_from") != NULL, "partial resync reports the tail");
+        expect(dump != NULL && strstr(dump, "\"seq\":33") == NULL, "partial resync does not invent the tail");
+        free(dump);
+        dump = NULL;
+        bad = (uint8_t *)malloc((size_t)file_n);
+        expect(bad != NULL, "bad copy");
+        if (bad != NULL) {
+            memcpy(bad, file, (size_t)file_n);
+            bad[frames[1] + 8] ^= 0xff;
+            expect(walk_dump(bad, (size_t)file_n, 0, &dump, &dump_n) == WALK_OK, "bad record stops");
+            expect(dump != NULL && strstr(dump, "\"seq\":11") != NULL, "bad record keeps the earlier note");
+            expect(dump == NULL || strstr(dump, "\"seq\":33") == NULL, "bad record hides later notes");
+            expect(dump == NULL || strstr(dump, "skipped_from") == NULL, "default does not resync");
+            free(dump);
+            dump = NULL;
+            expect(walk_dump(bad, (size_t)file_n, 1, &dump, &dump_n) == WALK_OK, "resync continues");
+            expect(dump != NULL && strstr(dump, "skipped_from") != NULL, "resync reports the skip");
+            expect(dump != NULL && strstr(dump, "\"seq\":11") != NULL, "resync keeps the earlier note");
+            expect(dump != NULL && strstr(dump, "\"seq\":33") != NULL, "resync keeps the later note");
+            free(dump);
+            free(bad);
+        }
+    }
     free(file);
     remove(path);
 }
@@ -333,17 +448,22 @@ int main(int argc, char **argv) {
     expect(walk_jsonl_scans(file, (int)file_n, &jsonl, &jsonl_n) == WALK_OK, "jsonl");
     expect(jsonl != NULL && strstr(jsonl, "uwb-peer") != NULL, "jsonl uwb");
     expect(jsonl != NULL && strstr(jsonl, "\"bssid\"") != NULL, "jsonl has a bssid on the radio");
-    expect(jsonl != NULL && strstr(jsonl, "5935") != NULL, "escape freq");
-    expect(jsonl != NULL && strstr(jsonl, "5960") != NULL, "6 GHz channel 2 is 5960");
+    expect(jsonl != NULL && strstr(jsonl, "5935") != NULL, "5935 is 6 GHz channel 2");
+    expect(jsonl != NULL && strstr(jsonl, "5960000") != NULL, "5960 escapes as exact kHz and is not channel 2");
     {
         const uint8_t lobby[] = {
-            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01, 5, 'l', 'o', 'b', 'b', 'y', 0xd8, 1, 0x00, 0x01,
+            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01, 5, 'l', 'o', 'b', 'b', 'y', 0xd8, 1, 0x00, 0x02,
+        };
+        const uint8_t channel2[] = {
+            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x02, 255, 0xc9, 2, 0x02, 0x00,
         };
         const uint8_t escape[] = {
-            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x02, 255, 0xc9, 2, 0x03, 0x00, 0x2f, 0x17,
+            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x04, 255, 0xe2, 0x00, 0x06, 0x00,
+            0x40, 0xf1, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         };
         expect(file != NULL && find_bytes(file, (int)file_n, lobby, (int)sizeof(lobby)), "ssid precedes rssi and the band is two bits");
-        expect(file != NULL && find_bytes(file, (int)file_n, escape, (int)sizeof(escape)), "escape follows the packed band");
+        expect(file != NULL && find_bytes(file, (int)file_n, channel2, (int)sizeof(channel2)), "5935 is channel 2 without a frequency escape");
+        expect(file != NULL && find_bytes(file, (int)file_n, escape, (int)sizeof(escape)), "5960 escapes with u32 kHz");
         expect(jsonl != NULL && strstr(jsonl, "\"40\"") != NULL, "width is the next byte after the band bits");
     }
     expect(jsonl != NULL && strstr(jsonl, "uwb-peer") != NULL && strstr(strstr(jsonl, "uwb"), "bssid") == NULL, "uwb entry has no bssid");
@@ -520,13 +640,170 @@ int main(int argc, char **argv) {
     pos[2] = 3;
     pos[3] = 4;
     walk_pos_publish(pos, 4);
-    walk_pos_read(got, 4);
+    expect(walk_pos_read(got, 4) == 1, "position read");
     expect(got[0] == 1 && got[3] == 4, "position seqlock");
+    walk_pos_test_stuck();
+    got[0] = 9;
+    expect(walk_pos_read(got, 4) == 0, "give-up read reports failure");
+    expect(got[0] == 9, "give-up read does not return a pose");
+    walk_pos_test_repair();
+    expect(walk_jni_len(12) == WALK_OK && walk_jni_len(1ull << 31) == WALK_ENCODE, "frame length that does not fit jint is encode");
     expect(walk_refilter_open(&filt, 100000) == WALK_OK, "refilter");
     expect(walk_refilter_step(filt, 8, &generation, &done) == WALK_OK, "step");
     expect(generation > 0, "generation published");
     walk_refilter_close(filt);
     expect_known_decode_failure_keeps_the_tail(dir);
+    {
+        char sigpath[512];
+        struct stat st;
+        Walk *sig = NULL;
+        uint8_t *raw = NULL;
+        long raw_n = 0;
+        FILE *sfp;
+        snprintf(sigpath, sizeof(sigpath), "%s/sig.wm", dir);
+        remove(sigpath);
+        expect(walk_open(&sig, sigpath, HEADER, 8 << 20) == WALK_OK, "sig open");
+        {
+            Val *note = val_new(BAG_MAP);
+            val_put(note, "seq", i32(1));
+            expect(append_val(sig, "note", note) == WALK_OK, "sig small");
+        }
+        {
+            Val *map = val_new(BAG_MAP);
+            Val *list = val_new(BAG_LIST);
+            Val *one = bssid("aa:bb:cc:dd:ee:09", -20, 2412, NULL);
+            char *big = (char *)malloc(60000);
+            memset(big, 'B', 59999);
+            big[59999] = 0;
+            val_put(one, "capabilities", strv(big));
+            free(big);
+            list->kids = (Val **)calloc(1, sizeof(Val *));
+            list->kids[0] = one;
+            list->nkids = 1;
+            val_put(map, "seq", i32(2));
+            val_put(map, "bssids", list);
+            expect(append_val(sig, "scan", map) == WALK_OK, "sig huge");
+        }
+        walk_close(sig);
+        sfp = fopen(sigpath, "r+b");
+        expect(sfp != NULL, "sig file");
+        if (sfp != NULL) {
+            int sh = 0;
+            uint64_t send = 0;
+            uint32_t slen;
+            uint64_t second;
+            fseek(sfp, 0, SEEK_END);
+            raw_n = ftell(sfp);
+            fseek(sfp, 0, SEEK_SET);
+            raw = (uint8_t *)malloc((size_t)raw_n);
+            expect(fread(raw, 1, (size_t)raw_n, sfp) == (size_t)raw_n, "sig slurp");
+            while (sh + 11 <= raw_n && memcmp(raw + sh, "END-HEADER\n", 11) != 0) sh++;
+            sh += 11;
+            slen = ru32(raw + sh + 32);
+            second = (uint64_t)sh + 32 + 10ull + slen;
+            if (second + 8 < (uint64_t)raw_n) raw[second + 8] ^= 0xff;
+            fseek(sfp, 0, SEEK_SET);
+            fwrite(raw, 1, (size_t)raw_n, sfp);
+            fclose(sfp);
+            (void)send;
+        }
+        expect(stat(sigpath, &st) == 0 && st.st_size >= (1 << 18) && st.st_size <= (8 << 20), "huge record maps a large chunk");
+        expect(st.st_blocks * 512 < (8 << 20), "the reservation is not allocated");
+        sig = NULL;
+        expect(walk_open(&sig, sigpath, HEADER, 8 << 20) == WALK_OK, "sig reopen");
+        {
+            Val *map = val_new(BAG_MAP);
+            Val *list = val_new(BAG_LIST);
+            Val *one = bssid("aa:bb:cc:dd:ee:0a", -20, 5180, "wide");
+            char *big = (char *)malloc(20000);
+            memset(big, 'C', 19999);
+            big[19999] = 0;
+            val_put(one, "capabilities", strv(big));
+            free(big);
+            list->kids = (Val **)calloc(1, sizeof(Val *));
+            list->kids[0] = one;
+            list->nkids = 1;
+            val_put(map, "seq", i32(3));
+            val_put(map, "bssids", list);
+            expect(append_val(sig, "scan", map) == WALK_OK, "reopen append does not SIGBUS");
+        }
+        walk_close(sig);
+        snprintf(sigpath, sizeof(sigpath), "%s/full-chunk.wm", dir);
+        remove(sigpath);
+        expect(walk_open(&sig, sigpath, HEADER, 1 << 20) == WALK_OK, "fallocate open");
+        {
+            Val *note = val_new(BAG_MAP);
+            val_put(note, "seq", i32(1));
+            expect(append_val(sig, "note", note) == WALK_OK, "fallocate first");
+        }
+        walk_test_fallocate(1);
+        {
+            Val *map = val_new(BAG_MAP);
+            Val *list = val_new(BAG_LIST);
+            Val *one = bssid("aa:bb:cc:dd:ee:0b", -20, 2412, NULL);
+            char *big = (char *)malloc(8000);
+            memset(big, 'D', 7999);
+            big[7999] = 0;
+            val_put(one, "capabilities", strv(big));
+            free(big);
+            list->kids = (Val **)calloc(1, sizeof(Val *));
+            list->kids[0] = one;
+            list->nkids = 1;
+            val_put(map, "seq", i32(4));
+            val_put(map, "bssids", list);
+            expect(append_val(sig, "scan", map) == WALK_FULL, "fallocate failure is full");
+        }
+        walk_test_fallocate(0);
+        walk_close(sig);
+        free(raw);
+        {
+            Val *odd = val_new(BAG_MAP);
+            Val *list = val_new(BAG_LIST);
+            Val *mhz5000 = bssid("aa:bb:cc:dd:ee:10", -40, 5000, NULL);
+            Val *ghz60 = bssid("aa:bb:cc:dd:ee:11", -40, 60000, NULL);
+            char *text = NULL;
+            int text_n = 0;
+            char *dump = NULL;
+            int dump_n = 0;
+            snprintf(sigpath, sizeof(sigpath), "%s/radio.wm", dir);
+            remove(sigpath);
+            expect(walk_open(&sig, sigpath, HEADER, 1 << 20) == WALK_OK, "radio open");
+            list->kids = (Val **)calloc(2, sizeof(Val *));
+            list->kids[0] = mhz5000;
+            list->kids[1] = ghz60;
+            list->nkids = 2;
+            val_put(odd, "seq", i32(1));
+            val_put(odd, "bssids", list);
+            expect(append_val(sig, "scan", odd) == WALK_OK, "5000 and 60 GHz append");
+            walk_close(sig);
+            sfp = fopen(sigpath, "rb");
+            fseek(sfp, 0, SEEK_END);
+            raw_n = ftell(sfp);
+            fseek(sfp, 0, SEEK_SET);
+            raw = (uint8_t *)malloc((size_t)raw_n);
+            fread(raw, 1, (size_t)raw_n, sfp);
+            fclose(sfp);
+            expect(walk_jsonl_scans(raw, (int)raw_n, &text, &text_n) == WALK_OK, "radio jsonl");
+            expect(text != NULL && strstr(text, "5000000") != NULL, "5000 escapes and does not decode to 0");
+            expect(text != NULL && strstr(text, "60000000") != NULL, "60 GHz round-trips in u32 kHz");
+            expect(walk_dump(raw, (size_t)raw_n, 0, &dump, &dump_n) == WALK_OK, "dump radio");
+            expect(dump != NULL && strstr(dump, "5000000") != NULL, "dump prints the record");
+            free(text);
+            free(dump);
+            free(raw);
+        }
+        {
+            char *dump = NULL;
+            int dump_n = 0;
+            uint8_t partial[8] = {1, 0, 0, 0};
+            expect(walk_dump(file, 4, 0, &dump, &dump_n) != WALK_OK || dump_n == 0, "truncated length stops");
+            free(dump);
+            dump = NULL;
+            expect(walk_dump(partial, sizeof(partial), 0, &dump, &dump_n) != WALK_OK || dump_n == 0, "short buffer stops");
+            free(dump);
+        }
+        expect_dump_stops_and_resyncs(dir);
+    }
     free(file);
     free(jsonl);
     free(bags);

@@ -9,6 +9,10 @@ void buf_init(Buf *b) {
     b->cap = 0;
 }
 
+void buf_reset(Buf *b) {
+    if (b != NULL) b->n = 0;
+}
+
 void buf_free(Buf *b) {
     free(b->p);
     b->p = NULL;

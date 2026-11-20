@@ -10,6 +10,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -17,10 +18,56 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef struct MapPose MapPose;
+typedef struct PoseChunk PoseChunk;
 static void note_live_scan(Walk *w, const Val *val);
+
+enum { WALK_HANDLES = 64, POSE_SLOTS = 32, CHUNK_CAP = 64 * 1024 * 1024, RATE_WINDOW_MS = 60000 };
+
+static Walk *handles[WALK_HANDLES];
+static pthread_mutex_t handle_mu = PTHREAD_MUTEX_INITIALIZER;
+static int fallocate_fail;
+static int decode_failures;
+
+void walk_test_fallocate(int fail) { fallocate_fail = fail ? 1 : 0; }
+
+int walk_decode_failures(void) { return decode_failures; }
+
+void walk_decode_failures_reset(void) { decode_failures = 0; }
+
+int walk_handle_add(Walk *w) {
+    int i;
+    if (w == NULL) return -WALK_ENCODE;
+    pthread_mutex_lock(&handle_mu);
+    for (i = 0; i < WALK_HANDLES; i++) {
+        if (handles[i] == NULL) {
+            handles[i] = w;
+            pthread_mutex_unlock(&handle_mu);
+            return i + 1;
+        }
+    }
+    pthread_mutex_unlock(&handle_mu);
+    return -WALK_FULL;
+}
+
+Walk *walk_handle_get(int id) {
+    Walk *w = NULL;
+    if (id <= 0 || id > WALK_HANDLES) return NULL;
+    pthread_mutex_lock(&handle_mu);
+    w = handles[id - 1];
+    pthread_mutex_unlock(&handle_mu);
+    return w;
+}
+
+void walk_handle_release(int id) {
+    if (id <= 0 || id > WALK_HANDLES) return;
+    pthread_mutex_lock(&handle_mu);
+    handles[id - 1] = NULL;
+    pthread_mutex_unlock(&handle_mu);
+}
 
 static long page_size(void) {
     long p = sysconf(_SC_PAGESIZE);
@@ -66,10 +113,19 @@ struct Walk {
     int active_slot;
     pthread_mutex_t lock;
     int unsynced;
-    MapPose *poses;
-    int nposes;
-    int cposes;
     int scan_n;
+    PoseChunk *live_head;
+    PoseChunk *live_tail;
+    int nposes_build;
+    int nposes_pub;
+    uint64_t largest_record;
+    uint64_t rate_bytes;
+    uint64_t window_start_ms;
+    uint64_t snap_bytes;
+    uint64_t snap_ms;
+    int window_ready;
+    Buf scratch_payload;
+    Buf scratch_frame;
 };
 
 struct MapPose {
@@ -81,12 +137,16 @@ struct MapPose {
     int rssi;
     int freq;
     int unplaced;
-    int out_of_plan;
     char frame[32];
     char level[128];
     char run[128];
     char bssid[32];
     char ssid[128];
+};
+
+struct PoseChunk {
+    MapPose row[POSE_SLOTS];
+    PoseChunk *next;
 };
 
 struct WalkRead {
@@ -161,33 +221,120 @@ static int find_header_end(const uint8_t *p, int n) {
     return -1;
 }
 
-static int ensure_mapped(Walk *w, uint64_t need) {
+static uint64_t page_round(uint64_t n) {
     long page = page_size();
-    uint64_t want;
-    if (need > w->reserve) return WALK_FULL;
-    if (need <= w->mapped) return WALK_OK;
-    want = w->mapped == 0 ? (uint64_t)page : w->mapped;
-    while (want < need) {
-        if (want > w->reserve / 2) {
-            want = w->reserve;
-            break;
-        }
-        want *= 2;
-    }
-    if (want > w->reserve) want = w->reserve;
-    want = (want + (uint64_t)page - 1) & ~((uint64_t)page - 1);
+    return (n + (uint64_t)page - 1) & ~((uint64_t)page - 1);
+}
+
+static uint64_t next_pow2(uint64_t v) {
+    if (v <= 1) return 1;
+    v--;
+    v |= v >> 1;
+    v |= v >> 2;
+    v |= v >> 4;
+    v |= v >> 8;
+    v |= v >> 16;
+    v |= v >> 32;
+    return v + 1;
+}
+
+static int do_fallocate(int fd, off_t off, off_t len) {
+    if (len <= 0) return 0;
+    if (fallocate_fail) return ENOSPC;
+    return posix_fallocate(fd, off, len);
+}
+
+static int map_gap(Walk *w, uint64_t want) {
+    uint64_t from = w->mapped;
+    void *m;
+    if (want < from) return WALK_IO;
+    if (want == from) return WALK_OK;
     if (want > w->reserve) return WALK_FULL;
-    if (ftruncate(w->fd, (off_t)want) != 0) return WALK_IO;
-    if (w->mapped == 0) {
+    if (do_fallocate(w->fd, (off_t)from, (off_t)(want - from)) != 0) return WALK_FULL;
+    m = mmap((uint8_t *)w->base + from, (size_t)(want - from), PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED, w->fd, (off_t)from);
+    if (m == MAP_FAILED) return WALK_IO;
+    w->mapped = want;
+    return WALK_OK;
+}
+
+static int map_initial(Walk *w, uint64_t logical) {
+    struct stat st;
+    uint64_t want;
+    uint64_t have;
+    if (fstat(w->fd, &st) != 0) return WALK_IO;
+    have = (uint64_t)st.st_size;
+    want = page_round(logical == 0 ? (uint64_t)page_size() : logical);
+    if (want > w->reserve) return WALK_FULL;
+    if (want > have) {
+        if (do_fallocate(w->fd, (off_t)have, (off_t)(want - have)) != 0) return WALK_FULL;
+    }
+    if (want == 0) return WALK_OK;
+    {
         void *m = mmap(w->base, (size_t)want, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED, w->fd, 0);
-        if (m == MAP_FAILED) return WALK_IO;
-    } else {
-        void *m = mmap((uint8_t *)w->base + w->mapped, (size_t)(want - w->mapped), PROT_READ | PROT_WRITE,
-            MAP_FIXED | MAP_SHARED, w->fd, (off_t)w->mapped);
         if (m == MAP_FAILED) return WALK_IO;
     }
     w->mapped = want;
     return WALK_OK;
+}
+
+static uint64_t choose_chunk(const Walk *w, uint64_t record_len) {
+    long page = page_size();
+    uint64_t floor = 4096;
+    uint64_t biggest = w->largest_record;
+    uint64_t target;
+    uint64_t paged;
+    if (record_len > biggest) biggest = record_len;
+    if (biggest > (uint64_t)CHUNK_CAP / 4) biggest = (uint64_t)CHUNK_CAP / 4;
+    if (4 * biggest > floor) floor = 4 * biggest;
+    target = floor;
+    if (w->window_ready && w->snap_ms > 0) {
+        target = w->snap_bytes * 120000ull / w->snap_ms;
+    }
+    if (target < floor) target = floor;
+    if (target > (uint64_t)CHUNK_CAP) target = (uint64_t)CHUNK_CAP;
+    target = next_pow2(target);
+    paged = (target + (uint64_t)page - 1) & ~((uint64_t)page - 1);
+    if (paged != target) target = next_pow2(paged);
+    if (target > (uint64_t)CHUNK_CAP) target = (uint64_t)CHUNK_CAP;
+    if (target < floor && floor <= (uint64_t)CHUNK_CAP) {
+        target = next_pow2(floor);
+        if (target > (uint64_t)CHUNK_CAP) target = (uint64_t)CHUNK_CAP;
+    }
+    return target;
+}
+
+static int ensure_mapped(Walk *w, uint64_t need, uint64_t record_len) {
+    uint64_t chunk;
+    uint64_t want;
+    if (need > w->reserve) return WALK_FULL;
+    if (need <= w->mapped) return WALK_OK;
+    if (record_len > (uint64_t)CHUNK_CAP) return WALK_FULL;
+    chunk = choose_chunk(w, record_len);
+    want = w->mapped + chunk;
+    if (want < w->mapped) return WALK_FULL;
+    if (want > w->reserve) want = w->reserve;
+    if (want < need) return WALK_FULL;
+    return map_gap(w, want);
+}
+
+static uint64_t mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
+}
+
+static void note_rate(Walk *w, uint64_t nbytes) {
+    uint64_t now = mono_ms();
+    if (w->window_start_ms == 0) w->window_start_ms = now;
+    if (now - w->window_start_ms >= (uint64_t)RATE_WINDOW_MS) {
+        w->snap_bytes = w->rate_bytes;
+        w->snap_ms = now - w->window_start_ms;
+        if (w->snap_ms == 0) w->snap_ms = 1;
+        w->window_ready = 1;
+        w->rate_bytes = 0;
+        w->window_start_ms = now;
+    }
+    w->rate_bytes += nbytes;
 }
 
 static int publish(Walk *w, uint64_t end) {
@@ -324,7 +471,7 @@ static int capture_scan(WalkRead *r, const Val *scan) {
             if (obs == NULL || obs->tag != BAG_MAP) continue;
             one.rssi = vint(val_map_get(obs, "rssi"), 0);
             one.freq = vint(val_map_get(obs, "freq_mhz"), 0);
-            one.out_of_plan = val_truth(val_map_get(obs, "out_of_plan"));
+            if (one.freq == 0) one.freq = vint(val_map_get(obs, "freq_khz"), 0) / 1000;
             copy_cap(one.bssid, (int)sizeof(one.bssid), vstr(val_map_get(obs, "bssid")));
             copy_cap(one.ssid, (int)sizeof(one.ssid), vstr(val_map_get(obs, "ssid")));
             if (add_pose(r, &one) != 0) return -1;
@@ -334,18 +481,37 @@ static int capture_scan(WalkRead *r, const Val *scan) {
     return add_pose(r, &row);
 }
 
+static void live_add(Walk *w, const MapPose *row) {
+    int slot = w->nposes_build % POSE_SLOTS;
+    if (slot == 0) {
+        PoseChunk *chunk = (PoseChunk *)calloc(1, sizeof(PoseChunk));
+        if (chunk == NULL) return;
+        if (w->live_tail == NULL) {
+            __atomic_store_n(&w->live_head, chunk, __ATOMIC_RELEASE);
+            w->live_tail = chunk;
+        } else {
+            __atomic_store_n(&w->live_tail->next, chunk, __ATOMIC_RELEASE);
+            w->live_tail = chunk;
+        }
+    }
+    if (w->live_tail == NULL) return;
+    w->live_tail->row[slot] = *row;
+    w->nposes_build++;
+}
+
 static void note_live_scan(Walk *w, const Val *val) {
     WalkRead scratch;
+    int i;
     memset(&scratch, 0, sizeof(scratch));
-    scratch.poses = w->poses;
-    scratch.nposes = w->nposes;
-    scratch.cposes = w->cposes;
     scratch.scan_n = w->scan_n;
-    capture_scan(&scratch, val);
-    w->poses = scratch.poses;
-    w->nposes = scratch.nposes;
-    w->cposes = scratch.cposes;
+    if (capture_scan(&scratch, val) != 0) {
+        free(scratch.poses);
+        return;
+    }
     w->scan_n = scratch.scan_n;
+    for (i = 0; i < scratch.nposes; i++) live_add(w, &scratch.poses[i]);
+    __atomic_store_n(&w->nposes_pub, w->nposes_build, __ATOMIC_RELEASE);
+    free(scratch.poses);
 }
 
 static int put_zstr(Buf *b, const char *s) {
@@ -380,13 +546,10 @@ static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_
             continue;
         }
         if (walk_decode_record(rec, payload, payload_len, &val) != 0 || val == NULL) {
-            /* Checksum already matched. Keep the known record and read what follows. */
             val_free(val);
-            val = val_new(BAG_MAP);
-            if (val == NULL) {
-                if (own) buf_free(&local);
-                return WALK_IO;
-            }
+            decode_failures++;
+            cursor += frame;
+            continue;
         }
         if (into != NULL) {
             int seq = vint(val_map_get(val, "seq"), 0);
@@ -456,7 +619,13 @@ static int recover(Walk *w) {
     w->generation = gen;
     w->active_slot = slot;
     if (good != published) {
-        if (ftruncate(w->fd, (off_t)((good + (uint64_t)page_size() - 1) & ~((uint64_t)page_size() - 1))) != 0) return WALK_IO;
+        uint64_t trunc = page_round(good);
+        if (trunc > w->reserve) return WALK_FULL;
+        if (ftruncate(w->fd, (off_t)trunc) != 0) return WALK_IO;
+        if (w->mapped > trunc) {
+            if (mprotect((uint8_t *)w->base + trunc, (size_t)(w->mapped - trunc), PROT_NONE) != 0) return WALK_IO;
+            w->mapped = trunc;
+        }
         publish(w, good);
     }
     return WALK_OK;
@@ -504,7 +673,7 @@ int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve
             return WALK_ENCODE;
         }
         w->schema = schema;
-        rc = ensure_mapped(w, (uint64_t)schema->text_len + 32ull);
+        rc = map_initial(w, (uint64_t)schema->text_len + 32ull);
         if (rc != WALK_OK) {
             walk_close(w);
             return rc;
@@ -535,7 +704,7 @@ int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve
             return WALK_ENCODE;
         }
         free(prefix);
-        if (ensure_mapped(w, (uint64_t)st.st_size > records_begin(w->schema) ? (uint64_t)st.st_size : records_begin(w->schema)) != WALK_OK) {
+        if (map_initial(w, (uint64_t)st.st_size > records_begin(w->schema) ? (uint64_t)st.st_size : records_begin(w->schema)) != WALK_OK) {
             walk_close(w);
             return WALK_IO;
         }
@@ -551,8 +720,6 @@ int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve
 int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len) {
     const Rec *rec;
     Val *val = NULL;
-    Buf payload;
-    Buf frame;
     int rc;
     if (w == NULL || type == NULL || bag == NULL || bag_len < 0) return WALK_ENCODE;
     pthread_mutex_lock(&w->lock);
@@ -566,51 +733,86 @@ int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len) 
         pthread_mutex_unlock(&w->lock);
         return WALK_ENCODE;
     }
-    buf_init(&payload);
-    buf_init(&frame);
-    if (walk_encode_record(rec, val, &payload) != 0 || walk_frame(rec->code, payload.p, payload.n, &frame) != 0) {
+    buf_reset(&w->scratch_payload);
+    buf_reset(&w->scratch_frame);
+    if (walk_encode_record(rec, val, &w->scratch_payload) != 0 ||
+        walk_frame(rec->code, w->scratch_payload.p, w->scratch_payload.n, &w->scratch_frame) != 0) {
         val_free(val);
-        buf_free(&payload);
-        buf_free(&frame);
         pthread_mutex_unlock(&w->lock);
         return WALK_ENCODE;
     }
-    buf_free(&payload);
-    if (w->end > w->reserve || (uint64_t)frame.n > w->reserve - w->end) {
+    if ((uint64_t)w->scratch_frame.n > (uint64_t)CHUNK_CAP) {
         val_free(val);
-        buf_free(&frame);
         pthread_mutex_unlock(&w->lock);
         return WALK_FULL;
     }
-    rc = ensure_mapped(w, w->end + (uint64_t)frame.n);
+    if (w->end > w->reserve || (uint64_t)w->scratch_frame.n > w->reserve - w->end) {
+        val_free(val);
+        pthread_mutex_unlock(&w->lock);
+        return WALK_FULL;
+    }
+    if ((uint64_t)w->scratch_frame.n > w->largest_record) w->largest_record = (uint64_t)w->scratch_frame.n;
+    rc = ensure_mapped(w, w->end + (uint64_t)w->scratch_frame.n, (uint64_t)w->scratch_frame.n);
     if (rc != WALK_OK) {
         val_free(val);
-        buf_free(&frame);
         pthread_mutex_unlock(&w->lock);
         return rc;
     }
-    memcpy((uint8_t *)w->base + w->end, frame.p, (size_t)frame.n);
+    memcpy((uint8_t *)w->base + w->end, w->scratch_frame.p, (size_t)w->scratch_frame.n);
     __sync_synchronize();
-    publish(w, w->end + (uint64_t)frame.n);
-    buf_free(&frame);
+    publish(w, w->end + (uint64_t)w->scratch_frame.n);
+    note_rate(w, (uint64_t)w->scratch_frame.n);
     if (strcmp(type, "scan") == 0) note_live_scan(w, val);
     val_free(val);
     pthread_mutex_unlock(&w->lock);
     return WALK_OK;
 }
 
+static int load_slot(const uint8_t *slot, uint64_t *end, uint32_t *gen) {
+    uint32_t g1 = 0;
+    uint32_t g2 = 0;
+    uint8_t copy[16];
+    memcpy(&g1, slot + 12, 4);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    memcpy(copy, slot, 12);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    memcpy(&g2, slot + 12, 4);
+    if (g1 != g2) return 0;
+    wu32(copy + 12, g1);
+    if (!slot_ok(copy, end, gen)) return 0;
+    return 1;
+}
+
+static uint64_t load_published(const Walk *w) {
+    const uint8_t *base = (const uint8_t *)w->base;
+    uint64_t at = (uint64_t)w->schema->text_len;
+    uint64_t end0 = 0, end1 = 0, end = records_begin(w->schema);
+    uint32_t gen0 = 0, gen1 = 0;
+    int ok0 = load_slot(base + at, &end0, &gen0);
+    int ok1 = load_slot(base + at + 16, &end1, &gen1);
+    if (ok0 && (!ok1 || gen0 >= gen1)) end = end0;
+    else if (ok1) end = end1;
+    if (end > w->reserve) end = w->reserve;
+    return end;
+}
+
 int walk_records(Walk *w, uint8_t **out, int *out_len) {
     Buf bags;
     uint64_t good = 0;
-    if (w == NULL) return WALK_IO;
+    uint64_t end;
+    size_t n;
+    if (w == NULL || out == NULL || out_len == NULL) return WALK_IO;
+    end = load_published(w);
     buf_init(&bags);
-    pthread_mutex_lock(&w->lock);
-    if (walk_records_until(w->schema, (uint8_t *)w->base, w->end, &good, &bags, NULL) != WALK_OK) {
+    if (walk_records_until(w->schema, (uint8_t *)w->base, end, &good, &bags, NULL) != WALK_OK) {
         buf_free(&bags);
-        pthread_mutex_unlock(&w->lock);
         return WALK_ENCODE;
     }
-    pthread_mutex_unlock(&w->lock);
+    n = bags.n < 0 ? 0 : (size_t)bags.n;
+    if (walk_jni_len(n) != WALK_OK) {
+        buf_free(&bags);
+        return WALK_ENCODE;
+    }
     *out = bags.p;
     *out_len = bags.n;
     return WALK_OK;
@@ -643,11 +845,19 @@ int walk_sync(Walk *w, int do_fsync) {
 }
 
 void walk_close(Walk *w) {
+    PoseChunk *chunk;
     if (w == NULL) return;
     if (w->base != NULL && w->reserve != 0) munmap(w->base, (size_t)w->reserve);
     if (w->fd >= 0) close(w->fd);
     schema_free(w->schema);
-    free(w->poses);
+    chunk = w->live_head;
+    while (chunk != NULL) {
+        PoseChunk *next = chunk->next;
+        free(chunk);
+        chunk = next;
+    }
+    buf_free(&w->scratch_payload);
+    buf_free(&w->scratch_frame);
     pthread_mutex_destroy(&w->lock);
     free(w);
 }
@@ -790,7 +1000,7 @@ int walk_map_poses(WalkRead *r, int limit, uint8_t **out, int *out_len) {
         if (buf_u32(&bags, (uint32_t)row->seq) != 0 || buf_u32(&bags, (uint32_t)row->scan_i) != 0 ||
             buf_i64(&bags, row->utc_ms) != 0 || buf_f64(&bags, row->x) != 0 || buf_f64(&bags, row->y) != 0 ||
             buf_u32(&bags, (uint32_t)row->rssi) != 0 || buf_u32(&bags, (uint32_t)row->freq) != 0 ||
-            buf_u8(&bags, (unsigned)row->unplaced) != 0 || buf_u8(&bags, (unsigned)row->out_of_plan) != 0 ||
+            buf_u8(&bags, (unsigned)row->unplaced) != 0 ||
             put_zstr(&bags, row->frame) != 0 || put_zstr(&bags, row->level) != 0 || put_zstr(&bags, row->run) != 0 ||
             put_zstr(&bags, row->bssid) != 0 || put_zstr(&bags, row->ssid) != 0) {
             buf_free(&bags);
@@ -802,33 +1012,63 @@ int walk_map_poses(WalkRead *r, int limit, uint8_t **out, int *out_len) {
     return WALK_OK;
 }
 
+static int write_pose(Buf *bags, const MapPose *row) {
+    if (buf_u32(bags, (uint32_t)row->seq) != 0 || buf_u32(bags, (uint32_t)row->scan_i) != 0 ||
+        buf_i64(bags, row->utc_ms) != 0 || buf_f64(bags, row->x) != 0 || buf_f64(bags, row->y) != 0 ||
+        buf_u32(bags, (uint32_t)row->rssi) != 0 || buf_u32(bags, (uint32_t)row->freq) != 0 ||
+        buf_u8(bags, (unsigned)row->unplaced) != 0 ||
+        put_zstr(bags, row->frame) != 0 || put_zstr(bags, row->level) != 0 || put_zstr(bags, row->run) != 0 ||
+        put_zstr(bags, row->bssid) != 0 || put_zstr(bags, row->ssid) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
 int walk_live_poses(Walk *w, uint8_t **out, int *out_len) {
     Buf bags;
-    int i;
+    int n;
+    int left;
+    PoseChunk *chunk;
     if (w == NULL || out == NULL || out_len == NULL) return WALK_ENCODE;
-    pthread_mutex_lock(&w->lock);
+    n = __atomic_load_n(&w->nposes_pub, __ATOMIC_ACQUIRE);
+    chunk = __atomic_load_n(&w->live_head, __ATOMIC_ACQUIRE);
     buf_init(&bags);
-    if (buf_u32(&bags, (uint32_t)w->nposes) != 0) {
+    if (buf_u32(&bags, (uint32_t)n) != 0) {
         buf_free(&bags);
-        pthread_mutex_unlock(&w->lock);
         return WALK_IO;
     }
-    for (i = 0; i < w->nposes; i++) {
-        MapPose *row = &w->poses[i];
-        if (buf_u32(&bags, (uint32_t)row->seq) != 0 || buf_u32(&bags, (uint32_t)row->scan_i) != 0 ||
-            buf_i64(&bags, row->utc_ms) != 0 || buf_f64(&bags, row->x) != 0 || buf_f64(&bags, row->y) != 0 ||
-            buf_u32(&bags, (uint32_t)row->rssi) != 0 || buf_u32(&bags, (uint32_t)row->freq) != 0 ||
-            buf_u8(&bags, (unsigned)row->unplaced) != 0 || buf_u8(&bags, (unsigned)row->out_of_plan) != 0 ||
-            put_zstr(&bags, row->frame) != 0 || put_zstr(&bags, row->level) != 0 || put_zstr(&bags, row->run) != 0 ||
-            put_zstr(&bags, row->bssid) != 0 || put_zstr(&bags, row->ssid) != 0) {
-            buf_free(&bags);
-            pthread_mutex_unlock(&w->lock);
-            return WALK_IO;
+    left = n;
+    while (left > 0 && chunk != NULL) {
+        int take = left < POSE_SLOTS ? left : POSE_SLOTS;
+        int i;
+        for (i = 0; i < take; i++) {
+            if (write_pose(&bags, &chunk->row[i]) != 0) {
+                buf_free(&bags);
+                return WALK_IO;
+            }
         }
+        left -= take;
+        chunk = __atomic_load_n(&chunk->next, __ATOMIC_ACQUIRE);
     }
-    pthread_mutex_unlock(&w->lock);
     *out = bags.p;
     *out_len = bags.n;
+    return WALK_OK;
+}
+
+int walk_live_poses_into(Walk *w, uint8_t *dst, int cap, int *out_n) {
+    uint8_t *owned = NULL;
+    int n = 0;
+    int rc;
+    if (out_n) *out_n = 0;
+    rc = walk_live_poses(w, &owned, &n);
+    if (rc != WALK_OK) return rc;
+    if (out_n) *out_n = n;
+    if (dst == NULL || cap < n) {
+        free(owned);
+        return WALK_ENCODE;
+    }
+    if (n > 0) memcpy(dst, owned, (size_t)n);
+    free(owned);
     return WALK_OK;
 }
 
@@ -936,7 +1176,13 @@ int walk_jsonl_scans(const uint8_t *file, int file_len, char **out, int *out_len
             cursor += frame;
             continue;
         }
-        if (strcmp(rec->name, "scan") == 0 && walk_decode_record(rec, payload, payload_len, &val) == 0) {
+        if (strcmp(rec->name, "scan") == 0) {
+            if (walk_decode_record(rec, payload, payload_len, &val) != 0 || val == NULL) {
+                val_free(val);
+                decode_failures++;
+                cursor += frame;
+                continue;
+            }
             if (text.n > 0 && buf_u8(&text, '\n') != 0) {
                 val_free(val);
                 buf_free(&text);
@@ -961,5 +1207,152 @@ int walk_jsonl_scans(const uint8_t *file, int file_len, char **out, int *out_len
     schema_free(schema);
     *out = (char *)text.p;
     *out_len = text.n - 1;
+    return WALK_OK;
+}
+
+int walk_append_code(Walk *w, int code, const uint8_t *bag, int bag_len) {
+    const Rec *rec;
+    if (w == NULL || w->schema == NULL) return WALK_ENCODE;
+    rec = schema_code(w->schema, code);
+    if (rec == NULL) return WALK_ENCODE;
+    return walk_append_bag(w, rec->name, bag, bag_len);
+}
+
+const char *walk_type_name(Walk *w, int code) {
+    const Rec *rec;
+    if (w == NULL || w->schema == NULL) return NULL;
+    rec = schema_code(w->schema, code);
+    return rec == NULL ? NULL : rec->name;
+}
+
+static int frame_good(const uint8_t *file, size_t len, size_t at, uint32_t *length, int *type) {
+    uint32_t n;
+    const uint8_t *payload = NULL;
+    int plen = 0;
+    int kind = 0;
+    if (at + 10 > len) return 0;
+    n = ru32(file + at);
+    if ((size_t)n > (size_t)INT_MAX) return 0;
+    if (at + 10ull + n > len) return 0;
+    if (walk_check_frame(file + at, 10ull + n, &kind, &payload, &plen) != 0) return 0;
+    if (length) *length = n;
+    if (type) *type = kind;
+    return 1;
+}
+
+int walk_dump(const uint8_t *file, size_t file_len, int resync, char **out, int *out_len) {
+    int hend;
+    Schema *schema = NULL;
+    uint64_t end = 0;
+    uint64_t cursor;
+    Buf text;
+    int any = 0;
+    if (file == NULL || out == NULL || out_len == NULL) return WALK_ENCODE;
+    hend = read_published(file, file_len, NULL, &end);
+    if (hend < 0 || schema_parse((char *)file, hend, &schema) != 0) return WALK_ENCODE;
+    buf_init(&text);
+    cursor = records_begin(schema);
+    while (cursor + 10 <= end) {
+        uint32_t length = 0;
+        int type = 0;
+        const uint8_t *payload = NULL;
+        int payload_len = 0;
+        const Rec *rec;
+        Val *val = NULL;
+        if (!frame_good(file, (size_t)end, (size_t)cursor, &length, &type)) {
+            uint64_t from = cursor;
+            uint64_t at;
+            if (!resync) break;
+            at = cursor + 1;
+            while (at + 10 <= end && !frame_good(file, (size_t)end, (size_t)at, &length, &type)) at++;
+            if (at + 10 > end) {
+                if (any && buf_u8(&text, '\n') != 0) {
+                    buf_free(&text);
+                    schema_free(schema);
+                    return WALK_ENCODE;
+                }
+                if (buf_bytes(&text, "{\"skipped_from\":", 16) != 0) {
+                    buf_free(&text);
+                    schema_free(schema);
+                    return WALK_ENCODE;
+                }
+                {
+                    char num[64];
+                    snprintf(num, sizeof(num), "%llu,\"skipped_to\":%llu}", (unsigned long long)from, (unsigned long long)end);
+                    if (buf_bytes(&text, num, (int)strlen(num)) != 0) {
+                        buf_free(&text);
+                        schema_free(schema);
+                        return WALK_ENCODE;
+                    }
+                }
+                break;
+            }
+            if (any && buf_u8(&text, '\n') != 0) {
+                buf_free(&text);
+                schema_free(schema);
+                return WALK_ENCODE;
+            }
+            {
+                char num[80];
+                snprintf(num, sizeof(num), "{\"skipped_from\":%llu,\"skipped_to\":%llu}", (unsigned long long)from, (unsigned long long)at);
+                if (buf_bytes(&text, num, (int)strlen(num)) != 0) {
+                    buf_free(&text);
+                    schema_free(schema);
+                    return WALK_ENCODE;
+                }
+            }
+            any = 1;
+            cursor = at;
+            continue;
+        }
+        rec = schema_code(schema, type);
+        if (any && buf_u8(&text, '\n') != 0) {
+            buf_free(&text);
+            schema_free(schema);
+            return WALK_ENCODE;
+        }
+        any = 1;
+        if (rec == NULL) {
+            char num[64];
+            snprintf(num, sizeof(num), "{\"unknown_type\":%d}", type);
+            if (buf_bytes(&text, num, (int)strlen(num)) != 0) {
+                buf_free(&text);
+                schema_free(schema);
+                return WALK_ENCODE;
+            }
+            cursor += 10ull + length;
+            continue;
+        }
+        walk_check_frame(file + cursor, 10ull + length, &type, &payload, &payload_len);
+        if (walk_decode_record(rec, payload, payload_len, &val) != 0 || val == NULL) {
+            char num[80];
+            val_free(val);
+            decode_failures++;
+            snprintf(num, sizeof(num), "{\"decode_error\":1,\"at\":%llu}", (unsigned long long)cursor);
+            if (buf_bytes(&text, num, (int)strlen(num)) != 0) {
+                buf_free(&text);
+                schema_free(schema);
+                return WALK_ENCODE;
+            }
+            cursor += 10ull + length;
+            continue;
+        }
+        if (val_json(val, &text) != 0) {
+            val_free(val);
+            buf_free(&text);
+            schema_free(schema);
+            return WALK_ENCODE;
+        }
+        val_free(val);
+        cursor += 10ull + length;
+    }
+    if (buf_u8(&text, 0) != 0) {
+        buf_free(&text);
+        schema_free(schema);
+        return WALK_ENCODE;
+    }
+    schema_free(schema);
+    *out = (char *)text.p;
+    *out_len = text.n > 0 ? text.n - 1 : 0;
     return WALK_OK;
 }
