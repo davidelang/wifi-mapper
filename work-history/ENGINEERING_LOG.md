@@ -433,3 +433,8 @@
 - A late range for a scan that is no longer staged increments the walk summary and is not merged into the next scan.
 - An unavailable RTT radio pauses ranging and records not_available.
 - The GNSS developer-option sentence covers Android 8 through 11, which is API 26 through 30.
+
+## 2026-11-20 - pause queued RTT
+
+- Plan: sandbox/plans/walk-radio-20261120-0141-plan.md
+- A not-available pause holds groups already queued or waiting to retry. They are not started until the platform says RTT is back.

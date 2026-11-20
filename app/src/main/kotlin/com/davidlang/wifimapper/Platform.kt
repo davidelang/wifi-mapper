@@ -2720,6 +2720,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
         fun resume() {
             synchronized(lock) { paused = false }
+            pump()
         }
 
         /** True when a real ranging call was queued. Status-only rows do not wait. */
@@ -2830,7 +2831,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             try {
                 while (running) {
                     val group = synchronized(lock) {
-                        if (closed || pending.isEmpty() || inflight.isNotEmpty()) {
+                        if (closed || paused || pending.isEmpty() || inflight.isNotEmpty()) {
                             null
                         } else {
                             val next = pending.removeFirst()
@@ -2843,7 +2844,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             } finally {
                 val again = synchronized(lock) {
                     pumping = false
-                    !closed && pending.isNotEmpty() && inflight.isEmpty() && running
+                    !closed && !paused && pending.isNotEmpty() && inflight.isEmpty() && running
                 }
                 if (again) pump()
             }
@@ -2950,7 +2951,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
         }
 
-        /** The scan stays busy through the delay, then the retry is queued off this callback. */
+        /** The scan stays busy through the delay. A pause keeps the retry queued and does not start it. */
         private fun scheduleRetry(group: Group, delayMs: Long) {
             val epoch = synchronized(lock) {
                 delayedGroups += group
@@ -2963,7 +2964,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                         false
                     } else {
                         pending.addFirst(group)
-                        true
+                        !paused
                     }
                 }
                 if (queued) pump() else synchronized(lock) { lock.notifyAll() }
