@@ -371,6 +371,7 @@ class LevelMapActivity : Activity() {
         val ssid = ssidEdit.text?.toString()?.trim()?.ifEmpty { null }
         val bssid = radios.getOrNull(bssidPick.selectedItemPosition)?.bssid
         showCoverageDialog(this, heard, mode, ssid, bssid, band) { next, nextSsid, nextBssid, nextBand ->
+            if (next == ShowMode.ALL) bandPick.setSelection(0)
             modePick.setSelection(when (next) {
                 ShowMode.SSID -> 1
                 ShowMode.BSSID -> 2
@@ -578,10 +579,10 @@ class LevelMapActivity : Activity() {
             else -> setOf(Int.MIN_VALUE)
         }
         val (from, to) = selectedSpan()
-        val bands = if (signal.mode == ShowMode.BAND) {
-            signal.bands
-        } else {
-            when (bandPick.selectedItemPosition) {
+        val bands = when {
+            signal.mode == ShowMode.ALL -> emptySet()
+            signal.mode == ShowMode.BAND -> signal.bands
+            else -> when (bandPick.selectedItemPosition) {
                 1 -> setOf("2.4")
                 2 -> setOf("5")
                 3 -> setOf("6")

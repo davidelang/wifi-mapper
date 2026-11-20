@@ -1144,6 +1144,7 @@ class RecordingActivity : Activity() {
             ) -> S("Neither camera tracking nor steps will produce a path.")
             else -> S("Not recording")
         }
+        if (!mapError.isNullOrBlank()) notes += mapError!!
         notes += S("Scans: %1\$d", app.recorder.scanLines) +
             " " + S("Timeouts: %1\$d", app.recorder.scanTimeouts) +
             " " + S("Refusals: %1\$d", app.recorder.scanRefusals)
@@ -1165,7 +1166,6 @@ class RecordingActivity : Activity() {
         if (app.recorder.promptOpen) {
             notes += S("The air pressure changed. Pick the level you are on. You can pick the current level.")
         }
-        if (!mapError.isNullOrBlank()) notes += mapError!!
         statusNotes = notes
         refreshMarkChoices()
         atApButton.isEnabled = recording && !atApRunning
