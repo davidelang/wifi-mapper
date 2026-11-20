@@ -426,3 +426,10 @@
 - Work: stock scans keep a fresh window, one RTT per Multiple BSSID beacon with busy retry and not-available pause, UWB peers time out on their own, channel popup and ranging use signed wireless-regdb plus the device list.
 - First action: clock the scan window before startScan and keep only results inside it.
 - Preflight HEAD: 8ac7856b5e8115eb09daf158e162b6c090d16543
+
+## 2026-11-20 - walk radio review fixes
+
+- Plan: sandbox/plans/walk-radio-20261120-0141-plan.md
+- A late range for a scan that is no longer staged increments the walk summary and is not merged into the next scan.
+- An unavailable RTT radio pauses ranging and records not_available.
+- The GNSS developer-option sentence covers Android 8 through 11, which is API 26 through 30.

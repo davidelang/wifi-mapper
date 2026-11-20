@@ -456,7 +456,7 @@ class WalkRecorder(
             obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
         }
         judged.forEach { distinct += it.bssid }
-        staged = StagedScan(clocks, judged, location, association, cached, resultsUpdated, requestedUs, how, durationUs, dropped)
+        staged = StagedScan(clocks, judged, location, association, cached, resultsUpdated, requestedUs, how, durationUs, dropped, scanLines)
         uwbAccept = true
         uwbBuf.clear()
         uwbExpected.clear()
@@ -637,10 +637,10 @@ class WalkRecorder(
     }
 
     @Synchronized
-    fun noteRtt(clocks: Clocks, bssid: String, fix: RttFix, location: LocationSnapshot?) {
+    fun noteRtt(clocks: Clocks, bssid: String, fix: RttFix, location: LocationSnapshot?, scanSeq: Int? = null) {
         check(session != null) { "no open run" }
         val held = staged
-        if (held == null) {
+        if (held == null || (scanSeq != null && scanSeq != held.seq)) {
             lateRtt += 1
             return
         }
@@ -1655,6 +1655,7 @@ class WalkRecorder(
         val how: String?,
         val durationUs: Long?,
         val dropped: Int?,
+        val seq: Int,
     )
 }
 

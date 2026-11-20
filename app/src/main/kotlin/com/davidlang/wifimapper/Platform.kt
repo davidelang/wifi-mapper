@@ -2724,13 +2724,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
         /** True when a real ranging call was queued. Status-only rows do not wait. */
         fun submit(scanSeq: Int, rows: List<PendingAp>, scanSnap: LocationSnapshot?): Boolean {
-            val pausedNow = synchronized(lock) { paused }
             val available = try {
                 rtt?.isAvailable == true
             } catch (_: Throwable) {
                 false
             }
-            if (!available && !pausedNow) return false
+            val pausedNow = synchronized(lock) {
+                if (!available) paused = true
+                paused
+            }
             val stopped = synchronized(lock) { stoppedBssids.toSet() }
             val members = rows.map { row ->
                 RadioMember(
@@ -2740,7 +2742,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     responder = row.responder != null,
                 )
             }
-            val assignments = planRadioRanges(members, stopped, pausedNow || !available)
+            val assignments = planRadioRanges(members, stopped, pausedNow)
             val byBssid = HashMap<String, PendingAp>()
             for (row in rows) byBssid[row.obs.bssid.lowercase()] = row
             val rangePeers = ArrayList<PendingAp>()
@@ -3016,7 +3018,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             remember(scanSeq, bssid, fix)
             val now = clocks()
             val location = snap ?: trailSnapshot()
-            recorder.guardWrite { recorder.noteRtt(now, bssid, fix, location) }
+            recorder.guardWrite { recorder.noteRtt(now, bssid, fix, location, scanSeq) }
             if (attempt) recorder.guardWrite { recorder.addRttAttempt(now, bssid, fix) }
         }
 

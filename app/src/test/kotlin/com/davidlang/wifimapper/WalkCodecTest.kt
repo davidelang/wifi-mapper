@@ -857,6 +857,27 @@ class WalkCodecTest {
     }
 
     @Test
+    fun lateRttAfterTheNextScanIsCountedNotMerged() {
+        val h = harness()
+        try {
+        val level = h.recorder.createLevel(null)
+        h.recorder.start(level, info(), clocks())
+        val first = h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -40, 2412, 1L)), null)
+        h.recorder.commitStaged()
+        val second = h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -41, 2412, 2L)), null)
+        h.recorder.noteRtt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "success", distanceM = 2.0), null, second)
+        h.recorder.noteRtt(clocks(), "bb:bb:bb:bb:bb:02", RttFix(status = "fail"), null, second)
+        h.recorder.noteRtt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "success", distanceM = 9.0), null, first)
+        assertEquals(1, h.recorder.lateRtt)
+        h.recorder.commitStaged()
+        val scan = h.recorder.recordedLines().last { it.type == "scan" }
+        assertEquals(2.0, scan.bssids!!.single().rtt!!.distanceM!!, 0.0)
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun positionTrailBracketsAtTheRangingTime() {
         assertEquals(500L, WalkConstants.POSITION_INTERVAL_MS)
         assertEquals(2_000_000_000L, WalkConstants.SOURCE_MAX_AGE_NS)

@@ -965,7 +965,7 @@ class RecordingActivity : Activity() {
             StartupRowKind.THROTTLE -> throttleScreenText(Build.VERSION.SDK_INT, true)
             StartupRowKind.ARCORE_NOT_INSTALLED -> S("ARCore is not installed.")
             StartupRowKind.ARCORE_TOO_OLD -> S("ARCore is too old.")
-            StartupRowKind.GNSS_FULL -> S("On Android 8 through 10, turn on Developer options, then Force full GNSS measurements. This app cannot see whether that option is on.")
+            StartupRowKind.GNSS_FULL -> S("On Android 8 through 11, turn on Developer options, then Force full GNSS measurements. This app cannot see whether that option is on.")
             StartupRowKind.MOBILE_DATA -> S("A correction host is set. Turn on Developer options, Networking, Mobile data always active. This app does not change that setting.")
         }
     }
