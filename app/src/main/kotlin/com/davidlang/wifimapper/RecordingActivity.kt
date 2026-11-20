@@ -150,6 +150,7 @@ class RecordingActivity : Activity() {
                 notice = null
                 app.endRecording()
                 refresh()
+                armScanClock()
             } else {
                 onStartClicked()
             }
@@ -398,8 +399,7 @@ class RecordingActivity : Activity() {
         refreshStartupChecks()
         applyScreen()
         refresh()
-        scanClock.removeCallbacks(scanClockTick)
-        if (app.recorder.openRunId != null) scanClock.postDelayed(scanClockTick, 250)
+        armScanClock()
     }
 
     override fun onPause() {
@@ -655,6 +655,7 @@ class RecordingActivity : Activity() {
         reloadLevels(id)
         refresh()
         applyScreen()
+        armScanClock()
     }
 
     private fun useLevel() {
@@ -1520,6 +1521,13 @@ class RecordingActivity : Activity() {
         findViewById<View>(R.id.page_prepare).visibility = if (page == "prepare") View.VISIBLE else View.GONE
         findViewById<View>(R.id.page_settings).visibility = if (page == "settings") View.VISIBLE else View.GONE
         closeDrawer()
+    }
+
+    /** Start is already resumed, so the countdown cannot wait for the next onResume. */
+    private fun armScanClock() {
+        if (!::scanClock.isInitialized || isDestroyed) return
+        scanClock.removeCallbacks(scanClockTick)
+        if (app.recorder.openRunId != null) scanClock.postDelayed(scanClockTick, 250)
     }
 
     private fun onScanClockTick() {
