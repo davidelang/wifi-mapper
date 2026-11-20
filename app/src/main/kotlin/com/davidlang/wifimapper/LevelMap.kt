@@ -458,10 +458,11 @@ internal fun drawPlace(line: RecordedLine, index: PlacementIndex? = null): Place
     return Placed(px, py, raw.frame, raw.key, weakDashed(line, raw.key, index, placement), unanchored)
 }
 
-/** Same frame key the live pose handoff stores. Kind 1 is ARCore, kind 2 is steps. */
+/** Same frame key the live pose handoff stores. Kind 1 is ARCore, kind 2 is steps, kind 3 is venue coordinates. */
 internal fun livePoseFrame(kind: Double, generation: Double): String? = when (kind) {
     1.0 -> "ar:" + generation.toLong()
     2.0 -> "steps"
+    3.0 -> "venue"
     else -> null
 }
 

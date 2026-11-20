@@ -89,8 +89,14 @@ static void publish_pose(const AnchorRange *rows, int n) {
         packed[i * 4 + 3] = rows[i].sigma;
     }
     ok = walk_anchor_pose_solve(packed, n, &x, &y);
+    if (!ok) return;
+    /* Kind 1 and 2 are the walk pose. Kind 3 is venue coordinates and must not replace them. */
+    {
+        double cur[16];
+        if (walk_pos_read(cur, 16) == 1 && cur[0] == 1.0 && (cur[4] == 1.0 || cur[4] == 2.0)) return;
+    }
     memset(fields, 0, sizeof(fields));
-    fields[0] = ok ? 1 : 0;
+    fields[0] = 1;
     fields[1] = x;
     fields[2] = y;
     fields[4] = 3;

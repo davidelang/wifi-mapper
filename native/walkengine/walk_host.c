@@ -948,6 +948,13 @@ int main(int argc, char **argv) {
             usleep(1000);
         }
         expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "pose thread publishes the anchor pose");
+        {
+            double arpose[6] = {1, 5, 6, 0, 1, 2};
+            walk_pos_publish(arpose, 6);
+            walk_pos_anchor_offer(anchors, 2);
+            for (spins = 0; spins < 200; spins++) usleep(1000);
+            expect(walk_pos_read(pose, 6) == 1 && pose[4] == 1 && pose[1] == 5, "anchor pose leaves an AR pose");
+        }
         walk_pos_anchor_stop();
     }
     free(file);

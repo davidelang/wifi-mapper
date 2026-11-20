@@ -464,3 +464,8 @@
 
 - Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
 - The duplicate notice stays when a venue file opens. A planned row does not remain beside a real position. A public BLE address matches. A ranged BSSID is stored with the place settings for unknown z and the at-AP offset.
+
+## 2026-11-20 - venue pose handoff and live solve
+
+- Plan: sandbox/plans/venue-and-display-20261120-0141-plan.md
+- An anchor pose is kind 3 in venue coordinates and does not replace an AR or steps pose. A live solve snapshots the open cache and does not hold that lock across the placement pass.

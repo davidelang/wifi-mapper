@@ -67,7 +67,11 @@ class StretchPlaceTest {
         assertEquals(7.0, moved.second, 1e-6)
         assertEquals("ar:3", livePoseFrame(1.0, 3.0))
         assertEquals("steps", livePoseFrame(2.0, 0.0))
+        assertEquals("venue", livePoseFrame(3.0, 0.0))
         assertNull(livePoseFrame(0.0, 0.0))
+        val venuePhone = placedPhone(8.0, 9.0, "venue", "r", "L", steps)
+        assertEquals(8.0, venuePhone!!.first, 0.0)
+        assertEquals(9.0, venuePhone.second, 0.0)
     }
 
     @Test
