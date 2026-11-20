@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static int failures;
 
@@ -930,8 +931,9 @@ int main(int argc, char **argv) {
         expect(ax > 0.8 && ax < 1.2 && ay > -0.3 && ay < 0.3, "two ranges meet");
         memset(pose, 0, sizeof(pose));
         walk_pos_anchor_offer(anchors, 2);
-        for (spins = 0; spins < 4000; spins++) {
+        for (spins = 0; spins < 200; spins++) {
             if (walk_pos_read(pose, 6) == 1 && pose[4] == 3) break;
+            usleep(1000);
         }
         expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "pose thread publishes the anchor pose");
         walk_pos_anchor_stop();

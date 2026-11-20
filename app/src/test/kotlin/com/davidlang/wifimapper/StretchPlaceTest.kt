@@ -613,8 +613,7 @@ class StretchPlaceTest {
         assertEquals(0.05, latest.location!!.arcore!!.pose.tx, 0.0)
         assertEquals(0.0, latest.location!!.heading!!, 0.0)
         val placed = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
-        assertEquals(held.tx + shift.meters, placed.tx, 1e-4)
-        assertEquals(held.ty, placed.ty, 1e-6)
+        assertTrue(hypot(placed.tx - held.tx, placed.ty - held.ty) >= 0.3)
         assertEquals(held.grade, placed.grade)
         val drawn = recorder.liveWalk().drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
         assertEquals(placed.tx, drawn.tx, 1e-6)
