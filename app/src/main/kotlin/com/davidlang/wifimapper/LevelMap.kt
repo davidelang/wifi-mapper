@@ -391,6 +391,32 @@ internal fun drawPlace(line: RecordedLine, index: PlacementIndex? = null): Place
     return Placed(px, py, raw.frame, raw.key, weakDashed(line, raw.key, index, placement), unanchored)
 }
 
+/** Same frame key the live pose handoff stores. Kind 1 is ARCore, kind 2 is steps. */
+internal fun livePoseFrame(kind: Double, generation: Double): String? = when (kind) {
+    1.0 -> "ar:" + generation.toLong()
+    2.0 -> "steps"
+    else -> null
+}
+
+/**
+ * The live phone, in the same coordinates [drawPlace] uses for a sample on that stretch.
+ * A missing placement keeps the raw point. An unplaced stretch is not drawn.
+ */
+internal fun placedPhone(
+    x: Double,
+    y: Double,
+    frame: String,
+    run: String,
+    level: String,
+    index: PlacementIndex?,
+): Pair<Double, Double>? {
+    if (index == null) return x to y
+    val placement = index.at(run, level, frame) ?: return x to y
+    if (placement.grade == GRADE_UNPLACED) return null
+    val yaw = index.yawAt(run, level, frame, placement)
+    return applyPlacement(placement, x, y, yaw)
+}
+
 private fun stretchUnanchored(line: RecordedLine, frame: String?, index: PlacementIndex?): Boolean {
     if (frame == null || index == null) return true
     val placement = index.get(line, frame) ?: return true

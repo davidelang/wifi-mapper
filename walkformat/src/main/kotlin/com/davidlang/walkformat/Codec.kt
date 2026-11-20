@@ -173,8 +173,9 @@ data class Snapshot(val pages: List<PageView>, val pending: List<ByteArray>)
 
 class WalkWriter(val file: File, val header: Header) {
     private val lock = Any()
-    private var handle: Long = 0
-    private var closed = false
+    private val liveLock = Any()
+    @Volatile private var handle: Long = 0
+    @Volatile private var closed = false
     private var scratch = ByteBuffer.allocateDirect(65536).order(ByteOrder.LITTLE_ENDIAN)
     private var liveBuf = ByteBuffer.allocateDirect(65536).order(ByteOrder.LITTLE_ENDIAN)
     var lateAppends: Int = 0
@@ -214,13 +215,15 @@ class WalkWriter(val file: File, val header: Header) {
     }
 
     fun close(fsync: Boolean = true) {
-        synchronized(lock) {
-            val open = handle
-            handle = 0
-            closed = true
-            if (open != 0L) {
-                Engine.sync(open, if (fsync) 1 else 0)
-                Engine.close(open)
+        synchronized(liveLock) {
+            synchronized(lock) {
+                val open = handle
+                handle = 0
+                closed = true
+                if (open != 0L) {
+                    Engine.sync(open, if (fsync) 1 else 0)
+                    Engine.close(open)
+                }
             }
         }
     }
@@ -228,11 +231,13 @@ class WalkWriter(val file: File, val header: Header) {
     fun snapshot(): Snapshot = Snapshot(emptyList(), emptyList())
 
     fun <T> readLive(block: (ByteBuffer) -> T): T? {
-        synchronized(lock) {
+        val h = handle
+        if (closed || h == 0L) return null
+        synchronized(liveLock) {
             if (closed || handle == 0L) return null
             var cap = liveBuf.capacity()
             while (true) {
-                val n = Engine.livePoses(handle, liveBuf, cap)
+                val n = Engine.livePoses(h, liveBuf, cap)
                 if (n < 0) {
                     if (-n <= cap) return null
                     cap = -n

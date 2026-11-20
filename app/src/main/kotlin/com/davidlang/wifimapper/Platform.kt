@@ -1192,12 +1192,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 poseFields[1] = ar.pose.tx
                 poseFields[2] = ar.pose.tz
                 poseFields[3] = snap.heading ?: 0.0
+                poseFields[4] = 1.0
+                poseFields[5] = ar.generation.toDouble()
             }
             steps != null -> {
                 poseFields[0] = 1.0
                 poseFields[1] = steps.x
                 poseFields[2] = steps.y
                 poseFields[3] = snap.heading ?: 0.0
+                poseFields[4] = 2.0
             }
         }
         com.davidlang.walkformat.Engine.publishPosition(poseFields)

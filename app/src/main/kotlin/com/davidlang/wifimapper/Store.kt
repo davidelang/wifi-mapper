@@ -829,13 +829,19 @@ class WalkRecorder(
     fun liveIndex(): PlacementIndex? = publishedPlace.index
 
     /** Scan poses and marks for this draw. The list is not kept. The 2 Hz trail is not drawn. */
-    fun drawSnapshot(): List<RecordedLine> = synchronized(this) {
-        val poses = session?.livePoses()
+    fun drawSnapshot(): List<RecordedLine> {
+        val open: WalkSession?
+        val marks: List<RecordedLine>
+        synchronized(this) {
+            open = session
+            marks = ArrayList(markLines)
+        }
+        val poses = open?.livePoses()
         val scans = if (poses == null) emptyList() else posesToScanLines(decodeMappedPoses(poses))
-        val out = ArrayList<RecordedLine>(scans.size + markLines.size)
+        val out = ArrayList<RecordedLine>(scans.size + marks.size)
         out.addAll(scans)
-        out.addAll(markLines)
-        out
+        out.addAll(marks)
+        return out
     }
 
     @Synchronized

@@ -1560,11 +1560,10 @@ class RecordingActivity : Activity() {
 
     private fun refreshMap() {
         val pose = DoubleArray(16)
-        val phone = if (com.davidlang.walkformat.Engine.readPosition(pose) == 1 && pose[0] == 1.0) {
-            pose[1] to pose[2]
-        } else {
-            null
-        }
+        val readOk = com.davidlang.walkformat.Engine.readPosition(pose) == 1 && pose[0] == 1.0
+        val phoneX = if (readOk) pose[1] else 0.0
+        val phoneY = if (readOk) pose[2] else 0.0
+        val phoneFrame = if (readOk) livePoseFrame(pose[4], pose[5]) else null
         if (app.recorder.suppressTrail) return
         val runId = app.recorder.openRunId
         val levelId = app.recorder.levelId
@@ -1605,7 +1604,8 @@ class RecordingActivity : Activity() {
         }
         if (runId == null || levelId == null) {
             mapView.follow = following
-            mapView.show(LevelDrawing.EMPTY, thresholds, phone = phone)
+            val here = if (phoneFrame == null) null else placedPhone(phoneX, phoneY, phoneFrame, "", "", null)
+            mapView.show(LevelDrawing.EMPTY, thresholds, phone = here)
             updateChoices(HeardLists(emptyList(), emptyList()))
             return
         }
@@ -1634,7 +1634,11 @@ class RecordingActivity : Activity() {
                     drawn
                 }
                 val names = heardChoices(parsed, query.hiddenSsids, query.hiddenBssids)
-                val marker = phone
+                val marker = if (phoneFrame == null) {
+                    null
+                } else {
+                    placedPhone(phoneX, phoneY, phoneFrame, runId, levelId, index)
+                }
                 runOnUiThread {
                     if (gen != mapGen || isDestroyed) return@runOnUiThread
                     mapView.follow = following

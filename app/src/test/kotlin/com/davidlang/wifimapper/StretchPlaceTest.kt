@@ -47,6 +47,27 @@ class StretchPlaceTest {
         assertTrue(drawLevel(attached, "L", MapQuery(ShowMode.NONE)).samples.isEmpty())
         assertEquals(0.0, lines[1].location!!.arcore!!.pose.tx, 0.0)
         assertEquals(1, lines[1].toJson().getInt("v"))
+        val phone = placedPhone(0.0, 0.0, "ar:1", "r", "L", index)
+        assertEquals(early.x, phone!!.first, 1e-6)
+        assertEquals(early.y, phone.second, 1e-6)
+        val raw = placedPhone(0.0, 0.0, "ar:1", "r", "L", null)
+        assertEquals(0.0, raw!!.first, 0.0)
+        assertEquals(0.0, raw.second, 0.0)
+        val lost = placementIndexFrom(
+            emptyList(),
+            mapOf(StretchRef("r", "L", "ar:1") to StretchPlacement(1, "ar:1", GRADE_UNPLACED, 10.0, 0.0, 1.0)),
+        )
+        assertNull(placedPhone(1.0, 2.0, "ar:1", "r", "L", lost))
+        val steps = placementIndexFrom(
+            emptyList(),
+            mapOf(StretchRef("r", "L", "steps") to StretchPlacement(1, "steps", GRADE_STRONG, 4.0, 5.0, 1.0, yawRad = 0.0)),
+        )
+        val moved = placedPhone(1.0, 2.0, "steps", "r", "L", steps)
+        assertEquals(5.0, moved!!.first, 1e-6)
+        assertEquals(7.0, moved.second, 1e-6)
+        assertEquals("ar:3", livePoseFrame(1.0, 3.0))
+        assertEquals("steps", livePoseFrame(2.0, 0.0))
+        assertNull(livePoseFrame(0.0, 0.0))
     }
 
     @Test
