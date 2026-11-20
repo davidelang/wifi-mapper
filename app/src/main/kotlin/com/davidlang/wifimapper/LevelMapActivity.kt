@@ -1761,9 +1761,7 @@ class LevelMapActivity : Activity() {
             venueBind = false
         }
         venueMissing = missing
-        if (missing && this::residualView.isInitialized) {
-            residualView.text = S("That venue file is missing.")
-        }
+        showVenueDuplicate(map, missing)
         if (selectedStretch == null) {
             similarity = venueSimByLevel[level] ?: Similarity.IDENTITY
             if (this::moveEast.isInitialized) writeMoveFields()
@@ -1785,7 +1783,19 @@ class LevelMapActivity : Activity() {
         venueSimByLevel.remove(level)
         if (selectedStretch == null) similarity = Similarity.IDENTITY
         venueKnown.text = unplacedVenueNote(map.radios)
+        showVenueDuplicate(map, false)
         render()
+    }
+
+    private fun showVenueDuplicate(map: VenueMap, missing: Boolean) {
+        if (!this::residualView.isInitialized) return
+        val notice = venueDuplicateNotice()
+        val duplicate = map.duplicate || sameKindDuplicate(map.entries)
+        when {
+            missing -> residualView.text = S("That venue file is missing.")
+            duplicate -> residualView.text = notice
+            residualView.text == notice -> residualView.text = ""
+        }
     }
 
     private fun selectedVenueDoc(): VenueDoc? {

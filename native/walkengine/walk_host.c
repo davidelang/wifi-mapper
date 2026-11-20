@@ -698,6 +698,16 @@ int main(int argc, char **argv) {
     expect(walk_stop_mean(fixes, 1, 1, 30, 10, &mean) == WALK_OK, "one bare");
     expect(!mean.ok && !isfinite(mean.accuracy), "one fix with no sigma is not an anchor");
     memset(fixes, 0, sizeof(fixes));
+    fixes[0].east = 1;
+    fixes[0].north = 2;
+    fixes[0].alt = 8;
+    fixes[0].v_sigma = 1.5;
+    fixes[0].has_alt = 1;
+    fixes[0].has_v_sigma = 1;
+    fixes[0].time_ms = 0;
+    expect(walk_stop_mean(fixes, 1, 1, 30, 10, &mean) == WALK_OK, "vertical alone");
+    expect(!mean.ok && !isfinite(mean.accuracy) && mean.has_alt && mean.vertical_accuracy == 1.5, "vertical sigma stands without a horizontal anchor");
+    memset(fixes, 0, sizeof(fixes));
     fixes[0].east = 0;
     fixes[0].sigma = 2;
     fixes[0].has_sigma = 1;

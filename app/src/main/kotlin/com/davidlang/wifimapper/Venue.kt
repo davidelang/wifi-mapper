@@ -55,27 +55,13 @@ data class VenueMap(
         if (entries.isNotEmpty()) {
             val entryJson = JSONArray()
             for (entry in entries) entryJson.put(entryToJson(entry))
-            return JSONObject().put("ssids", ssidJson).put("entries", entryJson)
+            val root = JSONObject().put("ssids", ssidJson).put("entries", entryJson)
+            val unplaced = radios.filter { !it.placed }
+            if (unplaced.isNotEmpty()) root.put("radios", radiosJson(unplaced))
+            putBle(root, ble)
+            return root
         }
-        val radioJson = JSONArray()
-        for (radio in radios) {
-            val members = JSONArray()
-            for (member in radio.members) members.put(member)
-            val names = JSONArray()
-            for (ssid in radio.ssids) names.put(ssid)
-            val row = JSONObject()
-                .put("bssid", radio.bssid)
-                .put("members", members)
-                .put("ssids", names)
-            if (radio.placed) {
-                row.put("x", radio.x)
-                    .put("y", radio.y)
-                    .put("radius_m", radio.radiusM)
-                    .put("estimate", radio.estimate)
-            }
-            if (radio.sourceRun.isNotEmpty()) row.put("source_run", radio.sourceRun)
-            radioJson.put(row)
-        }
+        val radioJson = radiosJson(radios)
         val gpsJson = JSONArray()
         for (fix in gps) {
             gpsJson.put(
@@ -92,17 +78,7 @@ data class VenueMap(
             .put("ssids", ssidJson)
             .put("radios", radioJson)
             .put("gps", gpsJson)
-        if (ble.isNotEmpty()) {
-            val bleJson = JSONArray()
-            for (row in ble) {
-                val item = JSONObject().put("address", row.address)
-                if (row.x != null && row.y != null && row.x.isFinite() && row.y.isFinite()) {
-                    item.put("x", row.x).put("y", row.y)
-                }
-                bleJson.put(item)
-            }
-            root.put("ble", bleJson)
-        }
+        putBle(root, ble)
         return root
     }
 
@@ -162,9 +138,13 @@ data class VenueMap(
             }
             val entries = parseEntryList(root)
             if (entries != null) {
+                val anchors = anchorRadios(entries, null)
+                val placed = HashSet<String>()
+                for (radio in anchors) placed += venueRadioMacs(radio)
+                val unplaced = radios.filter { radio -> !radio.placed && venueRadioMacs(radio).none { it in placed } }
                 return VenueMap(
                     ssids,
-                    anchorRadios(entries, null),
+                    (anchors + unplaced).sortedBy { it.bssid },
                     gpsEntriesOf(entries),
                     ble,
                     entries,
@@ -174,6 +154,42 @@ data class VenueMap(
             return VenueMap(ssids, radios, fixes, ble)
         }
     }
+}
+
+private fun radiosJson(radios: List<VenueRadio>): JSONArray {
+    val radioJson = JSONArray()
+    for (radio in radios) {
+        val members = JSONArray()
+        for (member in radio.members) members.put(member)
+        val names = JSONArray()
+        for (ssid in radio.ssids) names.put(ssid)
+        val row = JSONObject()
+            .put("bssid", radio.bssid)
+            .put("members", members)
+            .put("ssids", names)
+        if (radio.placed) {
+            row.put("x", radio.x)
+                .put("y", radio.y)
+                .put("radius_m", radio.radiusM)
+                .put("estimate", radio.estimate)
+        }
+        if (radio.sourceRun.isNotEmpty()) row.put("source_run", radio.sourceRun)
+        radioJson.put(row)
+    }
+    return radioJson
+}
+
+private fun putBle(root: JSONObject, ble: List<VenueBle>) {
+    if (ble.isEmpty()) return
+    val bleJson = JSONArray()
+    for (row in ble) {
+        val item = JSONObject().put("address", row.address)
+        if (row.x != null && row.y != null && row.x.isFinite() && row.y.isFinite()) {
+            item.put("x", row.x).put("y", row.y)
+        }
+        bleJson.put(item)
+    }
+    root.put("ble", bleJson)
 }
 
 private fun parseVenueRadio(row: JSONObject): VenueRadio? {

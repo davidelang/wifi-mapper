@@ -1136,7 +1136,7 @@ static Constraint stop_constraint(const vector<FixObs> &fixes, const Settings &s
     c.gps = true;
     c.utc = min_utc;
     c.still = true;
-    if (mean_ok && mean.has_alt) c.vertical = D::yes(mean.vertical_accuracy);
+    if (mean.has_alt) c.vertical = D::yes(mean.vertical_accuracy);
     return c;
 }
 

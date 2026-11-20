@@ -61,10 +61,16 @@ data class SlantRegion(
 fun venueDuplicateNotice(): String =
     S("This venue file has more than one entry of the same kind for one device.")
 
-/** Public or static Bluetooth address. A random address does not match. */
+/**
+ * Public or static Bluetooth address. A random private address does not match.
+ * Top bits 00 and 01 are private even when the universal bit is clear. Top bits 11 are static.
+ */
 fun bleAddressStable(address: String): Boolean {
     val mac = realMac(address) ?: return false
     val first = mac.substring(0, 2).toIntOrNull(16) ?: return false
+    val top = first and 0xC0
+    if (top == 0x00 || top == 0x40) return false
+    if (top == 0xC0) return true
     return first and 0x02 == 0
 }
 
@@ -184,9 +190,9 @@ fun foldVenueEntry(entries: List<VenueEntry>, incoming: VenueEntry, mergeM: Doub
     return VenueFold(out, sameKindDuplicate(out))
 }
 
-/** Keeps every floor already stored and folds [built] onto [mapId]. Does not average two mapped positions. */
+/** Keeps every stored entry, including this floor, and folds [built] on top. Does not average two mapped positions. */
 fun mergeVenueFloors(existing: VenueMap, built: VenueMap, mapId: String, mergeM: Double): VenueMap {
-    var entries = existing.entries.filter { it.mapId != mapId }
+    var entries = existing.entries.toList()
     var duplicate = false
     val incoming = built.entries.map { if (it.mapId.isEmpty()) it.copy(mapId = mapId) else it }
     for (row in incoming) {

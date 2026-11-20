@@ -461,11 +461,6 @@ extern "C" void walk_place_unbind(void *walk) {
     }
 }
 
-static bool path_ends(const string &path, const char *suffix) {
-    size_t n = std::strlen(suffix);
-    return path.size() >= n && path.compare(path.size() - n, n, suffix) == 0;
-}
-
 static void push_synthetics(vector<Line> &dst, const Line &line) {
     if (line.type != "scan") return;
     int n = 0;
@@ -504,10 +499,6 @@ extern "C" void walk_place_note(void *walk, const char *type, const uint8_t *bag
     auto it = g_walk_path.find(walk);
     if (it == g_walk_path.end()) return;
     const string &path = it->second;
-    if (track_type(line.type) && path_ends(path, ".track")) {
-        string wm = path.substr(0, path.size() - 6) + ".wm";
-        if (g_open.count(wm)) g_lines[wm].push_back(line);
-    }
     g_lines[path].push_back(line);
     push_synthetics(g_lines[path], g_lines[path].back());
 }
@@ -568,15 +559,25 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
         root = vmap();
     }
     string key(wm_path);
+    vector<Line> pass = lines_of_list(getm(root, "lines"), NULL);
+    vector<Line> noted;
+    for (const Line &line : pass) {
+        if (track_type(line.type)) noted.push_back(line);
+    }
     {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_open.count(key)) {
-            int rc = solve_prepared(g_lines[key], venues_of(root), settings_of(root), root, out, out_len);
+            vector<Line> &cached = g_lines[key];
+            size_t keep = cached.size();
+            cached.insert(cached.end(), noted.begin(), noted.end());
+            int rc = solve_prepared(cached, venues_of(root), settings_of(root), root, out, out_len);
+            cached.resize(keep);
             val_free(root);
             return rc;
         }
     }
     vector<Line> lines = carried(lines_for_path(key));
+    lines.insert(lines.end(), noted.begin(), noted.end());
     int rc = solve_prepared(lines, venues_of(root), settings_of(root), root, out, out_len);
     val_free(root);
     return rc;

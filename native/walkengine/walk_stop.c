@@ -186,36 +186,34 @@ int walk_stop_mean(const StopFix *fixes, int n, int estimated, double tau_s, int
             free(rows);
             return WALK_OK;
         }
-        /* One fix with no σ is not an anchor. Accuracy stays absent, never 0. */
+        /* One fix with no σ is not an anchor. Accuracy stays absent, never 0. Altitude still folds. */
+        if (tau_s <= 0) tau_s = 30;
         if (!weighted && use < 2) {
             out->east = east[0];
             out->north = north[0];
             out->n = use;
             out->ok = 0;
-            free(east);
-            free(rows);
-            return WALK_OK;
+        } else {
+            mean_dt = dt_n > 0 ? dt_sum / dt_n : tau_s;
+            rho_floor = exp(-mean_dt / tau_s);
+            rho = series_rho(east, north, use, 1, rho_floor, estimated, min_fixes);
+            mean_axis(east, w, use, weighted, &e_mean, &e_sigma, &e_rms, rho);
+            mean_axis(north, w, use, weighted, &n_mean, &n_sigma, &n_rms, rho);
+            out->east = e_mean;
+            out->north = n_mean;
+            out->accuracy = e_sigma > n_sigma ? e_sigma : n_sigma;
+            out->n = use;
+            n_w = n_weight(w, use, weighted);
+            if (n_w < 1) n_w = 1;
+            n_eff = n_w * (1.0 - rho) / (1.0 + rho);
+            if (n_eff < 1) n_eff = 1;
+            if (n_eff > n_w) n_eff = n_w;
+            out->n_eff = n_eff;
+            out->rho = rho;
+            out->span_s = m >= 2 ? (double)(rows[m - 1].time_ms - rows[0].time_ms) / 1000.0 : 0;
+            out->unweighted = weighted ? 0 : 1;
+            out->ok = 1;
         }
-        mean_dt = dt_n > 0 ? dt_sum / dt_n : (tau_s > 0 ? tau_s : 30);
-        if (tau_s <= 0) tau_s = 30;
-        rho_floor = exp(-mean_dt / tau_s);
-        rho = series_rho(east, north, use, 1, rho_floor, estimated, min_fixes);
-        mean_axis(east, w, use, weighted, &e_mean, &e_sigma, &e_rms, rho);
-        mean_axis(north, w, use, weighted, &n_mean, &n_sigma, &n_rms, rho);
-        out->east = e_mean;
-        out->north = n_mean;
-        out->accuracy = e_sigma > n_sigma ? e_sigma : n_sigma;
-        out->n = use;
-        n_w = n_weight(w, use, weighted);
-        if (n_w < 1) n_w = 1;
-        n_eff = n_w * (1.0 - rho) / (1.0 + rho);
-        if (n_eff < 1) n_eff = 1;
-        if (n_eff > n_w) n_eff = n_w;
-        out->n_eff = n_eff;
-        out->rho = rho;
-        out->span_s = m >= 2 ? (double)(rows[m - 1].time_ms - rows[0].time_ms) / 1000.0 : 0;
-        out->unweighted = weighted ? 0 : 1;
-        out->ok = 1;
         {
             int au = 0;
             int alt_weighted = 0;

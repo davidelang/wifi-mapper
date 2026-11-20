@@ -1756,6 +1756,89 @@ class LevelMapTest {
         assertEquals(S("Next scan in %1\$d s", 3), scanClockLabel(ScanClock(ScanPhase.PAUSING, 2500L), 0L))
     }
 
+    @Test
+    fun aSavedFloorKeepsPriorEntriesAndPrivateBleDoesNotMatch() {
+        assertFalse(bleAddressStable("40:00:00:00:00:01"))
+        assertFalse(bleAddressStable("00:11:22:33:44:55"))
+        assertTrue(bleAddressStable("c0:11:22:33:44:55"))
+        assertTrue(bleAddressStable("80:11:22:33:44:55"))
+        val random = VenueEntry(
+            id = "ble-a",
+            mapId = "L",
+            x = 0.0,
+            y = 0.0,
+            sigmaH = 1.0,
+            kind = "measured",
+            ble = "40:00:00:00:00:01",
+        )
+        assertEquals("id:ble-a", venueMatchKey(random))
+        val planned = VenueEntry(
+            id = "plan",
+            mapId = "L",
+            x = 1.0,
+            y = 1.0,
+            sigmaH = 1.0,
+            kind = "planned",
+            bssid = "aa:aa:aa:aa:aa:01",
+        )
+        val prior = VenueEntry(
+            id = "old",
+            mapId = "L",
+            x = 0.0,
+            y = 0.0,
+            sigmaH = 2.0,
+            kind = "measured",
+            bssid = "bb:bb:bb:bb:bb:02",
+            observations = listOf(VenueObservation(0.0, 0.0, null, 2.0, null, 1L, "old")),
+        )
+        val again = prior.copy(
+            id = "new",
+            x = 5.0,
+            sigmaH = 1.0,
+            observations = listOf(VenueObservation(5.0, 0.0, null, 1.0, null, 2L, "new")),
+        )
+        val other = prior.copy(id = "other", bssid = "cc:cc:cc:cc:cc:03", x = 9.0, sigmaH = 3.0)
+        val existing = VenueMap(
+            listOf("hall"),
+            listOf(VenueRadio("dd:dd:dd:dd:dd:04", listOf("dd:dd:dd:dd:dd:04"), emptyList(), 0.0, 0.0, 0.0, false, "", placed = false)),
+            emptyList(),
+            listOf(VenueBle("80:11:22:33:44:55", 1.0, 2.0)),
+            listOf(planned, prior, other),
+        )
+        val built = VenueMap(listOf("hall"), emptyList(), emptyList(), entries = listOf(again))
+        val merged = mergeVenueFloors(existing, built, "L", 0.3)
+        assertTrue(merged.entries.any { it.kind == "planned" && it.id == "plan" })
+        assertTrue(merged.entries.any { it.id == "other" })
+        val kept = merged.entries.single { it.bssid == "bb:bb:bb:bb:bb:02" && it.kind == "measured" }
+        assertEquals(2, kept.observations.size)
+        assertEquals(5.0, kept.x, 0.0)
+        val pair = listOf(prior, prior.copy(id = "second", x = 4.0, sigmaH = 3.0))
+        val duplicate = mergeVenueFloors(
+            existing.copy(entries = pair),
+            VenueMap(emptyList(), emptyList(), emptyList()),
+            "L",
+            0.3,
+        )
+        assertEquals(2, duplicate.entries.size)
+        assertTrue(duplicate.duplicate)
+        val stored = VenueMap(
+            listOf("hall"),
+            existing.radios,
+            emptyList(),
+            existing.ble,
+            listOf(prior),
+        )
+        val text = stored.toJson().toString()
+        assertTrue(text.contains("\"entries\""))
+        assertTrue(text.contains("\"ble\""))
+        assertTrue(text.contains("80:11:22:33:44:55"))
+        assertFalse(text.contains("\"estimate\""))
+        val parsed = VenueMap.parse(text)
+        assertEquals("80:11:22:33:44:55", parsed.ble.single().address)
+        assertTrue(parsed.radios.any { !it.placed && it.bssid == "dd:dd:dd:dd:dd:04" })
+        assertEquals(1, parsed.entries.size)
+    }
+
     private fun northAnchor(seq: Int, generation: Int, heading: Double): RecordedLine {
         return line(seq).copy(
             type = "anchor",
