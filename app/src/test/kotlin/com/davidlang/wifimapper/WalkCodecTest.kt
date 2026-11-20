@@ -862,9 +862,9 @@ class WalkCodecTest {
         try {
         val level = h.recorder.createLevel(null)
         h.recorder.start(level, info(), clocks())
-        val first = h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -40, 2412, 1L)), null)
+        val first = h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -40, 1L)), null)
         h.recorder.commitStaged()
-        val second = h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -41, 2412, 2L)), null)
+        val second = h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -41, 2L)), null)
         h.recorder.noteRtt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "success", distanceM = 2.0), null, second)
         h.recorder.noteRtt(clocks(), "bb:bb:bb:bb:bb:02", RttFix(status = "fail"), null, second)
         h.recorder.noteRtt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "success", distanceM = 9.0), null, first)
