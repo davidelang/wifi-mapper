@@ -1986,7 +1986,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
      * WAAS from the latest status callback. Svid 131, 133, or 135. Not reported is a chip limit.
      * GPS off includes the collection switch and a disabled GPS provider.
      */
-    fun waasState(): WaasState {
+    internal fun waasState(): WaasState {
         val fine = granted(context, Manifest.permission.ACCESS_FINE_LOCATION)
         val providerOn = try {
             location?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true

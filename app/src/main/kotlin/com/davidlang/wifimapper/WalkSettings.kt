@@ -250,7 +250,7 @@ object WalkSettings {
             .apply()
     }
 
-    fun saveFoundMount(context: Context, found: FoundMount) {
+    internal fun saveFoundMount(context: Context, found: FoundMount) {
         setNtripHost(context, found.host)
         setNtripPort(context, found.port)
         setNtripMount(context, found.mount)
@@ -283,7 +283,7 @@ object WalkSettings {
     }
 
     /** The file he loaded, when it is present. Otherwise the shipped list. A bad file adds no hosts. */
-    fun loadCasterEntries(context: Context): List<CasterEntry> {
+    internal fun loadCasterEntries(context: Context): List<CasterEntry> {
         val text = try {
             val override = File(context.filesDir, CASTER_FILE)
             if (override.isFile) override.readText()
