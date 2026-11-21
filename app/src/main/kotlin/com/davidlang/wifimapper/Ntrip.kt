@@ -173,8 +173,8 @@ internal fun fetchNtripSourcetable(
             flush()
         }
         val input = socket.getInputStream()
-        val raw = readUntilClose(input, 256 * 1024).toString(Charsets.ISO_8859_1)
-        return NtripText(sourcetableBody(raw), null)
+        val read = readUntilClose(input, 256 * 1024)
+        return sourcetableRead(read.bytes, read.timedOut, password)
     } catch (e: Exception) {
         val name = e.javaClass.simpleName.ifBlank { "Exception" }
         return NtripText(null, publicNtripError(name, password), connected = false)
@@ -184,6 +184,18 @@ internal fun fetchNtripSourcetable(
         } catch (_: Throwable) {
         }
     }
+}
+
+/**
+ * A sourcetable response. No bytes, including a timeout or a close before any byte, did not reach a table.
+ * Bytes that contain STR rows, or an error page, are a reached response.
+ */
+internal fun sourcetableRead(bytes: ByteArray, timedOut: Boolean, password: String): NtripText {
+    if (bytes.isEmpty()) {
+        val name = if (timedOut) "SocketTimeoutException" else "EOFException"
+        return NtripText(null, publicNtripError(name, password), connected = false)
+    }
+    return NtripText(sourcetableBody(bytes.toString(Charsets.ISO_8859_1)), null)
 }
 
 /** The table text, or null when the response is an error and has no STR row. */
@@ -253,7 +265,9 @@ private fun readNtripHeader(input: InputStream): Pair<String, ByteArray> {
     return status to rest
 }
 
-private fun readUntilClose(input: InputStream, max: Int): ByteArray {
+private class ReadUntil(val bytes: ByteArray, val timedOut: Boolean)
+
+private fun readUntilClose(input: InputStream, max: Int): ReadUntil {
     val out = ByteArrayOutputStream()
     val buf = ByteArray(2048)
     val deadline = System.currentTimeMillis() + 8_000L
@@ -261,12 +275,13 @@ private fun readUntilClose(input: InputStream, max: Int): ByteArray {
         val n = try {
             input.read(buf)
         } catch (_: SocketTimeoutException) {
-            break
+            return ReadUntil(out.toByteArray(), timedOut = true)
         }
-        if (n < 0) break
+        if (n < 0) return ReadUntil(out.toByteArray(), timedOut = false)
         out.write(buf, 0, n)
     }
-    return out.toByteArray()
+    val timedOut = out.size() < max && System.currentTimeMillis() >= deadline
+    return ReadUntil(out.toByteArray(), timedOut)
 }
 
 private fun readOneSet(input: InputStream, pending: ByteArray): ByteArray {

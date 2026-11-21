@@ -448,8 +448,10 @@ class LevelMapActivity : Activity() {
             val switched = spanLevel != null
             spanLevel = level
             span = if (mapHandle != 0L) poseSpan(mapHandle, level) ?: timeSpan(lines, level) else timeSpan(lines, level)
-            walkFilter = walkFilter.copy(fromProgress = 0, toProgress = 1000)
-            if (switched) map.resetGesture()
+            if (switched) {
+                walkFilter = walkFilter.copy(fromProgress = 0, toProgress = 1000)
+                map.resetGesture()
+            }
         }
         ensureFloor(level)
         ensureVenue(level)

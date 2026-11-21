@@ -218,10 +218,10 @@ class WalkUiTest {
                 if (mount == "near") MountProbe(emptyList(), reached = false) else MountProbe(usable, reached = true)
             },
         )
-        assertEquals(MountSearchStatus.UNREACHABLE, blockedProbe.status)
-        assertNull(blockedProbe.mount)
-        assertEquals(listOf("near"), probed)
-        assertEquals(NtripSearchWrite.KEEP, ntripSearchWrite(blockedProbe.status))
+        assertEquals(MountSearchStatus.FOUND, blockedProbe.status)
+        assertEquals("mid", blockedProbe.mount?.mount)
+        assertEquals(listOf("near", "mid"), probed)
+        assertEquals(NtripSearchWrite.SAVE, ntripSearchWrite(blockedProbe.status))
         var probes = 0
         val blockedTable = searchMountResult(
             hereLat,
@@ -236,15 +236,29 @@ class WalkUiTest {
                     SourcetableFetch("STR;base;0;0;0;0;0;0;0;34.10;-118.00", reached = true)
                 }
             },
-            probe = { _, _, _, _, _ ->
+            probe = { _, _, mount, _, _ ->
                 probes += 1
+                assertEquals("base", mount)
                 MountProbe(usable, reached = true)
             },
         )
-        assertEquals(MountSearchStatus.UNREACHABLE, blockedTable.status)
-        assertNull(blockedTable.mount)
-        assertEquals(0, probes)
-        assertEquals(NtripSearchWrite.KEEP, ntripSearchWrite(blockedTable.status))
+        assertEquals(MountSearchStatus.FOUND, blockedTable.status)
+        assertEquals("base", blockedTable.mount?.mount)
+        assertEquals("132.239.152.4", blockedTable.mount?.host)
+        assertEquals(1, probes)
+        assertEquals(NtripSearchWrite.SAVE, ntripSearchWrite(blockedTable.status))
+        val missed = searchMountResult(
+            hereLat,
+            hereLon,
+            "a@b.c",
+            emptyList(),
+            accountLogin = { null },
+            table = { _, _, _, _ -> SourcetableFetch(null, reached = false) },
+            probe = { _, _, _, _, _ -> MountProbe(usable, reached = true) },
+        )
+        assertEquals(MountSearchStatus.UNREACHABLE, missed.status)
+        assertNull(missed.mount)
+        assertEquals(NtripSearchWrite.RETRY, ntripSearchWrite(missed.status))
         val none = searchMountResult(
             hereLat,
             hereLon,
@@ -280,6 +294,18 @@ class WalkUiTest {
         val retried = mountProbeResult(timeout, NtripFetch(usable, null, connected = true))
         assertTrue(retried.reached)
         assertTrue(ntripStreamUsable(retried.messages))
+        val silent = sourcetableRead(ByteArray(0), timedOut = true, password = "secret")
+        assertFalse(silent.connected)
+        assertNull(silent.body)
+        val closed = sourcetableRead(ByteArray(0), timedOut = false, password = "secret")
+        assertFalse(closed.connected)
+        assertNull(closed.body)
+        val table = sourcetableRead("STR;mid;0;0;0;0;0;0;0;34.80;-118.00\n".toByteArray(), timedOut = true, password = "secret")
+        assertTrue(table.connected)
+        assertTrue(table.body!!.contains("STR;mid"))
+        val refusedTable = sourcetableRead("HTTP/1.0 401 Unauthorized\r\n".toByteArray(), timedOut = false, password = "secret")
+        assertTrue(refusedTable.connected)
+        assertNull(refusedTable.body)
     }
 
     @Test
@@ -297,11 +323,25 @@ class WalkUiTest {
         assertTrue(review.contains("override fun onSaveInstanceState"))
         assertTrue(review.contains("putWalkFilter"))
         assertTrue(review.contains("readWalkFilter"))
+        val spanBind = review.substring(review.indexOf("if (spanLevel != level)"), review.indexOf("ensureFloor"))
+        val switchedAt = spanBind.indexOf("if (switched)")
+        assertTrue(switchedAt >= 0)
+        assertTrue(spanBind.indexOf("fromProgress = 0") > switchedAt)
         val search = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/NtripSearch.kt").readText()
+        val mountSearch = search.substring(search.indexOf("fun searchMountResult"), search.indexOf("fun mountProbeResult"))
+        assertTrue(mountSearch.substring(mountSearch.indexOf("if (!fetched.reached)")).contains("continue"))
+        assertTrue(mountSearch.substring(mountSearch.indexOf("if (!probed.reached)")).contains("continue"))
         val ensure = search.substring(search.indexOf("fun ensureNtripMount"), search.indexOf("fun dgpsAccuracyText"))
-        assertTrue(ensure.contains("NtripSearchWrite.KEEP"))
+        assertTrue(ensure.contains("NtripSearchWrite.RETRY"))
         assertTrue(ensure.contains("text.connected"))
         assertFalse(ensure.contains("if (found == null)"))
+        val retry = ensure.substring(ensure.indexOf("NtripSearchWrite.RETRY"))
+        assertTrue(retry.contains("clearNtripMount"))
+        assertFalse(retry.contains("setNtripSearchPlace"))
+        val ntrip = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Ntrip.kt").readText()
+        val until = ntrip.substring(ntrip.indexOf("private fun readUntilClose"), ntrip.indexOf("private fun readOneSet"))
+        assertTrue(until.contains("timedOut = true"))
+        assertTrue(ntrip.contains("sourcetableRead(read.bytes, read.timedOut, password)"))
     }
 
     @Test
