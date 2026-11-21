@@ -13,6 +13,8 @@ class WifiMapperApp : Application() {
         private set
     var hub: SourceHub? = null
     var closedFile: File? = null
+    /** The walk on screen after Stop. Continue reopens this id. */
+    var shownRunId: String? = null
     val arGeneration = ArGeneration()
     var ui: (() -> Unit)? = null
     var stopAr: (() -> Unit)? = null
@@ -29,6 +31,7 @@ class WifiMapperApp : Application() {
     /** Stop flushes, closes, and ends the one open run. The screen turning off does not. */
     fun endRecording() {
         val id = recorder.openRunId
+        if (id != null) shownRunId = id
         stopAr?.invoke()
         hub?.stop()
         if (id != null && recorder.openRunId == id) {

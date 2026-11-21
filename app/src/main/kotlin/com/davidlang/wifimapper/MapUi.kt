@@ -181,88 +181,7 @@ fun fillHiddenList(context: Context, parent: LinearLayout, onChanged: () -> Unit
     }
 }
 
-/**
- * Mapping criteria. Writes the shared walk spacing. An empty SSID, BSSID, or band is reported as null
- * so the caller can keep [ShowMode.ALL] instead of [ShowMode.NONE].
- */
-fun showCoverageDialog(
-    activity: Activity,
-    heard: HeardLists,
-    mode: ShowMode,
-    ssid: String?,
-    bssid: String?,
-    band: String?,
-    onApply: (ShowMode, String?, String?, String?) -> Unit,
-) {
-    val pad = (16 * activity.resources.displayMetrics.density).toInt()
-    val layout = LinearLayout(activity)
-    layout.orientation = LinearLayout.VERTICAL
-    layout.setPadding(pad, pad, pad, pad)
-    val modePick = spinnerOf(activity, listOf(S("All"), S("SSID"), S("BSSID"), S("Band")))
-    modePick.setSelection(when (mode) {
-        ShowMode.SSID -> 1
-        ShowMode.BSSID -> 2
-        ShowMode.BAND -> 3
-        else -> 0
-    })
-    val ssidPick = spinnerOf(activity, heard.ssids)
-    val bssidPick = spinnerOf(activity, heard.radios.map { radioLabel(it) })
-    val bandPick = spinnerOf(activity, listOf(S("2.4 GHz"), S("5 GHz"), S("6 GHz")))
-    bandPick.setSelection(when (band) {
-        "5" -> 1
-        "6" -> 2
-        else -> 0
-    })
-    val ssidAt = heard.ssids.indexOf(ssid)
-    if (ssidAt >= 0) ssidPick.setSelection(ssidAt)
-    val bssidAt = heard.radios.indexOfFirst { it.bssid.equals(bssid, ignoreCase = true) }
-    if (bssidAt >= 0) bssidPick.setSelection(bssidAt)
-    val spacing = EditText(activity)
-    spacing.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-    spacing.setText(trimCoverageNumber(WalkSettings.walkSpacingM(activity)))
-    layout.addView(captionOf(activity, S("Signal")))
-    layout.addView(modePick)
-    layout.addView(ssidPick)
-    layout.addView(bssidPick)
-    layout.addView(bandPick)
-    layout.addView(captionOf(activity, S("Walk spacing (m)")))
-    layout.addView(spacing)
-    fun showPickers() {
-        ssidPick.visibility = if (modePick.selectedItemPosition == 1) View.VISIBLE else View.GONE
-        bssidPick.visibility = if (modePick.selectedItemPosition == 2) View.VISIBLE else View.GONE
-        bandPick.visibility = if (modePick.selectedItemPosition == 3) View.VISIBLE else View.GONE
-    }
-    modePick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-        override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = showPickers()
-        override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-    }
-    showPickers()
-    AlertDialog.Builder(activity)
-        .setTitle(S("Mapping criteria"))
-        .setView(layout)
-        .setPositiveButton(S("Use this signal")) { _, _ ->
-            val meters = spacing.text?.toString()?.trim()?.toDoubleOrNull()
-            if (meters != null) WalkSettings.setWalkSpacingM(activity, meters)
-            val next = when (modePick.selectedItemPosition) {
-                1 -> ShowMode.SSID
-                2 -> ShowMode.BSSID
-                3 -> ShowMode.BAND
-                else -> ShowMode.ALL
-            }
-            val nextSsid = heard.ssids.getOrNull(ssidPick.selectedItemPosition)
-            val nextBssid = heard.radios.getOrNull(bssidPick.selectedItemPosition)?.bssid
-            val nextBand = when (bandPick.selectedItemPosition) {
-                1 -> "5"
-                2 -> "6"
-                else -> "2.4"
-            }
-            onApply(next, nextSsid, nextBssid, if (next == ShowMode.BAND) nextBand else null)
-        }
-        .setNegativeButton(S("Cancel"), null)
-        .show()
-}
-
-/** Caster and solver numbers. Review reads the same preferences. They are not in the walk file. */
+/** Solver numbers under Placement. Review reads the same preferences. They are not in the walk file. */
 fun addSolverSettings(context: Context, parent: LinearLayout) {
     fun caption(text: String): TextView = captionOf(context, text)
     fun placeField(start: Double, apply: (Double) -> Unit): EditText {
@@ -287,54 +206,10 @@ fun addSolverSettings(context: Context, parent: LinearLayout) {
         })
         return edit
     }
-    fun savedText(
-        start: String,
-        password: Boolean = false,
-        number: Boolean = false,
-        decimal: Boolean = false,
-        apply: (String) -> Unit,
-    ): EditText {
-        val edit = EditText(context)
-        edit.setSingleLine(true)
-        edit.inputType = when {
-            password -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            number -> InputType.TYPE_CLASS_NUMBER
-            decimal -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-            else -> InputType.TYPE_CLASS_TEXT
-        }
-        edit.setText(start)
-        edit.addTextChangedListener(after { apply(it) })
-        return edit
-    }
+    parent.addView(caption(S("Placement")))
     parent.addView(caption(S("Use a GPS fix within")))
     parent.addView(placeField(WalkSettings.gpsAnchorAccuracyM(context)) { WalkSettings.setGpsAnchorAccuracyM(context, it) })
     parent.addView(caption(S("meters")))
-    val caster = WalkSettings.ntrip(context)
-    parent.addView(caption(S("Caster host")))
-    parent.addView(savedText(caster.host) { WalkSettings.setNtripHost(context, it) })
-    parent.addView(caption(S("Caster port")))
-    parent.addView(savedText(caster.port.toString(), number = true) { text ->
-        val port = text.toIntOrNull() ?: return@savedText
-        WalkSettings.setNtripPort(context, port)
-    })
-    parent.addView(caption(S("Mount point")))
-    parent.addView(savedText(caster.mount) { WalkSettings.setNtripMount(context, it) })
-    parent.addView(caption(S("Caster user")))
-    parent.addView(savedText(caster.username) { WalkSettings.setNtripUsername(context, it) })
-    parent.addView(caption(S("Caster password")))
-    parent.addView(savedText(caster.password, password = true) { WalkSettings.setNtripPassword(context, it) })
-    parent.addView(caption(S("Correction interval (s)")))
-    parent.addView(savedText(trimCoverageNumber(caster.intervalMs / 1000.0), decimal = true) { text ->
-        val seconds = text.toDoubleOrNull() ?: return@savedText
-        if (!seconds.isFinite() || seconds <= 0.0) return@savedText
-        WalkSettings.setNtripIntervalMs(context, (seconds * 1000.0).toLong())
-    })
-    parent.addView(caption(S("Minimum correction interval (s)")))
-    parent.addView(savedText(trimCoverageNumber(caster.minIntervalMs / 1000.0), decimal = true) { text ->
-        val seconds = text.toDoubleOrNull() ?: return@savedText
-        if (!seconds.isFinite() || seconds <= 0.0) return@savedText
-        WalkSettings.setNtripMinIntervalMs(context, (seconds * 1000.0).toLong())
-    })
     parent.addView(caption(S("Move notice")))
     parent.addView(placeField(WalkSettings.moveNoticeM(context)) { WalkSettings.setMoveNoticeM(context, it) })
     parent.addView(caption(S("ARCore scale min")))
@@ -390,7 +265,7 @@ private fun captionOf(context: Context, text: String): TextView {
     return view
 }
 
-private fun trimCoverageNumber(value: Double): String {
+internal fun trimCoverageNumber(value: Double): String {
     val text = String.format(Locale.US, "%.4f", value)
     return text.trimEnd('0').trimEnd('.')
 }

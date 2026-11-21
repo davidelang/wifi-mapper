@@ -27,6 +27,69 @@ data class RssiThresholds(
     val orange: Int = -82,
 )
 
+/** One applied filter. Empty signal choices stay on All when turned into a [MapQuery]. */
+data class WalkFilter(
+    val mode: ShowMode = ShowMode.ALL,
+    val ssid: String? = null,
+    val bssid: String? = null,
+    val band: String? = null,
+    val channel: String = "",
+    val widths: Set<String> = emptySet(),
+    val generations: Set<String> = emptySet(),
+    val rssiFrom: String = "",
+    val rssiTo: String = "",
+    val fromProgress: Int = 0,
+    val toProgress: Int = 1000,
+    val minSamples: String = "",
+    val contention: Boolean = false,
+)
+
+val FILTER_WIDTHS = listOf("20", "40", "80", "160", "80+80", "320")
+val FILTER_GENERATIONS = listOf("legacy", "11n", "11ac", "11ax", "11ad", "11be")
+
+/** Whole walk when the span is missing or both ends are still at the limits. */
+fun spanMillis(span: Pair<Long, Long>?, fromProgress: Int, toProgress: Int): Pair<Long?, Long?> {
+    if (span == null) return null to null
+    if (fromProgress <= 0 && toProgress >= 1000) return null to null
+    val from = lerpSpan(span, fromProgress)
+    val to = lerpSpan(span, toProgress)
+    return if (from <= to) from to to else to to from
+}
+
+fun lerpSpan(span: Pair<Long, Long>, progress: Int): Long {
+    val (start, end) = span
+    if (end <= start) return start
+    return start + (end - start) * progress.coerceIn(0, 1000) / 1000L
+}
+
+fun WalkFilter.toMapQuery(
+    hiddenSsids: Set<String>,
+    hiddenBssids: Set<String>,
+    span: Pair<Long, Long>?,
+): MapQuery {
+    val signal = coverageQuery(mode, ssid, bssid, band, hiddenSsids, hiddenBssids)
+    val channelText = channel.trim()
+    val channels = when {
+        channelText.isEmpty() -> emptySet()
+        channelText.toIntOrNull() != null -> setOf(channelText.toInt())
+        else -> setOf(Int.MIN_VALUE)
+    }
+    val (from, to) = spanMillis(span, fromProgress, toProgress)
+    val min = minSamples.trim().toIntOrNull()?.takeIf { it > 0 }
+    val low = rssiFrom.trim().toIntOrNull()
+    val high = rssiTo.trim().toIntOrNull()
+    return signal.copy(
+        channels = channels,
+        widths = widths,
+        generations = generations,
+        rssiMin = low,
+        rssiMax = high,
+        fromUtcMs = from,
+        toUtcMs = to,
+        minSamples = min,
+    )
+}
+
 data class MapQuery(
     val mode: ShowMode = ShowMode.NONE,
     val ssid: String? = null,

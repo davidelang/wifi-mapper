@@ -17,7 +17,6 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import java.io.File
@@ -36,24 +35,10 @@ class LevelMapActivity : Activity() {
     private lateinit var levelTitle: TextView
     private lateinit var levelPick: Spinner
     private lateinit var legend: TextView
+    private lateinit var coverageBar: CoverageBar
+    private lateinit var mapEmpty: TextView
     private lateinit var detail: TextView
-    private lateinit var modePick: Spinner
-    private lateinit var ssidEdit: EditText
-    private lateinit var ssidPick: Spinner
-    private lateinit var bssidPick: Spinner
-    private lateinit var bandPick: Spinner
-    private lateinit var channelEdit: EditText
-    private lateinit var rssiMinEdit: EditText
-    private lateinit var rssiMaxEdit: EditText
-    private lateinit var minSamplesEdit: EditText
-    private lateinit var timeFrom: SeekBar
-    private lateinit var timeTo: SeekBar
-    private lateinit var timeFromLabel: TextView
-    private lateinit var timeToLabel: TextView
-    private lateinit var ssidBlock: View
-    private lateinit var bssidBlock: View
-    private var widthBoxes: List<CheckBox> = emptyList()
-    private var generationBoxes: List<CheckBox> = emptyList()
+    private var walkFilter = WalkFilter()
     private var lines: List<RecordedLine> = emptyList()
     private var linesText: String = ""
     private var drawLines: List<RecordedLine>? = null
@@ -72,11 +57,9 @@ class LevelMapActivity : Activity() {
     private var openGeneration = 0
     private var movingText: String = ""
     private var levels: List<LevelChoice> = emptyList()
-    private var radios: List<HeardRadio> = emptyList()
     private var span: Pair<Long, Long>? = null
     private var spanLevel: String? = null
     private var ready = false
-    private var ssidPickTouched = false
     private var movingLines: List<RecordedLine> = emptyList()
     private var movingLevels: List<LevelChoice> = emptyList()
     private var movingItem: WalkItem? = null
@@ -106,7 +89,6 @@ class LevelMapActivity : Activity() {
     private lateinit var movingLevelPick: Spinner
     private lateinit var hideFloor: CheckBox
     private lateinit var gestureCaption: TextView
-    private lateinit var showContention: CheckBox
     private lateinit var walksView: LinearLayout
     private lateinit var transfer: WalkTransfer
     private lateinit var groupSsidPick: Spinner
@@ -173,9 +155,12 @@ class LevelMapActivity : Activity() {
                 otherMap.fit()
             }
         }
-        buildFilters()
         buildAlign()
-        legend.text = coverageLegend()
+        legend = findViewById(R.id.legend)
+        coverageBar = findViewById(R.id.coverage_bar)
+        mapEmpty = findViewById(R.id.map_empty)
+        mapEmpty.text = S("Open a walk from Tools.")
+        walkFilter = WalkFilter(contention = WalkSettings.liveContentionTint(this))
         wireDrawer()
         findViewById<Button>(R.id.tools).apply {
             text = S("Tools")
@@ -184,8 +169,14 @@ class LevelMapActivity : Activity() {
                 panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
         }
+        findViewById<Button>(R.id.tools_close).apply {
+            text = S("Close")
+            setOnClickListener { findViewById<View>(R.id.tools_panel).visibility = View.GONE }
+        }
         findViewById<Button>(R.id.criteria).apply {
-            text = S("Mapping criteria")
+            text = ""
+            contentDescription = S("Filter")
+            setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_filter, 0, 0, 0)
             setOnClickListener { openCriteria() }
         }
         walksView = findViewById(R.id.walks)
@@ -203,10 +194,10 @@ class LevelMapActivity : Activity() {
         if (shared) transfer.ingest(intent.data!!, walksView)
         val key = intent.getStringExtra(EXTRA_KEY)
         if (key.isNullOrEmpty()) {
-            if (!shared) detail.text = S("Open a walk.")
-            findViewById<View>(R.id.tools_panel).visibility = View.VISIBLE
+            if (!shared) mapEmpty.visibility = View.VISIBLE
             return
         }
+        mapEmpty.visibility = View.GONE
         loadWalk(key)
     }
 
@@ -318,6 +309,7 @@ class LevelMapActivity : Activity() {
     }
 
     private fun showLines(parsed: List<RecordedLine>) {
+        mapEmpty.visibility = View.GONE
         lines = parsed
         linesText = if (parsed.isEmpty()) "" else "open"
         openedIndex = null
@@ -356,56 +348,14 @@ class LevelMapActivity : Activity() {
         } else {
             heardChoices(lines, hiddenSsids, hiddenBssids)
         }
-        val mode = when (modePick.selectedItemPosition) {
-            1 -> ShowMode.SSID
-            2 -> ShowMode.BSSID
-            3 -> ShowMode.BAND
-            else -> ShowMode.ALL
-        }
-        val band = when (bandPick.selectedItemPosition) {
-            1 -> "2.4"
-            2 -> "5"
-            3 -> "6"
-            else -> null
-        }
-        val ssid = ssidEdit.text?.toString()?.trim()?.ifEmpty { null }
-        val bssid = radios.getOrNull(bssidPick.selectedItemPosition)?.bssid
-        showCoverageDialog(this, heard, mode, ssid, bssid, band) { next, nextSsid, nextBssid, nextBand ->
-            if (next == ShowMode.ALL) bandPick.setSelection(0)
-            modePick.setSelection(when (next) {
-                ShowMode.SSID -> 1
-                ShowMode.BSSID -> 2
-                ShowMode.BAND -> 3
-                else -> 0
-            })
-            if (!nextSsid.isNullOrEmpty()) ssidEdit.setText(nextSsid)
-            val bssidAt = radios.indexOfFirst { it.bssid.equals(nextBssid, ignoreCase = true) }
-            if (bssidAt >= 0) bssidPick.setSelection(bssidAt)
-            if (next == ShowMode.BAND && nextBand != null) {
-                bandPick.setSelection(when (nextBand) {
-                    "5" -> 2
-                    "6" -> 3
-                    else -> 1
-                })
-            }
-            if (ready) render()
+        showFilterSections(this, heard, span, walkFilter) { next ->
+            walkFilter = next
+            WalkSettings.setLiveContentionTint(this, next.contention)
+            if (ready) onFilterChanged()
         }
     }
 
     private fun reloadChoices() {
-        val hiddenSsids = WalkSettings.hiddenSsids(this)
-        val hiddenBssids = WalkSettings.hiddenBssids(this)
-        val heard = if (mapHandle != 0L) {
-            val poses = com.davidlang.walkformat.Engine.mapPoses(mapHandle, -1)
-            if (poses == null) heardChoices(lines, hiddenSsids, hiddenBssids) else heardFromPoses(decodeMappedPoses(poses), hiddenSsids, hiddenBssids)
-        } else {
-            heardChoices(lines, hiddenSsids, hiddenBssids)
-        }
-        radios = heard.radios
-        ready = false
-        ssidPick.adapter = spinner(heard.ssids)
-        bssidPick.adapter = spinner(heard.radios.map { radioLabel(it) })
-        ready = true
         onFilterChanged()
     }
 
@@ -467,7 +417,7 @@ class LevelMapActivity : Activity() {
         if (lines.isNotEmpty() && !openedReady) {
             startOpenSolve()
             if (!openedReady) {
-                legend.text = S("Placing…")
+                paintLegend(compareMode = null, tintContention = false, placing = true)
                 levelTitle.text = S("Placing…")
                 return
             }
@@ -475,7 +425,7 @@ class LevelMapActivity : Activity() {
         syncStretches()
         val level = selectedLevel()
         val thresholds = WalkSettings.thresholds(this)
-        legend.text = legendText(thresholds)
+        paintLegend(compareMode = null, tintContention = false, placing = false)
         if (level == null) {
             levelTitle.text = S("Level")
             otherMap.visibility = View.GONE
@@ -489,15 +439,14 @@ class LevelMapActivity : Activity() {
             val switched = spanLevel != null
             spanLevel = level
             span = if (mapHandle != 0L) poseSpan(mapHandle, level) ?: timeSpan(lines, level) else timeSpan(lines, level)
-            timeFrom.progress = 0
-            timeTo.progress = 1000
+            walkFilter = walkFilter.copy(fromProgress = 0, toProgress = 1000)
             if (switched) map.resetGesture()
         }
         ensureFloor(level)
         ensureVenue(level)
         val filters = query()
         val compare = compareMode()
-        val contention = showContention.isChecked && compare != CompareMode.DIFFERENCE
+        val contention = walkFilter.contention && compare != CompareMode.DIFFERENCE
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
         val (plain, aligned) = openWalk(level, filters, contention, floorDbm, marginDb)
@@ -513,11 +462,7 @@ class LevelMapActivity : Activity() {
             else -> aligned
         }
         val tintContention = contention && filters.mode == ShowMode.SSID && !filters.ssid.isNullOrEmpty()
-        legend.text = when {
-            compare == CompareMode.DIFFERENCE -> differenceLegend(FAR_SAMPLE_M)
-            tintContention -> coverageLegend() + " " + contentionLegend()
-            else -> coverageLegend()
-        }
+        paintLegend(compare, tintContention, placing = false)
         val bitmap = floorBitmap
         val floorOverlay = if (
             bitmap != null &&
@@ -551,62 +496,33 @@ class LevelMapActivity : Activity() {
         }
         updateGroupReport()
         syncBuildingSsids()
-        timeFromLabel.text = clockLabel(timeFrom.progress)
-        timeToLabel.text = clockLabel(timeTo.progress)
+    }
+
+    private fun paintLegend(compareMode: CompareMode?, tintContention: Boolean, placing: Boolean) {
+        if (!::legend.isInitialized) return
+        if (placing) {
+            legend.text = S("Placing…")
+            if (::coverageBar.isInitialized) coverageBar.visibility = View.GONE
+            return
+        }
+        legend.text = when {
+            compareMode == CompareMode.DIFFERENCE -> differenceLegend(FAR_SAMPLE_M)
+            tintContention -> contentionLegend()
+            else -> ""
+        }
+        if (::coverageBar.isInitialized) {
+            coverageBar.visibility = if (compareMode == CompareMode.DIFFERENCE) View.GONE else View.VISIBLE
+        }
     }
 
     private fun query(): MapQuery {
-        val mode = when (modePick.selectedItemPosition) {
-            1 -> ShowMode.SSID
-            2 -> ShowMode.BSSID
-            3 -> ShowMode.BAND
-            else -> ShowMode.ALL
-        }
-        val ssid = ssidEdit.text?.toString()?.trim()?.ifEmpty { null }
-        val bssid = radios.getOrNull(bssidPick.selectedItemPosition)?.bssid
-        val band = when (bandPick.selectedItemPosition) {
-            1 -> "2.4"
-            2 -> "5"
-            3 -> "6"
-            else -> null
-        }
-        val signal = coverageQuery(
-            mode,
-            ssid,
-            bssid,
-            band,
+        return walkFilter.toMapQuery(
             WalkSettings.hiddenSsids(this),
             WalkSettings.hiddenBssids(this),
-        )
-        val channelText = channelEdit.text?.toString()?.trim().orEmpty()
-        val channels = when {
-            channelText.isEmpty() -> emptySet()
-            channelText.toIntOrNull() != null -> setOf(channelText.toInt())
-            else -> setOf(Int.MIN_VALUE)
-        }
-        val (from, to) = selectedSpan()
-        val bands = when {
-            signal.mode == ShowMode.ALL -> emptySet()
-            signal.mode == ShowMode.BAND -> signal.bands
-            else -> when (bandPick.selectedItemPosition) {
-                1 -> setOf("2.4")
-                2 -> setOf("5")
-                3 -> setOf("6")
-                else -> emptySet()
-            }
-        }
-        return signal.copy(
-            bands = bands,
-            channels = channels,
-            widths = checked(widthBoxes, WIDTHS),
-            generations = checked(generationBoxes, GENERATIONS),
-            rssiMin = bound(rssiMinEdit),
-            rssiMax = bound(rssiMaxEdit),
-            fromUtcMs = from,
-            toUtcMs = to,
-            minSamples = positiveBound(minSamplesEdit),
+            span,
         )
     }
+
 
     private fun selectedLevel(): String? {
         if (levels.isEmpty()) return null
@@ -616,148 +532,6 @@ class LevelMapActivity : Activity() {
         return levels[pos].id
     }
 
-    private fun selectedSpan(): Pair<Long?, Long?> {
-        val window = span ?: return null to null
-        val from = lerp(window, timeFrom.progress)
-        val to = lerp(window, timeTo.progress)
-        return if (from <= to) from to to else to to from
-    }
-
-    private fun lerp(window: Pair<Long, Long>, progress: Int): Long {
-        val (start, end) = window
-        if (end <= start) return start
-        return start + (end - start) * progress / 1000L
-    }
-
-    private fun clockLabel(progress: Int): String {
-        val window = span ?: return ""
-        val formatted = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(lerp(window, progress)))
-        return formatted
-    }
-
-    private fun selectedModeVisibility() {
-        val ssid = modePick.selectedItemPosition == 1
-        val bssid = modePick.selectedItemPosition == 2
-        ssidBlock.visibility = if (ssid) View.VISIBLE else View.GONE
-        bssidBlock.visibility = if (bssid) View.VISIBLE else View.GONE
-    }
-
-    private fun buildFilters() {
-        val parent = findViewById<LinearLayout>(R.id.filters)
-        parent.addView(caption(S("Show")))
-        modePick = spinnerView(listOf(S("All"), S("SSID"), S("BSSID"), S("Band")))
-        modePick.setSelection(0)
-        parent.addView(modePick)
-        ssidBlock = block()
-        ssidEdit = field(S("SSID"))
-        ssidPick = spinnerView(emptyList())
-        ssidPick.setOnTouchListener { _, _ ->
-            ssidPickTouched = true
-            false
-        }
-        ssidPick.onItemSelectedListener = changeListener {
-            if (!ssidPickTouched) return@changeListener
-            ssidPickTouched = false
-            val heard = heardChoices(lines, WalkSettings.hiddenSsids(this), WalkSettings.hiddenBssids(this))
-            val name = heard.ssids.getOrNull(ssidPick.selectedItemPosition) ?: return@changeListener
-            if (ssidEdit.text?.toString() != name) ssidEdit.setText(name)
-        }
-        ssidEdit.addTextChangedListener(redrawWatcher())
-        (ssidBlock as LinearLayout).addView(caption(S("SSID")))
-        (ssidBlock as LinearLayout).addView(ssidEdit)
-        (ssidBlock as LinearLayout).addView(ssidPick)
-        parent.addView(ssidBlock)
-        bssidBlock = block()
-        bssidPick = spinnerView(emptyList())
-        bssidPick.onItemSelectedListener = changeListener { onFilterChanged() }
-        (bssidBlock as LinearLayout).addView(caption(S("BSSID")))
-        (bssidBlock as LinearLayout).addView(bssidPick)
-        parent.addView(bssidBlock)
-        modePick.onItemSelectedListener = changeListener {
-            selectedModeVisibility()
-            onFilterChanged()
-        }
-        selectedModeVisibility()
-        parent.addView(caption(S("Band")))
-        bandPick = spinnerView(listOf(S("All bands"), S("2.4 GHz"), S("5 GHz"), S("6 GHz")))
-        bandPick.onItemSelectedListener = changeListener { onFilterChanged() }
-        parent.addView(bandPick)
-        parent.addView(caption(S("Channel")))
-        channelEdit = field(S("Channel"))
-        channelEdit.inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        channelEdit.addTextChangedListener(redrawWatcher())
-        parent.addView(channelEdit)
-        parent.addView(caption(S("Width")))
-        val widths = block()
-        widthBoxes = checks(widths, WIDTHS)
-        parent.addView(widths)
-        parent.addView(caption(S("Generation")))
-        val generations = block()
-        generationBoxes = checks(generations, GENERATIONS)
-        parent.addView(generations)
-        parent.addView(caption(S("RSSI from")))
-        rssiMinEdit = numberField()
-        rssiMinEdit.addTextChangedListener(redrawWatcher())
-        parent.addView(rssiMinEdit)
-        parent.addView(caption(S("RSSI to")))
-        rssiMaxEdit = numberField()
-        rssiMaxEdit.addTextChangedListener(redrawWatcher())
-        parent.addView(rssiMaxEdit)
-        parent.addView(caption(S("Minimum samples")))
-        minSamplesEdit = field("")
-        minSamplesEdit.inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        minSamplesEdit.addTextChangedListener(redrawWatcher())
-        parent.addView(minSamplesEdit)
-        parent.addView(caption(S("From")))
-        timeFrom = SeekBar(this)
-        timeFrom.max = 1000
-        timeFrom.setOnSeekBarChangeListener(seekRedraw())
-        parent.addView(timeFrom)
-        timeFromLabel = caption("")
-        parent.addView(timeFromLabel)
-        parent.addView(caption(S("To")))
-        timeTo = SeekBar(this)
-        timeTo.max = 1000
-        timeTo.progress = 1000
-        timeTo.setOnSeekBarChangeListener(seekRedraw())
-        parent.addView(timeTo)
-        timeToLabel = caption("")
-        parent.addView(timeToLabel)
-        showContention = CheckBox(this)
-        showContention.text = S("Show contention")
-        showContention.setOnCheckedChangeListener { _, _ -> if (ready) onFilterChanged() }
-        parent.addView(showContention)
-    }
-
-    private fun checks(parent: LinearLayout, labels: List<String>): List<CheckBox> {
-        val boxes = ArrayList<CheckBox>()
-        for (label in labels) {
-            val box = CheckBox(this)
-            box.text = label
-            box.setOnCheckedChangeListener { _, _ -> if (ready) onFilterChanged() }
-            parent.addView(box)
-            boxes += box
-        }
-        return boxes
-    }
-
-    private fun checked(boxes: List<CheckBox>, labels: List<String>): Set<String> {
-        return labels.filterIndexed { index, _ -> boxes[index].isChecked }.toSet()
-    }
-
-    private fun bound(edit: EditText): Int? {
-        val text = edit.text?.toString()?.trim().orEmpty()
-        if (text.isEmpty()) return null
-        return text.toIntOrNull()
-    }
-
-    private fun positiveBound(edit: EditText): Int? {
-        if (!this::minSamplesEdit.isInitialized) return null
-        val text = edit.text?.toString()?.trim().orEmpty()
-        if (text.isEmpty()) return null
-        val value = text.toIntOrNull() ?: return null
-        return value.takeIf { it > 0 }
-    }
 
     private fun caption(text: String): TextView {
         val view = TextView(this)
@@ -773,11 +547,6 @@ class LevelMapActivity : Activity() {
         return edit
     }
 
-    private fun numberField(): EditText {
-        val edit = field("")
-        edit.inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
-        return edit
-    }
 
     private fun block(): LinearLayout {
         val layout = LinearLayout(this)
@@ -805,22 +574,6 @@ class LevelMapActivity : Activity() {
         override fun onNothingSelected(parent: AdapterView<*>?) = Unit
     }
 
-    private fun redrawWatcher() = object : TextWatcher {
-        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-        override fun afterTextChanged(s: Editable?) {
-            if (ready) onFilterChanged()
-        }
-    }
-
-    private fun seekRedraw() = object : SeekBar.OnSeekBarChangeListener {
-        override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-            if (ready && fromUser) onFilterChanged()
-        }
-
-        override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-        override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
-    }
 
     private fun buildAlign() {
         val parent = findViewById<LinearLayout>(R.id.filters)
@@ -974,7 +727,7 @@ class LevelMapActivity : Activity() {
     private fun otherWalk(filters: MapQuery): LevelDrawing {
         val movingLevel = movingLevelId() ?: return LevelDrawing.EMPTY
         if (movingLines.isEmpty()) return LevelDrawing.EMPTY
-        val contention = showContention.isChecked && compareMode() != CompareMode.DIFFERENCE
+        val contention = walkFilter.contention && compareMode() != CompareMode.DIFFERENCE
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
         val raw = presentWalk(movingLines, movingLevel, filters, contention, floorDbm, marginDb, useStoredMap = false)
@@ -1675,7 +1428,7 @@ class LevelMapActivity : Activity() {
         if (lines.isEmpty() || openJob) return
         openJob = true
         openedReady = false
-        legend.text = S("Placing…")
+        paintLegend(compareMode = null, tintContention = false, placing = true)
         levelTitle.text = S("Placing…")
         val snapshot = lines
         val generation = openGeneration
@@ -1828,7 +1581,7 @@ class LevelMapActivity : Activity() {
     private fun saveBuilding() {
         val level = selectedLevel() ?: return
         val filters = query()
-        val contention = showContention.isChecked && compareMode() != CompareMode.DIFFERENCE
+        val contention = walkFilter.contention && compareMode() != CompareMode.DIFFERENCE
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
         val (plain, _) = openWalk(level, filters, contention, floorDbm, marginDb)
@@ -2488,7 +2241,5 @@ class LevelMapActivity : Activity() {
         private const val REQ_FLOOR = 41
         private const val REQ_VENUE_IMPORT = 42
         private const val REQ_VENUE_EXPORT = 43
-        private val WIDTHS = listOf("20", "40", "80", "160", "80+80", "320")
-        private val GENERATIONS = listOf("legacy", "11n", "11ac", "11ax", "11ad", "11be")
     }
 }

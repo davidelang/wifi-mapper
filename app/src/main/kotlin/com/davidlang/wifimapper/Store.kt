@@ -195,6 +195,7 @@ class WalkRecorder(
     private var session: WalkSession? = null
     private var attemptsWriter: com.davidlang.walkformat.WalkWriter? = null
     private var recordAttempts: Boolean = false
+    private var lastFsync = true
     private val trail = ArrayList<RecordedLine>()
     private val markLines = ArrayList<RecordedLine>()
     private val pauseBle = ArrayList<RecordedLine>()
@@ -385,6 +386,7 @@ class WalkRecorder(
         val stamp = venueLive
         if (stamp != null) venueMaps[level] = if (stamp.none) VenueMap.empty() else venue
         val opened = runs.open(run)
+        lastFsync = fsync
         opened.fsyncOn = fsync
         session = opened
         this.recordAttempts = recordAttempts
@@ -397,6 +399,39 @@ class WalkRecorder(
             append("run", clocks, runInfo = stamped, association = association)
             writeLevel(clocks)
         }
+    }
+
+    /**
+     * Reopens [run] and appends. Does not allocate a new run id, does not write another run line,
+     * and does not reset the scan counts.
+     */
+    @Synchronized
+    fun resume(run: String): Boolean {
+        check(session == null) { "a run is already open" }
+        if (levelId == null || run.isBlank()) return false
+        walkFull = false
+        placeStopped = false
+        openRunId = run
+        val opened = runs.open(run)
+        opened.fsyncOn = lastFsync
+        session = opened
+        if (recordAttempts && attemptsWriter == null) {
+            val attempts = runs.attemptsFile(run)
+            attempts.parentFile?.mkdirs()
+            attemptsWriter = com.davidlang.walkformat.WalkWriter(attempts, com.davidlang.walkformat.Schema.official())
+        }
+        return true
+    }
+
+    /** Step drift for the location row. Not a new record. */
+    fun liveDriftM(): Double = drift.meters
+
+    /** In-memory placement accuracy for this AR generation, or NaN when that place has none. */
+    fun placementAccuracyM(generation: Int): Double {
+        val run = openRunId ?: return Double.NaN
+        val level = levelId ?: return Double.NaN
+        val accuracy = publishedPlace.drawn[StretchRef(run, level, "ar:$generation")]?.accuracyM
+        return if (accuracy != null && accuracy.isFinite()) accuracy else Double.NaN
     }
 
     @Synchronized

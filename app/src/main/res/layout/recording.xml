@@ -33,11 +33,6 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:maxLines="4" />
-
-                <TextView
-                    android:id="@+id/scan_clock"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content" />
             </LinearLayout>
         </LinearLayout>
 
@@ -71,6 +66,17 @@
                         android:textColor="#FFFFFFFF" />
 
                     <TextView
+                        android:id="@+id/scan_clock"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="#FFFFFFFF" />
+
+                    <com.davidlang.wifimapper.CoverageBar
+                        android:id="@+id/coverage_bar"
+                        android:layout_width="160dp"
+                        android:layout_height="36dp" />
+
+                    <TextView
                         android:id="@+id/map_legend"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -100,7 +106,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_gravity="bottom"
-                    android:layout_marginBottom="64dp"
+                    android:layout_marginBottom="112dp"
                     android:background="#CC000000"
                     android:padding="8dp"
                     android:textColor="#FFFFFFFF"
@@ -200,6 +206,60 @@
                         android:layout_height="wrap_content" />
                 </LinearLayout>
 
+                <LinearLayout
+                    android:id="@+id/source_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_gravity="bottom"
+                    android:layout_marginBottom="56dp"
+                    android:background="#CC000000"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingLeft="8dp"
+                    android:paddingRight="8dp">
+
+                    <ImageView
+                        android:id="@+id/source_gps_icon"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_satellite" />
+
+                    <TextView
+                        android:id="@+id/source_gps"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginRight="12dp"
+                        android:textColor="#FFFFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/source_ar_icon"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_goggles" />
+
+                    <TextView
+                        android:id="@+id/source_ar"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginRight="12dp"
+                        android:textColor="#FFFFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/source_steps_icon"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_person" />
+
+                    <TextView
+                        android:id="@+id/source_steps"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="#FFFFFFFF" />
+                </LinearLayout>
+
                 <HorizontalScrollView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -215,6 +275,12 @@
                             android:id="@+id/start"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content" />
+
+                        <Button
+                            android:id="@+id/new_walk"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:visibility="gone" />
 
                         <Button
                             android:id="@+id/at_ap"
@@ -579,6 +645,12 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:paddingTop="12dp" />
+
+                    <Button
+                        android:id="@+id/open_dgps"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp" />
 
                     <LinearLayout
                         android:id="@+id/settings_solver"

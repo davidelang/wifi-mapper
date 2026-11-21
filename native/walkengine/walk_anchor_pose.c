@@ -121,6 +121,19 @@ static void publish_pose(const AnchorRange *rows, int n) {
     fields[1] = x;
     fields[2] = y;
     fields[4] = 3;
+    {
+        double prev[16];
+        if (walk_pos_read(prev, 16)) {
+            fields[6] = prev[6];
+            fields[7] = prev[7];
+            fields[8] = prev[8];
+            fields[9] = prev[9];
+        } else {
+            fields[6] = NAN;
+            fields[7] = NAN;
+            fields[8] = NAN;
+        }
+    }
     walk_pos_publish(fields, 16);
 }
 

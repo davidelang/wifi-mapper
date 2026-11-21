@@ -2,6 +2,7 @@ package com.davidlang.wifimapper
 
 import android.content.Context
 import android.content.SharedPreferences
+import java.io.File
 
 /** A missing walk_settings value follows the phone. A stored true or false stays. */
 fun locationSourceOn(saved: Boolean?, available: Boolean): Boolean = saved ?: available
@@ -204,6 +205,116 @@ object WalkSettings {
         if (intervalMs <= 0L) return
         prefs(context).edit().putLong(NTRIP_MIN_INTERVAL_MS, intervalMs).apply()
     }
+
+    fun ntripEmail(context: Context): String = creds(context).getString(NTRIP_EMAIL, "").orEmpty()
+
+    fun setNtripEmail(context: Context, email: String) {
+        creds(context).edit().putString(NTRIP_EMAIL, email.trim()).apply()
+    }
+
+    fun ntripMountLat(context: Context): Double? = storedFinite(context, NTRIP_MOUNT_LAT)
+
+    fun ntripMountLon(context: Context): Double? = storedFinite(context, NTRIP_MOUNT_LON)
+
+    fun ntripSearchLat(context: Context): Double? = storedFinite(context, NTRIP_SEARCH_LAT)
+
+    fun ntripSearchLon(context: Context): Double? = storedFinite(context, NTRIP_SEARCH_LON)
+
+    fun setNtripSearchPlace(context: Context, lat: Double, lon: Double) {
+        if (!lat.isFinite() || !lon.isFinite()) return
+        prefs(context).edit().putString(NTRIP_SEARCH_LAT, lat.toString()).putString(NTRIP_SEARCH_LON, lon.toString()).apply()
+    }
+
+    fun clearNtripSearchPlace(context: Context) {
+        prefs(context).edit().remove(NTRIP_SEARCH_LAT).remove(NTRIP_SEARCH_LON).apply()
+    }
+
+    /** Drops the saved mount so DGPS stays off. The email and per-host account passwords stay. */
+    fun clearNtripMount(context: Context) {
+        prefs(context).edit()
+            .putString(NTRIP_HOST, "")
+            .putString(NTRIP_MOUNT, "")
+            .remove(NTRIP_MOUNT_LAT)
+            .remove(NTRIP_MOUNT_LON)
+            .apply()
+        creds(context).edit().remove(NTRIP_USERNAME).remove(NTRIP_PASSWORD).apply()
+    }
+
+    /** Forgets the saved base position so the next fix searches again. The mount string stays until that search. */
+    fun clearNtripMountPosition(context: Context) {
+        prefs(context).edit()
+            .remove(NTRIP_MOUNT_LAT)
+            .remove(NTRIP_MOUNT_LON)
+            .remove(NTRIP_SEARCH_LAT)
+            .remove(NTRIP_SEARCH_LON)
+            .apply()
+    }
+
+    fun saveFoundMount(context: Context, found: FoundMount) {
+        setNtripHost(context, found.host)
+        setNtripPort(context, found.port)
+        setNtripMount(context, found.mount)
+        setNtripUsername(context, found.username)
+        setNtripPassword(context, found.password)
+        prefs(context).edit()
+            .putString(NTRIP_MOUNT_LAT, found.lat.toString())
+            .putString(NTRIP_MOUNT_LON, found.lon.toString())
+            .remove(NTRIP_SEARCH_LAT)
+            .remove(NTRIP_SEARCH_LON)
+            .apply()
+    }
+
+    fun accountLogin(context: Context, host: String): Pair<String, String>? {
+        val user = creds(context).getString(accountUserKey(host), "").orEmpty()
+        val password = creds(context).getString(accountPassKey(host), "").orEmpty()
+        if (user.isBlank() || password.isBlank()) return null
+        return user to password
+    }
+
+    fun hasAccountPassword(context: Context, host: String): Boolean {
+        return creds(context).getString(accountPassKey(host), "").orEmpty().isNotBlank()
+    }
+
+    fun setAccountLogin(context: Context, host: String, username: String, password: String) {
+        creds(context).edit()
+            .putString(accountUserKey(host), username)
+            .putString(accountPassKey(host), password)
+            .apply()
+    }
+
+    /** The file he loaded, when it is present. Otherwise the shipped list. A bad file adds no hosts. */
+    fun loadCasterEntries(context: Context): List<CasterEntry> {
+        val text = try {
+            val override = File(context.filesDir, CASTER_FILE)
+            if (override.isFile) override.readText()
+            else context.assets.open(CASTER_FILE).bufferedReader().use { it.readText() }
+        } catch (_: Throwable) {
+            return emptyList()
+        }
+        return parseCasterFile(text) ?: emptyList()
+    }
+
+    /** Replaces the shipped list only when the text is a caster array. */
+    fun storeCasterFile(context: Context, text: String): Boolean {
+        if (parseCasterFile(text) == null) return false
+        return try {
+            File(context.filesDir, CASTER_FILE).writeText(text)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun storedFinite(context: Context, key: String): Double? {
+        val value = prefs(context).getString(key, null)?.toDoubleOrNull() ?: return null
+        return value.takeIf { it.isFinite() }
+    }
+
+    private fun accountUserKey(host: String) = "ntrip_acct_user_" + hostKey(host)
+
+    private fun accountPassKey(host: String) = "ntrip_acct_pass_" + hostKey(host)
+
+    private fun hostKey(host: String) = host.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_")
 
     fun stepDriftM(context: Context): Double {
         val stored = prefs(context).getString(STEP_DRIFT_M, null)?.toDoubleOrNull()
@@ -527,6 +638,12 @@ object WalkSettings {
     private const val NTRIP_PASSWORD = "ntrip_password"
     private const val NTRIP_INTERVAL_MS = "ntrip_interval_ms"
     private const val NTRIP_MIN_INTERVAL_MS = "ntrip_min_interval_ms"
+    private const val NTRIP_EMAIL = "ntrip_email"
+    private const val NTRIP_MOUNT_LAT = "ntrip_mount_lat"
+    private const val NTRIP_MOUNT_LON = "ntrip_mount_lon"
+    private const val NTRIP_SEARCH_LAT = "ntrip_search_lat"
+    private const val NTRIP_SEARCH_LON = "ntrip_search_lon"
+    private const val CASTER_FILE = "ntrip-casters.json"
     private const val STEP_DRIFT_M = "step_drift_m"
     private const val MOVE_NOTICE_M = "move_notice_m"
     private const val ARCORE_SCALE_MIN = "arcore_scale_min"

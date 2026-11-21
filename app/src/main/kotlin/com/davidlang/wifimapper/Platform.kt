@@ -871,6 +871,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         if (options.uwb) startUwb()
         startNtrip()
+        publishPose(trailSnapshot())
         main.postDelayed(positionTick, WalkConstants.POSITION_INTERVAL_MS)
         val already = arFix
         if (arcoreOn && already?.tracking == "TRACKING") beginAnchor(already.generation)
@@ -1255,7 +1256,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         writeLine { recorder.addPosition(clocks(), snap) }
     }
 
-    /** Fresh sources only. A stale source is already absent from [snap] and adds no pose. */
+    /** Fresh sources only. A stale source is already absent from [snap] and adds no pose. Fields 6–9 are the location row. */
     private fun publishPose(snap: LocationSnapshot) {
         java.util.Arrays.fill(poseFields, 0.0)
         val ar = snap.arcore
@@ -1277,6 +1278,26 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 poseFields[4] = 2.0
             }
         }
+        val gpsFix = snap.gps
+        val gpsAcc = gpsFix?.accuracyM
+        poseFields[6] = if (gpsFix != null && gpsAcc != null && gpsAcc.isFinite()) gpsAcc else Double.NaN
+        val drift = if (snap.steps != null) recorder.liveDriftM() else Double.NaN
+        poseFields[7] = if (drift.isFinite()) drift else Double.NaN
+        val placed = if (ar != null) recorder.placementAccuracyM(ar.generation) else Double.NaN
+        poseFields[8] = if (placed.isFinite()) placed else Double.NaN
+        poseFields[9] = sourceValidityBits(
+            gpsPresent = gpsFix != null,
+            gpsUpdating = snap.gpsUpdating != false,
+            gpsAccuracyM = gpsAcc,
+            gpsLimitM = recorder.gpsAnchorLimit(),
+            stepsPresent = snap.steps != null,
+            stepsUpdating = snap.stepsUpdating != false,
+            stepDriftM = if (snap.steps != null) drift else null,
+            stepLimitM = recorder.stepDriftLimitM,
+            arPresent = ar != null,
+            arUpdating = snap.arcoreUpdating != false,
+            arTracking = ar?.tracking == "TRACKING",
+        ).toDouble()
         com.davidlang.walkformat.Engine.publishPosition(poseFields)
     }
 
@@ -1339,12 +1360,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val requestedUs = windowStartUs
             val deadline = SystemClock.elapsedRealtime() + scanTimeoutMs
             val got = gate.awaitDelivery(deadline) { running && generation == gen }
-            scanPhase = ScanPhase.IDLE
             if (!running || generation != gen) {
                 gate.closeAttempt()
                 return
             }
             if (!got) {
+                scanPhase = ScanPhase.IDLE
                 gate.closeAttempt()
                 val throttled = throttleOn(wifi)
                 finishAttempt()
@@ -1951,6 +1972,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var skyBySat = mapOf<Pair<String, Int>, SkyAngle>()
     private val gnssGate = GnssSecondGate()
     @Volatile private var gnssMeasurementsOn: Boolean? = null
+    @Volatile private var gnssStatusSeen = false
     private val correctionLock = Any()
     private var storedRtcm: ByteArray? = null
     private var storedReceivedMs: Long = 0L
@@ -1959,6 +1981,27 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val ntripLock = Any()
     private var ntripSocket: Socket? = null
     @Volatile private var latestEpoch: GnssFix? = null
+
+    /**
+     * WAAS from the latest status callback. Svid 131, 133, or 135. Not reported is a chip limit.
+     * GPS off includes the collection switch and a disabled GPS provider.
+     */
+    fun waasState(): WaasState {
+        val fine = granted(context, Manifest.permission.ACCESS_FINE_LOCATION)
+        val providerOn = try {
+            location?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
+        } catch (_: Throwable) {
+            false
+        }
+        val sbas = HashMap<Int, Boolean>()
+        if (gnssStatusSeen) {
+            for ((key, angle) in skyBySat) {
+                if (key.first != "sbas") continue
+                sbas[key.second] = angle.used
+            }
+        }
+        return waasStateOf(fine, gpsOn && providerOn, gnssStatusSeen, sbas)
+    }
 
     /** True when the measurement callback is registered. A refusal is false and writes no gnss lines. */
     fun ensureGnss(): Boolean {
@@ -1985,6 +2028,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                         )
                     }
                     skyBySat = map
+                    gnssStatusSeen = true
                 }
             }
             gnssStatus = status
@@ -2079,21 +2123,42 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun startNtrip() {
         val cfg = WalkSettings.ntrip(context)
-        if (cfg.host.isBlank()) return
         ntripIntervalMs = ntripStartWait(cfg.intervalMs, cfg.minIntervalMs)
-        val thread = Thread({ ntripLoop(cfg) }, "ntrip")
+        val thread = Thread({ ntripLoop() }, "ntrip")
         ntripThread = thread
         thread.start()
     }
 
-    private fun ntripLoop(cfg: NtripConfig) {
-        val schedule = NtripSchedule(cfg.intervalMs, cfg.minIntervalMs)
+    private fun ntripLoop() {
+        var cfg = WalkSettings.ntrip(context)
+        var schedule = NtripSchedule(cfg.intervalMs, cfg.minIntervalMs)
         val choice = NtripGgaChoice()
+        var choiceKey = ""
         ntripIntervalMs = schedule.waitMs
         while (running) {
             if (!networkUp()) {
                 if (!waitMs(WalkConstants.NTRIP_OFFLINE_POLL_MS)) return
                 continue
+            }
+            val fix = gps
+            if (fix == null || !fix.lat.isFinite() || !fix.lon.isFinite()) {
+                if (!waitMs(5_000L)) return
+                continue
+            }
+            ensureNtripMount(context, fix.lat, fix.lon)
+            if (!running) return
+            cfg = WalkSettings.ntrip(context)
+            schedule = NtripSchedule(cfg.intervalMs, cfg.minIntervalMs)
+            ntripIntervalMs = schedule.waitMs
+            if (cfg.host.isBlank() || cfg.mount.isBlank()) {
+                val wait = cfg.minIntervalMs.coerceAtLeast(WalkConstants.NTRIP_MIN_INTERVAL_MS)
+                if (!waitMs(wait)) return
+                continue
+            }
+            val key = cfg.host + ":" + cfg.port + "/" + cfg.mount
+            if (key != choiceKey) {
+                choice.reset()
+                choiceKey = key
             }
             val sendPosition = WalkSettings.sendApproximatePosition(context)
             val rounded = if (sendPosition) ntripGga(gps) else null

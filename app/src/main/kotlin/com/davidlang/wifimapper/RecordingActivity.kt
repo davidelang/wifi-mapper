@@ -17,6 +17,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
@@ -63,10 +64,17 @@ class RecordingActivity : Activity() {
     private var mapError: String? = null
     private var statusNotes: List<String> = emptyList()
     private val scanClockTick = Runnable { onScanClockTick() }
-    private var coverageMode = ShowMode.ALL
-    private var coverageSsid: String? = null
-    private var coverageBssid: String? = null
-    private var coverageBand: String? = null
+    private var walkFilter = WalkFilter(contention = false)
+    private var frozenDrawing: LevelDrawing? = null
+    private var pendingNewWalk = false
+    private lateinit var newWalk: Button
+    private lateinit var coverageBar: CoverageBar
+    private lateinit var gpsIcon: ImageView
+    private lateinit var gpsText: TextView
+    private lateinit var arIcon: ImageView
+    private lateinit var arText: TextView
+    private lateinit var stepIcon: ImageView
+    private lateinit var stepText: TextView
     private val io = Executors.newSingleThreadExecutor()
     private lateinit var mapView: LevelMapView
     private lateinit var mapLevel: TextView
@@ -145,15 +153,23 @@ class RecordingActivity : Activity() {
             setOnClickListener { useLevel() }
         }
         startStop = findViewById(R.id.start)
+        newWalk = findViewById(R.id.new_walk)
+        newWalk.text = S("New walk")
         startStop.setOnClickListener {
-            if (app.recorder.openRunId != null) {
-                notice = null
-                app.endRecording()
-                refresh()
-                armScanClock()
-            } else {
-                onStartClicked()
+            when {
+                app.recorder.openRunId != null -> {
+                    notice = null
+                    app.endRecording()
+                    refresh()
+                    armScanClock()
+                }
+                app.shownRunId != null -> continueWalk()
+                else -> onStartClicked()
             }
+        }
+        newWalk.setOnClickListener {
+            pendingNewWalk = true
+            onStartClicked()
         }
         findViewById<Button>(R.id.mark).apply {
             text = S("Mark")
@@ -170,7 +186,9 @@ class RecordingActivity : Activity() {
             setOnClickListener { setBlank(true) }
         }
         findViewById<Button>(R.id.criteria).apply {
-            text = S("Mapping criteria")
+            text = ""
+            contentDescription = S("Filter")
+            setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_filter, 0, 0, 0)
             setOnClickListener { openCriteria() }
         }
         gpsOn = findViewById(R.id.gps_on)
@@ -275,7 +293,7 @@ class RecordingActivity : Activity() {
         }
         wireArcore()
         settleCameraDefault()
-        bindTimeout(R.id.scan_timeout_caption, R.id.scan_timeout, S("Scan timeout"), WalkSettings.scanChoices(), WalkSettings.scanTimeoutMs(this)) {
+        bindTimeout(R.id.scan_timeout_caption, R.id.scan_timeout, S("Scan timeout. How long one scan may run."), WalkSettings.scanChoices(), WalkSettings.scanTimeoutMs(this)) {
             WalkSettings.setScanTimeoutMs(this, it)
         }
         bindTimeout(R.id.ble_window_caption, R.id.ble_window, S("Bluetooth batch"), WalkSettings.bleWindowChoices(), WalkSettings.bleWindowMs(this)) {
@@ -284,7 +302,7 @@ class RecordingActivity : Activity() {
         bindTimeout(R.id.rtt_timeout_caption, R.id.rtt_timeout, S("RTT timeout"), WalkSettings.rttChoices(), WalkSettings.rttTimeoutMs(this)) {
             WalkSettings.setRttTimeoutMs(this, it)
         }
-        bindTimeout(R.id.pause_caption, R.id.pause, S("Pause"), WalkSettings.pauseChoices(), WalkSettings.pauseMs(this)) {
+        bindTimeout(R.id.pause_caption, R.id.pause, S("Scan interval. The time from the end of one scan to the start of the next."), WalkSettings.pauseChoices(), WalkSettings.pauseMs(this)) {
             WalkSettings.setPauseMs(this, it)
         }
         blankCover.setOnClickListener { setBlank(false) }
@@ -315,17 +333,31 @@ class RecordingActivity : Activity() {
                 refreshMap()
             }
         }
+        findViewById<Button>(R.id.open_dgps).apply {
+            text = S("DGPS/NTRIP")
+            setOnClickListener { startActivity(Intent(this@RecordingActivity, DgpsActivity::class.java)) }
+        }
         addSolverSettings(this, findViewById(R.id.settings_solver))
+        walkFilter = WalkFilter(contention = WalkSettings.liveContentionTint(this))
         if (savedInstanceState != null) {
-            coverageMode = when (savedInstanceState.getString("coverage_mode")) {
-                "ssid" -> ShowMode.SSID
-                "bssid" -> ShowMode.BSSID
-                "band" -> ShowMode.BAND
-                else -> ShowMode.ALL
-            }
-            coverageSsid = savedInstanceState.getString("coverage_ssid")
-            coverageBssid = savedInstanceState.getString("coverage_bssid")
-            coverageBand = savedInstanceState.getString("coverage_band")
+            walkFilter = WalkFilter(
+                mode = when (savedInstanceState.getString("coverage_mode")) {
+                    "ssid" -> ShowMode.SSID
+                    "bssid" -> ShowMode.BSSID
+                    "band" -> ShowMode.BAND
+                    else -> ShowMode.ALL
+                },
+                ssid = savedInstanceState.getString("coverage_ssid"),
+                bssid = savedInstanceState.getString("coverage_bssid"),
+                band = savedInstanceState.getString("coverage_band"),
+                channel = savedInstanceState.getString("filter_channel").orEmpty(),
+                rssiFrom = savedInstanceState.getString("filter_rssi_from").orEmpty(),
+                rssiTo = savedInstanceState.getString("filter_rssi_to").orEmpty(),
+                fromProgress = savedInstanceState.getInt("filter_from", 0),
+                toProgress = savedInstanceState.getInt("filter_to", 1000),
+                minSamples = savedInstanceState.getString("filter_min").orEmpty(),
+                contention = savedInstanceState.getBoolean("filter_contention", WalkSettings.liveContentionTint(this)),
+            )
             page = savedInstanceState.getString("page") ?: "walk"
         }
         showNamedPage(page)
@@ -354,15 +386,22 @@ class RecordingActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("page", page)
-        outState.putString("coverage_mode", when (coverageMode) {
+        outState.putString("coverage_mode", when (walkFilter.mode) {
             ShowMode.SSID -> "ssid"
             ShowMode.BSSID -> "bssid"
             ShowMode.BAND -> "band"
             else -> "all"
         })
-        outState.putString("coverage_ssid", coverageSsid)
-        outState.putString("coverage_bssid", coverageBssid)
-        outState.putString("coverage_band", coverageBand)
+        outState.putString("coverage_ssid", walkFilter.ssid)
+        outState.putString("coverage_bssid", walkFilter.bssid)
+        outState.putString("coverage_band", walkFilter.band)
+        outState.putString("filter_channel", walkFilter.channel)
+        outState.putString("filter_rssi_from", walkFilter.rssiFrom)
+        outState.putString("filter_rssi_to", walkFilter.rssiTo)
+        outState.putInt("filter_from", walkFilter.fromProgress)
+        outState.putInt("filter_to", walkFilter.toProgress)
+        outState.putString("filter_min", walkFilter.minSamples)
+        outState.putBoolean("filter_contention", walkFilter.contention)
         outState.putBoolean("follow", following)
         outState.putBoolean("checks_absent", checksAbsent)
         outState.putBoolean("checks_continued", checksContinued)
@@ -625,10 +664,14 @@ class RecordingActivity : Activity() {
             return
         }
         if (!started) {
+            pendingNewWalk = false
             if (app.recorder.walkFull) app.endRecording()
             refresh()
             return
         }
+        pendingNewWalk = false
+        app.shownRunId = app.recorder.openRunId
+        frozenDrawing = null
         hub.onLine = onRecorded
         hub.start(
             SessionOptions(
@@ -1166,8 +1209,15 @@ class RecordingActivity : Activity() {
                 shift.grade,
             )
         }
+        maybeFreeze()
         val recording = app.recorder.openRunId != null
-        startStop.text = if (recording) S("Stop") else S("Start")
+        val finished = !recording && app.shownRunId != null
+        startStop.text = when {
+            recording -> S("Stop")
+            finished -> S("Continue")
+            else -> S("Start")
+        }
+        newWalk.visibility = if (finished) View.VISIBLE else View.GONE
         val notes = ArrayList<String>()
         notes += notice ?: when {
             recording -> S("Recording")
@@ -1332,12 +1382,20 @@ class RecordingActivity : Activity() {
         }
         findViewById<CheckBox>(R.id.contention_tint).apply {
             text = S("Contention warning")
-            isChecked = WalkSettings.liveContentionTint(this@RecordingActivity)
+            isChecked = walkFilter.contention
             setOnCheckedChangeListener { _, checked ->
                 WalkSettings.setLiveContentionTint(this@RecordingActivity, checked)
+                walkFilter = walkFilter.copy(contention = checked)
                 refreshMap()
             }
         }
+        coverageBar = findViewById(R.id.coverage_bar)
+        gpsIcon = findViewById(R.id.source_gps_icon)
+        gpsText = findViewById(R.id.source_gps)
+        arIcon = findViewById(R.id.source_ar_icon)
+        arText = findViewById(R.id.source_ar)
+        stepIcon = findViewById(R.id.source_steps_icon)
+        stepText = findViewById(R.id.source_steps)
         writeThresholds(WalkSettings.thresholds(this), thresholdGreen, thresholdYellow, thresholdOrange)
         mapView.follow = following
         followButton.text = if (following) S("Following") else S("Follow")
@@ -1361,19 +1419,21 @@ class RecordingActivity : Activity() {
     }
 
     private fun openCriteria() {
-        showCoverageDialog(this, heard, coverageMode, coverageSsid, coverageBssid, coverageBand) { mode, ssid, bssid, band ->
-            coverageMode = mode
-            coverageSsid = ssid
-            coverageBssid = bssid
-            coverageBand = band
-            mapView.invalidate()
-            refreshMap()
+        showFilterSections(this, heard, filterSpan(), walkFilter) { next ->
+            walkFilter = next
+            WalkSettings.setLiveContentionTint(this, next.contention)
+            val box = findViewById<CheckBox>(R.id.contention_tint)
+            if (box.isChecked != next.contention) box.isChecked = next.contention
+            if (app.recorder.openRunId == null && app.shownRunId != null) frozenDrawing = null
+            refresh()
         }
     }
 
     private fun refreshMap() {
         val pose = DoubleArray(16)
-        val readOk = com.davidlang.walkformat.Engine.readPosition(pose) == 1 && pose[0] == 1.0
+        val read = com.davidlang.walkformat.Engine.readPosition(pose)
+        if (read == 1) paintSourceRow(pose)
+        val readOk = read == 1 && pose[0] == 1.0
         val phoneX = if (readOk) pose[1] else 0.0
         val phoneY = if (readOk) pose[2] else 0.0
         val phoneFrame = if (readOk) livePoseFrame(pose[4], pose[5]) else null
@@ -1402,12 +1462,12 @@ class RecordingActivity : Activity() {
         val gen = ++mapGen
         val query = liveQuery()
         val thresholds = WalkSettings.thresholds(this)
-        val tintOn = WalkSettings.liveContentionTint(this)
+        val tintOn = walkFilter.contention
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
         updateLegend(thresholds)
         if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
-            mapLegend.text = coverageLegend() + " " + contentionLegend()
+            mapLegend.text = contentionLegend()
         }
         mapLevel.text = levelCaption(levelId)
         if (shownLevel != levelId) {
@@ -1416,10 +1476,7 @@ class RecordingActivity : Activity() {
             if (switched) mapView.resetGesture()
         }
         if (runId == null || levelId == null) {
-            mapView.follow = following
-            val here = if (phoneFrame == null) null else placedPhone(phoneX, phoneY, phoneFrame, "", "", null)
-            mapView.show(LevelDrawing.EMPTY, thresholds, phone = here)
-            updateChoices(HeardLists(emptyList(), emptyList()))
+            showStoppedMap(thresholds)
             return
         }
         val parsed = try {
@@ -1433,16 +1490,21 @@ class RecordingActivity : Activity() {
         val index = app.recorder.liveIndex()
         io.execute {
             try {
-                val drawn = drawLevel(parsed, levelId, query, stored = index)
-                val drawing = if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
+                val drawQuery = walkFilter.toMapQuery(
+                    query.hiddenSsids,
+                    query.hiddenBssids,
+                    timeSpan(parsed, levelId),
+                )
+                val drawn = drawLevel(parsed, levelId, drawQuery, stored = index)
+                val drawing = if (tintOn && drawQuery.mode == ShowMode.SSID && !drawQuery.ssid.isNullOrEmpty()) {
                     highlightContention(
                         drawn,
                         parsed,
                         floorDbm,
                         marginDb,
-                        query.ssid,
-                        query.hiddenSsids,
-                        query.hiddenBssids,
+                        drawQuery.ssid,
+                        drawQuery.hiddenSsids,
+                        drawQuery.hiddenBssids,
                     )
                 } else {
                     drawn
@@ -1471,14 +1533,157 @@ class RecordingActivity : Activity() {
         }
     }
 
-    private fun liveQuery(): MapQuery {
-        return coverageQuery(
-            coverageMode,
-            coverageSsid,
-            coverageBssid,
-            coverageBand,
+    private fun continueWalk() {
+        val run = app.shownRunId ?: return
+        if (!granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
+            refresh()
+            return
+        }
+        val resumed = try {
+            app.recorder.resume(run)
+        } catch (_: IllegalStateException) {
+            false
+        }
+        if (!resumed) {
+            refresh()
+            return
+        }
+        frozenDrawing = null
+        val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
+        hub.onLine = onRecorded
+        hub.start(currentSession())
+        if (arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
+        refresh()
+        armScanClock()
+    }
+
+    private fun currentSession(): SessionOptions {
+        val id = app.recorder.levelId
+        val (bleOnNow, bleAllow) = if (id == null) false to emptyList() else currentBle(id)
+        val association = try {
+            associationAtStart(sampleAssociation(this))
+        } catch (_: Throwable) {
+            associationAtStart(Association(associated = false))
+        }
+        val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
+        val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
+        return SessionOptions(
+            gps = gpsOn.isChecked,
+            steps = stepsOn.isChecked,
+            arcore = arcoreOn.isChecked,
+            uwb = uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31 && WalkSettings.uwbRanging(this),
+            scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
+            rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
+            pauseMs = WalkSettings.pauseMs(this),
+            rttRetryMs = WalkSettings.rttRetryMs(this),
+            uwbTimeoutMs = WalkSettings.uwbTimeoutMs(this),
+            bleWindowMs = WalkSettings.bleWindowMs(this),
+            bleExtended = leExtendedAdvertising(this),
+            association = association,
+            bleRecord = bleOnNow,
+            bleAllow = bleAllow,
+        )
+    }
+
+    private fun maybeFreeze() {
+        if (app.recorder.openRunId != null) return
+        val run = app.shownRunId ?: return
+        if (frozenDrawing != null) return
+        frozenDrawing = drawFrozen(run)
+    }
+
+    private fun drawFrozen(run: String): LevelDrawing {
+        val level = app.recorder.levelId ?: return LevelDrawing.EMPTY
+        val lines = try {
+            readWalk(app.runs.file(run), app.runs.trackFile(run))
+        } catch (_: Throwable) {
+            return LevelDrawing.EMPTY
+        }
+        val query = walkFilter.toMapQuery(
             WalkSettings.hiddenSsids(this),
             WalkSettings.hiddenBssids(this),
+            timeSpan(lines, level),
+        )
+        val drawn = try {
+            drawLevel(lines, level, query)
+        } catch (_: Throwable) {
+            return LevelDrawing.EMPTY
+        }
+        val tint = walkFilter.contention && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()
+        return if (!tint) {
+            drawn
+        } else {
+            highlightContention(
+                drawn,
+                lines,
+                WalkSettings.contentionFloor(this),
+                WalkSettings.contentionMargin(this),
+                query.ssid,
+                query.hiddenSsids,
+                query.hiddenBssids,
+            )
+        }
+    }
+
+    private fun showStoppedMap(thresholds: RssiThresholds) {
+        mapView.follow = following
+        val frozen = frozenDrawing
+        updateLegend(thresholds)
+        mapLevel.text = levelCaption(app.recorder.levelId)
+        if (frozen != null && app.shownRunId != null) {
+            if (walkFilter.contention) {
+                val query = liveQuery()
+                if (query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) mapLegend.text = contentionLegend()
+            }
+            mapView.show(frozen, thresholds, phone = null)
+            return
+        }
+        mapView.show(LevelDrawing.EMPTY, thresholds, phone = null)
+    }
+
+    private fun paintSourceRow(pose: DoubleArray) {
+        val bits = pose[9].toInt()
+        val hub = app.hub
+        val waas = if (hub != null) {
+            waasCaption(hub.waasState())
+        } else {
+            waasCaption(waasStateOf(granted(this, Manifest.permission.ACCESS_FINE_LOCATION), WalkSettings.gpsOn(this), false, emptyMap()))
+        }
+        paintSource(gpsIcon, gpsText, pose[6], bits and SOURCE_BIT_GPS != 0, waas)
+        paintSource(arIcon, arText, pose[8], bits and SOURCE_BIT_AR != 0, null)
+        paintSource(stepIcon, stepText, pose[7], bits and SOURCE_BIT_STEPS != 0, null)
+    }
+
+    private fun paintSource(icon: ImageView, text: TextView, meters: Double, valid: Boolean, waas: String?) {
+        val color = if (valid) Color.WHITE else Color.RED
+        icon.setColorFilter(color)
+        text.setTextColor(color)
+        val metersText = metersLabel(meters)
+        text.text = if (waas == null) metersText else "$metersText $waas"
+    }
+
+    private fun filterSpan(): Pair<Long, Long>? {
+        val level = app.recorder.levelId ?: return null
+        if (app.recorder.openRunId != null) {
+            return try {
+                timeSpan(app.recorder.drawSnapshot(), level)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val run = app.shownRunId ?: return null
+        return try {
+            timeSpan(readWalk(app.runs.file(run), app.runs.trackFile(run)), level)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun liveQuery(): MapQuery {
+        return walkFilter.toMapQuery(
+            WalkSettings.hiddenSsids(this),
+            WalkSettings.hiddenBssids(this),
+            null,
         )
     }
 
@@ -1487,7 +1692,8 @@ class RecordingActivity : Activity() {
     }
 
     private fun updateLegend(thresholds: RssiThresholds) {
-        mapLegend.text = coverageLegend()
+        mapLegend.text = ""
+        coverageBar.visibility = View.VISIBLE
     }
 
     private fun levelCaption(levelId: String?): String {

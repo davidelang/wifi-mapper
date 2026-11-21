@@ -7,7 +7,9 @@ import android.widget.Button
 
 internal fun Activity.wireDrawer() {
     findViewById<Button>(R.id.nav_menu).apply {
-        text = S("Menu")
+        text = ""
+        contentDescription = S("Menu")
+        setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_menu, 0, 0, 0)
         setOnClickListener { openDrawer() }
     }
     findViewById<Button>(R.id.nav_prepare).apply {

@@ -500,3 +500,15 @@
 - Plan: sandbox/plans/walk-north-20261120-0357-plan.md
 - A drawn AR frame adds a finite declination when the placement stores no yaw. The stored anchor heading stays magnetic.
 - A compass-rejected placement stays off the fast grade, so it cannot become solid.
+
+## 2026-11-20 - walk page and review chrome
+
+- Approved plan: sandbox/plans/walk-ui-20261120-1933-plan.md
+- Work: scan clock on the walk map through the BLE window, continue or new walk, coverage bar, location row, filter sections, DGPS/NTRIP from the phone's GPS fix
+- First action per standard-plan-compliance-block.md
+
+## 2026-11-20 - walk page and review chrome landed
+
+- Plan: sandbox/plans/walk-ui-20261120-1933-plan.md
+- The walk map keeps the scan clock, coverage bar, and location row after Stop. Continue appends to that file. New walk starts a different file.
+- Settings names the scan interval and the scan timeout. DGPS/NTRIP searches from the phone's GPS fix, with RTK2go and a caster file.

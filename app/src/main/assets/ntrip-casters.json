@@ -1,0 +1,52 @@
+[
+  {
+    "host": "159.87.113.135",
+    "port": 8080,
+    "auth": "account",
+    "signup": "https://azcors.azwater.gov",
+    "south": 31.3,
+    "west": -114.9,
+    "north": 37.1,
+    "east": -109.0
+  },
+  {
+    "host": "132.239.152.4",
+    "port": 2102,
+    "auth": "account",
+    "signup": "https://www.surveymonkey.com/s/CRTN_Registration",
+    "south": 38.02,
+    "west": -124.45,
+    "north": 42.01,
+    "east": -119.54
+  },
+  {
+    "host": "132.239.152.4",
+    "port": 2103,
+    "auth": "account",
+    "signup": "https://www.surveymonkey.com/s/CRTN_Registration",
+    "south": 35.78,
+    "west": -123.02,
+    "north": 38.71,
+    "east": -115.62
+  },
+  {
+    "host": "132.239.152.4",
+    "port": 2104,
+    "auth": "account",
+    "signup": "https://www.surveymonkey.com/s/CRTN_Registration",
+    "south": 32.76,
+    "west": -121.42,
+    "north": 35.81,
+    "east": -114.12
+  },
+  {
+    "host": "132.239.152.4",
+    "port": 2105,
+    "auth": "account",
+    "signup": "https://www.surveymonkey.com/s/CRTN_Registration",
+    "south": 32.53,
+    "west": -118.15,
+    "north": 34.08,
+    "east": -114.42
+  }
+]

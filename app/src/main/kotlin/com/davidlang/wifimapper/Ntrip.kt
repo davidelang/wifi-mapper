@@ -21,13 +21,15 @@ internal fun fetchNtripSet(
     username: String,
     password: String,
     gga: String? = null,
+    connectMs: Int = 10_000,
+    headerMs: Int = 8_000,
     bind: (Socket) -> Unit = {},
 ): NtripFetch {
     val socket = Socket()
     try {
         bind(socket)
-        socket.connect(InetSocketAddress(host, port), 10_000)
-        socket.soTimeout = 8_000
+        socket.connect(InetSocketAddress(host, port), connectMs)
+        socket.soTimeout = headerMs
         socket.getOutputStream().apply {
             write(ntripRequest(mount, username, password, gga))
             flush()
@@ -111,6 +113,10 @@ internal class NtripGgaChoice {
         if (!sentGga && !sawFrame) return
         send = sentGga && sawFrame
     }
+
+    fun reset() {
+        send = null
+    }
 }
 
 /** NMEA field of the mount's STR row, or null when that mount has no row. 1 asks for a sentence. */
@@ -143,13 +149,15 @@ internal fun fetchNtripSourcetable(
     port: Int,
     username: String,
     password: String,
+    connectMs: Int = 10_000,
+    headerMs: Int = 8_000,
     bind: (Socket) -> Unit = {},
 ): NtripText {
     val socket = Socket()
     try {
         bind(socket)
-        socket.connect(InetSocketAddress(host, port), 10_000)
-        socket.soTimeout = 8_000
+        socket.connect(InetSocketAddress(host, port), connectMs)
+        socket.soTimeout = headerMs
         socket.getOutputStream().apply {
             write(ntripRequest("", username, password, null))
             flush()

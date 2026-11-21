@@ -1,0 +1,268 @@
+package com.davidlang.wifimapper
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Location row, coverage scale, caster search, and the scan clock. No Android context. */
+class WalkUiTest {
+    @Test
+    fun validityIsPerSourceAndAMissingAccuracyIsADash() {
+        val all = sourceValidityBits(
+            gpsPresent = true,
+            gpsUpdating = true,
+            gpsAccuracyM = 15.0,
+            gpsLimitM = 15.0,
+            stepsPresent = true,
+            stepsUpdating = true,
+            stepDriftM = 10.0,
+            stepLimitM = 10.0,
+            arPresent = true,
+            arUpdating = true,
+            arTracking = true,
+        )
+        assertEquals(SOURCE_BIT_GPS or SOURCE_BIT_STEPS or SOURCE_BIT_AR, all)
+        val over = sourceValidityBits(
+            gpsPresent = true,
+            gpsUpdating = true,
+            gpsAccuracyM = 15.1,
+            gpsLimitM = 15.0,
+            stepsPresent = true,
+            stepsUpdating = true,
+            stepDriftM = 10.1,
+            stepLimitM = 10.0,
+            arPresent = true,
+            arUpdating = true,
+            arTracking = false,
+        )
+        assertEquals(0, over)
+        val stale = sourceValidityBits(
+            gpsPresent = true,
+            gpsUpdating = false,
+            gpsAccuracyM = 3.0,
+            gpsLimitM = 15.0,
+            stepsPresent = true,
+            stepsUpdating = false,
+            stepDriftM = 1.0,
+            stepLimitM = 10.0,
+            arPresent = true,
+            arUpdating = false,
+            arTracking = true,
+        )
+        assertEquals(0, stale)
+        val stepsOnly = sourceValidityBits(
+            gpsPresent = false,
+            gpsUpdating = true,
+            gpsAccuracyM = null,
+            gpsLimitM = 15.0,
+            stepsPresent = true,
+            stepsUpdating = true,
+            stepDriftM = 4.0,
+            stepLimitM = 10.0,
+            arPresent = false,
+            arUpdating = true,
+            arTracking = false,
+        )
+        assertEquals(SOURCE_BIT_STEPS, stepsOnly)
+        assertEquals("—", metersLabel(Double.NaN))
+        assertFalse(metersLabel(0.0).startsWith("—"))
+        assertTrue(metersLabel(0.0).contains("0"))
+    }
+
+    @Test
+    fun waasWordIsOnlyTheOperationalSvids() {
+        assertEquals(WaasState.LOCATION_DENIED, waasStateOf(false, true, true, mapOf(131 to true)))
+        assertEquals(WaasState.GPS_OFF, waasStateOf(true, false, true, mapOf(131 to true)))
+        assertEquals(WaasState.NO_STATUS, waasStateOf(true, true, false, emptyMap()))
+        assertEquals(WaasState.IN_FIX, waasStateOf(true, true, true, mapOf(133 to true)))
+        assertEquals(WaasState.IN_FIX, waasStateOf(true, true, true, mapOf(135 to true, 120 to false)))
+        assertEquals(WaasState.VISIBLE_UNUSED, waasStateOf(true, true, true, mapOf(131 to false)))
+        assertEquals(WaasState.NOT_REPORTED, waasStateOf(true, true, true, mapOf(120 to true)))
+        assertEquals(WaasState.NOT_REPORTED, waasStateOf(true, true, true, emptyMap()))
+        assertEquals("WAAS", waasCaption(WaasState.IN_FIX))
+        assertEquals("WAAS visible, not used", waasCaption(WaasState.VISIBLE_UNUSED))
+        assertEquals("WAAS not reported", waasCaption(WaasState.NOT_REPORTED))
+        assertEquals("GPS off", waasCaption(WaasState.GPS_OFF))
+        assertEquals("Fine location denied", waasCaption(WaasState.LOCATION_DENIED))
+        assertEquals("No satellite status yet", waasCaption(WaasState.NO_STATUS))
+    }
+
+    @Test
+    fun coverageBarUsesTheCoverageStops() {
+        assertEquals(pack(-80), coverageColor(-90))
+        assertEquals(pack(-80), coverageColor(-80))
+        assertEquals(pack(-30), coverageColor(-30))
+        assertEquals(pack(-30), coverageColor(-10))
+        assertEquals("green", rssiColor(-40))
+        val all = WalkFilter(mode = ShowMode.SSID, ssid = " ").toMapQuery(emptySet(), emptySet(), null)
+        assertEquals(ShowMode.ALL, all.mode)
+        val named = WalkFilter(mode = ShowMode.SSID, ssid = "lobby").toMapQuery(emptySet(), emptySet(), null)
+        assertEquals(ShowMode.SSID, named.mode)
+        assertEquals("lobby", named.ssid)
+    }
+
+    @Test
+    fun casterFileParsesAndPasadenaIsZoneFive() {
+        assertNull(parseCasterFile("not json"))
+        assertNull(parseCasterFile("{"))
+        assertEquals(0, parseCasterFile("[]")!!.size)
+        assertEquals(0, parseCasterFile("""[{"host":"h","port":1,"auth":"nope"}]""")!!.size)
+        val entries = parseCasterFile(repoFile("app/src/main/assets/ntrip-casters.json").readText())!!
+        val pasadena = 34.1478 to -118.1445
+        val hits = entries.filter { casterContains(pasadena.first, pasadena.second, it) }
+        assertEquals(listOf(2104), hits.map { it.port })
+        assertEquals("132.239.152.4", hits[0].host)
+        assertTrue(entries.any { it.host == "159.87.113.135" && it.port == 8080 && it.auth == "account" })
+        val zone6 = entries.first { it.port == 2105 }
+        assertFalse(casterContains(pasadena.first, pasadena.second, zone6))
+    }
+
+    @Test
+    fun nearestUsableMountSkipsMsm5AndStaysInside100Km() {
+        val hereLat = 34.0
+        val hereLon = -118.0
+        val body = """
+            STR;near;0;0;0;0;0;0;0;34.20;-118.00
+            STR;mid;0;0;0;0;0;0;0;34.80;-118.00
+            STR;far;0;0;0;0;0;0;0;35.00;-118.00
+        """.trimIndent()
+        val probed = ArrayList<String>()
+        val found = searchNearestMount(
+            hereLat,
+            hereLon,
+            "a@b.c",
+            emptyList(),
+            accountLogin = { null },
+            table = { _, _, _, _ -> body },
+            probe = { _, _, mount, _, _ ->
+                probed += mount
+                when (mount) {
+                    "near" -> listOf(rtcm(1005), rtcm(1075))
+                    "mid" -> listOf(rtcm(1006) + rtcm(1074))
+                    else -> listOf(rtcm(1005), rtcm(1077))
+                }
+            },
+        )
+        assertEquals("mid", found?.mount)
+        assertEquals("rtk2go.com", found?.host)
+        assertEquals(2101, found?.port)
+        assertEquals("a@b.c", found?.username)
+        assertEquals("none", found?.password)
+        assertEquals(listOf("near", "mid"), probed)
+        assertTrue(found!!.distanceM < 100_000.0)
+        assertFalse(ntripStreamUsable(listOf(rtcm(1005), rtcm(1075))))
+        assertTrue(ntripStreamUsable(listOf(rtcm(1005), rtcm(1077))))
+        assertFalse(ntripStreamUsable(listOf(rtcm(1074))))
+        val onlyFar = searchNearestMount(
+            hereLat,
+            hereLon,
+            "a@b.c",
+            emptyList(),
+            accountLogin = { null },
+            table = { _, _, _, _ -> "STR;far;0;0;0;0;0;0;0;35.00;-118.00" },
+            probe = { _, _, _, _, _ -> listOf(rtcm(1005), rtcm(1074)) },
+        )
+        assertNull(onlyFar)
+        val account = CasterEntry(
+            "132.239.152.4",
+            2104,
+            "account",
+            signup = "https://example.test",
+            south = 32.0,
+            west = -120.0,
+            north = 36.0,
+            east = -114.0,
+        )
+        var tables = 0
+        val skipped = searchNearestMount(
+            hereLat,
+            hereLon,
+            "",
+            listOf(account),
+            accountLogin = { null },
+            table = { _, _, _, _ ->
+                tables += 1
+                body
+            },
+            probe = { _, _, _, _, _ -> emptyList() },
+        )
+        assertNull(skipped)
+        assertEquals(0, tables)
+        val signups = accountSignups(34.15, -118.14, listOf(account)) { false }
+        assertEquals(1, signups.size)
+        assertEquals(0, accountSignups(34.15, -118.14, listOf(account)) { true }.size)
+    }
+
+    @Test
+    fun runningLastsUntilThePauseAndARefusalDoesNot() {
+        val src = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
+        val loop = src.substring(src.indexOf("private fun scanLoop"), src.indexOf("private fun finishAttempt"))
+        val started = loop.indexOf("startScan()")
+        val running = loop.indexOf("scanPhase = ScanPhase.RUNNING")
+        val refused = loop.substring(loop.indexOf("if (!started)"), running)
+        assertTrue(started in 0 until running)
+        assertFalse(refused.contains("ScanPhase.RUNNING"))
+        assertTrue(refused.contains("sleepMs(retry"))
+        val afterTimeout = loop.substring(loop.lastIndexOf("continue"))
+        assertFalse(afterTimeout.contains("ScanPhase.IDLE"))
+        assertTrue(afterTimeout.contains("awaitBleWindow"))
+        assertTrue(afterTimeout.contains("sleepMs(pauseMs"))
+        val sleep = src.substring(src.indexOf("private fun sleepMs"), src.indexOf("private fun armAtApScan"))
+        assertTrue(sleep.contains("scanPhase = ScanPhase.PAUSING"))
+    }
+
+    @Test
+    fun manualDescribesThisChrome() {
+        val manual = repoFile("docs/user-manual/manual.md").readText()
+        assertTrue(manual.contains("The menu control is a three-line icon."))
+        assertTrue(manual.contains("Walk, Prepare, and Review sit above Settings."))
+        assertTrue(manual.contains("The walk page and Review show a coverage bar from red at -80 dBm to cyan at -30 dBm."))
+        assertTrue(manual.contains("Continue appends to that same file."))
+        assertTrue(manual.contains("New walk starts a different file."))
+        assertTrue(manual.contains("With nothing open, the map says to open a walk from Tools."))
+        assertTrue(manual.contains("RTK2go is always tried."))
+        assertFalse(manual.contains("The next start is a new run."))
+        assertFalse(manual.contains("caster and solver"))
+        assertFalse(manual.contains("Prepare then Walk"))
+        assertTrue(dgpsAccuracyText().contains("code differential"))
+        assertTrue(dgpsAccuracyText().contains("1–2 cm"))
+    }
+
+    private fun pack(rssi: Int): Int {
+        val rgb = when (rssi) {
+            -80 -> intArrayOf(0xE5, 0x39, 0x35)
+            -30 -> intArrayOf(0x00, 0xE5, 0xFF)
+            else -> error(rssi)
+        }
+        return (0xC0 shl 24) or (rgb[0] shl 16) or (rgb[1] shl 8) or rgb[2]
+    }
+
+    /** One RTCM frame with a valid CRC so splitRtcm keeps it. Payload is the message number. */
+    private fun rtcm(message: Int): ByteArray {
+        val body = byteArrayOf(
+            0xD3.toByte(),
+            0x00,
+            0x02,
+            ((message shr 4) and 0xFF).toByte(),
+            ((message shl 4) and 0xFF).toByte(),
+        )
+        val crc = crc24q(body, 0, body.size)
+        return body + byteArrayOf(
+            ((crc shr 16) and 0xFF).toByte(),
+            ((crc shr 8) and 0xFF).toByte(),
+            (crc and 0xFF).toByte(),
+        )
+    }
+
+    private fun repoFile(name: String): File {
+        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (true) {
+            val candidate = File(dir, name)
+            if (candidate.isFile) return candidate
+            dir = dir.parentFile ?: return File(name)
+        }
+    }
+}
