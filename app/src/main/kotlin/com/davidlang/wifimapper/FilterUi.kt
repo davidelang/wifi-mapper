@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.os.Bundle
 import android.text.InputType
 import android.util.AttributeSet
 import android.view.View
@@ -15,10 +16,12 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import java.text.DateFormat
+import java.util.ArrayList
 import java.util.Date
 import kotlin.math.roundToInt
 
@@ -194,7 +197,9 @@ private fun openRadio(
     contention.text = S("Contention")
     contention.isChecked = filter.contention
     layout.addView(contention)
-    sectionDialog(activity, S("Radio"), layout, onBack) {
+    val scroll: ScrollView = DialogScroll(activity)
+    scroll.addView(layout)
+    sectionDialog(activity, S("Radio"), scroll, onBack) {
         onApply(filter.copy(
             channel = channel.text?.toString()?.trim().orEmpty(),
             widths = checked(widths, FILTER_WIDTHS),
@@ -333,4 +338,59 @@ private fun captionOf(context: Context, text: String): TextView {
     view.text = text
     view.setPadding(0, (8 * context.resources.displayMetrics.density).toInt(), 0, 0)
     return view
+}
+
+internal fun Bundle.putWalkFilter(filter: WalkFilter) {
+    putString("coverage_mode", when (filter.mode) {
+        ShowMode.SSID -> "ssid"
+        ShowMode.BSSID -> "bssid"
+        ShowMode.BAND -> "band"
+        else -> "all"
+    })
+    putString("coverage_ssid", filter.ssid)
+    putString("coverage_bssid", filter.bssid)
+    putString("coverage_band", filter.band)
+    putString("filter_channel", filter.channel)
+    putStringArrayList("filter_widths", ArrayList(filter.widths))
+    putStringArrayList("filter_generations", ArrayList(filter.generations))
+    putString("filter_rssi_from", filter.rssiFrom)
+    putString("filter_rssi_to", filter.rssiTo)
+    putInt("filter_from", filter.fromProgress)
+    putInt("filter_to", filter.toProgress)
+    putString("filter_min", filter.minSamples)
+    putBoolean("filter_contention", filter.contention)
+}
+
+internal fun Bundle.readWalkFilter(contentionDefault: Boolean): WalkFilter {
+    return WalkFilter(
+        mode = when (getString("coverage_mode")) {
+            "ssid" -> ShowMode.SSID
+            "bssid" -> ShowMode.BSSID
+            "band" -> ShowMode.BAND
+            else -> ShowMode.ALL
+        },
+        ssid = getString("coverage_ssid"),
+        bssid = getString("coverage_bssid"),
+        band = getString("coverage_band"),
+        channel = getString("filter_channel").orEmpty(),
+        widths = getStringArrayList("filter_widths")?.toSet() ?: emptySet(),
+        generations = getStringArrayList("filter_generations")?.toSet() ?: emptySet(),
+        rssiFrom = getString("filter_rssi_from").orEmpty(),
+        rssiTo = getString("filter_rssi_to").orEmpty(),
+        fromProgress = getInt("filter_from", 0),
+        toProgress = getInt("filter_to", 1000),
+        minSamples = getString("filter_min").orEmpty(),
+        contention = getBoolean("filter_contention", contentionDefault),
+    )
+}
+
+/** Caps the radio popup so channel, width, generation, RSSI, and contention stay reachable. */
+private class DialogScroll(context: Context) : ScrollView(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val max = (resources.displayMetrics.heightPixels * 0.7f).toInt().coerceAtLeast(1)
+        val given = View.MeasureSpec.getSize(heightMeasureSpec)
+        val mode = View.MeasureSpec.getMode(heightMeasureSpec)
+        val cap = if (mode == View.MeasureSpec.UNSPECIFIED || given <= 0 || given > max) max else given
+        super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST))
+    }
 }

@@ -11,7 +11,12 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
 
-internal data class NtripFetch(val messages: List<ByteArray>, val error: String?)
+internal data class NtripFetch(
+    val messages: List<ByteArray>,
+    val error: String?,
+    /** False when the socket never produced a response. An HTTP refusal is still connected. */
+    val connected: Boolean = true,
+)
 
 /** One TCP connection, one correction set, then the socket is closed. */
 internal fun fetchNtripSet(
@@ -43,7 +48,7 @@ internal fun fetchNtripSet(
         return NtripFetch(rtcmMessages(body), null)
     } catch (e: Exception) {
         val name = e.javaClass.simpleName.ifBlank { "Exception" }
-        return NtripFetch(emptyList(), publicNtripError(name, password))
+        return NtripFetch(emptyList(), publicNtripError(name, password), connected = false)
     } finally {
         try {
             socket.close()
@@ -141,7 +146,12 @@ internal fun ntripSawFrame(messages: List<ByteArray>): Boolean {
     return false
 }
 
-internal data class NtripText(val body: String?, val error: String?)
+internal data class NtripText(
+    val body: String?,
+    val error: String?,
+    /** False when the socket never produced a response. An error page with no STR row is still connected. */
+    val connected: Boolean = true,
+)
 
 /** One connection, the caster sourcetable, then the socket is closed. */
 internal fun fetchNtripSourcetable(
@@ -167,7 +177,7 @@ internal fun fetchNtripSourcetable(
         return NtripText(sourcetableBody(raw), null)
     } catch (e: Exception) {
         val name = e.javaClass.simpleName.ifBlank { "Exception" }
-        return NtripText(null, publicNtripError(name, password))
+        return NtripText(null, publicNtripError(name, password), connected = false)
     } finally {
         try {
             socket.close()

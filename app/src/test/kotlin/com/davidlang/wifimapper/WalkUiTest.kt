@@ -197,6 +197,114 @@ class WalkUiTest {
     }
 
     @Test
+    fun unreachableCasterDoesNotCountAsNothingInRange() {
+        val hereLat = 34.0
+        val hereLon = -118.0
+        val body = """
+            STR;near;0;0;0;0;0;0;0;34.20;-118.00
+            STR;mid;0;0;0;0;0;0;0;34.80;-118.00
+        """.trimIndent()
+        val usable = listOf(rtcm(1005), rtcm(1074))
+        val probed = ArrayList<String>()
+        val blockedProbe = searchMountResult(
+            hereLat,
+            hereLon,
+            "a@b.c",
+            emptyList(),
+            accountLogin = { null },
+            table = { _, _, _, _ -> SourcetableFetch(body, reached = true) },
+            probe = { _, _, mount, _, _ ->
+                probed += mount
+                if (mount == "near") MountProbe(emptyList(), reached = false) else MountProbe(usable, reached = true)
+            },
+        )
+        assertEquals(MountSearchStatus.UNREACHABLE, blockedProbe.status)
+        assertNull(blockedProbe.mount)
+        assertEquals(listOf("near"), probed)
+        assertEquals(NtripSearchWrite.KEEP, ntripSearchWrite(blockedProbe.status))
+        var probes = 0
+        val blockedTable = searchMountResult(
+            hereLat,
+            hereLon,
+            "a@b.c",
+            listOf(CasterEntry("132.239.152.4", 2104, "open")),
+            accountLogin = { null },
+            table = { host, _, _, _ ->
+                if (host.equals("rtk2go.com", ignoreCase = true)) {
+                    SourcetableFetch(null, reached = false)
+                } else {
+                    SourcetableFetch("STR;base;0;0;0;0;0;0;0;34.10;-118.00", reached = true)
+                }
+            },
+            probe = { _, _, _, _, _ ->
+                probes += 1
+                MountProbe(usable, reached = true)
+            },
+        )
+        assertEquals(MountSearchStatus.UNREACHABLE, blockedTable.status)
+        assertNull(blockedTable.mount)
+        assertEquals(0, probes)
+        assertEquals(NtripSearchWrite.KEEP, ntripSearchWrite(blockedTable.status))
+        val none = searchMountResult(
+            hereLat,
+            hereLon,
+            "a@b.c",
+            emptyList(),
+            accountLogin = { null },
+            table = { _, _, _, _ -> SourcetableFetch("ENDSOURCETABLE", reached = true) },
+            probe = { _, _, _, _, _ -> MountProbe(usable, reached = true) },
+        )
+        assertEquals(MountSearchStatus.NONE, none.status)
+        assertNull(none.mount)
+        assertEquals(NtripSearchWrite.CLEAR, ntripSearchWrite(none.status))
+        val judged = searchMountResult(
+            hereLat,
+            hereLon,
+            "a@b.c",
+            emptyList(),
+            accountLogin = { null },
+            table = { _, _, _, _ -> SourcetableFetch(body, reached = true) },
+            probe = { _, _, mount, _, _ ->
+                if (mount == "near") MountProbe(listOf(rtcm(1005), rtcm(1075)), reached = true)
+                else MountProbe(usable, reached = true)
+            },
+        )
+        assertEquals(MountSearchStatus.FOUND, judged.status)
+        assertEquals("mid", judged.mount?.mount)
+        assertEquals(NtripSearchWrite.SAVE, ntripSearchWrite(judged.status))
+        val timeout = NtripFetch(emptyList(), "SocketTimeoutException", connected = false)
+        val refused = NtripFetch(emptyList(), "401", connected = true)
+        assertFalse(mountProbeResult(timeout, null).reached)
+        assertFalse(mountProbeResult(timeout, timeout).reached)
+        assertTrue(mountProbeResult(refused, null).reached)
+        val retried = mountProbeResult(timeout, NtripFetch(usable, null, connected = true))
+        assertTrue(retried.reached)
+        assertTrue(ntripStreamUsable(retried.messages))
+    }
+
+    @Test
+    fun stoppedTintAndFiltersStayReachable() {
+        val radio = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/FilterUi.kt").readText()
+        val openRadio = radio.substring(radio.indexOf("private fun openRadio"), radio.indexOf("private fun openTime"))
+        assertTrue(openRadio.contains("ScrollView"))
+        assertTrue(radio.contains("filter_widths"))
+        assertTrue(radio.contains("filter_generations"))
+        val rec = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText()
+        val box = rec.substring(rec.indexOf("R.id.contention_tint"), rec.indexOf("coverageBar = findViewById"))
+        assertTrue(box.contains("frozenDrawing = null"))
+        assertTrue(box.contains("refresh()"))
+        val review = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/LevelMapActivity.kt").readText()
+        assertTrue(review.contains("override fun onSaveInstanceState"))
+        assertTrue(review.contains("putWalkFilter"))
+        assertTrue(review.contains("readWalkFilter"))
+        val search = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/NtripSearch.kt").readText()
+        val ensure = search.substring(search.indexOf("fun ensureNtripMount"), search.indexOf("fun dgpsAccuracyText"))
+        assertTrue(ensure.contains("NtripSearchWrite.KEEP"))
+        assertTrue(ensure.contains("text.connected"))
+        assertFalse(ensure.contains("if (found == null)"))
+    }
+
+    @Test
     fun runningLastsUntilThePauseAndARefusalDoesNot() {
         val src = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
         val loop = src.substring(src.indexOf("private fun scanLoop"), src.indexOf("private fun finishAttempt"))

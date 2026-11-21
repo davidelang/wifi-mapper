@@ -160,7 +160,11 @@ class LevelMapActivity : Activity() {
         coverageBar = findViewById(R.id.coverage_bar)
         mapEmpty = findViewById(R.id.map_empty)
         mapEmpty.text = S("Open a walk from Tools.")
-        walkFilter = WalkFilter(contention = WalkSettings.liveContentionTint(this))
+        walkFilter = if (savedInstanceState != null) {
+            savedInstanceState.readWalkFilter(WalkSettings.liveContentionTint(this))
+        } else {
+            WalkFilter(contention = WalkSettings.liveContentionTint(this))
+        }
         wireDrawer()
         findViewById<Button>(R.id.tools).apply {
             text = S("Tools")
@@ -239,6 +243,11 @@ class LevelMapActivity : Activity() {
                 showLines(parsed)
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putWalkFilter(walkFilter)
     }
 
     override fun onDestroy() {

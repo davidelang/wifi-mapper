@@ -138,10 +138,30 @@ internal fun rtcmMessageNumber(frame: ByteArray): Int? {
     return number.takeIf { it in 0..4095 }
 }
 
+/** A sourcetable read. [reached] is false only when the connection produced no response. */
+internal data class SourcetableFetch(val body: String?, val reached: Boolean)
+
+/** A mount probe. [reached] is false only when the connection produced no response. */
+internal data class MountProbe(val messages: List<ByteArray>, val reached: Boolean)
+
+internal enum class MountSearchStatus { FOUND, NONE, UNREACHABLE }
+
+internal data class MountSearchResult(val status: MountSearchStatus, val mount: FoundMount?)
+
+/** What the search writes. An unreachable caster leaves the saved mount and the search place alone. */
+internal enum class NtripSearchWrite { SAVE, CLEAR, KEEP }
+
+internal fun ntripSearchWrite(status: MountSearchStatus): NtripSearchWrite = when (status) {
+    MountSearchStatus.FOUND -> NtripSearchWrite.SAVE
+    MountSearchStatus.NONE -> NtripSearchWrite.CLEAR
+    MountSearchStatus.UNREACHABLE -> NtripSearchWrite.KEEP
+}
+
 /**
  * Nearest mount within 100 km, from RTK2go and every caster this phone can sign in to,
  * whose probe has a base position and GPS MSM4 or MSM7.
  * An account caster without a stored password is not probed.
+ * A null table or an empty probe is a reached caster that had nothing usable.
  */
 internal fun searchNearestMount(
     lat: Double,
@@ -152,7 +172,36 @@ internal fun searchNearestMount(
     table: (String, Int, String, String) -> String?,
     probe: (String, Int, String, String, String) -> List<ByteArray>,
 ): FoundMount? {
-    if (!lat.isFinite() || !lon.isFinite()) return null
+    val result = searchMountResult(
+        lat,
+        lon,
+        email,
+        entries,
+        accountLogin,
+        table = { host, port, user, pass -> SourcetableFetch(table(host, port, user, pass), reached = true) },
+        probe = { host, port, mount, user, pass ->
+            MountProbe(probe(host, port, mount, user, pass), reached = true)
+        },
+    )
+    return result.mount.takeIf { result.status == MountSearchStatus.FOUND }
+}
+
+/**
+ * Same search as [searchNearestMount], plus an unreachable result.
+ * A caster that cannot be connected, or a nearer mount that cannot be probed, is [MountSearchStatus.UNREACHABLE]:
+ * no mount is chosen, including a farther one that did answer.
+ * A reached table or a reached stream that fails the message check is a completed search.
+ */
+internal fun searchMountResult(
+    lat: Double,
+    lon: Double,
+    email: String,
+    entries: List<CasterEntry>,
+    accountLogin: (String) -> Pair<String, String>?,
+    table: (String, Int, String, String) -> SourcetableFetch,
+    probe: (String, Int, String, String, String) -> MountProbe,
+): MountSearchResult {
+    if (!lat.isFinite() || !lon.isFinite()) return MountSearchResult(MountSearchStatus.NONE, null)
     val casters = ArrayList<CasterEntry>()
     casters += RTK2GO
     for (entry in entries) {
@@ -162,7 +211,9 @@ internal fun searchNearestMount(
     val candidates = ArrayList<FoundMount>()
     for (caster in casters) {
         val login = casterLogin(caster, email, accountLogin) ?: continue
-        val body = table(caster.host, caster.port, login.first, login.second) ?: continue
+        val fetched = table(caster.host, caster.port, login.first, login.second)
+        if (!fetched.reached) return MountSearchResult(MountSearchStatus.UNREACHABLE, null)
+        val body = fetched.body ?: continue
         for (mount in sourcetableMounts(body)) {
             val distance = haversineM(lat, lon, mount.lat, mount.lon)
             if (distance > NTRIP_NEAR_M) continue
@@ -180,10 +231,26 @@ internal fun searchNearestMount(
     }
     candidates.sortBy { it.distanceM }
     for (candidate in candidates) {
-        val messages = probe(candidate.host, candidate.port, candidate.mount, candidate.username, candidate.password)
-        if (ntripStreamUsable(messages)) return candidate
+        val probed = probe(candidate.host, candidate.port, candidate.mount, candidate.username, candidate.password)
+        if (!probed.reached) return MountSearchResult(MountSearchStatus.UNREACHABLE, null)
+        if (ntripStreamUsable(probed.messages)) return MountSearchResult(MountSearchStatus.FOUND, candidate)
     }
-    return null
+    return MountSearchResult(MountSearchStatus.NONE, null)
+}
+
+/**
+ * The no-sentence probe, then one rounded-GGA retry when the first stream is not usable.
+ * Neither connection answering is unreachable. A refusal or an empty set is a judged stream.
+ */
+internal fun mountProbeResult(first: NtripFetch, second: NtripFetch?): MountProbe {
+    if (ntripStreamUsable(first.messages)) return MountProbe(first.messages, reached = true)
+    if (second == null) return MountProbe(first.messages, reached = first.connected)
+    if (ntripStreamUsable(second.messages)) return MountProbe(second.messages, reached = true)
+    if (first.connected || second.connected) {
+        val messages = if (first.connected) first.messages else second.messages
+        return MountProbe(messages, reached = true)
+    }
+    return MountProbe(emptyList(), reached = false)
 }
 
 /** Account casters whose box contains the fix and that have no stored password yet. */
@@ -225,7 +292,8 @@ internal fun shouldSearchNtrip(context: android.content.Context, lat: Double, lo
 
 /**
  * Nearest usable mount, written into the existing NTRIP settings.
- * A search that finds nothing clears the saved mount and leaves DGPS off.
+ * A search that reaches every signed-in caster and finds nothing clears the saved mount and leaves DGPS off.
+ * A sourcetable or probe that cannot be connected leaves the saved mount and the search place unchanged.
  */
 internal fun ensureNtripMount(context: android.content.Context, lat: Double, lon: Double): NtripConfig {
     synchronized(ntripSearchLock) {
@@ -234,32 +302,33 @@ internal fun ensureNtripMount(context: android.content.Context, lat: Double, lon
         val email = WalkSettings.ntripEmail(context)
         val send = WalkSettings.sendApproximatePosition(context)
         val gga = if (send) ntripGga(Fix(lat = lat, lon = lon)) else null
-        val found = searchNearestMount(
+        val result = searchMountResult(
             lat,
             lon,
             email,
             entries,
             accountLogin = { host -> WalkSettings.accountLogin(context, host) },
             table = { host, port, user, pass ->
-                fetchNtripSourcetable(host, port, user, pass, connectMs = 8_000, headerMs = 8_000).body
+                val text = fetchNtripSourcetable(host, port, user, pass, connectMs = 8_000, headerMs = 8_000)
+                SourcetableFetch(text.body, reached = text.connected)
             },
             probe = { host, port, mount, user, pass ->
                 val first = fetchNtripSet(host, port, mount, user, pass, null, connectMs = 4_000, headerMs = 3_000)
-                if (ntripStreamUsable(first.messages)) {
-                    first.messages
-                } else if (gga == null) {
-                    first.messages
+                val second = if (ntripStreamUsable(first.messages) || gga == null) {
+                    null
                 } else {
-                    val second = fetchNtripSet(host, port, mount, user, pass, gga, connectMs = 4_000, headerMs = 3_000)
-                    if (ntripStreamUsable(second.messages)) second.messages else first.messages
+                    fetchNtripSet(host, port, mount, user, pass, gga, connectMs = 4_000, headerMs = 3_000)
                 }
+                mountProbeResult(first, second)
             },
         )
-        if (found == null) {
-            WalkSettings.clearNtripMount(context)
-            WalkSettings.setNtripSearchPlace(context, lat, lon)
-        } else {
-            WalkSettings.saveFoundMount(context, found)
+        when (ntripSearchWrite(result.status)) {
+            NtripSearchWrite.SAVE -> WalkSettings.saveFoundMount(context, result.mount!!)
+            NtripSearchWrite.CLEAR -> {
+                WalkSettings.clearNtripMount(context)
+                WalkSettings.setNtripSearchPlace(context, lat, lon)
+            }
+            NtripSearchWrite.KEEP -> Unit
         }
         return WalkSettings.ntrip(context)
     }

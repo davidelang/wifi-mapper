@@ -306,6 +306,11 @@ class RecordingActivity : Activity() {
             WalkSettings.setPauseMs(this, it)
         }
         blankCover.setOnClickListener { setBlank(false) }
+        walkFilter = if (savedInstanceState != null) {
+            savedInstanceState.readWalkFilter(WalkSettings.liveContentionTint(this))
+        } else {
+            WalkFilter(contention = WalkSettings.liveContentionTint(this))
+        }
         bindMap(savedInstanceState)
         val throttle = findViewById<TextView>(R.id.throttle)
         val wifi = getSystemService(WifiManager::class.java)
@@ -338,28 +343,7 @@ class RecordingActivity : Activity() {
             setOnClickListener { startActivity(Intent(this@RecordingActivity, DgpsActivity::class.java)) }
         }
         addSolverSettings(this, findViewById(R.id.settings_solver))
-        walkFilter = WalkFilter(contention = WalkSettings.liveContentionTint(this))
-        if (savedInstanceState != null) {
-            walkFilter = WalkFilter(
-                mode = when (savedInstanceState.getString("coverage_mode")) {
-                    "ssid" -> ShowMode.SSID
-                    "bssid" -> ShowMode.BSSID
-                    "band" -> ShowMode.BAND
-                    else -> ShowMode.ALL
-                },
-                ssid = savedInstanceState.getString("coverage_ssid"),
-                bssid = savedInstanceState.getString("coverage_bssid"),
-                band = savedInstanceState.getString("coverage_band"),
-                channel = savedInstanceState.getString("filter_channel").orEmpty(),
-                rssiFrom = savedInstanceState.getString("filter_rssi_from").orEmpty(),
-                rssiTo = savedInstanceState.getString("filter_rssi_to").orEmpty(),
-                fromProgress = savedInstanceState.getInt("filter_from", 0),
-                toProgress = savedInstanceState.getInt("filter_to", 1000),
-                minSamples = savedInstanceState.getString("filter_min").orEmpty(),
-                contention = savedInstanceState.getBoolean("filter_contention", WalkSettings.liveContentionTint(this)),
-            )
-            page = savedInstanceState.getString("page") ?: "walk"
-        }
+        if (savedInstanceState != null) page = savedInstanceState.getString("page") ?: "walk"
         showNamedPage(page)
         findViewById<TextView>(R.id.startup_title).text = S("Some checks failed.")
         findViewById<Button>(R.id.startup_continue).apply {
@@ -386,22 +370,7 @@ class RecordingActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("page", page)
-        outState.putString("coverage_mode", when (walkFilter.mode) {
-            ShowMode.SSID -> "ssid"
-            ShowMode.BSSID -> "bssid"
-            ShowMode.BAND -> "band"
-            else -> "all"
-        })
-        outState.putString("coverage_ssid", walkFilter.ssid)
-        outState.putString("coverage_bssid", walkFilter.bssid)
-        outState.putString("coverage_band", walkFilter.band)
-        outState.putString("filter_channel", walkFilter.channel)
-        outState.putString("filter_rssi_from", walkFilter.rssiFrom)
-        outState.putString("filter_rssi_to", walkFilter.rssiTo)
-        outState.putInt("filter_from", walkFilter.fromProgress)
-        outState.putInt("filter_to", walkFilter.toProgress)
-        outState.putString("filter_min", walkFilter.minSamples)
-        outState.putBoolean("filter_contention", walkFilter.contention)
+        outState.putWalkFilter(walkFilter)
         outState.putBoolean("follow", following)
         outState.putBoolean("checks_absent", checksAbsent)
         outState.putBoolean("checks_continued", checksContinued)
@@ -1386,7 +1355,12 @@ class RecordingActivity : Activity() {
             setOnCheckedChangeListener { _, checked ->
                 WalkSettings.setLiveContentionTint(this@RecordingActivity, checked)
                 walkFilter = walkFilter.copy(contention = checked)
-                refreshMap()
+                if (app.recorder.openRunId == null && app.shownRunId != null) {
+                    frozenDrawing = null
+                    refresh()
+                } else {
+                    refreshMap()
+                }
             }
         }
         coverageBar = findViewById(R.id.coverage_bar)
