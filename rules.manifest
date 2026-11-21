@@ -106,6 +106,7 @@ shared third_party/libpin-landlock
 shared third_party/agent-coordination-tickets/libpin.toml
 shared third_party/agent-coordination-tickets/SOURCE.md
 shared third_party/agent-coordination-tickets/artifact/*
+shared third_party/agent-coordination-tickets/artifact/dispatch/**
 
 opt run-antigravity
 opt run-antigravity-master
