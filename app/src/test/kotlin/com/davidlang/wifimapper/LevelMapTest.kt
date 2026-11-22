@@ -2203,10 +2203,10 @@ class LevelMapTest {
         val existingSurveyed = VenueAnchor(
             id = "anc_survey",
             name = "Surveyed Tag",
-            levelId = "L",
+            mapId = "L",
             x = 1.0,
             y = 2.0,
-            sigmaH = 0.1,
+            radiusM = 0.1,
             kind = "surveyed",
             nfc = "04:12:34:56",
             qr = "",
@@ -2216,11 +2216,11 @@ class LevelMapTest {
         val existingUnplaced = VenueAnchor(
             id = "anc_unplaced",
             name = "Unplaced QR",
-            levelId = "L",
+            mapId = "L",
             x = Double.NaN,
             y = Double.NaN,
-            sigmaH = null,
-            kind = null,
+            radiusM = 0.5,
+            kind = "",
             nfc = "",
             qr = "qr-storage",
             placed = false,
@@ -2232,10 +2232,10 @@ class LevelMapTest {
         val newMeasured = VenueAnchor(
             id = "anc_measured",
             name = "Walk Measured Tag",
-            levelId = "L",
+            mapId = "L",
             x = 1.5,
             y = 2.5,
-            sigmaH = 1.0,
+            radiusM = 1.0,
             kind = "measured",
             nfc = "04:12:34:56",
             qr = "",
@@ -2260,11 +2260,11 @@ class LevelMapTest {
     fun venueFitWithAnchorTags() {
         val query = strong()
         val anchor1 = VenueAnchor(
-            id = "tag1", name = "Tag 1", levelId = "L", x = 0.0, y = 0.0, sigmaH = 0.5,
+            id = "tag1", name = "Tag 1", mapId = "L", x = 0.0, y = 0.0, radiusM = 0.5,
             kind = "surveyed", nfc = "04:01:02:03", qr = "", placed = true, estimate = false,
         )
         val anchor2 = VenueAnchor(
-            id = "qr2", name = "QR 2", levelId = "L", x = 10.0, y = 0.0, sigmaH = 0.5,
+            id = "qr2", name = "QR 2", mapId = "L", x = 10.0, y = 0.0, radiusM = 0.5,
             kind = "surveyed", nfc = "", qr = "qr-gate-2", placed = true, estimate = false,
         )
         val venue = VenueMap.empty().copy(anchors = listOf(anchor1, anchor2))

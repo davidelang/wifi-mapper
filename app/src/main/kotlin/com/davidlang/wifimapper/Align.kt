@@ -1071,7 +1071,7 @@ private fun gpsPlaced(
     return out
 }
 
-data class TagMarkPlaced(val label: String, val uid: String?, val placed: Placed)
+internal data class TagMarkPlaced(val label: String, val uid: String?, val placed: Placed)
 
 private fun firstMarks(
     lines: List<RecordedLine>,

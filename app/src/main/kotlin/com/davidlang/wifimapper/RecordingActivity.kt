@@ -1931,11 +1931,11 @@ class RecordingActivity : Activity() {
         val venue = venueChoice().second
         val currentLevel = app.recorder.levelId
         val matched = matchVenueAnchor(venue, "nfc", resolved.label, resolved.uid)
-        val matchedOnLevel = matched != null && isAnchorEligible(matched) && (matched.levelId == null || matched.levelId == currentLevel)
+        val matchedOnLevel = matched != null && isAnchorEligible(matched) && (matched.mapId.isEmpty() || matched.mapId == currentLevel)
         val anchorName = matched?.name?.takeIf { it.isNotBlank() } ?: matched?.id?.takeIf { it.isNotBlank() } ?: resolved.label
         runOnUiThread {
             if (!isDestroyed) {
-                notice = if (matchedOnLevel) S("NFC anchor recorded: %1$s", anchorName) else S("NFC mark recorded: %1$s", resolved.label)
+                notice = if (matchedOnLevel) S("NFC anchor recorded: %1\$s", anchorName) else S("NFC mark recorded: %1\$s", resolved.label)
                 refresh()
             }
         }
@@ -2008,9 +2008,9 @@ class RecordingActivity : Activity() {
             val venue = venueChoice().second
             val currentLevel = app.recorder.levelId
             val matched = matchVenueAnchor(venue, "qr", rawText, null)
-            val matchedOnLevel = matched != null && isAnchorEligible(matched) && (matched.levelId == null || matched.levelId == currentLevel)
+            val matchedOnLevel = matched != null && isAnchorEligible(matched) && (matched.mapId.isEmpty() || matched.mapId == currentLevel)
             val anchorName = matched?.name?.takeIf { it.isNotBlank() } ?: matched?.id?.takeIf { it.isNotBlank() } ?: rawText
-            notice = if (matchedOnLevel) S("QR anchor recorded: %1$s", anchorName) else S("QR mark recorded: %1$s", rawText)
+            notice = if (matchedOnLevel) S("QR anchor recorded: %1\$s", anchorName) else S("QR mark recorded: %1\$s", rawText)
             refresh()
         }
     }

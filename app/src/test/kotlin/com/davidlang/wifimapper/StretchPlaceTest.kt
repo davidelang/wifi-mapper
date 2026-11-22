@@ -658,10 +658,10 @@ class StretchPlaceTest {
         val nfcAnchor = VenueAnchor(
             id = "anc_nfc",
             name = "Tag 1",
-            levelId = null,
+            mapId = "",
             x = 8.0,
             y = 9.0,
-            sigmaH = 0.5,
+            radiusM = 0.5,
             kind = "surveyed",
             nfc = "04:a1:2b:3c",
             qr = "",
@@ -684,10 +684,10 @@ class StretchPlaceTest {
         val qrAnchor = VenueAnchor(
             id = "anc_qr",
             name = "QR Point",
-            levelId = null,
+            mapId = "",
             x = 18.0,
             y = 19.0,
-            sigmaH = 0.5,
+            radiusM = 0.5,
             kind = "surveyed",
             nfc = "",
             qr = "room-qr-99",
@@ -706,7 +706,7 @@ class StretchPlaceTest {
         assertEquals(17.0, solvedQr.tx, 1e-6)
         assertEquals(17.0, solvedQr.ty, 1e-6)
 
-        val otherFloorAnchor = nfcAnchor.copy(levelId = "other_level")
+        val otherFloorAnchor = nfcAnchor.copy(mapId = "other_level")
         val solvedOther = solve(linesNfc, VenueMap.empty().copy(anchors = listOf(otherFloorAnchor))).single().placement
         assertEquals(GRADE_WEAK, solvedOther.grade)
         assertTrue(solvedOther.rejected.any { it.reason == REJECT_FLOOR })
