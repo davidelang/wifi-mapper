@@ -314,18 +314,44 @@ private fun parseVenueAnchor(row: JSONObject, defaultKind: String = "surveyed", 
 }
 
 fun keepUnplacedAnchors(built: VenueMap, existing: VenueMap): VenueMap {
-    val taken = HashSet<String>()
-    for (anchor in built.anchors) {
-        if (anchor.placed) taken += anchorMatchKey(anchor)
+    fun anchorRank(anchor: VenueAnchor): Int = when {
+        !anchor.placed -> -1
+        anchor.kind == "surveyed" -> 2
+        anchor.kind == "measured" -> 1
+        anchor.kind == "estimated" -> 0
+        else -> 2
     }
+
+    val entryPlaced = HashSet<String>()
     for (entry in built.entries) {
-        if (entry.kind != "planned") taken += venueMatchKey(entry)
+        if (entry.kind != "planned") entryPlaced += venueMatchKey(entry)
     }
-    val kept = existing.anchors.filter { anchor ->
-        !anchor.placed && anchorMatchKey(anchor) !in taken
+
+    val byKey = LinkedHashMap<String, VenueAnchor>()
+    for (anchor in built.anchors) {
+        byKey[anchorMatchKey(anchor)] = anchor
     }
-    if (kept.isEmpty()) return built
-    return built.copy(anchors = (built.anchors + kept).sortedWith(compareBy<VenueAnchor> { it.id }.thenBy { it.name }))
+
+    for (anchor in existing.anchors) {
+        val key = anchorMatchKey(anchor)
+        val current = byKey[key]
+        if (current == null) {
+            if (!anchor.placed) {
+                if (key !in entryPlaced) byKey[key] = anchor
+            } else {
+                if (anchorRank(anchor) == 2 || key !in entryPlaced) byKey[key] = anchor
+            }
+        } else {
+            val existRank = anchorRank(anchor)
+            val currRank = anchorRank(current)
+            if (existRank > currRank || (existRank == currRank && existRank == 2 && anchor.radiusM <= current.radiusM)) {
+                byKey[key] = anchor
+            }
+        }
+    }
+
+    val out = byKey.values.sortedWith(compareBy<VenueAnchor> { it.id }.thenBy { it.name })
+    return built.copy(anchors = out)
 }
 
 private fun putBle(root: JSONObject, ble: List<VenueBle>) {

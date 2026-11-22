@@ -2244,7 +2244,7 @@ class LevelMapTest {
         )
         val builtMap = VenueMap.empty().copy(anchors = listOf(newMeasured))
 
-        val merged = keepUnplacedAnchors(baseMap, builtMap)
+        val merged = keepUnplacedAnchors(builtMap, baseMap)
         // Surveyed tag must outrank measured tag, and unplaced QR must be preserved
         assertEquals(2, merged.anchors.size)
         val keptSurveyed = merged.anchors.first { it.nfc == "04:12:34:56" }

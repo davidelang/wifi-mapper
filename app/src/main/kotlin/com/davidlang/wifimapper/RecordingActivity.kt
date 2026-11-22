@@ -453,7 +453,6 @@ class RecordingActivity : Activity() {
         refresh()
         armScanClock()
         syncNfcReaderMode()
-        syncNfcReaderMode()
     }
 
     override fun onPause() {
