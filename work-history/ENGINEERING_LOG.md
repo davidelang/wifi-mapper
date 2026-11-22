@@ -512,3 +512,9 @@
 - Plan: sandbox/plans/walk-ui-20261120-1933-plan.md
 - The walk map keeps the scan clock, coverage bar, and location row after Stop. Continue appends to that file. New walk starts a different file.
 - Settings names the scan interval and the scan timeout. DGPS/NTRIP searches from the phone's GPS fix, with RTK2go and a caster file.
+
+## 2026-11-21 - silent mount probe execution start
+
+- Approved plan: sandbox/plans/ntrip-silent-probe-20261121-0202-plan.md
+- Work: treat socket close before first byte in mount probe as not connected, leave search place unset
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

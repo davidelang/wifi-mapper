@@ -40,11 +40,11 @@ internal fun fetchNtripSet(
             flush()
         }
         val input = socket.getInputStream()
-        val (status, pending) = readNtripHeader(input)
-        val failure = ntripErrorStatus(status)?.let { publicNtripError(it, password) }
-        if (failure != null) return NtripFetch(emptyList(), failure)
+        val header = readNtripHeader(input)
+        val failure = ntripErrorStatus(header.status)?.let { publicNtripError(it, password) }
+        if (failure != null) return NtripFetch(emptyList(), failure, connected = header.hasBytes)
         socket.soTimeout = 400
-        val body = readOneSet(input, pending)
+        val body = readOneSet(input, header.pending)
         return NtripFetch(rtcmMessages(body), null)
     } catch (e: Exception) {
         val name = e.javaClass.simpleName.ifBlank { "Exception" }
@@ -243,7 +243,15 @@ private fun nmeaChecksum(body: String): String {
     return java.lang.String.format(Locale.US, "%02X", xor)
 }
 
-private fun readNtripHeader(input: InputStream): Pair<String, ByteArray> {
+internal data class NtripHeader(
+    val status: String,
+    val pending: ByteArray,
+    val hasBytes: Boolean,
+) {
+    val anyBytes: Boolean get() = hasBytes
+}
+
+internal fun readNtripHeader(input: InputStream): NtripHeader {
     val buf = ByteArrayOutputStream()
     while (buf.size() < 4096) {
         val b = input.read()
@@ -254,7 +262,7 @@ private fun readNtripHeader(input: InputStream): Pair<String, ByteArray> {
         if (n >= 4 && all[n - 4] == 13.toByte() && all[n - 3] == 10.toByte() && all[n - 2] == 13.toByte() && all[n - 1] == 10.toByte()) {
             val text = all.toString(Charsets.ISO_8859_1)
             val status = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
-            return status to ByteArray(0)
+            return NtripHeader(status, ByteArray(0), hasBytes = true)
         }
     }
     val all = buf.toByteArray()
@@ -262,7 +270,7 @@ private fun readNtripHeader(input: InputStream): Pair<String, ByteArray> {
     val status = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
     val marker = text.indexOf("\r\n")
     val rest = if (marker >= 0) all.copyOfRange((marker + 2).coerceAtMost(all.size), all.size) else ByteArray(0)
-    return status to rest
+    return NtripHeader(status, rest, hasBytes = all.isNotEmpty())
 }
 
 private class ReadUntil(val bytes: ByteArray, val timedOut: Boolean)

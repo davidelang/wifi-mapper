@@ -1,8 +1,10 @@
 package com.davidlang.wifimapper
 
+import java.io.ByteArrayInputStream
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -306,6 +308,48 @@ class WalkUiTest {
         val refusedTable = sourcetableRead("HTTP/1.0 401 Unauthorized\r\n".toByteArray(), timedOut = false, password = "secret")
         assertTrue(refusedTable.connected)
         assertNull(refusedTable.body)
+        val silentMount = readNtripHeader(ByteArrayInputStream(ByteArray(0)))
+        assertFalse(silentMount.hasBytes)
+        val silentMountError = ntripErrorStatus(silentMount.status)?.let { publicNtripError(it, "secret") }
+        val silentFetch = NtripFetch(emptyList(), silentMountError, connected = silentMount.hasBytes)
+        assertFalse(silentFetch.connected)
+        assertNotNull(silentFetch.error)
+        assertFalse(silentFetch.error!!.contains("secret"))
+        val crlfMount = readNtripHeader(ByteArrayInputStream("\r\n\r\n".toByteArray()))
+        assertTrue(crlfMount.hasBytes)
+        val crlfMountError = ntripErrorStatus(crlfMount.status)?.let { publicNtripError(it, "secret") }
+        assertEquals("empty", crlfMountError)
+        val crlfFetch = NtripFetch(emptyList(), crlfMountError, connected = crlfMount.hasBytes)
+        assertTrue(crlfFetch.connected)
+        assertEquals("empty", crlfFetch.error)
+        val icyMount = readNtripHeader(ByteArrayInputStream("ICY 200 OK\r\n\r\n".toByteArray()))
+        assertTrue(icyMount.hasBytes)
+        assertNull(ntripErrorStatus(icyMount.status))
+        val icyFetch = NtripFetch(emptyList(), null, connected = icyMount.hasBytes)
+        assertTrue(icyFetch.connected)
+        assertTrue(mountProbeResult(icyFetch, null).reached)
+        val refusedMount = readNtripHeader(ByteArrayInputStream("HTTP/1.0 401 Unauthorized\r\n\r\n".toByteArray()))
+        assertTrue(refusedMount.hasBytes)
+        val refusedMountError = ntripErrorStatus(refusedMount.status)?.let { publicNtripError(it, "secret") }
+        assertEquals("401", refusedMountError)
+        val refusedMountFetch = NtripFetch(emptyList(), refusedMountError, connected = refusedMount.hasBytes)
+        assertTrue(refusedMountFetch.connected)
+        assertFalse(mountProbeResult(silentFetch, silentFetch).reached)
+        val silentThenUsable = mountProbeResult(silentFetch, NtripFetch(usable, null, connected = true))
+        assertTrue(silentThenUsable.reached)
+        assertTrue(ntripStreamUsable(silentThenUsable.messages))
+        val onlySilentProbe = searchMountResult(
+            hereLat,
+            hereLon,
+            "a@b.c",
+            emptyList(),
+            accountLogin = { null },
+            table = { _, _, _, _ -> SourcetableFetch("STR;silent;0;0;0;0;0;0;0;34.20;-118.00", reached = true) },
+            probe = { _, _, _, _, _ -> mountProbeResult(silentFetch, silentFetch) },
+        )
+        assertEquals(MountSearchStatus.UNREACHABLE, onlySilentProbe.status)
+        assertNull(onlySilentProbe.mount)
+        assertEquals(NtripSearchWrite.RETRY, ntripSearchWrite(onlySilentProbe.status))
     }
 
     @Test
