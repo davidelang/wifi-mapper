@@ -2112,7 +2112,7 @@ class LevelMapTest {
           ]
         }
         """.trimIndent()
-        val parsed = VenueMap.parse(JSONObject(jsonStr))
+        val parsed = VenueMap.parse(jsonStr)
         assertEquals(3, parsed.anchors.size)
         val anc1 = parsed.anchors.first { it.id == "anc1" }
         assertEquals("04:a1:2b:3c", anc1.nfc)
@@ -2130,7 +2130,7 @@ class LevelMapTest {
 
         val serialized = parsed.toJson()
         assertTrue(serialized.has("anchors"))
-        val reloaded = VenueMap.parse(serialized)
+        val reloaded = VenueMap.parse(serialized.toString())
         assertEquals(3, reloaded.anchors.size)
     }
 
@@ -2146,7 +2146,7 @@ class LevelMapTest {
             markLabel = "desk-tag",
             markSource = "nfc",
             nfcUid = "04:aa:bb:cc",
-            location = LocationSnapshot(steps = StepSample(1, 10.0, 20.0), goodSource = "steps", stepDriftM = 0.0),
+            location = LocationSnapshot(steps = step(1, 10.0, 20.0), goodSource = "steps", stepDriftM = 0.0),
         )
         val qrMark = RecordedLine(
             seq = 2,
@@ -2157,7 +2157,7 @@ class LevelMapTest {
             clocks = Clocks(2000L, 2000L),
             markLabel = "room-qr-42",
             markSource = "qr",
-            location = LocationSnapshot(steps = StepSample(2, 30.0, 40.0), goodSource = "steps", stepDriftM = 0.0),
+            location = LocationSnapshot(steps = step(2, 30.0, 40.0), goodSource = "steps", stepDriftM = 0.0),
         )
         val lines = listOf(nfcMark, qrMark)
         val built = buildVenue(lines, "L", strong(), listOf("Office"), pictureOf(lines), 15.0, drawn = { line ->
@@ -2189,7 +2189,7 @@ class LevelMapTest {
             markLabel = "desk-tag",
             markSource = "nfc",
             nfcUid = "04:aa:bb:cc",
-            location = LocationSnapshot(steps = StepSample(3, 15.0, 20.0), goodSource = "steps", stepDriftM = 0.0),
+            location = LocationSnapshot(steps = step(3, 15.0, 20.0), goodSource = "steps", stepDriftM = 0.0),
         )
         val builtDisagree = buildVenue(listOf(nfcMark, nfcMarkDisagree), "L", strong(), listOf("Office"), pictureOf(lines), 15.0, drawn = { line ->
             val steps = line.location?.steps ?: return@buildVenue null
@@ -2274,12 +2274,12 @@ class LevelMapTest {
             RecordedLine(
                 seq = 1, type = "mark", device = "d", run = "r", level = "L", clocks = Clocks(1000L, 1000L),
                 markLabel = "Tag 1", markSource = "nfc", nfcUid = "04:01:02:03",
-                location = LocationSnapshot(steps = StepSample(1, 5.0, 2.0), goodSource = "steps", stepDriftM = 0.0),
+                location = LocationSnapshot(steps = step(1, 5.0, 2.0), goodSource = "steps", stepDriftM = 0.0),
             ),
             RecordedLine(
                 seq = 2, type = "mark", device = "d", run = "r", level = "L", clocks = Clocks(2000L, 2000L),
                 markLabel = "qr-gate-2", markSource = "qr",
-                location = LocationSnapshot(steps = StepSample(2, 15.0, 2.0), goodSource = "steps", stepDriftM = 0.0),
+                location = LocationSnapshot(steps = step(2, 15.0, 2.0), goodSource = "steps", stepDriftM = 0.0),
             ),
         )
         val fit = venueFit(venue, walkMarks, "L", query, 15.0)

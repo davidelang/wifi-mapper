@@ -709,7 +709,7 @@ class StretchPlaceTest {
         val otherFloorAnchor = nfcAnchor.copy(mapId = "other_level")
         val solvedOther = solve(linesNfc, VenueMap.empty().copy(anchors = listOf(otherFloorAnchor))).single().placement
         assertEquals(GRADE_WEAK, solvedOther.grade)
-        assertTrue(solvedOther.rejected.any { it.reason == REJECT_FLOOR })
+        assertTrue(solvedOther.rejected.any { it.reason == REJECT_UNKNOWN_FLOOR })
 
         val zeroAnchor = nfcAnchor.copy(x = 0.0, y = 0.0)
         val solvedZero = solve(linesNfc, VenueMap.empty().copy(anchors = listOf(zeroAnchor))).single().placement
