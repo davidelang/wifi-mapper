@@ -2766,42 +2766,29 @@ class WalkCodecTest {
         val h = harness()
         try {
             val root = h.root
-            val olderHeader = com.davidlang.walkformat.Header(
-                types = listOf(
-                    com.davidlang.walkformat.Type(
-                        name = "run",
-                        fields = com.davidlang.walkformat.Schema.official().types.first { it.name == "run" }.fields,
-                    ),
-                    com.davidlang.walkformat.Type(
-                        name = "level",
-                        fields = com.davidlang.walkformat.Schema.official().types.first { it.name == "level" }.fields,
-                    ),
-                    com.davidlang.walkformat.Type(
-                        name = "mark",
-                        fields = listOf(
-                            com.davidlang.walkformat.Field("v", com.davidlang.walkformat.DataType.UINT8),
-                            com.davidlang.walkformat.Field("seq", com.davidlang.walkformat.DataType.UINT32),
-                            com.davidlang.walkformat.Field("type", com.davidlang.walkformat.DataType.STRING),
-                            com.davidlang.walkformat.Field("device", com.davidlang.walkformat.DataType.STRING),
-                            com.davidlang.walkformat.Field("run", com.davidlang.walkformat.DataType.STRING),
-                            com.davidlang.walkformat.Field("level", com.davidlang.walkformat.DataType.STRING),
-                            com.davidlang.walkformat.Field("utc_ms", com.davidlang.walkformat.DataType.INT64),
-                            com.davidlang.walkformat.Field("mono_us", com.davidlang.walkformat.DataType.INT64),
-                            com.davidlang.walkformat.Field("mark_label", com.davidlang.walkformat.DataType.STRING),
-                        ),
-                    ),
-                ),
-            )
+            val olderRecords = com.davidlang.walkformat.Schema.officialRecords().map { rec ->
+                if (rec.name == "mark") {
+                    rec.copy(fields = rec.fields.filter { it.name != "mark_source" && it.name != "nfc_uid" })
+                } else {
+                    rec
+                }
+            }
+            val olderHeader = com.davidlang.walkformat.header(com.davidlang.walkformat.Schema.PAGE, olderRecords)
             val olderFile = File(root, "older.wm")
             val olderTrack = File(root, "older.track")
             val writer = com.davidlang.walkformat.WalkWriter(olderFile, olderHeader)
-            writer.write(
-                com.davidlang.walkformat.Row(
-                    "run",
-                    mapOf(
-                        "v" to 1, "seq" to 1, "type" to "run", "device" to "dev", "run" to "older_run",
-                        "level" to "lvl1", "utc_ms" to 1000L, "mono_us" to 1000L, "sdk" to 30,
-                    ),
+            writer.append(
+                "run",
+                mapOf(
+                    "v" to 1, "seq" to 1, "type" to "run", "device" to "dev", "run" to "older_run",
+                    "level" to "lvl1", "utc_ms" to 1000L, "mono_us" to 1000L, "sdk" to 30,
+                ),
+            )
+            writer.append(
+                "level",
+                mapOf(
+                    "v" to 1, "seq" to 2, "type" to "level", "device" to "dev", "run" to "older_run",
+                    "level" to "lvl1", "utc_ms" to 1001L, "mono_us" to 1001L,
                 ),
             )
             writer.close()
@@ -2812,6 +2799,7 @@ class WalkCodecTest {
             // Open with WalkSession
             val session = WalkSession(olderFile, olderTrack)
             val markLine = RecordedLine(
+                seq = 3,
                 type = "mark",
                 device = "dev",
                 run = "older_run",
