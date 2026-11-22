@@ -26,7 +26,7 @@ class StretchPlaceTest {
         val lines = listOf(
             anchor(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0),
-            pose(3, 1, 1.0, 2.0, east = 10.0, north = 20.0, accuracy = 3.0),
+            pose(3, 1, 1.0, -2.0, east = 10.0, north = 20.0, accuracy = 3.0),
         )
         val placement = solve(lines).single { it.placement.frame == "ar:1" }.placement
         assertEquals(GRADE_STRONG, placement.grade)
@@ -76,7 +76,7 @@ class StretchPlaceTest {
 
     @Test
     fun differentialFixIsEligibleForPlacement() {
-        val fix = pose(3, 1, 1.0, 2.0, east = 10.0, north = 20.0, accuracy = 3.0, type = "gps")
+        val fix = pose(3, 1, 1.0, -2.0, east = 10.0, north = 20.0, accuracy = 3.0, type = "gps")
         val gps = fix.location!!.gps!!.copy(source = "differential")
         val lines = listOf(
             anchor(1, 1, 0.0),
@@ -464,9 +464,9 @@ class StretchPlaceTest {
         val lines = listOf(
             anchor(1, 1, 0.0),
             atMeters(pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0), 0.0, 0.0),
-            atMeters(pose(3, 1, 0.0, 10.0, east = 10.0, north = 0.0, accuracy = 3.0), 10.0, 0.0),
+            atMeters(pose(3, 1, 0.0, -10.0, east = 10.0, north = 0.0, accuracy = 3.0), 10.0, 0.0),
             pose(4, 1, 1.0, 0.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01"),
-            pose(5, 1, 1.0, 4.0, type = "mark", bssid = "bb:bb:bb:bb:bb:02"),
+            pose(5, 1, 1.0, -4.0, type = "mark", bssid = "bb:bb:bb:bb:bb:02"),
         )
         val venue = VenueMap(
             emptyList(),
@@ -491,7 +491,7 @@ class StretchPlaceTest {
         val lines = listOf(
             anchor(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0),
-            pose(3, 1, 0.0, 10.0, east = 10.0, north = 0.0, accuracy = 3.0),
+            pose(3, 1, 0.0, -10.0, east = 10.0, north = 0.0, accuracy = 3.0),
         )
         val placement = solve(lines).single().placement
         assertEquals(GRADE_WEAK, placement.grade)
@@ -609,7 +609,7 @@ class StretchPlaceTest {
 
     @Test
     fun surveyedBssidIsAConstraintOnlyThroughAGpsTie() {
-        val mark = pose(2, 1, 1.0, 2.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01")
+        val mark = pose(2, 1, 1.0, -2.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01")
         val lines = listOf(anchor(1, 1, 0.0), mark)
         val untied = solve(lines, VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, false)), emptyList()))
             .single().placement
@@ -911,7 +911,7 @@ class StretchPlaceTest {
         range(2_000_000L, hypot(5.0, 15.0))
         at(3_000_000L, 10.0, 0.0, 10.0, 0.0)
         range(4_000_000L, hypot(5.0, 10.0))
-        at(5_000_000L, 0.0, 10.0, 0.0, 10.0)
+        at(5_000_000L, 0.0, -10.0, 0.0, 10.0)
         range(6_000_000L, 10.0)
         recorder.joinPlacement()
         val before = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
@@ -982,7 +982,7 @@ class StretchPlaceTest {
         recorder.addPosition(
             Clocks(3, 3),
             LocationSnapshot(
-                arcore = ArFix("TRACKING", 1, ArPose(1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", 1, ArPose(1.0, 0.0, -2.0, 0.0, 0.0, 0.0, 1.0)),
                 steps = StepSample(1L, 0.0, 0.75, 3.0, 4.0),
                 heading = 0.4,
             ),
@@ -990,7 +990,7 @@ class StretchPlaceTest {
         recorder.addPosition(
             Clocks(4, 4),
             LocationSnapshot(
-                arcore = ArFix("TRACKING", 1, ArPose(4.0, 0.0, 6.0, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", 1, ArPose(4.0, 0.0, -6.0, 0.0, 0.0, 0.0, 1.0)),
                 heading = 0.4,
             ),
         )
@@ -1012,7 +1012,7 @@ class StretchPlaceTest {
         assertTrue(placement.seqs.contains(anchor.seq))
         assertTrue(placement.seqs.contains(first.seq))
         assertEquals(1.0, first.location!!.arcore!!.pose.tx, 0.0)
-        assertEquals(2.0, first.location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(-2.0, first.location!!.arcore!!.pose.tz, 0.0)
         assertEquals(3.0, first.location!!.steps!!.x, 0.0)
         assertEquals(4.0, first.location!!.steps!!.y, 0.0)
         assertFalse(recorder.positionLost())
@@ -2686,7 +2686,7 @@ class StretchPlaceTest {
                 "position",
                 location = LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0), goodSource = "steps", heading = 0.0),
             ),
-            pose(3, 2, 1.0, 2.0, drift = drift, stepsAt = 0.4 to 0.0),
+            pose(3, 2, 1.0, -2.0, drift = drift, stepsAt = 0.4 to 0.0),
         )
     }
 
@@ -2799,5 +2799,93 @@ class StretchPlaceTest {
             markBssid = markBssid,
             placement = placement,
         )
+    }
+
+    @Test
+    fun syntheticCameraClockwiseTurnPlacesClockwiseEastwardTurn() {
+        val lines = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0),
+            pose(3, 1, 0.0, -10.0),
+            pose(4, 1, 10.0, -10.0),
+        )
+        val solved = solve(lines).single().placement
+        assertEquals(GRADE_WEAK, solved.grade)
+        val attached = attach(lines)
+        val index = placementIndexOf(attached)
+        val start = drawPlace(lines[1], index)!!
+        val corner = drawPlace(lines[2], index)!!
+        val end = drawPlace(lines[3], index)!!
+        assertEquals(0.0, start.x, 1e-6)
+        assertEquals(0.0, start.y, 1e-6)
+        assertEquals(0.0, corner.x, 1e-6)
+        assertEquals(10.0, corner.y, 1e-6)
+        assertEquals(10.0, end.x, 1e-6)
+        assertEquals(10.0, end.y, 1e-6)
+    }
+
+    @Test
+    fun resumeAfterCloseCreatesNewSourceRunSegmentNotStepBridged() {
+        val root = TestTemp.create("stretch-post-stop")
+        try {
+            val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+            val level = recorder.createLevel(null)
+            recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1_000L))
+            val initialRun = checkNotNull(recorder.openRunId)
+            assertNull(recorder.segmentRunId)
+            assertEquals(initialRun, recorder.activeRunId)
+            recorder.addAnchor(Clocks(2, 2_000L), 1, 0.0, null)
+            recorder.addPosition(
+                Clocks(3, 3_000L),
+                LocationSnapshot(
+                    arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                    steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0),
+                    heading = 0.0,
+                ),
+            )
+            recorder.addPosition(
+                Clocks(4, 4_000L),
+                LocationSnapshot(
+                    arcore = ArFix("TRACKING", 1, ArPose(5.0, 0.0, -10.0, 0.0, 0.0, 0.0, 1.0)),
+                    steps = StepSample(2L, 0.0, 0.75, 5.0, 10.0),
+                    heading = 0.0,
+                ),
+            )
+            recorder.joinPlacement()
+            val preLines = recorder.recordedLines()
+            assertTrue(preLines.any { it.type == "placement" })
+            recorder.close()
+            assertNull(recorder.openRunId)
+            assertNull(recorder.segmentRunId)
+
+            assertTrue(recorder.resume(initialRun))
+            assertEquals(initialRun, recorder.openRunId)
+            val segRun = checkNotNull(recorder.segmentRunId)
+            assertNotEquals(initialRun, segRun)
+            assertEquals(segRun, recorder.activeRunId)
+
+            recorder.addAnchor(Clocks(5, 5_000L), 2, 0.0, null)
+            recorder.addPosition(
+                Clocks(6, 6_000L),
+                LocationSnapshot(
+                    arcore = ArFix("TRACKING", 2, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                    steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0),
+                    heading = 0.0,
+                ),
+            )
+            recorder.joinPlacement()
+
+            val linesAfter = recorder.recordedLines()
+            val newPositions = linesAfter.filter { it.type == "position" && it.clocks.monoUs >= 5_000L }
+            assertTrue(newPositions.isNotEmpty())
+            assertTrue(newPositions.all { it.sourceRun == segRun })
+
+            val placed = checkNotNull(recorder.liveWalk().drawn[StretchRef(segRun, level, "ar:2")])
+            assertEquals(GRADE_WEAK, placed.grade)
+            assertNull(placed.bridge)
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

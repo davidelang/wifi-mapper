@@ -50,7 +50,7 @@ class LevelMapTest {
     fun loudestBssidOfSsid() {
         val scan = line(
             1,
-            ar = tracking(1, 1.0, 9.0, 3.0),
+            ar = tracking(1, 1.0, 9.0, -3.0),
             bssids = listOf(
                 obs("aa:aa:aa:aa:aa:01", -70, 2412, ssid = "lobby"),
                 obs("aa:aa:aa:aa:aa:02", -40, 5180, ssid = "lobby", width = "80", standard = "11ac"),
@@ -91,7 +91,7 @@ class LevelMapTest {
 
     @Test
     fun arcorePointUsesTxTz() {
-        val scan = line(1, ar = tracking(4, 2.5, 8.0, -1.5), steps = StepSample(1L, 0.0, 0.7, 4.0, 6.0))
+        val scan = line(1, ar = tracking(4, 2.5, 8.0, 1.5), steps = StepSample(1L, 0.0, 0.7, 4.0, 6.0))
         val drawing = drawLevel(listOf(scan), "L", MapQuery(ShowMode.NONE))
         assertEquals(1, drawing.samples.size)
         assertEquals(2.5, drawing.samples[0].x, 0.0)
@@ -105,7 +105,7 @@ class LevelMapTest {
     fun stepsOnlyWhenArcoreIsNotTracking() {
         val tracked = line(
             1,
-            ar = tracking(1, 1.0, 9.0, 2.0),
+            ar = tracking(1, 1.0, 9.0, -2.0),
             steps = StepSample(1L, 0.0, 0.7, 8.0, 8.0),
         )
         val paused = line(
@@ -164,14 +164,14 @@ class LevelMapTest {
     fun storedMapPointIsTheDrawnPoint() {
         val scan = line(
             1,
-            ar = tracking(1, 1.25, 8.0, -2.5),
+            ar = tracking(1, 1.25, 8.0, 2.5),
             steps = StepSample(1L, 0.0, 0.7, 4.5, 6.5),
         ).copy(mapX = 11.25, mapY = -5.5)
         val drawing = drawLevel(listOf(scan), "L", MapQuery(ShowMode.NONE))
         assertEquals(11.25, drawing.samples[0].x, 0.0)
         assertEquals(-5.5, drawing.samples[0].y, 0.0)
         assertEquals(1.25, scan.location!!.arcore!!.pose.tx, 0.0)
-        assertEquals(-2.5, scan.location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(2.5, scan.location!!.arcore!!.pose.tz, 0.0)
         assertEquals(4.5, scan.location!!.steps!!.x, 0.0)
         assertEquals(6.5, scan.location!!.steps!!.y, 0.0)
         val half = drawLevel(listOf(scan.copy(mapY = null)), "L", MapQuery(ShowMode.NONE))
@@ -223,13 +223,13 @@ class LevelMapTest {
     @Test
     fun apPinUsesTheMarkPlaceAndDoesNotSplitThePath() {
         val scanA = line(1, ar = tracking(1, 0.0, 0.0, 0.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -40, 2412)))
-        val mark = line(2, ar = tracking(1, 1.0, 0.0, 2.0)).copy(
+        val mark = line(2, ar = tracking(1, 1.0, 0.0, -2.0)).copy(
             type = "mark",
             bssids = null,
             markBssid = "aa:aa:aa:aa:aa:01",
             lldpChassis = "chassis-1",
         )
-        val scanB = line(3, ar = tracking(1, 3.0, 0.0, 4.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -50, 2412)))
+        val scanB = line(3, ar = tracking(1, 3.0, 0.0, -4.0), bssids = listOf(obs("aa:aa:aa:aa:aa:01", -50, 2412)))
         val later = line(4).copy(
             type = "lldp",
             location = null,
@@ -339,14 +339,14 @@ class LevelMapTest {
         assertEquals(5.0, stepped.placed.x, 0.001)
         val cameraLo = position(3, 0L, 0.0).copy(
             location = LocationSnapshot(
-                arcore = tracking(1, 0.0, 0.0, 1.0),
+                arcore = tracking(1, 0.0, 0.0, -1.0),
                 steps = step(3, 0.0, 0.0),
                 goodSource = "arcore",
             ),
         )
         val cameraHi = position(4, limit, 10.0).copy(
             location = LocationSnapshot(
-                arcore = tracking(1, 8.0, 0.0, 1.0),
+                arcore = tracking(1, 8.0, 0.0, -1.0),
                 steps = step(4, 10.0, 0.0),
                 goodSource = "arcore",
             ),
@@ -383,7 +383,7 @@ class LevelMapTest {
 
     @Test
     fun goodSourceOrderPlacesCameraThenStepsThenGps() {
-        val pose = tracking(4, 2.0, 9.0, 3.0)
+        val pose = tracking(4, 2.0, 9.0, -3.0)
         val walked = step(1, 8.0, 7.0)
         val camera = line(1, ar = pose, steps = walked).copy(
             location = LocationSnapshot(
@@ -415,7 +415,7 @@ class LevelMapTest {
         assertEquals(PlaceFrame.GPS, atGps.frame)
         assertEquals("gps", atGps.key)
         assertEquals(8.0, gps.location!!.steps!!.x, 0.0)
-        assertEquals(3.0, gps.location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(-3.0, gps.location!!.arcore!!.pose.tz, 0.0)
         assertNull(placeSample(camera.copy(location = camera.location!!.copy(goodSource = null))))
         assertEquals("arcore", goodSource(true, true, 100.0, 10.0, true))
         assertEquals("steps", goodSource(false, true, 10.0, 10.0, true))
@@ -550,7 +550,7 @@ class LevelMapTest {
         val narrow = MapQuery(ShowMode.STRONGEST, rssiMin = -45)
         val kept = radioEstimates(listOf(atZero, atTen), "L", narrow, emptyList(), useStoredMap = true).single()
         assertEquals(0.0, kept.x, 0.0)
-        val camera = line(3, ar = tracking(1, 1.0, 9.0, 2.0), bssids = listOf(strong))
+        val camera = line(3, ar = tracking(1, 1.0, 9.0, -2.0), bssids = listOf(strong))
         val stepped = line(4, steps = step(4, 9.0, 8.0), bssids = listOf(strong))
         val framed = radioEstimates(listOf(camera, stepped), "L", query, emptyList(), useStoredMap = true).single()
         assertEquals("ar:1", framed.frameKey)
@@ -1872,7 +1872,7 @@ class LevelMapTest {
         assertEquals(6.0, diskRadiusM(12.0).toDouble(), 0.0)
         val scan = line(
             1,
-            ar = tracking(1, 1.0, 9.0, 3.0),
+            ar = tracking(1, 1.0, 9.0, -3.0),
             bssids = listOf(
                 obs("aa:aa:aa:aa:aa:01", -70, 2412, ssid = "lobby"),
                 obs("aa:aa:aa:aa:aa:02", -40, 5180, ssid = "lobby"),
@@ -2014,7 +2014,7 @@ class LevelMapTest {
     }
 
     private fun heardAr(seq: Int, x: Double, y: Double, bssid: String, ssid: String, generation: Int): List<RecordedLine> {
-        val ar = tracking(generation, x, 0.0, y)
+        val ar = tracking(generation, x, 0.0, -y)
         return listOf(
             line(seq, ar = ar, bssids = listOf(obs(bssid, -40, 2412, ssid = ssid))),
             line(seq + 1, ar = ar).copy(type = "mark", bssids = null, markBssid = bssid),

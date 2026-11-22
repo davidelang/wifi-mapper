@@ -581,7 +581,7 @@ static std::optional<Placed> place_sample(const Line &line) {
     if (line.good_source == "arcore") {
         if (!line.ar.ok || line.ar.tracking != "TRACKING") return std::nullopt;
         key = "ar:" + std::to_string(line.ar.generation);
-        return Placed{line.ar.tx, line.ar.tz, key};
+        return Placed{line.ar.tx, -line.ar.tz, key};
     }
     if (line.good_source == "steps") {
         if (!line.steps.ok) return std::nullopt;

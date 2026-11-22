@@ -518,3 +518,17 @@
 - Approved plan: sandbox/plans/ntrip-silent-probe-20261121-0202-plan.md
 - Work: treat socket close before first byte in mount probe as not connected, leave search place unset
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-21 - field test fixes execution start
+
+- Approved plan: sandbox/plans/field-test-fixes-20261121-2330-plan.md
+- Work: AR camera ground frame (tx, -tz), walk pause vs stop/start segments, four-state source row, RTK2go email entry
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-22 - field test fixes landed
+
+- Plan: sandbox/plans/field-test-fixes-20261121-2330-plan.md
+- AR camera poses map to 2D local ground frame as (tx, -tz) across Kotlin and native engine so turns match compass orientation.
+- Pause button pauses Wi-Fi scanning while keeping sensors, tracking, and continuous stretch alive. Stop and Continue reloads existing records and starts a distinct source_run segment that is not step-bridged across the stop gap.
+- Four-state location source row (OK green, DEGRADED amber, BAD red, OFF grey) with non-color badges, and persistent WAAS/satellite status across walk stop.
+- Visible, bordered RTK2go email entry on DgpsActivity saved on every edit, IME Done, focus loss, and onPause.

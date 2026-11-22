@@ -25,6 +25,9 @@ class WalkUiTest {
             arPresent = true,
             arUpdating = true,
             arTracking = true,
+            arAccuracyM = 2.0,
+            arLimitM = WalkConstants.FIT_WEAK_M,
+            arCompassRejected = false,
         )
         assertEquals(SOURCE_BIT_GPS or SOURCE_BIT_STEPS or SOURCE_BIT_AR, all)
         val over = sourceValidityBits(
@@ -39,8 +42,28 @@ class WalkUiTest {
             arPresent = true,
             arUpdating = true,
             arTracking = false,
+            arAccuracyM = 30.0,
+            arLimitM = WalkConstants.FIT_WEAK_M,
+            arCompassRejected = false,
         )
         assertEquals(0, over)
+        val arRejected = sourceValidityBits(
+            gpsPresent = true,
+            gpsUpdating = true,
+            gpsAccuracyM = 5.0,
+            gpsLimitM = 15.0,
+            stepsPresent = false,
+            stepsUpdating = false,
+            stepDriftM = null,
+            stepLimitM = 10.0,
+            arPresent = true,
+            arUpdating = true,
+            arTracking = true,
+            arAccuracyM = 2.0,
+            arLimitM = WalkConstants.FIT_WEAK_M,
+            arCompassRejected = true,
+        )
+        assertEquals(SOURCE_BIT_GPS, arRejected)
         val stale = sourceValidityBits(
             gpsPresent = true,
             gpsUpdating = false,
@@ -407,6 +430,70 @@ class WalkUiTest {
     }
 
     @Test
+    fun sourceStatesAcrossAllCombinations() {
+        // GPS
+        assertEquals(SourceState.OFF, gpsSourceState(running = false, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = 3.0, gpsLimitM = 10.0))
+        assertEquals(SourceState.OFF, gpsSourceState(running = true, gpsOn = false, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = 3.0, gpsLimitM = 10.0))
+        assertEquals(SourceState.BAD, gpsSourceState(running = true, gpsOn = true, gpsPresent = false, gpsUpdating = true, gpsAccuracyM = 3.0, gpsLimitM = 10.0))
+        assertEquals(SourceState.BAD, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = false, gpsAccuracyM = 3.0, gpsLimitM = 10.0))
+        assertEquals(SourceState.BAD, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = null, gpsLimitM = 10.0))
+        assertEquals(SourceState.BAD, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = Double.NaN, gpsLimitM = 10.0))
+        assertEquals(SourceState.BAD, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = 10.1, gpsLimitM = 10.0))
+        assertEquals(SourceState.OK, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = 5.0, gpsLimitM = 10.0))
+
+        // Steps
+        assertEquals(SourceState.OFF, stepsSourceState(running = false, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = 2.0, stepLimitM = 10.0))
+        assertEquals(SourceState.OFF, stepsSourceState(running = true, stepsOn = false, stepsPresent = true, stepsUpdating = true, stepDriftM = 2.0, stepLimitM = 10.0))
+        assertEquals(SourceState.BAD, stepsSourceState(running = true, stepsOn = true, stepsPresent = false, stepsUpdating = true, stepDriftM = 2.0, stepLimitM = 10.0))
+        assertEquals(SourceState.BAD, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = false, stepDriftM = 2.0, stepLimitM = 10.0))
+        assertEquals(SourceState.BAD, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = null, stepLimitM = 10.0))
+        assertEquals(SourceState.BAD, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = Double.NaN, stepLimitM = 10.0))
+        assertEquals(SourceState.BAD, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = 10.5, stepLimitM = 10.0))
+        assertEquals(SourceState.OK, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = 5.0, stepLimitM = 10.0))
+
+        // AR
+        assertEquals(SourceState.OFF, arSourceState(running = false, arOn = true, arPresent = true, arUpdating = true, arTracking = true, arGrade = GRADE_STRONG, arAccuracyM = 1.0, arLimitM = 15.0, arCompassRejected = false))
+        assertEquals(SourceState.OFF, arSourceState(running = true, arOn = false, arPresent = true, arUpdating = true, arTracking = true, arGrade = GRADE_STRONG, arAccuracyM = 1.0, arLimitM = 15.0, arCompassRejected = false))
+        assertEquals(SourceState.BAD, arSourceState(running = true, arOn = true, arPresent = false, arUpdating = true, arTracking = true, arGrade = GRADE_STRONG, arAccuracyM = 1.0, arLimitM = 15.0, arCompassRejected = false))
+        assertEquals(SourceState.BAD, arSourceState(running = true, arOn = true, arPresent = true, arUpdating = false, arTracking = true, arGrade = GRADE_STRONG, arAccuracyM = 1.0, arLimitM = 15.0, arCompassRejected = false))
+        assertEquals(SourceState.BAD, arSourceState(running = true, arOn = true, arPresent = true, arUpdating = true, arTracking = false, arGrade = GRADE_STRONG, arAccuracyM = 1.0, arLimitM = 15.0, arCompassRejected = false))
+        assertEquals(SourceState.BAD, arSourceState(running = true, arOn = true, arPresent = true, arUpdating = true, arTracking = true, arGrade = null, arAccuracyM = 1.0, arLimitM = 15.0, arCompassRejected = false))
+        assertEquals(SourceState.BAD, arSourceState(running = true, arOn = true, arPresent = true, arUpdating = true, arTracking = true, arGrade = GRADE_UNPLACED, arAccuracyM = 1.0, arLimitM = 15.0, arCompassRejected = false))
+        assertEquals(SourceState.BAD, arSourceState(running = true, arOn = true, arPresent = true, arUpdating = true, arTracking = true, arGrade = GRADE_STRONG, arAccuracyM = 16.0, arLimitM = 15.0, arCompassRejected = false))
+        assertEquals(SourceState.DEGRADED, arSourceState(running = true, arOn = true, arPresent = true, arUpdating = true, arTracking = true, arGrade = GRADE_WEAK, arAccuracyM = 1.0, arLimitM = 15.0, arCompassRejected = false))
+        assertEquals(SourceState.DEGRADED, arSourceState(running = true, arOn = true, arPresent = true, arUpdating = true, arTracking = true, arGrade = GRADE_STRONG, arAccuracyM = 1.0, arLimitM = 15.0, arCompassRejected = true))
+        assertEquals(SourceState.DEGRADED, arSourceState(running = true, arOn = true, arPresent = true, arUpdating = true, arTracking = true, arGrade = GRADE_STRONG, arAccuracyM = null, arLimitM = 15.0, arCompassRejected = false))
+        assertEquals(SourceState.OK, arSourceState(running = true, arOn = true, arPresent = true, arUpdating = true, arTracking = true, arGrade = GRADE_STRONG, arAccuracyM = 1.0, arLimitM = 15.0, arCompassRejected = false))
+
+        // Colors and badges
+        assertEquals(SOURCE_COLOR_OK, sourceStateColor(SourceState.OK))
+        assertEquals(SOURCE_COLOR_DEGRADED, sourceStateColor(SourceState.DEGRADED))
+        assertEquals(SOURCE_COLOR_BAD, sourceStateColor(SourceState.BAD))
+        assertEquals(SOURCE_COLOR_OFF, sourceStateColor(SourceState.OFF))
+        assertEquals("", sourceStateBadge(SourceState.OK))
+        assertEquals("!", sourceStateBadge(SourceState.DEGRADED))
+        assertEquals("×", sourceStateBadge(SourceState.BAD))
+        assertEquals("–", sourceStateBadge(SourceState.OFF))
+    }
+
+    @Test
+    fun dgpsActivityHasVisibleEmailAndImmediateSave() {
+        val dgps = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/DgpsActivity.kt").readText()
+        assertTrue(dgps.contains("editBox(S(\"Email for RTK2go\")"))
+        assertTrue(dgps.contains("addTextChangedListener"))
+        assertTrue(dgps.contains("commitEmail(s?.toString().orEmpty(), triggerSearch = false)"))
+        assertTrue(dgps.contains("override fun onPause()"))
+        assertTrue(dgps.contains("commitEmail(emailField.text?.toString().orEmpty(), triggerSearch = true)"))
+        assertTrue(dgps.contains("GradientDrawable"))
+
+        val platform = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
+        assertTrue(platform.contains("var walkPaused: Boolean = false"))
+        assertTrue(platform.contains("fun setWalkPaused(paused: Boolean)"))
+        assertTrue(platform.contains("joinHeld || walkPaused"))
+        assertTrue(platform.contains("!walkPaused && SystemClock.elapsedRealtime() < end"))
+    }
+
+    @Test
     fun manualDescribesThisChrome() {
         val manual = repoFile("docs/user-manual/manual.md").readText()
         assertTrue(manual.contains("The menu control is a three-line icon."))
@@ -416,6 +503,10 @@ class WalkUiTest {
         assertTrue(manual.contains("New walk starts a different file."))
         assertTrue(manual.contains("With nothing open, the map says to open a walk from Tools."))
         assertTrue(manual.contains("RTK2go is always tried."))
+        assertTrue(manual.contains("An email entry box provides the username for RTK2go."))
+        assertTrue(manual.contains("Pause pauses Wi-Fi scanning while keeping position tracking running"))
+        assertTrue(manual.contains("green when usable, amber when degraded, red when not functioning"))
+        assertTrue(manual.contains("Stopping a walk preserves the satellite status."))
         assertFalse(manual.contains("The next start is a new run."))
         assertFalse(manual.contains("caster and solver"))
         assertFalse(manual.contains("Prepare then Walk"))

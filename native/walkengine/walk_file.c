@@ -417,7 +417,7 @@ static int pose_xy(const Val *scan, double *x, double *y, char *frame, int cap) 
         const Val *pose = ar == NULL ? NULL : val_map_get(ar, "pose");
         if (pose == NULL || strcmp(vstr(val_map_get(ar, "tracking")), "TRACKING") != 0) return 0;
         *x = vf64(val_map_get(pose, "tx"));
-        *y = vf64(val_map_get(pose, "tz"));
+        *y = -vf64(val_map_get(pose, "tz"));
         snprintf(frame, (size_t)cap, "ar:%d", vint(val_map_get(ar, "generation"), 0));
         return 1;
     }

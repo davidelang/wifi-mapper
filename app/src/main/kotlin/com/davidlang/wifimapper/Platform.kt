@@ -721,6 +721,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var uwbTimeoutMs = WalkConstants.UWB_TIMEOUT_MS
     @Volatile private var bleEpoch = 0
     @Volatile var ntripNeedsPosition = false
+    @Volatile var walkPaused: Boolean = false
+        private set
+
+    fun setWalkPaused(paused: Boolean) {
+        walkPaused = paused
+        if (!running) return
+        if (paused) scanPhase = ScanPhase.IDLE
+        synchronized(sleepLock) { sleepLock.notifyAll() }
+    }
     private var lastAssociation: Association? = null
     private var uwbRanger: UwbRanger? = null
     private val ranging = RangingPump()
@@ -824,6 +833,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         gpsOn = options.gps
         stepsOn = options.steps
         arcoreOn = options.arcore
+        walkPaused = false
         recorder.gpsAnchorLimit = { WalkSettings.gpsAnchorAccuracyM(context) }
         val frozen = freezePlace(
             WalkSettings.placeSettings(context),
@@ -1017,6 +1027,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     fun scanClock(): ScanClock = ScanClock(scanPhase, pauseEndsAt)
 
     fun stop() {
+        walkPaused = false
         finishAnchorEarly()
         scanPhase = ScanPhase.IDLE
         recorder.onFileFull = null
@@ -1265,7 +1276,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             ar != null && ar.tracking == "TRACKING" -> {
                 poseFields[0] = 1.0
                 poseFields[1] = ar.pose.tx
-                poseFields[2] = ar.pose.tz
+                poseFields[2] = -ar.pose.tz
                 poseFields[3] = snap.heading ?: 0.0
                 poseFields[4] = 1.0
                 poseFields[5] = ar.generation.toDouble()
@@ -1285,6 +1296,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         poseFields[7] = if (drift.isFinite()) drift else Double.NaN
         val placed = if (ar != null) recorder.placementAccuracyM(ar.generation) else Double.NaN
         poseFields[8] = if (placed.isFinite()) placed else Double.NaN
+        val arPlace = if (ar != null) recorder.arPlacement(ar.generation) else null
+        val arLimit = recorder.placeSettings().fitWeakM
+        val arAcc = if (placed.isFinite()) placed else null
+        val arRej = arPlace?.compassRejected == true
         poseFields[9] = sourceValidityBits(
             gpsPresent = gpsFix != null,
             gpsUpdating = snap.gpsUpdating != false,
@@ -1297,7 +1312,16 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             arPresent = ar != null,
             arUpdating = snap.arcoreUpdating != false,
             arTracking = ar?.tracking == "TRACKING",
+            arAccuracyM = arAcc,
+            arLimitM = arLimit,
+            arCompassRejected = arRej,
         ).toDouble()
+        val waas = waasState()
+        poseFields[10] = waas.ordinal.toDouble()
+        val provOn = providerOn()
+        poseFields[11] = gpsSourceState(running, gpsOn && provOn, gpsFix != null, snap.gpsUpdating != false, gpsAcc, recorder.gpsAnchorLimit()).ordinal.toDouble()
+        poseFields[12] = arSourceState(running, arcoreOn, ar != null, snap.arcoreUpdating != false, ar?.tracking == "TRACKING", arPlace?.grade, arAcc, arLimit, arRej).ordinal.toDouble()
+        poseFields[13] = stepsSourceState(running, stepsOn, snap.steps != null, snap.stepsUpdating != false, if (snap.steps != null && drift.isFinite()) drift else null, recorder.stepDriftLimitM).ordinal.toDouble()
         com.davidlang.walkformat.Engine.publishPosition(poseFields)
     }
 
@@ -1315,9 +1339,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     /** One attempt at a time. The next startScan waits until this one finishes, then the pause. */
     private fun scanLoop(gen: Int) {
         while (running && generation == gen) {
-            if (joinHeld) {
+            if (joinHeld || walkPaused) {
                 synchronized(sleepLock) {
-                    while (running && generation == gen && joinHeld) {
+                    while (running && generation == gen && (joinHeld || walkPaused)) {
                         try {
                             sleepLock.wait(250)
                         } catch (_: InterruptedException) {
@@ -1428,7 +1452,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val seen = atApKick
         try {
             synchronized(sleepLock) {
-                while (running && generation == gen && SystemClock.elapsedRealtime() < end) {
+                while (running && generation == gen && !walkPaused && SystemClock.elapsedRealtime() < end) {
                     if (atApKick != seen && !joinHeld) return
                     val remain = end - SystemClock.elapsedRealtime()
                     if (remain <= 0L) break
@@ -1945,7 +1969,16 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private fun startLocation() {
         val lm = location ?: return
         if (!granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) return
-        if (gpsOn) request(lm, LocationManager.GPS_PROVIDER)
+        if (gpsOn) {
+            request(lm, LocationManager.GPS_PROVIDER)
+            if (gps == null) {
+                val known = lastKnown(lm, LocationManager.GPS_PROVIDER)
+                if (known != null && sourceSampleFresh(true, known.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos())) {
+                    gps = fixOf(known)
+                    gpsElapsed = known.elapsedRealtimeNanos
+                }
+            }
+        }
         requestNetwork()
     }
 
@@ -1982,17 +2015,19 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var ntripSocket: Socket? = null
     @Volatile private var latestEpoch: GnssFix? = null
 
+    private fun providerOn(): Boolean = try {
+        location?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
+    } catch (_: Throwable) {
+        false
+    }
+
     /**
      * WAAS from the latest status callback. Svid 131, 133, or 135. Not reported is a chip limit.
      * GPS off includes the collection switch and a disabled GPS provider.
      */
     internal fun waasState(): WaasState {
         val fine = granted(context, Manifest.permission.ACCESS_FINE_LOCATION)
-        val providerOn = try {
-            location?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
-        } catch (_: Throwable) {
-            false
-        }
+        val provOn = providerOn()
         val sbas = HashMap<Int, Boolean>()
         if (gnssStatusSeen) {
             for ((key, angle) in skyBySat) {
@@ -2000,7 +2035,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 sbas[key.second] = angle.used
             }
         }
-        return waasStateOf(fine, gpsOn && providerOn, gnssStatusSeen, sbas)
+        val statusSeen = gnssStatusSeen || gps != null || gnss != null
+        return waasStateOf(fine, gpsOn && provOn, statusSeen, sbas)
     }
 
     /** True when the measurement callback is registered. A refusal is false and writes no gnss lines. */

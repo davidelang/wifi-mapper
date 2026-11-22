@@ -266,7 +266,7 @@ class AlignTest {
     fun storedMapPointKeepsTheRecordedPose() {
         val posed = camera(4, 1.25, -2.5).copy(
             location = LocationSnapshot(
-                arcore = ArFix("TRACKING", 3, ArPose(1.25, 8.0, -2.5, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", 3, ArPose(1.25, 8.0, 2.5, 0.0, 0.0, 0.0, 1.0)),
                 steps = StepSample(9L, 0.2, 0.7, 4.5, 6.5),
                 goodSource = "arcore",
             ),
@@ -286,7 +286,7 @@ class AlignTest {
         val parsed = RecordedLine.parse(rows[0])
         assertEquals(1.25, parsed.location!!.arcore!!.pose.tx, 0.0)
         assertEquals(8.0, parsed.location!!.arcore!!.pose.ty, 0.0)
-        assertEquals(-2.5, parsed.location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(2.5, parsed.location!!.arcore!!.pose.tz, 0.0)
         assertEquals(4.5, parsed.location!!.steps!!.x, 0.0)
         assertEquals(6.5, parsed.location!!.steps!!.y, 0.0)
         assertEquals(11.25, parsed.mapX!!, 1e-6)
@@ -306,7 +306,7 @@ class AlignTest {
             run = "base",
             bssids = listOf(BssidObs("aa:aa:aa:aa:aa:01", -42, 2412, 1L, ssid = "lobby")),
             location = LocationSnapshot(
-                arcore = ArFix("TRACKING", 1, ArPose(1.0, 8.0, 2.0, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", 1, ArPose(1.0, 8.0, -2.0, 0.0, 0.0, 0.0, 1.0)),
                 steps = StepSample(1L, 0.2, 0.7, 4.5, 6.5),
                 goodSource = "arcore",
             ),
@@ -323,7 +323,7 @@ class AlignTest {
         val arMoving = camera(6, 2.0, 2.0).copy(
             run = "move",
             location = LocationSnapshot(
-                arcore = ArFix("TRACKING", 4, ArPose(2.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", 4, ArPose(2.0, 0.0, -2.0, 0.0, 0.0, 0.0, 1.0)),
                 goodSource = "arcore",
             ),
         )
@@ -359,7 +359,7 @@ class AlignTest {
         val second = camera(3, 4.0, 5.0).copy(
             run = "base",
             location = LocationSnapshot(
-                arcore = ArFix("TRACKING", 2, ArPose(4.0, 0.0, 5.0, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", 2, ArPose(4.0, 0.0, -5.0, 0.0, 0.0, 0.0, 1.0)),
                 goodSource = "arcore",
             ),
         )
@@ -386,7 +386,7 @@ class AlignTest {
         val base = rows[0]
         assertEquals(1.0, base.location!!.arcore!!.pose.tx, 0.0)
         assertEquals(8.0, base.location!!.arcore!!.pose.ty, 0.0)
-        assertEquals(2.0, base.location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(-2.0, base.location!!.arcore!!.pose.tz, 0.0)
         assertEquals(4.5, base.location!!.steps!!.x, 0.0)
         assertEquals(6.5, base.location!!.steps!!.y, 0.0)
         assertEquals(1.0, base.mapX!!, 1e-6)
@@ -395,7 +395,7 @@ class AlignTest {
         assertEquals(4.0, rows[1].mapY!!, 0.0)
         assertEquals(3.0, rows[1].location!!.arcore!!.pose.tx, 0.0)
         assertEquals(8.0, rows[2].location!!.arcore!!.pose.tx, 0.0)
-        assertEquals(9.0, rows[2].location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(-9.0, rows[2].location!!.arcore!!.pose.tz, 0.0)
         assertEquals(13.0, rows[2].mapX!!, 0.0)
         assertEquals(15.0, rows[2].mapY!!, 0.0)
         val expectedSteps = transformedMapPoints(listOf(stepped), "L", simSteps, "steps")
@@ -407,7 +407,7 @@ class AlignTest {
         assertEquals(expectedAr.getValue(SourceSeq("move", 6)).first, rows[4].mapX!!, 1e-6)
         assertEquals(expectedAr.getValue(SourceSeq("move", 6)).second, rows[4].mapY!!, 1e-6)
         assertEquals(2.0, rows[4].location!!.arcore!!.pose.tx, 0.0)
-        assertEquals(2.0, rows[4].location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(-2.0, rows[4].location!!.arcore!!.pose.tz, 0.0)
         assertEquals(4, rows[4].location!!.arcore!!.generation)
         assertNull(rows[5].mapX)
         assertNull(rows[5].location)
@@ -487,7 +487,7 @@ class AlignTest {
         assertEquals(0.0, writtenA.location!!.arcore!!.pose.tx, 0.0)
         assertEquals(0.0, writtenA.location!!.arcore!!.pose.tz, 0.0)
         assertEquals(9.0, writtenB.location!!.arcore!!.pose.tx, 0.0)
-        assertEquals(9.0, writtenB.location!!.arcore!!.pose.tz, 0.0)
+        assertEquals(-9.0, writtenB.location!!.arcore!!.pose.tz, 0.0)
         assertEquals(screen.samples.first { it.seq == 1 }.x, writtenA.mapX!!, 0.0)
         assertEquals(screen.samples.first { it.seq == 1 }.y, writtenA.mapY!!, 0.0)
         assertEquals(screen.samples.first { it.seq == 2 }.x, writtenB.mapX!!, 0.0)
@@ -717,7 +717,7 @@ class AlignTest {
         val cameraAnchor = camera(8, 2.0, 2.0).copy(
             run = "move",
             location = LocationSnapshot(
-                arcore = ArFix("TRACKING", 4, ArPose(2.0, 0.0, 2.0, 0.1, 0.2, 0.3, 0.9)),
+                arcore = ArFix("TRACKING", 4, ArPose(2.0, 0.0, -2.0, 0.1, 0.2, 0.3, 0.9)),
                 goodSource = "arcore",
             ),
         )
@@ -1114,7 +1114,7 @@ class AlignTest {
         return camera(seq, x, y, label).copy(
             run = run,
             location = LocationSnapshot(
-                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, y, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, -y, 0.0, 0.0, 0.0, 1.0)),
                 gps = Fix(37.0, -122.0, accuracyM = 4.0, bearingDeg = bearing),
                 heading = heading,
                 headingFrame = "magnetic",
@@ -1180,7 +1180,7 @@ class AlignTest {
             seq,
             label,
             LocationSnapshot(
-                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, y, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, -y, 0.0, 0.0, 0.0, 1.0)),
                 goodSource = "arcore",
             ),
         )
@@ -1199,7 +1199,7 @@ class AlignTest {
             seq,
             label,
             LocationSnapshot(
-                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, y, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, -y, 0.0, 0.0, 0.0, 1.0)),
                 goodSource = "arcore",
             ),
         )
@@ -1211,7 +1211,7 @@ class AlignTest {
             null,
             LocationSnapshot(
                 gps = gps,
-                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, y, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", 1, ArPose(x, 0.0, -y, 0.0, 0.0, 0.0, 1.0)),
                 goodSource = "arcore",
             ),
         )

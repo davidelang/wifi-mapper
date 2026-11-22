@@ -608,7 +608,7 @@ internal fun placeSample(line: RecordedLine): Placed? {
     val loc = line.location ?: return null
     if (key.startsWith("ar:")) {
         val ar = loc.arcore ?: return null
-        return Placed(ar.pose.tx, ar.pose.tz, PlaceFrame.CAMERA, key)
+        return Placed(ar.pose.tx, -ar.pose.tz, PlaceFrame.CAMERA, key)
     }
     if (key == "gps") {
         val east = loc.gpsEastM ?: return null

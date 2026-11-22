@@ -606,7 +606,7 @@ static bool earlier_stretch(const Ref &key, const vector<Line> &members, const v
         auto known = g_extra_groups->first_seq.find(key);
         if (known != g_extra_groups->first_seq.end()) start = known->second;
         for (const Ref &other : g_extra_groups->inserted) {
-            if (other.run != key.run || other.level != key.level || other.frame == key.frame) continue;
+            if (other.level != key.level || (other.run == key.run && other.frame == key.frame)) continue;
             auto seq = g_extra_groups->first_seq.find(other);
             if (seq != g_extra_groups->first_seq.end() && seq->second < start) return true;
         }
@@ -617,11 +617,11 @@ static bool earlier_stretch(const Ref &key, const vector<Line> &members, const v
     for (const Line &line : members) start = std::min(start, line.seq);
     for (const Line &line : lines) {
         if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan") continue;
-        if (source_run(line) != key.run || line.level != key.level) continue;
+        if (line.level != key.level) continue;
         if (line.seq >= start) continue;
         auto placed = place_sample(line);
         if (!placed) continue;
-        if (placed->key != key.frame) return true;
+        if (source_run(line) != key.run || placed->key != key.frame) return true;
     }
     return false;
 }

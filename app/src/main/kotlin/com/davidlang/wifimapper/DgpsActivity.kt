@@ -3,13 +3,17 @@ package com.davidlang.wifimapper
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.graphics.drawable.GradientDrawable
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -27,6 +31,63 @@ class DgpsActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var accounts: LinearLayout
     private lateinit var note: TextView
+    private lateinit var emailField: EditText
+    private lateinit var intervalField: EditText
+    private lateinit var shortestField: EditText
+    private data class AccountFieldGroup(val host: String, val user: EditText, val pass: EditText, val lat: Double, val lon: Double)
+    private val accountFields = ArrayList<AccountFieldGroup>()
+
+    private fun editBox(hintText: String, inputType: Int): EditText {
+        val edit = EditText(this)
+        edit.hint = hintText
+        edit.inputType = inputType
+        edit.setSingleLine(true)
+        edit.setTextColor(0xFF111111.toInt())
+        edit.setHintTextColor(0xFF666666.toInt())
+        val pad = (10 * resources.displayMetrics.density).toInt()
+        edit.setPadding(pad, pad, pad, pad)
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        )
+        val margin = (4 * resources.displayMetrics.density).toInt()
+        lp.setMargins(0, margin, 0, margin)
+        edit.layoutParams = lp
+        val border = GradientDrawable()
+        border.setColor(0xFFFFFFFF.toInt())
+        val stroke = (1 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val radius = 4 * resources.displayMetrics.density
+        border.setStroke(stroke, 0xFF888888.toInt())
+        border.cornerRadius = radius
+        edit.background = border
+        return edit
+    }
+
+    private fun commitEmail(raw: String, triggerSearch: Boolean) {
+        val before = WalkSettings.ntripEmail(this)
+        val next = raw.trim()
+        WalkSettings.setNtripEmail(this, raw)
+        if (next != before.trim() && WalkSettings.ntrip(this).mount.isBlank()) {
+            WalkSettings.clearNtripSearchPlace(this)
+        }
+        if (triggerSearch) {
+            val fix = lastFix
+            if (fix != null) considerSearch(fix.latitude, fix.longitude)
+        }
+    }
+
+    private fun commitAccounts() {
+        for (group in accountFields) {
+            WalkSettings.setAccountLogin(
+                this,
+                group.host,
+                group.user.text?.toString().orEmpty(),
+                group.pass.text?.toString().orEmpty(),
+            )
+            if (WalkSettings.ntrip(this).mount.isBlank()) WalkSettings.clearNtripSearchPlace(this)
+            considerSearch(group.lat, group.lon)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,20 +105,25 @@ class DgpsActivity : Activity() {
         root.addView(status)
         root.addView(caption(S("Email for RTK2go")))
         root.addView(caption(S("RTK2go uses this email as the username and none as the password.")))
-        val email = EditText(this)
-        email.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
-        email.setSingleLine(true)
+        val email = editBox(S("Email for RTK2go"), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        emailField = email
         email.setText(WalkSettings.ntripEmail(this))
-        email.setOnFocusChangeListener { _, hasFocus ->
-            if (hasFocus) return@setOnFocusChangeListener
-            val before = WalkSettings.ntripEmail(this)
-            val next = email.text?.toString().orEmpty()
-            WalkSettings.setNtripEmail(this, next)
-            if (next.trim() != before.trim() && WalkSettings.ntrip(this).mount.isBlank()) {
-                WalkSettings.clearNtripSearchPlace(this)
+        email.imeOptions = EditorInfo.IME_ACTION_DONE
+        email.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                commitEmail(s?.toString().orEmpty(), triggerSearch = false)
             }
-            val fix = lastFix
-            if (fix != null) considerSearch(fix.latitude, fix.longitude)
+        })
+        email.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) commitEmail(email.text?.toString().orEmpty(), triggerSearch = true)
+        }
+        email.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                commitEmail(email.text?.toString().orEmpty(), triggerSearch = true)
+                true
+            } else false
         }
         root.addView(email)
         root.addView(button(S("Load caster file")) { pickCasterFile() })
@@ -66,15 +132,31 @@ class DgpsActivity : Activity() {
         val cfg = WalkSettings.ntrip(this)
         root.addView(caption(S("How often a correction set is downloaded")))
         val interval = secondsField(cfg.intervalMs)
+        intervalField = interval
         root.addView(interval)
         root.addView(caption(S("Shortest time between downloads of a correction set")))
         val shortest = secondsField(cfg.minIntervalMs)
+        shortestField = shortest
         root.addView(shortest)
+        interval.imeOptions = EditorInfo.IME_ACTION_DONE
+        shortest.imeOptions = EditorInfo.IME_ACTION_DONE
         interval.setOnFocusChangeListener { _, hasFocus ->
             if (!hasFocus) saveSeconds(interval, shortest, intervalField = true)
         }
+        interval.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                saveSeconds(interval, shortest, intervalField = true)
+                true
+            } else false
+        }
         shortest.setOnFocusChangeListener { _, hasFocus ->
             if (!hasFocus) saveSeconds(interval, shortest, intervalField = false)
+        }
+        shortest.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                saveSeconds(interval, shortest, intervalField = false)
+                true
+            } else false
         }
         accounts = LinearLayout(this)
         accounts.orientation = LinearLayout.VERTICAL
@@ -123,6 +205,17 @@ class DgpsActivity : Activity() {
         }
         listener = null
         super.onStop()
+    }
+
+    override fun onPause() {
+        if (::emailField.isInitialized) {
+            commitEmail(emailField.text?.toString().orEmpty(), triggerSearch = true)
+        }
+        if (::intervalField.isInitialized && ::shortestField.isInitialized) {
+            saveSeconds(intervalField, shortestField, intervalField = false)
+        }
+        commitAccounts()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -208,6 +301,7 @@ class DgpsActivity : Activity() {
         if (key == accountKey && accounts.childCount > 0) return
         accountKey = key
         accounts.removeAllViews()
+        accountFields.clear()
         val signups = accountSignups(lat, lon, entries) { host -> WalkSettings.hasAccountPassword(this, host) }
         if (signups.isNotEmpty()) {
             accounts.addView(caption(S("This network needs an account. The search continues with casters that can already be used.")))
@@ -225,22 +319,27 @@ class DgpsActivity : Activity() {
             if (entry.auth != "account" || !casterContains(lat, lon, entry)) continue
             val stored = WalkSettings.accountLogin(this, entry.host)
             accounts.addView(caption(entry.host))
-            val user = EditText(this)
-            user.hint = S("Username")
-            user.setSingleLine(true)
+            val user = editBox(S("Username"), InputType.TYPE_CLASS_TEXT)
             user.setText(stored?.first.orEmpty())
-            val password = EditText(this)
-            password.hint = S("Password")
-            password.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            password.setSingleLine(true)
+            user.imeOptions = EditorInfo.IME_ACTION_DONE
+            val password = editBox(S("Password"), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
             password.setText(stored?.second.orEmpty())
+            password.imeOptions = EditorInfo.IME_ACTION_DONE
+            val group = AccountFieldGroup(entry.host, user, password, lat, lon)
+            accountFields.add(group)
             val save = {
                 WalkSettings.setAccountLogin(this, entry.host, user.text?.toString().orEmpty(), password.text?.toString().orEmpty())
                 if (WalkSettings.ntrip(this).mount.isBlank()) WalkSettings.clearNtripSearchPlace(this)
                 considerSearch(lat, lon)
             }
             user.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) save() }
+            user.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) { save(); true } else false
+            }
             password.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) save() }
+            password.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) { save(); true } else false
+            }
             accounts.addView(user)
             accounts.addView(password)
         }
@@ -264,9 +363,7 @@ class DgpsActivity : Activity() {
     }
 
     private fun secondsField(ms: Long): EditText {
-        val edit = EditText(this)
-        edit.inputType = InputType.TYPE_CLASS_NUMBER
-        edit.setSingleLine(true)
+        val edit = editBox("", InputType.TYPE_CLASS_NUMBER)
         edit.setText((ms / 1000L).toString())
         return edit
     }

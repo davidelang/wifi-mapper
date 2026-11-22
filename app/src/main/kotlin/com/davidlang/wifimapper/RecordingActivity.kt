@@ -33,6 +33,7 @@ class RecordingActivity : Activity() {
     private lateinit var scanClock: TextView
     private lateinit var recordingRoot: View
     private lateinit var startStop: Button
+    private lateinit var pauseWalk: Button
     private lateinit var levels: Spinner
     private lateinit var venuePick: Spinner
     private lateinit var levelLabel: EditText
@@ -153,6 +154,7 @@ class RecordingActivity : Activity() {
             setOnClickListener { useLevel() }
         }
         startStop = findViewById(R.id.start)
+        pauseWalk = findViewById(R.id.pause_walk)
         newWalk = findViewById(R.id.new_walk)
         newWalk.text = S("New walk")
         startStop.setOnClickListener {
@@ -166,6 +168,11 @@ class RecordingActivity : Activity() {
                 app.shownRunId != null -> continueWalk()
                 else -> onStartClicked()
             }
+        }
+        pauseWalk.setOnClickListener {
+            app.hub?.let { it.setWalkPaused(!it.walkPaused) }
+            refresh()
+            armScanClock()
         }
         newWalk.setOnClickListener {
             pendingNewWalk = true
@@ -1180,15 +1187,19 @@ class RecordingActivity : Activity() {
         }
         maybeFreeze()
         val recording = app.recorder.openRunId != null
+        val paused = recording && app.hub?.walkPaused == true
         val finished = !recording && app.shownRunId != null
         startStop.text = when {
             recording -> S("Stop")
             finished -> S("Continue")
             else -> S("Start")
         }
+        pauseWalk.visibility = if (recording) View.VISIBLE else View.GONE
+        pauseWalk.text = if (paused) S("Continue") else S("Pause")
         newWalk.visibility = if (finished) View.VISIBLE else View.GONE
         val notes = ArrayList<String>()
         notes += notice ?: when {
+            paused -> S("Pause")
             recording -> S("Recording")
             walkPathUnavailable(
                 arcoreOn.isChecked,
@@ -1223,7 +1234,7 @@ class RecordingActivity : Activity() {
         }
         statusNotes = notes
         refreshMarkChoices()
-        atApButton.isEnabled = recording && !atApRunning
+        atApButton.isEnabled = recording && !paused && !atApRunning
         val listed = app.recorder.marks
         marks.text = if (listed.isEmpty()) {
             S("No marks")
@@ -1406,7 +1417,7 @@ class RecordingActivity : Activity() {
     private fun refreshMap() {
         val pose = DoubleArray(16)
         val read = com.davidlang.walkformat.Engine.readPosition(pose)
-        if (read == 1) paintSourceRow(pose)
+        paintSourceRow(pose, read == 1)
         val readOk = read == 1 && pose[0] == 1.0
         val phoneX = if (readOk) pose[1] else 0.0
         val phoneY = if (readOk) pose[2] else 0.0
@@ -1453,6 +1464,7 @@ class RecordingActivity : Activity() {
             showStoppedMap(thresholds)
             return
         }
+        val activeRunId = app.recorder.activeRunId ?: runId
         val parsed = try {
             app.recorder.drawSnapshot()
         } catch (error: Throwable) {
@@ -1487,7 +1499,7 @@ class RecordingActivity : Activity() {
                 val marker = if (phoneFrame == null) {
                     null
                 } else {
-                    placedPhone(phoneX, phoneY, phoneFrame, runId, levelId, index)
+                    placedPhone(phoneX, phoneY, phoneFrame, activeRunId, levelId, index)
                 }
                 runOnUiThread {
                     if (gen != mapGen || isDestroyed) return@runOnUiThread
@@ -1523,6 +1535,7 @@ class RecordingActivity : Activity() {
             return
         }
         frozenDrawing = null
+        app.arGeneration.onSessionCreated()
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
         hub.onLine = onRecorded
         hub.start(currentSession())
@@ -1615,24 +1628,45 @@ class RecordingActivity : Activity() {
         mapView.show(LevelDrawing.EMPTY, thresholds, phone = null)
     }
 
-    private fun paintSourceRow(pose: DoubleArray) {
+    private fun paintSourceRow(pose: DoubleArray, hasPose: Boolean) {
+        val recording = app.recorder.openRunId != null
+        if (!hasPose || (!recording && app.shownRunId == null)) {
+            val hub = app.hub
+            val waas = if (hub != null) {
+                waasCaption(hub.waasState())
+            } else {
+                waasCaption(waasStateOf(granted(this, Manifest.permission.ACCESS_FINE_LOCATION), WalkSettings.gpsOn(this), false, emptyMap()))
+            }
+            paintSource(gpsIcon, gpsText, Double.NaN, SourceState.OFF, waas)
+            paintSource(arIcon, arText, Double.NaN, SourceState.OFF, null)
+            paintSource(stepIcon, stepText, Double.NaN, SourceState.OFF, null)
+            return
+        }
         val bits = pose[9].toInt()
         val hub = app.hub
-        val waas = if (hub != null) {
-            waasCaption(hub.waasState())
+        val waasState = if (hub != null) {
+            hub.waasState()
         } else {
-            waasCaption(waasStateOf(granted(this, Manifest.permission.ACCESS_FINE_LOCATION), WalkSettings.gpsOn(this), false, emptyMap()))
+            val ord = pose[10].toInt()
+            WaasState.values().getOrNull(ord) ?: WaasState.NO_STATUS
         }
-        paintSource(gpsIcon, gpsText, pose[6], bits and SOURCE_BIT_GPS != 0, waas)
-        paintSource(arIcon, arText, pose[8], bits and SOURCE_BIT_AR != 0, null)
-        paintSource(stepIcon, stepText, pose[7], bits and SOURCE_BIT_STEPS != 0, null)
+        val waas = waasCaption(waasState)
+        val states = SourceState.values()
+        val gpsState = states.getOrNull(pose[11].toInt()) ?: if (bits and SOURCE_BIT_GPS != 0) SourceState.OK else SourceState.BAD
+        val arState = states.getOrNull(pose[12].toInt()) ?: if (bits and SOURCE_BIT_AR != 0) SourceState.OK else SourceState.BAD
+        val stepState = states.getOrNull(pose[13].toInt()) ?: if (bits and SOURCE_BIT_STEPS != 0) SourceState.OK else SourceState.BAD
+        paintSource(gpsIcon, gpsText, pose[6], gpsState, waas)
+        paintSource(arIcon, arText, pose[8], arState, null)
+        paintSource(stepIcon, stepText, pose[7], stepState, null)
     }
 
-    private fun paintSource(icon: ImageView, text: TextView, meters: Double, valid: Boolean, waas: String?) {
-        val color = if (valid) Color.WHITE else Color.RED
+    private fun paintSource(icon: ImageView, text: TextView, meters: Double, state: SourceState, waas: String?) {
+        val color = sourceStateColor(state)
         icon.setColorFilter(color)
         text.setTextColor(color)
-        val metersText = metersLabel(meters)
+        val badge = sourceStateBadge(state)
+        val base = metersLabel(meters)
+        val metersText = if (badge.isEmpty()) base else "$badge $base"
         text.text = if (waas == null) metersText else "$metersText $waas"
     }
 

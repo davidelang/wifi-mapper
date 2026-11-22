@@ -166,7 +166,7 @@ private fun locationFromPose(row: MappedPose): LocationSnapshot? {
         row.frame.startsWith("ar:") -> {
             val generation = row.frame.removePrefix("ar:").toIntOrNull() ?: 0
             LocationSnapshot(
-                arcore = ArFix("TRACKING", generation, ArPose(row.x, 0.0, row.y, 0.0, 0.0, 0.0, 1.0)),
+                arcore = ArFix("TRACKING", generation, ArPose(row.x, 0.0, -row.y, 0.0, 0.0, 0.0, 1.0)),
                 goodSource = "arcore",
             )
         }

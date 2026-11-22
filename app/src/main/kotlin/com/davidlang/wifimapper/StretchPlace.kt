@@ -159,20 +159,18 @@ class PlacementIndex(
     }
 }
 
-/** Earliest placeable stretch of each source run, on any level. */
+/** Earliest placeable stretch in the file (matching PlaceBook.opening). */
 internal fun openingRefs(lines: List<RecordedLine>): Set<StretchRef> {
-    val bestSeq = HashMap<String, Int>()
-    val best = HashMap<String, StretchRef>()
+    var bestSeq: Int? = null
+    var best: StretchRef? = null
     for (line in lines) {
         if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue
         val placed = placeSample(line) ?: continue
-        val run = sourceRunOf(line)
-        val prev = bestSeq[run]
-        if (prev != null && line.seq >= prev) continue
-        bestSeq[run] = line.seq
-        best[run] = StretchRef(run, line.level, placed.key)
+        if (bestSeq != null && line.seq >= bestSeq) continue
+        bestSeq = line.seq
+        best = StretchRef(sourceRunOf(line), line.level, placed.key)
     }
-    return best.values.toSet()
+    return if (best != null) setOf(best) else emptySet()
 }
 
 /** One snapshot of the run line. A missing `gps_residual_rms` is 1.5. `gpsAnchorM` stays the prefs value. */

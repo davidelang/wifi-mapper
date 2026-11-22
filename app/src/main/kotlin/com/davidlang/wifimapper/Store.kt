@@ -300,6 +300,11 @@ class WalkRecorder(
         if (session != null) writeLevel(checkNotNull(clocks))
     }
 
+    var segmentRunId: String? = null
+        private set
+
+    val activeRunId: String? get() = segmentRunId ?: openRunId
+
     @Synchronized
     fun start(
         level: String,
@@ -312,6 +317,7 @@ class WalkRecorder(
     ): Boolean {
         check(session == null) { "a run is already open" }
         walkFull = false
+        segmentRunId = null
         steps.reset()
         drift.clear()
         gpsOrigins.clear()
@@ -402,17 +408,66 @@ class WalkRecorder(
     }
 
     /**
-     * Reopens [run] and appends. Does not allocate a new run id, does not write another run line,
-     * and does not reset the scan counts.
+     * Reopens [run] and appends. Starts a new segment ID, reloads existing records into
+     * PlaceBook, and resets per-segment motion and drift state.
      */
     @Synchronized
     fun resume(run: String): Boolean {
         check(session == null) { "a run is already open" }
-        if (levelId == null || run.isBlank()) return false
+        if (run.isBlank()) return false
+        val opened = runs.open(run)
+        val existing = opened.readRecords()
+        if (levelId == null) {
+            levelId = existing.lastOrNull { it.type == "level" }?.level
+        }
+        if (levelId == null) {
+            opened.close()
+            return false
+        }
         walkFull = false
         placeStopped = false
         openRunId = run
-        val opened = runs.open(run)
+        segmentRunId = newRunId()
+        seq = existing.maxOfOrNull { it.seq } ?: 0
+        existing.firstOrNull { it.type == "run" }?.runInfo?.let { runInfo = it }
+        for (line in existing) {
+            if (line.type == "level" && line.gpsOriginLat != null && line.gpsOriginLon != null) {
+                gpsOrigins[line.level] = Fix(line.gpsOriginLat, line.gpsOriginLon)
+                originNoted.add(line.level)
+            }
+            if (line.type == "mark") {
+                markLines += line
+                marksBySeq[line.seq] = OpenMark(line.level, line.location, line.markBssid)
+            }
+        }
+        steps.reset()
+        drift.clear()
+        anchoredGeneration = null
+        trail.clear()
+        stopRun.clear()
+        sinceMove.clear()
+        pendingStop = null
+        pendingShift = null
+        pendingUnusedFixM = null
+        book.clear()
+        book.snapshotLines = { emptyList() }
+        book.fileSolve = { seqs, closedKnown, drawnKnown, venues, settings, batch ->
+            val open = session
+            if (open == null) {
+                TouchedPlacements(closedKnown, drawnKnown)
+            } else {
+                nativeSolveLive(open.file.path, venues, settings, seqs, closedKnown, drawnKnown, batch)
+            }
+        }
+        val known = filePlacements(existing)
+        book.drawn.putAll(known)
+        book.closed.putAll(known)
+        book.lastWritten.putAll(known)
+        book.note(existing)
+        publishedPlace = PublishedPlace(
+            if (book.drawn.isEmpty()) null else book.placementIndex(),
+            HashMap(book.drawn),
+        )
         opened.fsyncOn = lastFsync
         session = opened
         if (recordAttempts && attemptsWriter == null) {
@@ -428,10 +483,16 @@ class WalkRecorder(
 
     /** In-memory placement accuracy for this AR generation, or NaN when that place has none. */
     fun placementAccuracyM(generation: Int): Double {
-        val run = openRunId ?: return Double.NaN
+        val run = activeRunId ?: return Double.NaN
         val level = levelId ?: return Double.NaN
         val accuracy = publishedPlace.drawn[StretchRef(run, level, "ar:$generation")]?.accuracyM
         return if (accuracy != null && accuracy.isFinite()) accuracy else Double.NaN
+    }
+
+    fun arPlacement(generation: Int): StretchPlacement? {
+        val run = activeRunId ?: return null
+        val level = levelId ?: return null
+        return publishedPlace.drawn[StretchRef(run, level, "ar:$generation")]
     }
 
     @Synchronized
@@ -645,7 +706,7 @@ class WalkRecorder(
     /** Hint for an unplaced stretch. It does not clear a lost-position screen. */
     fun nearHint(): String? = synchronized(this) {
         val level = levelId ?: return null
-        val run = openRunId ?: return null
+        val run = activeRunId ?: return null
         val drawn = publishedPlace.drawn
         val latest = trail.lastOrNull()
         val frame = if (latest != null) looseFrame(latest) else null
@@ -1097,6 +1158,7 @@ class WalkRecorder(
             val run = openRunId
             session = null
             openRunId = null
+            segmentRunId = null
             promptOpen = false
             trail.clear()
             markLines.clear()
@@ -1207,6 +1269,7 @@ class WalkRecorder(
         errorText: String? = null,
         stampAs: String? = null,
         presetSeq: Int? = null,
+        sourceRun: String? = null,
     ): Int {
         val session = checkNotNull(this.session)
         val level = levelOverride ?: checkNotNull(levelId)
@@ -1268,6 +1331,7 @@ class WalkRecorder(
             bleError = bleError,
             bleAllow = bleAllow,
             unplaced = unplaced,
+            sourceRun = if (type == "placement") sourceRun else segmentRunId,
             anchor = anchor,
             placement = placement,
             scanAgeMs = scanAgeMs,
@@ -1625,7 +1689,7 @@ class WalkRecorder(
             book.drawn[key] = next
             book.lastWritten[key] = next
             if (kind == PlacementWrite.REJECT) book.rejectAtUtc[key] = clocks.utcMs else book.rejectAtUtc.remove(key)
-            append("placement", clocks, levelOverride = key.level, placement = next)
+            append("placement", clocks, levelOverride = key.level, placement = next, sourceRun = key.run.takeIf { it != openRunId })
         }
         pendingShift = best
         publishedPlace = PublishedPlace(
@@ -1670,7 +1734,7 @@ class WalkRecorder(
         if (!frame.startsWith("ar:")) return 0.0
         val generation = frame.removePrefix("ar:").toIntOrNull() ?: return 0.0
         val anchor = anchorByGeneration[generation] ?: return 0.0
-        if (levelId != level || openRunId != run) return 0.0
+        if (levelId != level || activeRunId != run) return 0.0
         val heading = anchor.heading
         return if (heading == null) 0.0 else -heading
     }
