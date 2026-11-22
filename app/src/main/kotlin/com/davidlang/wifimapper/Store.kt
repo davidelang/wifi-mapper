@@ -416,7 +416,8 @@ class WalkRecorder(
         check(session == null) { "a run is already open" }
         if (run.isBlank()) return false
         val opened = runs.open(run)
-        val existing = opened.readRecords()
+        val onDisk = readWalk(opened.file, opened.trackFile)
+        val existing = if (onDisk.isNotEmpty()) onDisk else opened.readRecords()
         if (levelId == null) {
             levelId = existing.lastOrNull { it.type == "level" }?.level
         }

@@ -256,13 +256,13 @@ private fun anchorsJson(anchors: List<VenueAnchor>): JSONArray {
 private fun parseVenueAnchor(row: JSONObject, defaultKind: String = "surveyed", defaultKeyType: String = ""): VenueAnchor? {
     val id = row.optStringOrNull("id").orEmpty()
     val name = row.optStringOrNull("name").orEmpty()
-    var nfc = row.optStringOrNull("nfc") ?: row.optStringOrNull("uid").orEmpty()
-    var qr = row.optStringOrNull("qr").orEmpty()
+    var nfc = row.optStringOrNull("nfc") ?: row.optStringOrNull("uid") ?: row.optStringOrNull("tag").orEmpty()
+    var qr = row.optStringOrNull("qr") ?: row.optStringOrNull("code") ?: row.optStringOrNull("content") ?: row.optStringOrNull("text").orEmpty()
     if (defaultKeyType == "nfc" && nfc.isEmpty()) {
-        nfc = row.optStringOrNull("tag") ?: id
+        nfc = id
     }
     if (defaultKeyType == "qr" && qr.isEmpty()) {
-        qr = row.optStringOrNull("code") ?: id
+        qr = id
     }
     val mapId = row.optStringOrNull("map_id") ?: row.optStringOrNull("level").orEmpty()
     val hasX = row.has("x") && !row.isNull("x")
