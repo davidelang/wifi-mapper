@@ -113,6 +113,10 @@ class HelpActivity : Activity() {
 
 internal fun Activity.applySystemBarInsets() {
     val root = findViewById<android.view.View>(android.R.id.content)
+    androidx.core.view.WindowCompat.getInsetsController(window, root).apply {
+        isAppearanceLightStatusBars = true
+        isAppearanceLightNavigationBars = true
+    }
     androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
         val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         view.setPadding(bars.left, bars.top, bars.right, bars.bottom)

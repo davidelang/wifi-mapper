@@ -166,16 +166,16 @@ class LevelMapActivity : Activity() {
             WalkFilter(contention = WalkSettings.liveContentionTint(this))
         }
         wireDrawer()
+        val toolsPanel = findViewById<View>(R.id.tools_panel)
         findViewById<Button>(R.id.tools).apply {
             text = S("Tools")
             setOnClickListener {
-                val panel = findViewById<View>(R.id.tools_panel)
-                panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                toolsPanel.visibility = if (toolsPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
         }
         findViewById<Button>(R.id.tools_close).apply {
             text = S("Close")
-            setOnClickListener { findViewById<View>(R.id.tools_panel).visibility = View.GONE }
+            setOnClickListener { toolsPanel.visibility = View.GONE }
         }
         findViewById<Button>(R.id.criteria).apply {
             text = ""
@@ -187,7 +187,7 @@ class LevelMapActivity : Activity() {
         transfer = WalkTransfer(this, io) { note -> detail.text = note }
         transfer.onOpen = { item ->
             intent.putExtra(EXTRA_KEY, item.key)
-            findViewById<View>(R.id.tools_panel).visibility = View.GONE
+            toolsPanel.visibility = View.GONE
             loadWalk(item.key)
         }
         wireWalkButtons(transfer, walksView)

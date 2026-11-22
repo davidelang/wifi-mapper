@@ -538,3 +538,17 @@
 - Approved plan: sandbox/plans/nfc-qr-anchors-20261122-0213-plan.md
 - Work: Add passive NFC tag location support controlled only by 'Support NFC tag locations' setting, QR scan button inside mark card with ARCore camera frame rate-limited tap and Camera2 fallback, surveyed/sync-point anchor semantics in venue files and native solver, venue save preservation and measured anchor export.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-11-22 - review tools npe and polish execution start
+
+- Approved plan: sandbox/plans/review-tools-npe-and-polish-20261122-0830-plan.md
+- Work: fix LevelMapActivity tools/close NPE, HelpActivity light system bars, recording.xml mark_card margins, and add WalkUiTest regression tests
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-11-22 - review tools npe and polish landed
+
+- Plan: sandbox/plans/review-tools-npe-and-polish-20261122-0830-plan.md
+- Resolved LevelMapActivity Tools and Close button NPE by caching toolsPanel at activity scope instead of calling Button.findViewById.
+- Configured light status and navigation bar icons via WindowCompat in applySystemBarInsets() for legibility on light theme under Android 15 edge-to-edge.
+- Replaced mark_card layout_margin with start/top/end margins preserving layout_marginBottom=64dp to sit above Walk bottom controls.
+- Added WalkUiTest regression tests covering all three fixes.

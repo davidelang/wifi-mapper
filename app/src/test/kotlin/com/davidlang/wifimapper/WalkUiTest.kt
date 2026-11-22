@@ -554,6 +554,29 @@ class WalkUiTest {
         assertTrue(storedOn)
     }
 
+    @Test
+    fun reviewToolsAndSystemBarsAndMarkCardMargins() {
+        val levelMap = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/LevelMapActivity.kt").readText()
+        val toolsBlock = levelMap.substringAfter("findViewById<Button>(R.id.tools).apply")
+            .substringBefore("findViewById<Button>(R.id.criteria)")
+        assertFalse(toolsBlock.contains("findViewById<View>(R.id.tools_panel)"))
+        assertTrue(toolsBlock.contains("toolsPanel.visibility"))
+
+        val helpActivity = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/HelpActivity.kt").readText()
+        val insetsBlock = helpActivity.substringAfter("fun Activity.applySystemBarInsets()")
+        assertTrue(insetsBlock.contains("isAppearanceLightStatusBars = true"))
+        assertTrue(insetsBlock.contains("isAppearanceLightNavigationBars = true"))
+
+        val recLayout = repoFile("app/src/main/res/layout/recording.xml").readText()
+        val markCard = recLayout.substringAfter("android:id=\"@+id/mark_card\"")
+            .substringBefore("android:id=\"@+id/mark_label\"")
+        assertFalse(markCard.contains("android:layout_margin="))
+        assertTrue(markCard.contains("android:layout_marginStart=\"8dp\""))
+        assertTrue(markCard.contains("android:layout_marginTop=\"8dp\""))
+        assertTrue(markCard.contains("android:layout_marginEnd=\"8dp\""))
+        assertTrue(markCard.contains("android:layout_marginBottom=\"64dp\""))
+    }
+
     private fun pack(rssi: Int): Int {
         val rgb = when (rssi) {
             -80 -> intArrayOf(0xE5, 0x39, 0x35)
