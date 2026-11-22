@@ -247,9 +247,7 @@ internal data class NtripHeader(
     val status: String,
     val pending: ByteArray,
     val hasBytes: Boolean,
-) {
-    val anyBytes: Boolean get() = hasBytes
-}
+)
 
 internal fun readNtripHeader(input: InputStream): NtripHeader {
     val buf = ByteArrayOutputStream()
