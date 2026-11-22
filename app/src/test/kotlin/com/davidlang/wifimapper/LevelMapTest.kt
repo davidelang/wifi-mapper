@@ -2087,4 +2087,204 @@ class LevelMapTest {
             location = location,
         )
     }
+
+    @Test
+    fun venueJsonParsingAndSerializingAnchors() {
+        val jsonStr = """
+        {
+          "id": "venue-1",
+          "level": "L",
+          "name": "Test Venue",
+          "saved_ms": 1700000000000,
+          "source": "walk",
+          "ssids": ["Office"],
+          "radios": [],
+          "gps": [],
+          "ble": [],
+          "anchors": [
+            { "id": "anc1", "name": "Door Tag", "nfc": "04:a1:2b:3c", "x": 12.0, "y": 34.0, "radius_m": 0.5, "kind": "surveyed" }
+          ],
+          "nfc": [
+            { "uid": "04:11:22:33", "name": "Printer Tag", "x": 15.0, "y": 25.0 }
+          ],
+          "qr": [
+            { "content": "conf-room-a", "name": "Conf Room A", "x": 20.0, "y": 30.0 }
+          ]
+        }
+        """.trimIndent()
+        val parsed = VenueMap.parse(JSONObject(jsonStr))
+        assertEquals(3, parsed.anchors.size)
+        val anc1 = parsed.anchors.first { it.id == "anc1" }
+        assertEquals("04:a1:2b:3c", anc1.nfc)
+        assertEquals(12.0, anc1.x, 0.001)
+        assertEquals(34.0, anc1.y, 0.001)
+        assertEquals("surveyed", anc1.kind)
+
+        val nfc1 = parsed.anchors.first { it.nfc == "04:11:22:33" }
+        assertEquals(15.0, nfc1.x, 0.001)
+        assertEquals(25.0, nfc1.y, 0.001)
+
+        val qr1 = parsed.anchors.first { it.qr == "conf-room-a" }
+        assertEquals(20.0, qr1.x, 0.001)
+        assertEquals(30.0, qr1.y, 0.001)
+
+        val serialized = parsed.toJson()
+        assertTrue(serialized.has("anchors"))
+        val reloaded = VenueMap.parse(serialized)
+        assertEquals(3, reloaded.anchors.size)
+    }
+
+    @Test
+    fun buildVenueExportsNfcAndQrMarksAsMeasuredAnchors() {
+        val nfcMark = RecordedLine(
+            seq = 1,
+            type = "mark",
+            device = "d",
+            run = "r",
+            level = "L",
+            clocks = Clocks(1000L, 1000L),
+            markLabel = "desk-tag",
+            markSource = "nfc",
+            nfcUid = "04:aa:bb:cc",
+            location = LocationSnapshot(steps = StepSample(1, 10.0, 20.0), goodSource = "steps", stepDriftM = 0.0),
+        )
+        val qrMark = RecordedLine(
+            seq = 2,
+            type = "mark",
+            device = "d",
+            run = "r",
+            level = "L",
+            clocks = Clocks(2000L, 2000L),
+            markLabel = "room-qr-42",
+            markSource = "qr",
+            location = LocationSnapshot(steps = StepSample(2, 30.0, 40.0), goodSource = "steps", stepDriftM = 0.0),
+        )
+        val lines = listOf(nfcMark, qrMark)
+        val built = buildVenue(lines, "L", strong(), listOf("Office"), pictureOf(lines), 15.0, drawn = { line ->
+            val steps = line.location?.steps ?: return@buildVenue null
+            steps.x to steps.y
+        })
+        val anchors = built.map.anchors
+        assertEquals(2, anchors.size)
+        val nfcAnc = anchors.first { it.nfc == "04:aa:bb:cc" }
+        assertEquals("measured", nfcAnc.kind)
+        assertEquals(10.0, nfcAnc.x, 0.01)
+        assertEquals(20.0, nfcAnc.y, 0.01)
+        assertEquals("desk-tag", nfcAnc.name)
+
+        val qrAnc = anchors.first { it.qr == "room-qr-42" }
+        assertEquals("measured", qrAnc.kind)
+        assertEquals(30.0, qrAnc.x, 0.01)
+        assertEquals(40.0, qrAnc.y, 0.01)
+        assertEquals("room-qr-42", qrAnc.name)
+
+        // Disagreeing NFC marks past PIN_AGREE_M (2.0m) are omitted
+        val nfcMarkDisagree = RecordedLine(
+            seq = 3,
+            type = "mark",
+            device = "d",
+            run = "r",
+            level = "L",
+            clocks = Clocks(3000L, 3000L),
+            markLabel = "desk-tag",
+            markSource = "nfc",
+            nfcUid = "04:aa:bb:cc",
+            location = LocationSnapshot(steps = StepSample(3, 15.0, 20.0), goodSource = "steps", stepDriftM = 0.0),
+        )
+        val builtDisagree = buildVenue(listOf(nfcMark, nfcMarkDisagree), "L", strong(), listOf("Office"), pictureOf(lines), 15.0, drawn = { line ->
+            val steps = line.location?.steps ?: return@buildVenue null
+            steps.x to steps.y
+        })
+        assertTrue(builtDisagree.map.anchors.none { it.nfc == "04:aa:bb:cc" })
+    }
+
+    @Test
+    fun keepUnplacedAnchorsPreservesSurveyedAndUnplaced() {
+        val existingSurveyed = VenueAnchor(
+            id = "anc_survey",
+            name = "Surveyed Tag",
+            levelId = "L",
+            x = 1.0,
+            y = 2.0,
+            sigmaH = 0.1,
+            kind = "surveyed",
+            nfc = "04:12:34:56",
+            qr = "",
+            placed = true,
+            estimate = false,
+        )
+        val existingUnplaced = VenueAnchor(
+            id = "anc_unplaced",
+            name = "Unplaced QR",
+            levelId = "L",
+            x = Double.NaN,
+            y = Double.NaN,
+            sigmaH = null,
+            kind = null,
+            nfc = "",
+            qr = "qr-storage",
+            placed = false,
+            estimate = false,
+        )
+        val baseMap = VenueMap.empty().copy(anchors = listOf(existingSurveyed, existingUnplaced))
+
+        // Incoming build measured anchor with same NFC UID
+        val newMeasured = VenueAnchor(
+            id = "anc_measured",
+            name = "Walk Measured Tag",
+            levelId = "L",
+            x = 1.5,
+            y = 2.5,
+            sigmaH = 1.0,
+            kind = "measured",
+            nfc = "04:12:34:56",
+            qr = "",
+            placed = true,
+            estimate = false,
+        )
+        val builtMap = VenueMap.empty().copy(anchors = listOf(newMeasured))
+
+        val merged = keepUnplacedAnchors(baseMap, builtMap)
+        // Surveyed tag must outrank measured tag, and unplaced QR must be preserved
+        assertEquals(2, merged.anchors.size)
+        val keptSurveyed = merged.anchors.first { it.nfc == "04:12:34:56" }
+        assertEquals("surveyed", keptSurveyed.kind)
+        assertEquals(1.0, keptSurveyed.x, 0.001)
+        assertEquals(2.0, keptSurveyed.y, 0.001)
+
+        val keptUnplaced = merged.anchors.first { it.qr == "qr-storage" }
+        assertFalse(keptUnplaced.placed)
+    }
+
+    @Test
+    fun venueFitWithAnchorTags() {
+        val query = strong()
+        val anchor1 = VenueAnchor(
+            id = "tag1", name = "Tag 1", levelId = "L", x = 0.0, y = 0.0, sigmaH = 0.5,
+            kind = "surveyed", nfc = "04:01:02:03", qr = "", placed = true, estimate = false,
+        )
+        val anchor2 = VenueAnchor(
+            id = "qr2", name = "QR 2", levelId = "L", x = 10.0, y = 0.0, sigmaH = 0.5,
+            kind = "surveyed", nfc = "", qr = "qr-gate-2", placed = true, estimate = false,
+        )
+        val venue = VenueMap.empty().copy(anchors = listOf(anchor1, anchor2))
+
+        // Mark lines in walk shifted by (+5.0, +2.0)
+        val walkMarks = listOf(
+            RecordedLine(
+                seq = 1, type = "mark", device = "d", run = "r", level = "L", clocks = Clocks(1000L, 1000L),
+                markLabel = "Tag 1", markSource = "nfc", nfcUid = "04:01:02:03",
+                location = LocationSnapshot(steps = StepSample(1, 5.0, 2.0), goodSource = "steps", stepDriftM = 0.0),
+            ),
+            RecordedLine(
+                seq = 2, type = "mark", device = "d", run = "r", level = "L", clocks = Clocks(2000L, 2000L),
+                markLabel = "qr-gate-2", markSource = "qr",
+                location = LocationSnapshot(steps = StepSample(2, 15.0, 2.0), goodSource = "steps", stepDriftM = 0.0),
+            ),
+        )
+        val fit = venueFit(venue, walkMarks, "L", query, 15.0)
+        assertNotNull(fit)
+        assertEquals(-5.0, fit!!.tx, 0.05)
+        assertEquals(-2.0, fit.ty, 0.05)
+    }
 }

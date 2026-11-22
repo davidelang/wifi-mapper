@@ -532,3 +532,9 @@
 - Pause button pauses Wi-Fi scanning while keeping sensors, tracking, and continuous stretch alive. Stop and Continue reloads existing records and starts a distinct source_run segment that is not step-bridged across the stop gap.
 - Four-state location source row (OK green, DEGRADED amber, BAD red, OFF grey) with non-color badges, and persistent WAAS/satellite status across walk stop.
 - Visible, bordered RTK2go email entry on DgpsActivity saved on every edit, IME Done, focus loss, and onPause.
+
+## 2026-11-22 - NFC tag locations and QR code anchors execution start
+
+- Approved plan: sandbox/plans/nfc-qr-anchors-20261122-0213-plan.md
+- Work: Add passive NFC tag location support controlled only by 'Support NFC tag locations' setting, QR scan button inside mark card with ARCore camera frame rate-limited tap and Camera2 fallback, surveyed/sync-point anchor semantics in venue files and native solver, venue save preservation and measured anchor export.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

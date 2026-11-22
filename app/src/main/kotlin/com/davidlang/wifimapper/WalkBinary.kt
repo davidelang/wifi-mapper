@@ -13,8 +13,8 @@ private val TRACK_TYPES = setOf("position", "gps", "gnss")
 
 /** Official `.wm` plus the sibling track. Pending frames stay off disk until [sync]. */
 class WalkSession(val file: File, val trackFile: File) {
-    private val officialHeader: Header = Schema.official()
-    private val trackHeader: Header = Schema.track()
+    private val officialHeader: Header = resolveHeader(file, Schema.official())
+    private val trackHeader: Header = resolveHeader(trackFile, Schema.track())
     private val official: WalkWriter = WalkWriter(file, officialHeader)
     private val track: WalkWriter = WalkWriter(trackFile, trackHeader)
 
@@ -267,13 +267,22 @@ private fun framesToLines(rows: List<com.davidlang.walkformat.RawFrame>): List<R
     return out
 }
 
+private fun resolveHeader(file: File, fallback: Header): Header {
+    if (!file.isFile || file.length() == 0L) return fallback
+    return try {
+        WalkFile.open(file).header
+    } catch (_: Exception) {
+        fallback
+    }
+}
+
 private fun fitFields(fields: List<Field>, values: Map<String, Any?>): Map<String, Any?> {
     val known = HashMap<String, Field>(fields.size)
     for (field in fields) known[field.name] = field
     val out = LinkedHashMap<String, Any?>()
     for ((key, value) in values) {
         if (value == null || key == "type") continue
-        val field = known[key] ?: throw com.davidlang.walkformat.WalkEncodeException(key)
+        val field = known[key] ?: continue
         out[key] = fitValue(field, value)
     }
     return out

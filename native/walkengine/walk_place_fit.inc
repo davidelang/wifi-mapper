@@ -833,6 +833,28 @@ static SurveyDec survey_decision(const Line &line, const Ref &key, const vector<
             }
             return out;
         }
+        const AnchorPoint *anchor = surveyed_anchor(venue, line);
+        if (anchor != NULL) {
+            if (std::fabs(anchor->x) < 1e-9 && std::fabs(anchor->y) < 1e-9) {
+                out.reject = Reject{line.seq, 0, string(REJECT_ZERO)};
+                return out;
+            }
+            if (!venue.gps.empty()) {
+                D nearest = nearest_walk_fix(anchor->x, anchor->y, key, lines, venue, settings);
+                if (nearest.ok && nearest.v > settings.venue_max) {
+                    out.reject = Reject{line.seq, nearest.v, string(REJECT_FAR)};
+                    return out;
+                }
+            }
+            out.owned = Radio{"", {}, anchor->x, anchor->y, std::max(anchor->radius, 0.5), false, true};
+            out.owns = true;
+            return out;
+        }
+        const AnchorPoint *other_anc = other_floor_anchor(venue, key, line, venues);
+        if (other_anc != NULL) {
+            out.reject = Reject{line.seq, std::hypot(other_anc->x, other_anc->y), string(REJECT_FLOOR)};
+            return out;
+        }
         const Radio *other = other_level_radio(key, line.mark_bssid, venues);
         if (other == NULL) return out;
         out.reject = Reject{line.seq, std::hypot(other->x, other->y), string(REJECT_FLOOR)};
@@ -1030,9 +1052,9 @@ Place solve_one(const Ref &key, const vector<Line> &members, const vector<Line> 
     return base_place(key, GRADE_WEAK, 0, 0, 1, {}, D::no(), field, spread, NULL);
 }
 
-static std::optional<std::pair<Place, std::pair<double, double>>> linked_placement(const Ref &key, const string *label, const string *mac, const Groups &groups, const std::map<Ref, Place> &known, const vector<Line> &lines) {
+static std::optional<std::pair<Place, std::pair<double, double>>> linked_placement(const Ref &key, const string *label, const string *mac, const string *uid, const Groups &groups, const std::map<Ref, Place> &known, const vector<Line> &lines) {
     for (const Ref &other : groups.inserted) {
-        if (other == key || other.level != key.level || other.run != key.run) continue;
+        if (other == key || other.level != key.level) continue;
         auto it = known.find(other);
         if (it == known.end()) continue;
         if (it->second.grade != GRADE_STRONG && it->second.grade != GRADE_SOLID) continue;
@@ -1043,7 +1065,8 @@ static std::optional<std::pair<Place, std::pair<double, double>>> linked_placeme
             bool label_ok = label != NULL && row.has_mark_label && row.mark_label == *label;
             auto row_mac = real_mac(row.mark_bssid);
             bool mac_ok = mac != NULL && row_mac && *row_mac == *mac;
-            if (!label_ok && !mac_ok) continue;
+            bool uid_ok = uid != NULL && row.has_nfc_uid && normalize_uid(row.nfc_uid) == *uid;
+            if (!label_ok && !mac_ok && !uid_ok) continue;
             auto local = place_sample(row);
             if (!local) continue;
             double yaw = 0;
@@ -1068,7 +1091,7 @@ vector<Constraint> shared_constraints(const Ref &key, const Groups &groups, cons
         auto local = place_sample(mark);
         if (!local || local->key != key.frame) continue;
         if (mark.has_mark_label && !mark.mark_label.empty()) {
-            auto linked = linked_placement(key, &mark.mark_label, NULL, groups, known, lines);
+            auto linked = linked_placement(key, &mark.mark_label, NULL, NULL, groups, known, lines);
             if (linked) {
                 Constraint row;
                 row.seq = mark.seq;
@@ -1084,9 +1107,29 @@ vector<Constraint> shared_constraints(const Ref &key, const Groups &groups, cons
                 continue;
             }
         }
+        if (mark.has_nfc_uid && !mark.nfc_uid.empty()) {
+            string norm = normalize_uid(mark.nfc_uid);
+            if (!norm.empty()) {
+                auto linked = linked_placement(key, NULL, NULL, &norm, groups, known, lines);
+                if (linked) {
+                    Constraint row;
+                    row.seq = mark.seq;
+                    row.seqs = {mark.seq};
+                    row.lx = local->x;
+                    row.ly = local->y;
+                    row.wx = linked->second.first;
+                    row.wy = linked->second.second;
+                    row.acc = 1;
+                    row.into_venue = linked->first.into && *linked->first.into == INTO_VENUE;
+                    row.utc = mark.utc;
+                    out.push_back(row);
+                    continue;
+                }
+            }
+        }
         auto mac = real_mac(mark.mark_bssid);
         if (!mac || surveyed(venue, mac) == NULL) continue;
-        auto linked = linked_placement(key, NULL, &*mac, groups, known, lines);
+        auto linked = linked_placement(key, NULL, &*mac, NULL, groups, known, lines);
         if (!linked) continue;
         Constraint row;
         row.seq = mark.seq;

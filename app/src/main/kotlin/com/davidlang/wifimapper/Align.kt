@@ -283,9 +283,24 @@ fun tagAnchors(
     val to = firstMarks(reference, referenceLevel, referenceFrame, referenceSource, onMap = true, placementIndexOf(reference))
     val from = firstMarks(moving, movingLevel, movingFrame, movingSource, onMap = false, null)
     val pairs = ArrayList<AnchorPair>()
-    for ((label, src) in from) {
-        val dst = to[label] ?: continue
-        pairs += AnchorPair(label, src.x, src.y, dst.x, dst.y, TAG_WEIGHT, "tag")
+    val matchedTo = HashSet<TagMarkPlaced>()
+    val matchedFrom = HashSet<TagMarkPlaced>()
+
+    for (src in from) {
+        if (src.label.isEmpty()) continue
+        val dst = to.firstOrNull { it !in matchedTo && it.label.isNotEmpty() && it.label == src.label } ?: continue
+        pairs += AnchorPair(src.label, src.placed.x, src.placed.y, dst.placed.x, dst.placed.y, TAG_WEIGHT, "tag")
+        matchedFrom += src
+        matchedTo += dst
+    }
+
+    for (src in from) {
+        if (src in matchedFrom || src.uid == null) continue
+        val dst = to.firstOrNull { it !in matchedTo && it.uid != null && it.uid == src.uid } ?: continue
+        val tagId = src.label.ifEmpty { "nfc:${src.uid}" }
+        pairs += AnchorPair(tagId, src.placed.x, src.placed.y, dst.placed.x, dst.placed.y, TAG_WEIGHT, "tag")
+        matchedFrom += src
+        matchedTo += dst
     }
     return pairs
 }
@@ -1056,6 +1071,8 @@ private fun gpsPlaced(
     return out
 }
 
+data class TagMarkPlaced(val label: String, val uid: String?, val placed: Placed)
+
 private fun firstMarks(
     lines: List<RecordedLine>,
     levelId: String,
@@ -1063,16 +1080,23 @@ private fun firstMarks(
     sourceRun: String?,
     onMap: Boolean,
     index: PlacementIndex?,
-): LinkedHashMap<String, Placed> {
-    val marks = LinkedHashMap<String, Placed>()
+): List<TagMarkPlaced> {
+    val marks = ArrayList<TagMarkPlaced>()
+    val seenLabels = HashSet<String>()
+    val seenUids = HashSet<String>()
     for (line in lines) {
         if (line.level != levelId || line.type != "mark") continue
         if (sourceRun != null && sourceRunOf(line) != sourceRun) continue
-        val label = line.markLabel ?: continue
-        if (label.isEmpty() || label in marks) continue
+        val label = line.markLabel?.trim().orEmpty()
+        val uid = normalizeNfcUid(line.nfcUid)
+        if (label.isEmpty() && uid == null) continue
+        if (label.isNotEmpty() && label in seenLabels) continue
+        if (uid != null && uid in seenUids) continue
         val placed = anchorPlace(line, onMap, index, lines) ?: continue
         if (frameKey != null && placed.key != frameKey) continue
-        marks[label] = placed
+        if (label.isNotEmpty()) seenLabels += label
+        if (uid != null) seenUids += uid
+        marks += TagMarkPlaced(label, uid, placed)
     }
     return marks
 }

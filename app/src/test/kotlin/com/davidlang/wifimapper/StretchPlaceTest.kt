@@ -654,6 +654,70 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun surveyedNfcAndQrAnchorsPlaceStretchesInVenue() {
+        val nfcAnchor = VenueAnchor(
+            id = "anc_nfc",
+            name = "Tag 1",
+            levelId = null,
+            x = 8.0,
+            y = 9.0,
+            sigmaH = 0.5,
+            kind = "surveyed",
+            nfc = "04:a1:2b:3c",
+            qr = "",
+            placed = true,
+            estimate = false,
+        )
+        val markNfc = pose(2, 1, 1.0, -2.0, type = "mark").copy(
+            markSource = "nfc",
+            nfcUid = "04:a1:2b:3c",
+            markLabel = "some-tag",
+        )
+        val linesNfc = listOf(anchor(1, 1, 0.0), markNfc)
+        val venueNfc = VenueMap.empty().copy(anchors = listOf(nfcAnchor))
+        val solvedNfc = solve(linesNfc, venueNfc).single().placement
+        assertEquals(GRADE_STRONG, solvedNfc.grade)
+        assertEquals(INTO_VENUE, solvedNfc.into)
+        assertEquals(7.0, solvedNfc.tx, 1e-6)
+        assertEquals(7.0, solvedNfc.ty, 1e-6)
+
+        val qrAnchor = VenueAnchor(
+            id = "anc_qr",
+            name = "QR Point",
+            levelId = null,
+            x = 18.0,
+            y = 19.0,
+            sigmaH = 0.5,
+            kind = "surveyed",
+            nfc = "",
+            qr = "room-qr-99",
+            placed = true,
+            estimate = false,
+        )
+        val markQr = pose(2, 1, 1.0, -2.0, type = "mark").copy(
+            markSource = "qr",
+            markLabel = "room-qr-99",
+        )
+        val linesQr = listOf(anchor(1, 1, 0.0), markQr)
+        val venueQr = VenueMap.empty().copy(anchors = listOf(qrAnchor))
+        val solvedQr = solve(linesQr, venueQr).single().placement
+        assertEquals(GRADE_STRONG, solvedQr.grade)
+        assertEquals(INTO_VENUE, solvedQr.into)
+        assertEquals(17.0, solvedQr.tx, 1e-6)
+        assertEquals(17.0, solvedQr.ty, 1e-6)
+
+        val otherFloorAnchor = nfcAnchor.copy(levelId = "other_level")
+        val solvedOther = solve(linesNfc, VenueMap.empty().copy(anchors = listOf(otherFloorAnchor))).single().placement
+        assertEquals(GRADE_WEAK, solvedOther.grade)
+        assertTrue(solvedOther.rejected.any { it.reason == REJECT_FLOOR })
+
+        val zeroAnchor = nfcAnchor.copy(x = 0.0, y = 0.0)
+        val solvedZero = solve(linesNfc, VenueMap.empty().copy(anchors = listOf(zeroAnchor))).single().placement
+        assertEquals(GRADE_WEAK, solvedZero.grade)
+        assertTrue(solvedZero.rejected.any { it.reason == REJECT_ZERO })
+    }
+
+    @Test
     fun aStopAveragesFixesAndKeepsTheRawSamples() {
         val lines = listOf(
             anchor(1, 1, 0.0),

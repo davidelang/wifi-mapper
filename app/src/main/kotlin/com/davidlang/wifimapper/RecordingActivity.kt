@@ -5,6 +5,7 @@ import android.app.Activity
 import android.graphics.Color
 import android.content.Intent
 import android.net.Uri
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -41,11 +42,23 @@ class RecordingActivity : Activity() {
     private lateinit var markBssidPick: Spinner
     private lateinit var marks: TextView
     private lateinit var markCard: View
+    private lateinit var markScanQr: Button
+    private lateinit var qrScanCard: View
+    private lateinit var qrScanCaption: TextView
+    private lateinit var qrPreview: ImageView
+    private lateinit var qrCancel: Button
     private lateinit var blankCover: View
     private lateinit var gpsOn: CheckBox
     private lateinit var bleOn: CheckBox
     private lateinit var stepsOn: CheckBox
     private lateinit var arcoreOn: CheckBox
+    private lateinit var nfcLocations: CheckBox
+    private var nfcReaderModeActive = false
+    private var isResumedActivity = false
+    private val nfcDebouncer = TagTapDebouncer(3000L)
+    @Volatile private var qrScanning = false
+    private var qrFallback: QrCameraFallback? = null
+    private var qrExecutor: java.util.concurrent.ExecutorService? = null
     private var levelBind = false
     private var venueBind = false
     private var venueRows: List<VenueRow> = listOf(VenueRow.None)
@@ -164,6 +177,7 @@ class RecordingActivity : Activity() {
                     app.endRecording()
                     refresh()
                     armScanClock()
+                    syncNfcReaderMode()
                 }
                 app.shownRunId != null -> continueWalk()
                 else -> onStartClicked()
@@ -188,6 +202,16 @@ class RecordingActivity : Activity() {
             text = S("Save mark")
             setOnClickListener { mark() }
         }
+        markScanQr = findViewById(R.id.mark_scan_qr)
+        markScanQr.text = S("Scan QR")
+        markScanQr.setOnClickListener { startQrScan() }
+        qrScanCard = findViewById(R.id.qr_scan_card)
+        qrScanCaption = findViewById(R.id.qr_scan_caption)
+        qrScanCaption.text = S("Scanning QR code...")
+        qrPreview = findViewById(R.id.qr_preview)
+        qrCancel = findViewById(R.id.qr_cancel)
+        qrCancel.text = S("Cancel")
+        qrCancel.setOnClickListener { stopQrScan() }
         findViewById<Button>(R.id.blank).apply {
             text = S("Blank the screen")
             setOnClickListener { setBlank(true) }
@@ -270,6 +294,13 @@ class RecordingActivity : Activity() {
         gpsOn.isChecked = WalkSettings.gpsOn(this)
         stepsOn.isChecked = WalkSettings.stepsOn(this)
         arcoreOn.isChecked = WalkSettings.arcoreOn(this)
+        nfcLocations = findViewById(R.id.nfc_locations)
+        nfcLocations.text = S("Support NFC tag locations")
+        nfcLocations.isChecked = WalkSettings.nfcLocationsOn(this)
+        nfcLocations.setOnCheckedChangeListener { _, checked ->
+            WalkSettings.setNfcLocationsOn(this, checked)
+            syncNfcReaderMode()
+        }
         gpsOn.setOnCheckedChangeListener { _, checked ->
             WalkSettings.setGpsOn(this, checked)
             app.hub?.setGpsEnabled(checked)
@@ -412,6 +443,7 @@ class RecordingActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        isResumedActivity = true
         arWalker?.onHostResume()
         checksReady = true
         if (::venuePick.isInitialized) reloadVenueSpinner(selectedLevel(create = false))
@@ -420,9 +452,14 @@ class RecordingActivity : Activity() {
         applyScreen()
         refresh()
         armScanClock()
+        syncNfcReaderMode()
+        syncNfcReaderMode()
     }
 
     override fun onPause() {
+        isResumedActivity = false
+        stopQrScan()
+        syncNfcReaderMode()
         scanClock.removeCallbacks(scanClockTick)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         arWalker?.onHostPause()
@@ -430,6 +467,8 @@ class RecordingActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stopQrScan()
+        syncNfcReaderMode()
         if (::scanClock.isInitialized) scanClock.removeCallbacks(scanClockTick)
         if (::arcoreOn.isInitialized) arcoreOn.removeCallbacks(cameraDefaultRetry)
         arWalker?.stop()
@@ -443,6 +482,14 @@ class RecordingActivity : Activity() {
         if (app.hub?.onLine === onRecorded) app.hub?.onLine = null
         if (app.recorder.onPlaced != null) app.recorder.onPlaced = null
         super.onDestroy()
+    }
+
+    override fun onBackPressed() {
+        if (qrScanning) {
+            stopQrScan()
+            return
+        }
+        super.onBackPressed()
     }
 
     private fun onStartClicked() {
@@ -477,6 +524,14 @@ class RecordingActivity : Activity() {
                 WalkSettings.setArcoreOn(this, false)
                 app.hub?.setArcoreEnabled(false)
                 wireArcore()
+                refresh()
+            }
+        }
+        if (requestCode == REQ_QR_CAMERA) {
+            if (grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                startQrScan()
+            } else {
+                notice = S("Camera permission is required to scan QR codes.")
                 refresh()
             }
         }
@@ -690,6 +745,7 @@ class RecordingActivity : Activity() {
         refresh()
         applyScreen()
         armScanClock()
+        syncNfcReaderMode()
     }
 
     private fun useLevel() {
@@ -1235,13 +1291,20 @@ class RecordingActivity : Activity() {
         statusNotes = notes
         refreshMarkChoices()
         atApButton.isEnabled = recording && !paused && !atApRunning
+        if (::markScanQr.isInitialized) markScanQr.isEnabled = recording && !paused
         val listed = app.recorder.marks
         marks.text = if (listed.isEmpty()) {
             S("No marks")
         } else {
             listed.mapIndexed { index, mark ->
+                val prefix = when (mark.source) {
+                    "nfc" -> "[NFC] "
+                    "qr" -> "[QR] "
+                    else -> ""
+                }
                 val name = if (mark.label.isBlank()) S("Mark %1\$d", index + 1) else mark.label
-                if (mark.bssid.isNullOrBlank()) name else S("%1\$s (%2\$s)", name, mark.bssid)
+                val titled = "$prefix$name"
+                if (mark.bssid.isNullOrBlank()) titled else S("%1\$s (%2\$s)", titled, mark.bssid)
             }.joinToString("\n")
         }
         applyScreen()
@@ -1542,6 +1605,7 @@ class RecordingActivity : Activity() {
         if (arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
         refresh()
         armScanClock()
+        syncNfcReaderMode()
     }
 
     private fun currentSession(): SessionOptions {
@@ -1823,10 +1887,139 @@ class RecordingActivity : Activity() {
         return stream ?: intent.data
     }
 
+    private fun syncNfcReaderMode() {
+        if (!packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_NFC)) return
+        val adapter = try {
+            NfcAdapter.getDefaultAdapter(this)
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        val recording = app.recorder.openRunId != null
+        val on = isResumedActivity && recording && WalkSettings.nfcLocationsOn(this) && adapter.isEnabled
+        if (on) {
+            if (!nfcReaderModeActive) {
+                val flags = NfcAdapter.FLAG_READER_NFC_A or
+                    NfcAdapter.FLAG_READER_NFC_B or
+                    NfcAdapter.FLAG_READER_NFC_F or
+                    NfcAdapter.FLAG_READER_NFC_V or
+                    NfcAdapter.FLAG_READER_NFC_BARCODE
+                try {
+                    adapter.enableReaderMode(this, { tag -> handleNfcTag(tag) }, flags, null)
+                    nfcReaderModeActive = true
+                } catch (_: Throwable) {
+                }
+            }
+        } else {
+            if (nfcReaderModeActive) {
+                try {
+                    adapter.disableReaderMode(this)
+                } catch (_: Throwable) {
+                }
+                nfcReaderModeActive = false
+            }
+        }
+    }
+
+    private fun handleNfcTag(tag: android.nfc.Tag) {
+        val resolved = resolveNfcTag(tag)
+        if (!nfcDebouncer.shouldAccept(resolved.uid, SystemClock.elapsedRealtime())) return
+        val clocks = app.hub?.clocks() ?: nowClocks(null)
+        val snap = app.hub?.snapshot()
+        app.recorder.guardWrite {
+            app.recorder.addMark(clocks, resolved.label, snap, markBssid = null, markSource = "nfc", nfcUid = resolved.uid)
+        }
+        val venue = venueChoice().second
+        val currentLevel = app.recorder.levelId
+        val matched = matchVenueAnchor(venue, "nfc", resolved.label, resolved.uid)
+        val matchedOnLevel = matched != null && isAnchorEligible(matched) && (matched.levelId == null || matched.levelId == currentLevel)
+        val anchorName = matched?.name?.takeIf { it.isNotBlank() } ?: matched?.id?.takeIf { it.isNotBlank() } ?: resolved.label
+        runOnUiThread {
+            if (!isDestroyed) {
+                notice = if (matchedOnLevel) S("NFC anchor recorded: %1$s", anchorName) else S("NFC mark recorded: %1$s", resolved.label)
+                refresh()
+            }
+        }
+    }
+
+    private fun startQrScan() {
+        if (app.recorder.openRunId == null) return
+        if (!granted(this, Manifest.permission.CAMERA)) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_QR_CAMERA)
+            return
+        }
+        stopQrScan()
+        markCard.visibility = View.GONE
+        qrScanCard.visibility = View.VISIBLE
+        qrScanning = true
+        val worker = Executors.newSingleThreadExecutor()
+        qrExecutor = worker
+        if (arWalker?.isActive() == true) {
+            arWalker?.setQrFrameListener { luma, w, h ->
+                processQrFrame(luma, w, h)
+            }
+        } else {
+            val fallback = QrCameraFallback(this) { luma, w, h ->
+                processQrFrame(luma, w, h)
+            }
+            qrFallback = fallback
+            fallback.start()
+        }
+    }
+
+    private fun stopQrScan() {
+        qrScanning = false
+        arWalker?.setQrFrameListener(null)
+        qrFallback?.close()
+        qrFallback = null
+        qrExecutor?.shutdown()
+        qrExecutor = null
+        if (::qrPreview.isInitialized) qrPreview.setImageDrawable(null)
+        if (::qrScanCard.isInitialized) qrScanCard.visibility = View.GONE
+    }
+
+    private fun processQrFrame(luma: ByteArray, width: Int, height: Int) {
+        if (!qrScanning) return
+        val worker = qrExecutor ?: return
+        worker.execute {
+            if (!qrScanning) return@execute
+            val text = decodeQrLuminance(luma, width, height)
+            if (text != null) {
+                onQrDecoded(text)
+            } else {
+                val bmp = previewBitmap(luma, width, height, 90)
+                runOnUiThread {
+                    if (qrScanning && !isDestroyed) {
+                        qrPreview.setImageBitmap(bmp)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onQrDecoded(rawText: String) {
+        runOnUiThread {
+            if (!qrScanning || isDestroyed) return@runOnUiThread
+            stopQrScan()
+            val clocks = app.hub?.clocks() ?: nowClocks(null)
+            val snap = app.hub?.snapshot()
+            app.recorder.guardWrite {
+                app.recorder.addMark(clocks, rawText, snap, markBssid = null, markSource = "qr", nfcUid = null)
+            }
+            val venue = venueChoice().second
+            val currentLevel = app.recorder.levelId
+            val matched = matchVenueAnchor(venue, "qr", rawText, null)
+            val matchedOnLevel = matched != null && isAnchorEligible(matched) && (matched.levelId == null || matched.levelId == currentLevel)
+            val anchorName = matched?.name?.takeIf { it.isNotBlank() } ?: matched?.id?.takeIf { it.isNotBlank() } ?: rawText
+            notice = if (matchedOnLevel) S("QR anchor recorded: %1$s", anchorName) else S("QR mark recorded: %1$s", rawText)
+            refresh()
+        }
+    }
+
     companion object {
         const val EXTRA_PAGE = "page"
         private const val REQ_PERMISSIONS = 1
         private const val REQ_CAMERA = 4
+        private const val REQ_QR_CAMERA = 5
     }
 }
 

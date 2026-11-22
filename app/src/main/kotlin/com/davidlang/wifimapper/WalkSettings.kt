@@ -61,6 +61,10 @@ object WalkSettings {
 
     fun arcoreOn(context: Context): Boolean = locationSourceOn(storedBool(context, "arcore"), cameraTrackingPresent(context))
 
+    fun nfcLocationsOn(context: Context): Boolean = locationSourceOn(storedBool(context, "nfc_locations"), nfcPresent(context))
+
+    fun setNfcLocationsOn(context: Context, value: Boolean) = putBool(context, "nfc_locations", value)
+
     fun arcoreStored(context: Context): Boolean = prefs(context).contains("arcore")
 
     fun bleRecordStored(context: Context): Boolean? = storedBool(context, "ble_record")

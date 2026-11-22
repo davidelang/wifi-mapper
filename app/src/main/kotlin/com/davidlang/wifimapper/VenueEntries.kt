@@ -41,6 +41,8 @@ data class VenueEntry(
     val ssids: List<String> = emptyList(),
     val ble: String = "",
     val uwb: String = "",
+    val nfc: String = "",
+    val qr: String = "",
     val lat: Double? = null,
     val lon: Double? = null,
     val accuracyM: Double? = null,
@@ -82,6 +84,10 @@ fun venueMatchKey(entry: VenueEntry): String {
     if (ble.isNotEmpty() && bleAddressStable(ble)) return "ble:" + ble.lowercase()
     val uwb = entry.uwb.trim()
     if (uwb.isNotEmpty()) return "uwb:" + uwb
+    val nfc = entry.nfc.trim()
+    if (nfc.isNotEmpty()) return "nfc:" + (normalizeNfcUid(nfc) ?: nfc)
+    val qr = entry.qr.trim()
+    if (qr.isNotEmpty()) return "qr:" + qr
     return "id:" + entry.id
 }
 
@@ -224,11 +230,49 @@ fun visibleEntries(entries: List<VenueEntry>, mergeM: Double, floorId: String?):
     return kept
 }
 
+private fun kindRank(kind: String): Int = when (kind) {
+    "surveyed" -> 2
+    "measured" -> 1
+    "estimated" -> 0
+    else -> 0
+}
+
 private fun preferAnchor(row: VenueEntry, prev: VenueEntry): Boolean {
-    val rowHard = row.kind != "estimated"
-    val prevHard = prev.kind != "estimated"
-    if (rowHard != prevHard) return rowHard
+    val rRank = kindRank(row.kind)
+    val pRank = kindRank(prev.kind)
+    if (rRank != pRank) return rRank > pRank
     return row.sigmaH < prev.sigmaH
+}
+
+fun anchorPoints(entries: List<VenueEntry>, floorId: String?): List<VenueAnchor> {
+    val best = LinkedHashMap<String, VenueEntry>()
+    for (row in entries) {
+        if (row.kind == "planned") continue
+        if (row.method == "gps") continue
+        val isAnchor = row.nfc.isNotEmpty() || row.qr.isNotEmpty() || (row.bssid.isEmpty() && row.ble.isEmpty() && row.uwb.isEmpty() && (row.id.isNotEmpty() || row.name.isNotEmpty()))
+        if (!isAnchor) continue
+        val key = venueMatchKey(row)
+        val prev = best[key]
+        if (prev == null || preferAnchor(row, prev)) best[key] = row
+    }
+    return best.values.map { row ->
+        val other = floorId != null && row.mapId.isNotEmpty() && row.mapId != floorId
+        VenueAnchor(
+            id = row.id,
+            name = row.name,
+            nfc = row.nfc,
+            qr = row.qr,
+            x = row.x,
+            y = row.y,
+            radiusM = row.sigmaH,
+            estimate = row.kind == "estimated",
+            sourceRun = row.source,
+            placed = true,
+            otherFloor = other,
+            kind = row.kind,
+            mapId = row.mapId,
+        )
+    }.sortedWith(compareBy<VenueAnchor> { it.id }.thenBy { it.name })
 }
 
 /** The mapped pin for each radio. An estimated slant is not a hard anchor and does not replace the pin. */
@@ -273,9 +317,16 @@ fun gpsEntriesOf(entries: List<VenueEntry>): List<VenueGps> {
 }
 
 fun VenueMap.projected(floorId: String?, mergeM: Double = WalkConstants.DISPLAY_MERGE_M): VenueMap {
-    if (entries.isEmpty()) return this
+    if (entries.isEmpty()) {
+        val mappedAnchors = anchors.map { anc ->
+            val other = floorId != null && anc.mapId.isNotEmpty() && anc.mapId != floorId
+            anc.copy(otherFloor = other)
+        }
+        return copy(anchors = mappedAnchors)
+    }
     return copy(
         radios = anchorRadios(entries, floorId),
+        anchors = anchorPoints(entries, floorId),
         gps = gpsEntriesOf(entries),
         entries = visibleEntries(entries, mergeM, floorId),
     )
@@ -345,6 +396,8 @@ fun entryToJson(entry: VenueEntry): JSONObject {
     }
     if (entry.ble.isNotEmpty()) o.put("ble", entry.ble)
     if (entry.uwb.isNotEmpty()) o.put("uwb", entry.uwb)
+    if (entry.nfc.isNotEmpty()) o.put("nfc", entry.nfc)
+    if (entry.qr.isNotEmpty()) o.put("qr", entry.qr)
     if (entry.lat != null) o.put("lat", entry.lat)
     if (entry.lon != null) o.put("lon", entry.lon)
     if (entry.accuracyM != null) o.put("accuracy_m", entry.accuracyM)
@@ -423,6 +476,8 @@ fun parseVenueEntry(row: JSONObject): VenueEntry? {
         ssids = names,
         ble = row.optStringOrNull("ble").orEmpty(),
         uwb = row.optStringOrNull("uwb").orEmpty(),
+        nfc = row.optStringOrNull("nfc").orEmpty(),
+        qr = row.optStringOrNull("qr").orEmpty(),
         lat = row.optDoubleOrNull("lat"),
         lon = row.optDoubleOrNull("lon"),
         accuracyM = row.optDoubleOrNull("accuracy_m"),

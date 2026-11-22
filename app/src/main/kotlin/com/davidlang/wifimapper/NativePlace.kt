@@ -114,6 +114,25 @@ private fun venueBag(level: String, venue: VenueMap): LinkedHashMap<String, Any?
         item["y"] = fix.y
         item
     }
+    val anchorList = if (venue.entries.isNotEmpty()) {
+        anchorPoints(venue.entries, level)
+    } else {
+        venue.anchors.map { it.copy(otherFloor = it.mapId.isNotEmpty() && it.mapId != level) }
+    }
+    row["anchors"] = anchorList.map { anchor ->
+        val item = LinkedHashMap<String, Any?>()
+        item["id"] = anchor.id
+        item["name"] = anchor.name
+        item["nfc"] = anchor.nfc
+        item["qr"] = anchor.qr
+        item["x"] = anchor.x
+        item["y"] = anchor.y
+        item["radius_m"] = anchor.radiusM
+        item["estimate"] = anchor.estimate
+        item["placed"] = anchor.placed
+        item["other_floor"] = anchor.otherFloor
+        item
+    }
     return row
 }
 

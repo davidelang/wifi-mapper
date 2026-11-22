@@ -514,6 +514,46 @@ class WalkUiTest {
         assertTrue(dgpsAccuracyText().contains("1–2 cm"))
     }
 
+    @Test
+    fun nfcAndQrControlsInLayout() {
+        val layout = repoFile("app/src/main/res/layout/recording.xml").readText()
+        // nfc_locations checkbox is in page_settings
+        val settingsPage = layout.substringAfter("id=\"@+id/page_settings\"").substringBefore("id=\"@+id/page_")
+        assertTrue(settingsPage.contains("@+id/nfc_locations"))
+
+        // nfc_locations is NOT in page_walk or page_prepare
+        val walkPage = layout.substringAfter("id=\"@+id/page_walk\"").substringBefore("id=\"@+id/page_")
+        assertFalse(walkPage.contains("@+id/nfc_locations"))
+        val preparePage = layout.substringAfter("id=\"@+id/page_prepare\"").substringBefore("id=\"@+id/page_")
+        assertFalse(preparePage.contains("@+id/nfc_locations"))
+
+        // mark_scan_qr is in mark_card inside page_walk
+        val markCard = walkPage.substringAfter("id=\"@+id/mark_card\"").substringBefore("</LinearLayout>")
+        assertTrue(markCard.contains("@+id/mark_scan_qr"))
+
+        // qr_scan_card overlay is in page_walk
+        assertTrue(walkPage.contains("@+id/qr_scan_card"))
+        assertTrue(walkPage.contains("@+id/qr_preview"))
+        assertTrue(walkPage.contains("@+id/qr_cancel"))
+
+        // RecordingActivity wires Support NFC tag locations and Scan QR
+        val activity = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText()
+        assertTrue(activity.contains("Support NFC tag locations"))
+        assertTrue(activity.contains("Scan QR"))
+        assertTrue(activity.contains("nfc_locations"))
+        assertTrue(activity.contains("mark_scan_qr"))
+
+        // WalkSettings default
+        val unset = locationSourceOn(saved = null, available = true)
+        assertTrue(unset)
+        val unsetNoHw = locationSourceOn(saved = null, available = false)
+        assertFalse(unsetNoHw)
+        val storedOff = locationSourceOn(saved = false, available = true)
+        assertFalse(storedOff)
+        val storedOn = locationSourceOn(saved = true, available = false)
+        assertTrue(storedOn)
+    }
+
     private fun pack(rssi: Int): Int {
         val rgb = when (rssi) {
             -80 -> intArrayOf(0xE5, 0x39, 0x35)

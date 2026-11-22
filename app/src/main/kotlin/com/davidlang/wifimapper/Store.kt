@@ -429,6 +429,7 @@ class WalkRecorder(
         openRunId = run
         segmentRunId = newRunId()
         seq = existing.maxOfOrNull { it.seq } ?: 0
+        markNotes.clear()
         existing.firstOrNull { it.type == "run" }?.runInfo?.let { runInfo = it }
         for (line in existing) {
             if (line.type == "level" && line.gpsOriginLat != null && line.gpsOriginLon != null) {
@@ -438,6 +439,7 @@ class WalkRecorder(
             if (line.type == "mark") {
                 markLines += line
                 marksBySeq[line.seq] = OpenMark(line.level, line.location, line.markBssid)
+                markNotes += MarkNote(line.markLabel ?: "", line.markBssid, line.markSource)
             }
         }
         steps.reset()
@@ -864,13 +866,15 @@ class WalkRecorder(
         rdns: String? = null,
         rdnsOutcome: String? = null,
         rdnsReason: String? = null,
+        markSource: String? = null,
+        nfcUid: String? = null,
     ): Int {
         check(session != null) { "no open run" }
         val clean = label?.takeIf { it.isNotBlank() }
         val trimmed = markBssid?.trim()?.takeIf { it.isNotEmpty() }
         val bssid = trimmed?.takeUnless { it.equals(REDACTED_BSSID, ignoreCase = true) }
         val id = lldp?.stored()
-        markNotes += MarkNote(clean ?: "", bssid)
+        markNotes += MarkNote(clean ?: "", bssid, markSource)
         return append(
             "mark",
             clocks,
@@ -896,6 +900,8 @@ class WalkRecorder(
             rdns = rdns,
             rdnsOutcome = rdnsOutcome,
             rdnsReason = rdnsReason,
+            markSource = markSource,
+            nfcUid = nfcUid,
         )
     }
 
@@ -1270,6 +1276,8 @@ class WalkRecorder(
         stampAs: String? = null,
         presetSeq: Int? = null,
         sourceRun: String? = null,
+        markSource: String? = null,
+        nfcUid: String? = null,
     ): Int {
         val session = checkNotNull(this.session)
         val level = levelOverride ?: checkNotNull(levelId)
@@ -1304,6 +1312,8 @@ class WalkRecorder(
             levelLabel = levelLabel?.takeIf { it.isNotBlank() },
             markLabel = markLabel,
             markBssid = markBssid,
+            markSource = markSource,
+            nfcUid = nfcUid,
             bssids = bssids,
             location = stamped,
             association = association,
@@ -1872,7 +1882,7 @@ fun importRecording(bytes: ByteArray, catalog: LevelCatalog, dest: File) {
 
 
 
-data class MarkNote(val label: String, val bssid: String?)
+data class MarkNote(val label: String, val bssid: String?, val source: String? = null)
 
 data class HeldScan(val seq: Int, val elapsedMs: Long, val obs: List<BssidObs>)
 

@@ -182,6 +182,27 @@ static Venue venue_of_bag(const Val *m) {
             venue.gps.push_back(fix);
         }
     }
+    const Val *anchors = getm(m, "anchors");
+    if (anchors && anchors->tag == BAG_LIST) {
+        for (int i = 0; i < anchors->nkids; i++) {
+            const Val *row = anchors->kids[i];
+            if (row == NULL || row->tag != BAG_MAP) continue;
+            AnchorPoint anchor;
+            bool ok = false;
+            anchor.id = gets(row, "id", &ok);
+            anchor.name = gets(row, "name", &ok);
+            anchor.nfc = gets(row, "nfc", &ok);
+            anchor.qr = gets(row, "qr", &ok);
+            anchor.x = as_f(getm(row, "x"), &ok);
+            anchor.y = as_f(getm(row, "y"), &ok);
+            anchor.radius = as_f(getm(row, "radius_m"), &ok);
+            if (!ok) anchor.radius = 0.5;
+            anchor.estimate = getb(row, "estimate");
+            anchor.placed = getm(row, "placed") ? getb(row, "placed") : true;
+            anchor.other_floor = getb(row, "other_floor");
+            venue.anchors.push_back(anchor);
+        }
+    }
     return venue;
 }
 

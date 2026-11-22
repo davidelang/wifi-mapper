@@ -2727,6 +2727,115 @@ class WalkCodecTest {
 
     private fun info(): RunInfo = RunInfo(sdk = 26, model = "Pixel", manufacturer = "Google", wifi = true)
 
+    @Test
+    fun markSourceAndNfcUidRoundTrip() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            h.recorder.addMark(clocks(), "door-tag", null, null, markSource = "nfc", nfcUid = "04:a1:2b:3c")
+            h.recorder.addMark(clocks(), "qr-room-101", null, null, markSource = "qr", nfcUid = null)
+            val runId = h.recorder.openRunId!!
+            val lines = h.runs.readLines(runId).map { RecordedLine.parse(it) }.filter { it.type == "mark" }
+            assertEquals(2, lines.size)
+            assertEquals("nfc", lines[0].markSource)
+            assertEquals("04:a1:2b:3c", lines[0].nfcUid)
+            assertEquals("door-tag", lines[0].markLabel)
+            assertEquals("qr", lines[1].markSource)
+            assertNull(lines[1].nfcUid)
+            assertEquals("qr-room-101", lines[1].markLabel)
+
+            assertEquals("nfc", h.recorder.marks[0].source)
+            assertEquals("qr", h.recorder.marks[1].source)
+
+            // Close and resume rebuilds markNotes with source
+            h.recorder.close()
+            val resumed = h.recorder.resume(runId)
+            assertTrue(resumed)
+            assertEquals(2, h.recorder.marks.size)
+            assertEquals("nfc", h.recorder.marks[0].source)
+            assertEquals("qr", h.recorder.marks[1].source)
+            h.recorder.close()
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reopenOlderSchemaWalkDropsNewFieldsWithoutException() {
+        val h = harness()
+        try {
+            val root = h.root
+            val olderHeader = com.davidlang.walkformat.Header(
+                types = listOf(
+                    com.davidlang.walkformat.Type(
+                        name = "run",
+                        fields = com.davidlang.walkformat.Schema.official().types.first { it.name == "run" }.fields,
+                    ),
+                    com.davidlang.walkformat.Type(
+                        name = "level",
+                        fields = com.davidlang.walkformat.Schema.official().types.first { it.name == "level" }.fields,
+                    ),
+                    com.davidlang.walkformat.Type(
+                        name = "mark",
+                        fields = listOf(
+                            com.davidlang.walkformat.Field("v", com.davidlang.walkformat.DataType.UINT8),
+                            com.davidlang.walkformat.Field("seq", com.davidlang.walkformat.DataType.UINT32),
+                            com.davidlang.walkformat.Field("type", com.davidlang.walkformat.DataType.STRING),
+                            com.davidlang.walkformat.Field("device", com.davidlang.walkformat.DataType.STRING),
+                            com.davidlang.walkformat.Field("run", com.davidlang.walkformat.DataType.STRING),
+                            com.davidlang.walkformat.Field("level", com.davidlang.walkformat.DataType.STRING),
+                            com.davidlang.walkformat.Field("utc_ms", com.davidlang.walkformat.DataType.INT64),
+                            com.davidlang.walkformat.Field("mono_us", com.davidlang.walkformat.DataType.INT64),
+                            com.davidlang.walkformat.Field("mark_label", com.davidlang.walkformat.DataType.STRING),
+                        ),
+                    ),
+                ),
+            )
+            val olderFile = File(root, "older.wm")
+            val olderTrack = File(root, "older.track")
+            val writer = com.davidlang.walkformat.WalkWriter(olderFile, olderHeader)
+            writer.write(
+                com.davidlang.walkformat.Row(
+                    "run",
+                    mapOf(
+                        "v" to 1, "seq" to 1, "type" to "run", "device" to "dev", "run" to "older_run",
+                        "level" to "lvl1", "utc_ms" to 1000L, "mono_us" to 1000L, "sdk" to 30,
+                    ),
+                ),
+            )
+            writer.close()
+            // Track file
+            val trackWriter = com.davidlang.walkformat.WalkWriter(olderTrack, com.davidlang.walkformat.Schema.track())
+            trackWriter.close()
+
+            // Open with WalkSession
+            val session = WalkSession(olderFile, olderTrack)
+            val markLine = RecordedLine(
+                type = "mark",
+                device = "dev",
+                run = "older_run",
+                level = "lvl1",
+                clocks = clocks(),
+                markLabel = "door-mark",
+                markSource = "nfc",
+                nfcUid = "04:a1:2b:3c",
+            )
+            // Should not throw WalkEncodeException even though markSource and nfcUid are not in olderHeader
+            session.append(markLine)
+            session.sync()
+            session.close()
+
+            val readBack = readWalk(olderFile, olderTrack)
+            val markBack = readBack.first { it.type == "mark" }
+            assertEquals("door-mark", markBack.markLabel)
+            assertNull(markBack.markSource)
+            assertNull(markBack.nfcUid)
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
     private fun metersEast(meters: Double, lat: Double): Double {
         return Math.toDegrees(meters / (6378137.0 * kotlin.math.cos(Math.toRadians(lat))))
     }

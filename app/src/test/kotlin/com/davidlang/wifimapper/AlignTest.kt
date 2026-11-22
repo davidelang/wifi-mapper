@@ -217,6 +217,24 @@ class AlignTest {
     }
 
     @Test
+    fun tagAnchorsMatchesByNfcUidFallback() {
+        val reference = listOf(
+            camera(1, 0.0, 0.0, "Tag Label 1").copy(nfcUid = "04:a1:2b:3c", markSource = "nfc"),
+            camera(2, 0.0, 10.0, "Shared QR").copy(markSource = "qr"),
+        )
+        val moving = listOf(
+            camera(3, 5.0, 1.0, "Different Label Tag").copy(nfcUid = "04:a1:2b:3c", markSource = "nfc"),
+            camera(4, 5.0, 11.0, "Shared QR").copy(markSource = "qr"),
+        )
+        val tags = tagAnchors(reference, moving, "L", "L")
+        assertEquals(2, tags.size)
+        val fit = fitSimilarity(tags, lockScale = true)
+        assertNotNullFit(fit)
+        assertEquals(-5.0, fit!!.tx, 1e-6)
+        assertEquals(-1.0, fit.ty, 1e-6)
+    }
+
+    @Test
     fun staleOrLooseSatelliteFixesAreNotAnchors() {
         val fresh = Fix(1.0, 2.0, accuracyM = 15.0)
         val loose = Fix(1.0, 2.0, accuracyM = 15.01)

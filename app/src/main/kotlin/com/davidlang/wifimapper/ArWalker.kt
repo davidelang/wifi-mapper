@@ -112,6 +112,15 @@ class ArWalker(
         }
     }
 
+    fun isActive(): Boolean = synchronized(life) { started && resumed && session != null }
+
+    @Volatile private var qrListener: ((ByteArray, Int, Int) -> Unit)? = null
+    private var lastQrMs: Long = 0L
+
+    fun setQrFrameListener(listener: ((ByteArray, Int, Int) -> Unit)?) {
+        qrListener = listener
+    }
+
     private fun pump() {
         if (!started || !resumed) return
         drawFrame()
@@ -133,6 +142,33 @@ class ArWalker(
         val camera = frame.camera
         val tracking = camera.trackingState == TrackingState.TRACKING
         generation.onTracking(tracking)
+        val listener = qrListener
+        if (listener != null) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastQrMs >= 160L) {
+                lastQrMs = now
+                try {
+                    val image = frame.acquireCameraImage()
+                    try {
+                        val planes = image.planes
+                        if (planes.isNotEmpty()) {
+                            val yPlane = planes[0]
+                            val luma = extractYPlane(
+                                yPlane.buffer,
+                                image.width,
+                                image.height,
+                                yPlane.rowStride,
+                                yPlane.pixelStride,
+                            )
+                            listener(luma, image.width, image.height)
+                        }
+                    } finally {
+                        image.close()
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
         val pose = camera.pose
         val sensorPose = frame.androidSensorPose
         val phoneTop = phoneTopInSession(

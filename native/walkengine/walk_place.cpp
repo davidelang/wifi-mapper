@@ -162,8 +162,8 @@ struct Line {
     Rtt rtt;
     string rtt_bssid;
     bool has_rtt_bssid = false;
-    string mark_label, mark_bssid;
-    bool has_mark_label = false, has_mark_bssid = false;
+    string mark_label, mark_bssid, mark_source, nfc_uid;
+    bool has_mark_label = false, has_mark_bssid = false, has_mark_source = false, has_nfc_uid = false;
     bool unplaced = false;
     Anchor anchor;
     D declination;
@@ -180,9 +180,16 @@ struct VenueGps {
     double lat = 0, lon = 0, acc = 1, x = 0, y = 0;
 };
 
+struct AnchorPoint {
+    string id, name, nfc, qr;
+    double x = 0, y = 0, radius = 0.5;
+    bool estimate = false, placed = true, other_floor = false;
+};
+
 struct Venue {
     vector<Radio> radios;
     vector<VenueGps> gps;
+    vector<AnchorPoint> anchors;
 };
 
 struct Settings {
@@ -391,6 +398,10 @@ static Line line_from_val(const Val *m, const char *type_override) {
     line.has_mark_label = ok && !line.mark_label.empty();
     line.mark_bssid = gets(m, "mark_bssid", &ok);
     line.has_mark_bssid = ok;
+    line.mark_source = gets(m, "mark_source", &ok);
+    line.has_mark_source = ok && !line.mark_source.empty();
+    line.nfc_uid = gets(m, "nfc_uid", &ok);
+    line.has_nfc_uid = ok && !line.nfc_uid.empty();
     line.unplaced = getb(m, "unplaced");
     line.heading = getd(m, "heading");
     line.step_drift = getd(m, "step_drift_m");
@@ -892,6 +903,98 @@ static const Radio *surveyed(const Venue &venue, const std::optional<string> &ma
         for (const string &member : radio.members) {
             auto mm = real_mac(member);
             if (mm && *mm == *mac) return &radio;
+        }
+    }
+    return NULL;
+}
+
+static string normalize_uid(const string &raw) {
+    string s = raw;
+    if (s.size() >= 4 && (s[0] == 'n' || s[0] == 'N') && (s[1] == 'f' || s[1] == 'F') && (s[2] == 'c' || s[2] == 'C') && s[3] == ':') {
+        s = s.substr(4);
+    }
+    string hex;
+    for (char c : s) {
+        if (c >= '0' && c <= '9') hex.push_back(c);
+        else if (c >= 'a' && c <= 'f') hex.push_back(c);
+        else if (c >= 'A' && c <= 'F') hex.push_back((char)(c - 'A' + 'a'));
+    }
+    if (hex.size() % 2 != 0) return "";
+    size_t byte_count = hex.size() / 2;
+    if (byte_count < 4 || byte_count > 10) return "";
+    string out;
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        if (i > 0) out.push_back(':');
+        out.push_back(hex[i]);
+        out.push_back(hex[i + 1]);
+    }
+    return out;
+}
+
+static string trim_str(const string &s) {
+    size_t start = 0;
+    while (start < s.size() && (unsigned char)s[start] <= ' ') start++;
+    size_t end = s.size();
+    while (end > start && (unsigned char)s[end - 1] <= ' ') end--;
+    return s.substr(start, end - start);
+}
+
+static bool str_case_eq(const string &a, const string &b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); i++) {
+        char ca = (a[i] >= 'A' && a[i] <= 'Z') ? (char)(a[i] - 'A' + 'a') : a[i];
+        char cb = (b[i] >= 'A' && b[i] <= 'Z') ? (char)(b[i] - 'A' + 'a') : b[i];
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+static bool match_anchor(const Line &line, const AnchorPoint &anchor) {
+    string mark_uid = line.has_nfc_uid ? normalize_uid(line.nfc_uid) : "";
+    string anc_nfc = trim_str(anchor.nfc);
+    string anc_nfc_norm = normalize_uid(anc_nfc);
+    if (!mark_uid.empty() && !anc_nfc_norm.empty() && mark_uid == anc_nfc_norm) {
+        return true;
+    }
+    string label = line.has_mark_label ? trim_str(line.mark_label) : "";
+    if (!anc_nfc.empty() && !label.empty()) {
+        if (str_case_eq(label, anc_nfc)) return true;
+        string label_norm = normalize_uid(label);
+        if (!label_norm.empty() && !anc_nfc_norm.empty() && label_norm == anc_nfc_norm) return true;
+    }
+    string anc_qr = trim_str(anchor.qr);
+    if (!anc_qr.empty() && !label.empty() && label == anc_qr) {
+        return true;
+    }
+    string anc_id = trim_str(anchor.id);
+    string anc_name = trim_str(anchor.name);
+    if (!label.empty()) {
+        if (!anc_id.empty() && label == anc_id) return true;
+        if (!anc_name.empty() && label == anc_name) return true;
+    }
+    return false;
+}
+
+static const AnchorPoint *surveyed_anchor(const Venue &venue, const Line &line) {
+    if (line.type != "mark") return NULL;
+    for (const AnchorPoint &anchor : venue.anchors) {
+        if (!(anchor.placed && !anchor.estimate && !anchor.other_floor && is_finite(anchor.x) && is_finite(anchor.y))) continue;
+        if (match_anchor(line, anchor)) return &anchor;
+    }
+    return NULL;
+}
+
+static const AnchorPoint *other_floor_anchor(const Venue &venue, const Ref &key, const Line &line, const std::map<string, Venue> &venues) {
+    if (line.type != "mark") return NULL;
+    for (const AnchorPoint &anchor : venue.anchors) {
+        if (!anchor.placed || anchor.estimate) continue;
+        if (anchor.other_floor && match_anchor(line, anchor)) return &anchor;
+    }
+    for (const auto &item : venues) {
+        if (item.first == key.level) continue;
+        for (const AnchorPoint &anchor : item.second.anchors) {
+            if (!(anchor.placed && !anchor.estimate && is_finite(anchor.x) && is_finite(anchor.y))) continue;
+            if (match_anchor(line, anchor)) return &anchor;
         }
     }
     return NULL;

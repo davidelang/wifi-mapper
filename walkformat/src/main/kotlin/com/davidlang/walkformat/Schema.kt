@@ -583,6 +583,8 @@ private val RTT_ATTEMPT = listOf(
 private val MARK = listOf(
     f("mark_label", "bytes", "text"),
     f("mark_bssid", "bytes", "text"),
+    f("mark_source", "bytes", "text"),
+    f("nfc_uid", "bytes", "text"),
     f("lldp_chassis", "bytes", "text"),
     f("lldp_port", "bytes", "text"),
     f("lldp_system", "bytes", "text"),

@@ -1613,7 +1613,7 @@ class LevelMapActivity : Activity() {
         val existing = doc?.map ?: VenueMap.empty()
         val kept = mergeVenueFloors(
             existing,
-            keepUnplacedRadios(venueWithKeptBle(built.map, existing), existing),
+            keepUnplacedAnchors(keepUnplacedRadios(venueWithKeptBle(built.map, existing), existing), existing),
             level,
             WalkConstants.DISPLAY_MERGE_M,
         )

@@ -1083,22 +1083,30 @@ static std::pair<std::set<string>, std::set<string>> range_ids(const Ref &key, c
     return {bssids, addresses};
 }
 
-static std::optional<std::pair<string, string>> mark_link(const Line &line) {
+struct MarkLink {
+    string label;
+    string mac;
+    string uid;
+};
+
+static std::optional<MarkLink> mark_link(const Line &line) {
     if (line.type != "mark") return std::nullopt;
     string label = line.has_mark_label ? line.mark_label : "";
     auto mac = real_mac(line.mark_bssid);
-    if (label.empty() && !mac) return std::nullopt;
-    return std::pair<string, string>{label, mac ? *mac : ""};
+    string uid = line.has_nfc_uid ? normalize_uid(line.nfc_uid) : "";
+    if (label.empty() && !mac && uid.empty()) return std::nullopt;
+    return MarkLink{label, mac ? *mac : "", uid};
 }
 
-static bool marks_match(const std::pair<string, string> &a, const std::pair<string, string> &b) {
-    if (!a.first.empty() && a.first == b.first) return true;
-    if (!a.second.empty() && a.second == b.second) return true;
+static bool marks_match(const MarkLink &a, const MarkLink &b) {
+    if (!a.label.empty() && a.label == b.label) return true;
+    if (!a.mac.empty() && a.mac == b.mac) return true;
+    if (!a.uid.empty() && a.uid == b.uid) return true;
     return false;
 }
 
 static bool shares_mark(const Ref &key, const std::map<Ref, bool> &dirty, const vector<Line> &fresh, const Groups &groups) {
-    vector<std::pair<string, string>> mine;
+    vector<MarkLink> mine;
     auto it = groups.by.find(key);
     if (it != groups.by.end()) {
         for (const Line &line : it->second) {
@@ -1115,7 +1123,7 @@ static bool shares_mark(const Ref &key, const std::map<Ref, bool> &dirty, const 
         }
     }
     for (const auto &other : dirty) {
-        if (other.first.level != key.level || other.first.run != key.run) continue;
+        if (other.first.level != key.level) continue;
         auto rows = groups.by.find(other.first);
         if (rows == groups.by.end()) continue;
         for (const Line &line : rows->second) {
@@ -1171,10 +1179,22 @@ static bool survey_distance_from_fix(const Ref &key, const vector<Line> &fresh, 
         if (line.type != "mark" || line.level != key.level || source_run(line) != key.run) continue;
         auto local = place_sample(line);
         if (!local || local->key != key.frame) continue;
+        double x = 0, y = 0;
         const Radio *radio = surveyed(venue, real_mac(line.mark_bssid));
-        if (radio == NULL) continue;
-        if (std::fabs(radio->x) < 1e-9 && std::fabs(radio->y) < 1e-9) continue;
-        if (survey_gate(radio->x, radio->y, key, earlier, venue, settings) != survey_gate(radio->x, radio->y, key, lines, venue, settings)) return true;
+        if (radio != NULL) {
+            x = radio->x;
+            y = radio->y;
+        } else {
+            const AnchorPoint *anchor = surveyed_anchor(venue, line);
+            if (anchor != NULL) {
+                x = anchor->x;
+                y = anchor->y;
+            } else {
+                continue;
+            }
+        }
+        if (std::fabs(x) < 1e-9 && std::fabs(y) < 1e-9) continue;
+        if (survey_gate(x, y, key, earlier, venue, settings) != survey_gate(x, y, key, lines, venue, settings)) return true;
     }
     return false;
 }

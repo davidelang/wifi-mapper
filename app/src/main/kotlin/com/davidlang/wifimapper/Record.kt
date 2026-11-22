@@ -401,6 +401,8 @@ data class RecordedLine(
     val levelLabel: String? = null,
     val markLabel: String? = null,
     val markBssid: String? = null,
+    val markSource: String? = null,
+    val nfcUid: String? = null,
     val bssids: List<BssidObs>? = null,
     val location: LocationSnapshot? = null,
     val association: Association? = null,
@@ -491,6 +493,8 @@ data class RecordedLine(
         o.putValue("level_label", levelLabel)
         o.putValue("mark_label", markLabel)
         o.putValue("mark_bssid", markBssid)
+        o.putValue("mark_source", markSource)
+        o.putValue("nfc_uid", nfcUid)
         if (bssids != null) o.put("bssids", JSONArray().apply { bssids.forEach { put(it.toJson()) } })
         location?.write(o)
         association?.write(o)
@@ -623,6 +627,8 @@ data class RecordedLine(
                 levelLabel = o.optStringOrNull("level_label"),
                 markLabel = o.optStringOrNull("mark_label"),
                 markBssid = o.optStringOrNull("mark_bssid"),
+                markSource = o.optStringOrNull("mark_source"),
+                nfcUid = o.optStringOrNull("nfc_uid"),
                 bssids = bssids,
                 location = LocationSnapshot.parse(
                     o,

@@ -39,6 +39,22 @@ data class VenueBle(
     val y: Double? = null,
 )
 
+data class VenueAnchor(
+    val id: String = "",
+    val name: String = "",
+    val nfc: String = "",
+    val qr: String = "",
+    val x: Double = 0.0,
+    val y: Double = 0.0,
+    val radiusM: Double = 0.5,
+    val estimate: Boolean = false,
+    val sourceRun: String = "",
+    val placed: Boolean = true,
+    val otherFloor: Boolean = false,
+    val kind: String = "",
+    val mapId: String = "",
+)
+
 data class VenueMap(
     val ssids: List<String>,
     val radios: List<VenueRadio>,
@@ -46,8 +62,9 @@ data class VenueMap(
     val ble: List<VenueBle> = emptyList(),
     val entries: List<VenueEntry> = emptyList(),
     val duplicate: Boolean = false,
+    val anchors: List<VenueAnchor> = emptyList(),
 ) {
-    fun hasPlaces(): Boolean = radios.any { it.placed } || gps.isNotEmpty() || entries.isNotEmpty()
+    fun hasPlaces(): Boolean = radios.any { it.placed } || anchors.any { it.placed } || gps.isNotEmpty() || entries.isNotEmpty()
 
     fun toJson(): JSONObject {
         val ssidJson = JSONArray()
@@ -58,6 +75,8 @@ data class VenueMap(
             val root = JSONObject().put("ssids", ssidJson).put("entries", entryJson)
             val unplaced = radios.filter { !it.placed }
             if (unplaced.isNotEmpty()) root.put("radios", radiosJson(unplaced))
+            val unplacedAnchors = anchors.filter { !it.placed }
+            if (unplacedAnchors.isNotEmpty()) root.put("anchors", anchorsJson(unplacedAnchors))
             putBle(root, ble)
             return root
         }
@@ -78,6 +97,7 @@ data class VenueMap(
             .put("ssids", ssidJson)
             .put("radios", radioJson)
             .put("gps", gpsJson)
+        if (anchors.isNotEmpty()) root.put("anchors", anchorsJson(anchors))
         putBle(root, ble)
         return root
     }
@@ -136,12 +156,27 @@ data class VenueMap(
                     ble += if (positioned) VenueBle(address, x, y) else VenueBle(address)
                 }
             }
+            val rawAnchors = ArrayList<VenueAnchor>()
+            fun readAnchorRows(arr: JSONArray?, defaultKind: String, defaultKeyType: String) {
+                if (arr == null) return
+                for (i in 0 until arr.length()) {
+                    val row = arr.optJSONObject(i) ?: continue
+                    val anc = parseVenueAnchor(row, defaultKind, defaultKeyType) ?: continue
+                    rawAnchors += anc
+                }
+            }
+            readAnchorRows(root.optJSONArray("anchors"), "surveyed", "")
+            readAnchorRows(root.optJSONArray("nfc"), "surveyed", "nfc")
+            readAnchorRows(root.optJSONArray("qr"), "surveyed", "qr")
             val entries = parseEntryList(root)
             if (entries != null) {
                 val anchors = anchorRadios(entries, null)
                 val placed = HashSet<String>()
                 for (radio in anchors) placed += venueRadioMacs(radio)
                 val unplaced = radios.filter { radio -> !radio.placed && venueRadioMacs(radio).none { it in placed } }
+                val entryAnchorList = anchorPoints(entries, null)
+                val placedAnchorKeys = entryAnchorList.filter { it.placed }.map { anchorMatchKey(it) }.toSet()
+                val unplacedAnchors = rawAnchors.filter { !it.placed && anchorMatchKey(it) !in placedAnchorKeys }
                 return VenueMap(
                     ssids,
                     (anchors + unplaced).sortedBy { it.bssid },
@@ -149,9 +184,16 @@ data class VenueMap(
                     ble,
                     entries,
                     sameKindDuplicate(entries),
+                    (entryAnchorList + unplacedAnchors).sortedWith(compareBy<VenueAnchor> { it.id }.thenBy { it.name }),
                 )
             }
-            return VenueMap(ssids, radios, fixes, ble)
+            return VenueMap(
+                ssids,
+                radios,
+                fixes,
+                ble,
+                anchors = rawAnchors.sortedWith(compareBy<VenueAnchor> { it.id }.thenBy { it.name }),
+            )
         }
     }
 }
@@ -177,6 +219,113 @@ private fun radiosJson(radios: List<VenueRadio>): JSONArray {
         radioJson.put(row)
     }
     return radioJson
+}
+
+fun anchorMatchKey(anchor: VenueAnchor): String {
+    val nfc = anchor.nfc.trim()
+    if (nfc.isNotEmpty()) return "nfc:" + (normalizeNfcUid(nfc) ?: nfc)
+    val qr = anchor.qr.trim()
+    if (qr.isNotEmpty()) return "qr:" + qr
+    val id = anchor.id.trim()
+    if (id.isNotEmpty()) return "id:" + id
+    return "name:" + anchor.name.trim()
+}
+
+private fun anchorsJson(anchors: List<VenueAnchor>): JSONArray {
+    val arr = JSONArray()
+    for (anchor in anchors) {
+        val row = JSONObject()
+        if (anchor.id.isNotEmpty()) row.put("id", anchor.id)
+        if (anchor.name.isNotEmpty()) row.put("name", anchor.name)
+        if (anchor.nfc.isNotEmpty()) row.put("nfc", anchor.nfc)
+        if (anchor.qr.isNotEmpty()) row.put("qr", anchor.qr)
+        if (anchor.mapId.isNotEmpty()) row.put("map_id", anchor.mapId)
+        if (anchor.placed) {
+            row.put("x", anchor.x)
+                .put("y", anchor.y)
+                .put("radius_m", anchor.radiusM)
+                .put("estimate", anchor.estimate)
+        }
+        if (anchor.kind.isNotEmpty()) row.put("kind", anchor.kind)
+        if (anchor.sourceRun.isNotEmpty()) row.put("source_run", anchor.sourceRun)
+        arr.put(row)
+    }
+    return arr
+}
+
+private fun parseVenueAnchor(row: JSONObject, defaultKind: String = "surveyed", defaultKeyType: String = ""): VenueAnchor? {
+    val id = row.optStringOrNull("id").orEmpty()
+    val name = row.optStringOrNull("name").orEmpty()
+    var nfc = row.optStringOrNull("nfc") ?: row.optStringOrNull("uid").orEmpty()
+    var qr = row.optStringOrNull("qr").orEmpty()
+    if (defaultKeyType == "nfc" && nfc.isEmpty()) {
+        nfc = row.optStringOrNull("tag") ?: id
+    }
+    if (defaultKeyType == "qr" && qr.isEmpty()) {
+        qr = row.optStringOrNull("code") ?: id
+    }
+    val mapId = row.optStringOrNull("map_id") ?: row.optStringOrNull("level").orEmpty()
+    val hasX = row.has("x") && !row.isNull("x")
+    val hasY = row.has("y") && !row.isNull("y")
+    val radius = row.optDoubleOrNull("radius_m") ?: row.optDoubleOrNull("sigma_h") ?: 0.5
+    val estimate = row.optBoolOrNull("estimate") ?: false
+    val source = row.optStringOrNull("source_run") ?: row.optStringOrNull("source").orEmpty()
+    val kind = row.optStringOrNull("kind")?.takeIf { it.isNotEmpty() } ?: defaultKind
+
+    if (!hasX && !hasY) {
+        if (id.isEmpty() && name.isEmpty() && nfc.isEmpty() && qr.isEmpty()) return null
+        return VenueAnchor(
+            id = id,
+            name = name,
+            nfc = nfc,
+            qr = qr,
+            x = 0.0,
+            y = 0.0,
+            radiusM = radius,
+            estimate = estimate,
+            sourceRun = source,
+            placed = false,
+            otherFloor = false,
+            kind = kind,
+            mapId = mapId,
+        )
+    }
+    if (hasX && hasY) {
+        val x = row.optDoubleOrNull("x") ?: return null
+        val y = row.optDoubleOrNull("y") ?: return null
+        if (!x.isFinite() || !y.isFinite() || !radius.isFinite() || radius < 0.0) return null
+        return VenueAnchor(
+            id = id,
+            name = name,
+            nfc = nfc,
+            qr = qr,
+            x = x,
+            y = y,
+            radiusM = radius,
+            estimate = estimate,
+            sourceRun = source,
+            placed = true,
+            otherFloor = false,
+            kind = kind,
+            mapId = mapId,
+        )
+    }
+    return null
+}
+
+fun keepUnplacedAnchors(built: VenueMap, existing: VenueMap): VenueMap {
+    val taken = HashSet<String>()
+    for (anchor in built.anchors) {
+        if (anchor.placed) taken += anchorMatchKey(anchor)
+    }
+    for (entry in built.entries) {
+        if (entry.kind != "planned") taken += venueMatchKey(entry)
+    }
+    val kept = existing.anchors.filter { anchor ->
+        !anchor.placed && anchorMatchKey(anchor) !in taken
+    }
+    if (kept.isEmpty()) return built
+    return built.copy(anchors = (built.anchors + kept).sortedWith(compareBy<VenueAnchor> { it.id }.thenBy { it.name }))
 }
 
 private fun putBle(root: JSONObject, ble: List<VenueBle>) {
@@ -348,7 +497,7 @@ fun venueFileName(id: String): String {
 }
 
 fun sameVenueBody(a: VenueMap, b: VenueMap): Boolean {
-    return a.ssids == b.ssids && a.radios == b.radios && a.gps == b.gps && a.ble == b.ble && a.entries == b.entries
+    return a.ssids == b.ssids && a.radios == b.radios && a.anchors == b.anchors && a.gps == b.gps && a.ble == b.ble && a.entries == b.entries
 }
 
 fun latestVenueStamp(lines: List<RecordedLine>, levelId: String): VenueStamp? {
@@ -694,8 +843,84 @@ fun buildVenue(
             folded = next.entries
         }
     }
+    data class WalkAnchorObs(val line: RecordedLine, val point: Pair<Double, Double>)
+    val walkAnchors = LinkedHashMap<String, MutableList<WalkAnchorObs>>()
+    for (line in lines) {
+        if (line.type != "mark" || line.level != levelId) continue
+        if (line.markSource != "nfc" && line.markSource != "qr") continue
+        val utc = line.clocks.utcMs
+        if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
+        if (query.toUtcMs != null && utc > query.toUtcMs) continue
+        val point = drawn(line) ?: continue
+        val key = if (line.markSource == "nfc") {
+            val uid = normalizeNfcUid(line.nfcUid) ?: line.nfcUid?.trim().orEmpty()
+            if (uid.isNotEmpty()) "nfc:$uid" else "nfc:" + line.markLabel?.trim().orEmpty()
+        } else {
+            "qr:" + line.markLabel?.trim().orEmpty()
+        }
+        walkAnchors.getOrPut(key) { ArrayList() }.add(WalkAnchorObs(line, point))
+    }
+    val builtAnchors = ArrayList<VenueAnchor>()
+    for ((key, obsList) in walkAnchors) {
+        val label = obsList.last().line.markLabel ?: key
+        var disagree = false
+        for (i in obsList.indices) {
+            for (j in i + 1 until obsList.size) {
+                if (hypot(obsList[i].point.first - obsList[j].point.first, obsList[i].point.second - obsList[j].point.second) > PIN_AGREE_M) {
+                    disagree = true
+                    break
+                }
+            }
+            if (disagree) break
+        }
+        if (disagree) {
+            omitted += label
+            continue
+        }
+        val last = obsList.last()
+        val p = last.point
+        val mark = last.line
+        val nfc = if (mark.markSource == "nfc") (mark.nfcUid ?: "") else ""
+        val qr = if (mark.markSource == "qr") (mark.markLabel ?: "") else ""
+        val source = sourceRunOf(mark)
+        val incoming = VenueEntry(
+            id = key,
+            mapId = levelId,
+            name = mark.markLabel ?: "",
+            x = p.first,
+            y = p.second,
+            sigmaH = 0.5,
+            kind = "measured",
+            method = mark.markSource.orEmpty(),
+            nfc = nfc,
+            qr = qr,
+            source = source,
+            timeMs = mark.clocks.utcMs,
+            observations = listOf(
+                VenueObservation(p.first, p.second, null, 0.5, null, mark.clocks.utcMs, source),
+            ),
+        )
+        val next = foldVenueEntry(folded, incoming, WalkConstants.DISPLAY_MERGE_M)
+        folded = next.entries
+        builtAnchors += VenueAnchor(
+            id = key,
+            name = mark.markLabel ?: "",
+            nfc = nfc,
+            qr = qr,
+            x = p.first,
+            y = p.second,
+            radiusM = 0.5,
+            estimate = false,
+            sourceRun = source,
+            placed = true,
+            otherFloor = false,
+            kind = "measured",
+            mapId = levelId,
+        )
+    }
+    omitted.sort()
     return VenueBuilt(
-        VenueMap(marked.toList(), radios, gps, entries = folded),
+        VenueMap(marked.toList(), radios, gps, entries = folded, anchors = builtAnchors),
         omitted,
     )
 }
@@ -747,6 +972,26 @@ fun venueFit(
         }
         val weightRadius = radius.coerceAtLeast(0.5)
         pairs += AnchorPair(radio.bssid, point.first, point.second, radio.x, radio.y, 1.0 / (weightRadius * weightRadius), "ap")
+    }
+    val candidateAnchors = if (use.entries.isNotEmpty()) anchorPoints(use.entries, levelId) else use.anchors
+    for (anchor in candidateAnchors) {
+        if (!isAnchorEligible(anchor)) continue
+        for (line in lines) {
+            if (line.type != "mark" || !onLevelTime(line, levelId, query)) continue
+            if (!matchVenueAnchor(line, anchor)) continue
+            val placed = placeSample(line) ?: continue
+            val weightRadius = max(anchor.radiusM, 0.5)
+            pairs += AnchorPair(
+                anchor.id.ifEmpty { anchor.name },
+                placed.x,
+                placed.y,
+                anchor.x,
+                anchor.y,
+                1.0 / (weightRadius * weightRadius),
+                "tag",
+            )
+            break
+        }
     }
     pairs += venueGpsPairs(use, lines, levelId, query, gpsLimitM)
     val frames = placedFrames(lines, levelId)
