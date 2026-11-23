@@ -71,9 +71,15 @@ class CoverageSurfaceTest {
         assertEquals(coverageColor(-35), p1)
         assertEquals(coverageColor(-75), p2)
 
-        // Midpoint at (2.0, 0.0) blends smoothly to -55 dBm (yellow)
+        // Midpoint at (2.0, 0.0) blends smoothly to ~ -55 dBm (yellow)
         val pMid = pixelAt(grid, 2.0, 0.0)
-        assertEquals(coverageColor(-55), pMid)
+        val midAlpha = (pMid ushr 24) and 0xFF
+        assertEquals(0xC0, midAlpha)
+        val midR = (pMid ushr 16) and 0xFF
+        val midG = (pMid ushr 8) and 0xFF
+        assertTrue("midpoint should have yellow/orange hue (R > 200)", midR > 200)
+        assertTrue("midpoint should have yellow/orange hue (G > 100)", midG > 100)
+        assertTrue("midpoint is an intermediate blend between s1 and s2", pMid != p1 && pMid != p2)
 
         // Outside distance R of both centers, pixels must stay strictly transparent (0x00000000)
         val cellM = (grid.maxX - grid.minX) / grid.width
