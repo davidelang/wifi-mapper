@@ -493,6 +493,19 @@ class LevelMapTest {
         assertEquals(1, mixedDraw.samples.size)
         assertNull(mixedDraw.samples[0].colorName)
         assertNotNull(mixedDraw.samples[0].blobRssi)
+
+        val contentionHit = contentionForObservations(
+            radioIndex(listOf(scan)),
+            scan.bssids!!,
+            -82,
+            10,
+            "one",
+            emptySet(),
+            emptySet(),
+        )
+        assertNotNull(contentionHit)
+        assertTrue(contentionHit!!.close)
+        assertEquals(2, contentionHit.radios.size)
     }
 
     @Test

@@ -552,3 +552,18 @@
 - Configured light status and navigation bar icons via WindowCompat in applySystemBarInsets() for legibility on light theme under Android 15 edge-to-edge.
 - Replaced mark_card layout_margin with start/top/end margins preserving layout_marginBottom=64dp to sit above Walk bottom controls.
 - Added WalkUiTest regression tests covering all three fixes.
+
+## 2026-11-23 - Merge overlapping coverage circles execution start
+
+- Approved plan: sandbox/plans/merge-overlapping-coverage-circles-20261123-0515-plan.md
+- Work: Replace last-one-wins per-sample canvas.drawCircle with order-independent, footprint-clipped IDW coverage surface cached in world-space Bitmap; suppress non-scan mark open circles in Difference mode; fix Review contention tinting for native Engine.mapOpen walks.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-11-23 - Merge overlapping coverage circles landed
+
+- Plan: sandbox/plans/merge-overlapping-coverage-circles-20261123-0515-plan.md
+- Implemented pure-Kotlin footprint-clipped inverse-distance-weighted (IDW) coverage surface rasterizer in CoverageSurface.kt.
+- Cached world-space Bitmap in LevelMapView for smooth pan/zoom with clean Bitmap recycling on rebuild and view detach.
+- Suppressed hollow DIFF_NONE open circles for non-scan marks when valid filled Difference pixels exist.
+- Fixed Review contention tinting for walks loaded via native Engine.mapOpen (mappedSamples path) using contentionForObservations.
+- Added comprehensive unit tests in CoverageSurfaceTest and LevelMapTest verifying bit-for-bit order independence, footprint clipping, overlap blending, uniform alpha, large-span non-vanishing, and Review contention.

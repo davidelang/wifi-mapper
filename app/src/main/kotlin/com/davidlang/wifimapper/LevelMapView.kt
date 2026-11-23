@@ -63,6 +63,14 @@ class LevelMapView @JvmOverloads constructor(
     private var scaled = false
     private var drawn: Xform? = null
 
+    private var surfaceGrid: CoverageGrid? = null
+    private var surfaceBitmap: Bitmap? = null
+    private var surfaceDrawing: LevelDrawing? = null
+    private var surfaceOverlay: LevelDrawing? = null
+    private var surfaceOverlayTransform: Similarity? = null
+    private var surfaceRadiusM: Double = Double.NaN
+    private var surfaceHasFilled: Boolean = false
+
     private val unanchoredText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(224, 224, 224)
         textSize = dp(11f)
@@ -180,7 +188,9 @@ class LevelMapView @JvmOverloads constructor(
         if (points.isEmpty()) return
         val transform = transform(points)
         drawn = transform
+        ensureSurface(coverageRadius().toDouble())
         drawFloor(canvas, transform)
+        drawCoverageSurface(canvas, transform)
         drawWalk(canvas, transform, drawing, null, line, dot, lastDot = markLast)
         drawWalk(canvas, transform, overlay, overlayTransform, overlayLine, overlayDot, lastDot = true)
         drawEstimates(canvas, transform, drawing.estimates, null)
@@ -299,6 +309,93 @@ class LevelMapView @JvmOverloads constructor(
         return true
     }
 
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        surfaceBitmap?.recycle()
+        surfaceBitmap = null
+        surfaceGrid = null
+        surfaceDrawing = null
+        surfaceOverlay = null
+        surfaceOverlayTransform = null
+        surfaceRadiusM = Double.NaN
+        surfaceHasFilled = false
+    }
+
+    private fun ensureSurface(radiusM: Double) {
+        if (surfaceDrawing === drawing &&
+            surfaceOverlay === overlay &&
+            surfaceOverlayTransform == overlayTransform &&
+            surfaceRadiusM == radiusM
+        ) {
+            return
+        }
+        surfaceBitmap?.recycle()
+        surfaceBitmap = null
+        surfaceGrid = null
+
+        val points = ArrayList<SurfaceSample>(drawing.samples.size + overlay.samples.size)
+        for (sample in drawing.samples) {
+            points.add(
+                SurfaceSample(
+                    x = sample.x,
+                    y = sample.y,
+                    blobRssi = sample.blobRssi,
+                    colorName = sample.colorName,
+                    deltaDb = sample.deltaDb,
+                )
+            )
+        }
+        for (sample in overlay.samples) {
+            val (ox, oy) = overlayTransform.apply(sample.x, sample.y)
+            points.add(
+                SurfaceSample(
+                    x = ox,
+                    y = oy,
+                    blobRssi = sample.blobRssi,
+                    colorName = sample.colorName,
+                    deltaDb = sample.deltaDb,
+                )
+            )
+        }
+
+        val grid = rasterizeCoverageSurface(points, radiusM)
+        surfaceGrid = grid
+        surfaceDrawing = drawing
+        surfaceOverlay = overlay
+        surfaceOverlayTransform = overlayTransform
+        surfaceRadiusM = radiusM
+        surfaceHasFilled = grid != null
+
+        if (grid != null) {
+            surfaceBitmap = Bitmap.createBitmap(
+                grid.pixels,
+                grid.width,
+                grid.height,
+                Bitmap.Config.ARGB_8888,
+            )
+        }
+    }
+
+    private fun drawCoverageSurface(canvas: Canvas, transform: Xform) {
+        val grid = surfaceGrid ?: return
+        val bitmap = surfaceBitmap ?: return
+        val widthPx = grid.width.toFloat()
+        val heightPx = grid.height.toFloat()
+        val src = floatArrayOf(0f, 0f, widthPx, 0f, widthPx, heightPx)
+        val topLeft = transform.toScreen(grid.minX, grid.maxY)
+        val topRight = transform.toScreen(grid.maxX, grid.maxY)
+        val bottomRight = transform.toScreen(grid.maxX, grid.minY)
+        val dst = floatArrayOf(
+            topLeft.first, topLeft.second,
+            topRight.first, topRight.second,
+            bottomRight.first, bottomRight.second,
+        )
+        val matrix = Matrix()
+        if (matrix.setPolyToPoly(src, 0, dst, 0, 3)) {
+            canvas.drawBitmap(bitmap, matrix, imagePaint)
+        }
+    }
+
     private fun drawFloor(canvas: Canvas, transform: Xform) {
         val plan = floor ?: return
         if (plan.hidden) return
@@ -337,24 +434,15 @@ class LevelMapView @JvmOverloads constructor(
         for (sample in samples) {
             if (!walkCirclePaints(sample)) continue
             val name = sample.colorName
-            val rssi = sample.blobRssi
-            val world = worldOf(sample, sim)
-            val (sx, sy) = transform.toScreen(world.first, world.second)
-            val radius = transform.scale * coverageRadius()
             if (name == DIFF_NONE) {
+                if (surfaceHasFilled && sample.blobRssi == null && sample.heard.isEmpty()) {
+                    continue
+                }
+                val world = worldOf(sample, sim)
+                val (sx, sy) = transform.toScreen(world.first, world.second)
+                val radius = transform.scale * coverageRadius()
                 canvas.drawCircle(sx, sy, radius, openCircle)
-                continue
             }
-            blob.color = when (name) {
-                DIFF_BETTER -> (0xA0 shl 24) or 0x1565C0
-                DIFF_WORSE -> (0xA0 shl 24) or 0xC62828
-                DIFF_SAME -> (0xA0 shl 24) or 0x757575
-                CONTEND_FLOOR -> (0xC0 shl 24) or 0x3949AB
-                CONTEND_MARGIN -> (0xC0 shl 24) or 0xC2185B
-                null -> coverageColor(rssi!!)
-                else -> blobColor(name)
-            }
-            canvas.drawCircle(sx, sy, radius, blob)
         }
         val labeled = HashSet<String>()
         val word = S("unanchored")

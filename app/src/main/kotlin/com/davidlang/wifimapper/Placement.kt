@@ -181,6 +181,26 @@ fun contentionOf(
     )
 }
 
+internal fun contentionForObservations(
+    radios: RadioGroups,
+    observations: List<BssidObs>,
+    floorDbm: Int,
+    marginDb: Int,
+    ssidFocus: String?,
+    hiddenSsids: Set<String>,
+    hiddenBssids: Set<String>,
+): ContentionHit? {
+    return contentionUsing(
+        radios,
+        observations,
+        floorDbm,
+        marginDb,
+        ssidFocus,
+        hiddenSsids,
+        hiddenBssids,
+    )
+}
+
 private fun contentionUsing(
     radios: RadioGroups,
     observations: List<BssidObs>,

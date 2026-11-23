@@ -786,7 +786,7 @@ class LevelMapActivity : Activity() {
                 filters.hiddenBssids,
             )
         }
-        return withMappedScans(source, shown, levelId, filters, useStoredMap, stored)
+        return withMappedScans(source, shown, levelId, filters, useStoredMap, stored, contention, floorDbm, marginDb, focus)
     }
 
     private fun withMappedScans(
@@ -796,6 +796,10 @@ class LevelMapActivity : Activity() {
         filters: MapQuery,
         useStoredMap: Boolean,
         stored: PlacementIndex?,
+        contention: Boolean = false,
+        floorDbm: Int = CONTENTION_FLOOR_DBM,
+        marginDb: Int = CONTENTION_MARGIN_DB,
+        focus: String? = null,
     ): LevelDrawing {
         val handle = when {
             source === lines && mapHandle != 0L -> mapHandle
@@ -804,7 +808,7 @@ class LevelMapActivity : Activity() {
         }
         val limit = if (handle == mapHandle) scanGeneration else Int.MAX_VALUE
         val index = if (useStoredMap) stored ?: openedIndex else null
-        val extra = mappedSamples(handle, levelId, filters, limit, index)
+        val extra = mappedSamples(handle, levelId, filters, limit, index, source, contention, floorDbm, marginDb, focus)
         if (extra.isEmpty()) return drawn
         return drawn.copy(samples = extra + drawn.samples)
     }
@@ -815,6 +819,11 @@ class LevelMapActivity : Activity() {
         query: MapQuery,
         limit: Int,
         index: PlacementIndex?,
+        source: List<RecordedLine> = emptyList(),
+        contention: Boolean = false,
+        floorDbm: Int = CONTENTION_FLOOR_DBM,
+        marginDb: Int = CONTENTION_MARGIN_DB,
+        focus: String? = null,
     ): List<MapSample> {
         val bytes = com.davidlang.walkformat.Engine.mapPoses(handle, limit) ?: return emptyList()
         val grouped = LinkedHashMap<Int, MutableList<MappedPose>>()
@@ -824,6 +833,7 @@ class LevelMapActivity : Activity() {
             if (query.toUtcMs != null && row.utcMs > query.toUtcMs) continue
             grouped.getOrPut(row.seq) { ArrayList() }.add(row)
         }
+        val radios = if (contention && focus != null) radioIndex(source) else null
         val out = ArrayList<MapSample>()
         for ((seq, group) in grouped) {
             val head = group[0]
@@ -852,6 +862,21 @@ class LevelMapActivity : Activity() {
                 else -> PlaceFrame.CAMERA
             }
             val unanchored = placement == null || (placement.into ?: INTO_WALK) != INTO_VENUE
+            val hit = if (radios != null && focus != null) {
+                contentionForObservations(
+                    radios,
+                    observations,
+                    floorDbm,
+                    marginDb,
+                    focus,
+                    query.hiddenSsids,
+                    query.hiddenBssids,
+                )
+            } else {
+                null
+            }
+            val mark = hit?.let { if (it.close) CONTEND_MARGIN else CONTEND_FLOOR }
+            val contenders = hit?.radios ?: emptyList()
             out += MapSample(
                 seq = seq,
                 x = x,
@@ -863,6 +888,8 @@ class LevelMapActivity : Activity() {
                 blobBssid = blob.bssid,
                 heard = observations.map { toHeard(it) }.filter { !hiddenAp(it, query) },
                 association = null,
+                colorName = mark,
+                contenders = contenders,
                 dashed = placement?.grade == GRADE_WEAK,
                 sourceRun = head.run,
                 unanchored = unanchored,
