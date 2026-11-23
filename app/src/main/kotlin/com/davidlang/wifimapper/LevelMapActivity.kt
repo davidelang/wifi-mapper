@@ -125,6 +125,7 @@ class LevelMapActivity : Activity() {
         otherMap.onSample = { detail.text = formatSample(it) }
         levelTitle = findViewById(R.id.level_title)
         levelPick = findViewById(R.id.level_pick)
+        levelPick.styleSpinnerBox()
         legend = findViewById(R.id.legend)
         detail = findViewById(R.id.detail)
         map.follow = false
@@ -150,6 +151,7 @@ class LevelMapActivity : Activity() {
         residualView = findViewById(R.id.align_residual)
         findViewById<Button>(R.id.fit).apply {
             text = S("Fit")
+            styleMapFloating()
             setOnClickListener {
                 map.fit()
                 otherMap.fit()
@@ -169,18 +171,20 @@ class LevelMapActivity : Activity() {
         val toolsPanel = findViewById<View>(R.id.tools_panel)
         findViewById<Button>(R.id.tools).apply {
             text = S("Tools")
+            styleTonal()
             setOnClickListener {
                 toolsPanel.visibility = if (toolsPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
         }
         findViewById<Button>(R.id.tools_close).apply {
             text = S("Close")
+            styleTonal()
             setOnClickListener { toolsPanel.visibility = View.GONE }
         }
         findViewById<Button>(R.id.criteria).apply {
             text = ""
             contentDescription = S("Filter")
-            setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_filter, 0, 0, 0)
+            styleIconButton(R.drawable.ic_filter)
             setOnClickListener { openCriteria() }
         }
         walksView = findViewById(R.id.walks)
@@ -547,7 +551,7 @@ class LevelMapActivity : Activity() {
     private fun caption(text: String): TextView {
         val view = TextView(this)
         view.text = text
-        view.setPadding(0, dp(8), 0, 0)
+        view.styleCaption()
         return view
     }
 
@@ -555,6 +559,7 @@ class LevelMapActivity : Activity() {
         val edit = EditText(this)
         edit.hint = hint
         edit.setSingleLine(true)
+        edit.styleInputBox()
         return edit
     }
 
@@ -574,6 +579,7 @@ class LevelMapActivity : Activity() {
     private fun spinnerView(labels: List<String>): Spinner {
         val view = Spinner(this)
         view.adapter = spinner(labels)
+        view.styleSpinnerBox()
         return view
     }
 
@@ -586,15 +592,24 @@ class LevelMapActivity : Activity() {
     }
 
 
+    private lateinit var gesturePan: Button
+    private lateinit var gestureMoveWalk: Button
+    private lateinit var gestureMovePlan: Button
+    private lateinit var gesturePin: Button
+
     private fun buildAlign() {
         val parent = findViewById<LinearLayout>(R.id.filters)
         parent.addView(caption(S("Align")), 0)
         gestureCaption = caption(S("Gesture: pan the map"))
         parent.addView(gestureCaption, 1)
-        parent.addView(button(S("Pan")) { setGesture(LevelMapView.Gesture.PAN) }, 2)
-        parent.addView(button(S("Move this walk")) { setGesture(LevelMapView.Gesture.MOVE_WALK) }, 3)
-        parent.addView(button(S("Move the floor plan")) { setGesture(LevelMapView.Gesture.MOVE_PLAN) }, 4)
-        parent.addView(button(S("Pin a point")) { setGesture(LevelMapView.Gesture.PIN) }, 5)
+        gesturePan = button(S("Pan")) { setGesture(LevelMapView.Gesture.PAN) }
+        parent.addView(gesturePan, 2)
+        gestureMoveWalk = button(S("Move this walk")) { setGesture(LevelMapView.Gesture.MOVE_WALK) }
+        parent.addView(gestureMoveWalk, 3)
+        gestureMovePlan = button(S("Move the floor plan")) { setGesture(LevelMapView.Gesture.MOVE_PLAN) }
+        parent.addView(gestureMovePlan, 4)
+        gesturePin = button(S("Pin a point")) { setGesture(LevelMapView.Gesture.PIN) }
+        parent.addView(gesturePin, 5)
         parent.addView(button(S("Align another walk")) { pickWalk() }, 6)
         movingLevelPick = spinnerView(emptyList())
         movingLevelPick.onItemSelectedListener = changeListener {
@@ -633,8 +648,8 @@ class LevelMapActivity : Activity() {
         moveDegrees.addTextChangedListener(watcher)
         moveScale.addTextChangedListener(watcher)
         writeMoveFields()
-        parent.addView(button(S("Propose from anchors")) { propose() }, 19)
-        parent.addView(button(S("Save map points")) { saveMapPoints() }, 20)
+        parent.addView(button(S("Propose from anchors")) { propose() }.apply { stylePrimary() }, 19)
+        parent.addView(button(S("Save map points")) { saveMapPoints() }.apply { stylePrimary() }, 20)
         parent.addView(button(S("Import floor plan")) { importFloor() }, 21)
         hideFloor = CheckBox(this)
         hideFloor.text = S("Hide floor plan")
@@ -720,9 +735,10 @@ class LevelMapActivity : Activity() {
             persistMarks()
         }
         parent.addView(buildingBox)
-        parent.addView(button(S("Save building radios")) { saveBuilding() })
+        parent.addView(button(S("Save building radios")) { saveBuilding() }.apply { stylePrimary() })
         parent.addView(button(S("Re-solve with current settings")) { resolveWithCurrentSettings() })
-        parent.addView(button(S("Save placement")) { saveOpenedPlacement() })
+        parent.addView(button(S("Save placement")) { saveOpenedPlacement() }.apply { stylePrimary() })
+        setGesture(map.gesture)
     }
 
     private enum class CompareMode { TOGETHER, BASE, OTHER, BESIDE, DIFFERENCE }
@@ -1017,6 +1033,7 @@ class LevelMapActivity : Activity() {
     private fun button(label: String, click: () -> Unit): Button {
         return Button(this).apply {
             text = label
+            styleTonal()
             setOnClickListener { click() }
         }
     }
@@ -1092,6 +1109,12 @@ class LevelMapActivity : Activity() {
             LevelMapView.Gesture.MOVE_WALK -> S("Gesture: move this walk")
             LevelMapView.Gesture.MOVE_PLAN -> S("Gesture: move the floor plan")
             LevelMapView.Gesture.PIN -> S("Gesture: pin a point")
+        }
+        if (::gesturePan.isInitialized) {
+            gesturePan.styleTonal(active = (next == LevelMapView.Gesture.PAN))
+            gestureMoveWalk.styleTonal(active = (next == LevelMapView.Gesture.MOVE_WALK))
+            gestureMovePlan.styleTonal(active = (next == LevelMapView.Gesture.MOVE_PLAN))
+            gesturePin.styleTonal(active = (next == LevelMapView.Gesture.PIN))
         }
     }
 

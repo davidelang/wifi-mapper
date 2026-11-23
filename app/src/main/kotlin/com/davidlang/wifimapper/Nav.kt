@@ -4,12 +4,13 @@ import android.app.Activity
 import android.content.Intent
 import android.view.View
 import android.widget.Button
+import android.widget.TextView
 
 internal fun Activity.wireDrawer() {
+    findViewById<TextView>(R.id.nav_title)?.text = S("Wi-Fi Mapper")
     findViewById<Button>(R.id.nav_menu).apply {
-        text = ""
+        styleIconButton(R.drawable.ic_menu)
         contentDescription = S("Menu")
-        setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_menu, 0, 0, 0)
         setOnClickListener { openDrawer() }
     }
     findViewById<Button>(R.id.nav_prepare).apply {
@@ -43,6 +44,22 @@ internal fun Activity.wireDrawer() {
         }
     }
     findViewById<View>(R.id.drawer_scrim).setOnClickListener { closeDrawer() }
+    val initialPage = when (this) {
+        is LevelMapActivity -> "review"
+        is HelpActivity -> "help"
+        is AboutActivity -> "about"
+        else -> "walk"
+    }
+    highlightNavDrawer(initialPage)
+}
+
+internal fun Activity.highlightNavDrawer(activePage: String) {
+    findViewById<Button>(R.id.nav_walk)?.styleNavItem(activePage == "walk")
+    findViewById<Button>(R.id.nav_prepare)?.styleNavItem(activePage == "prepare")
+    findViewById<Button>(R.id.nav_review)?.styleNavItem(activePage == "review")
+    findViewById<Button>(R.id.nav_settings)?.styleNavItem(activePage == "settings")
+    findViewById<Button>(R.id.nav_help)?.styleNavItem(activePage == "help")
+    findViewById<Button>(R.id.nav_about)?.styleNavItem(activePage == "about")
 }
 
 internal fun Activity.openDrawer() {
@@ -57,6 +74,7 @@ internal fun Activity.closeDrawer() {
 
 private fun Activity.goPage(page: String) {
     closeDrawer()
+    highlightNavDrawer(page)
     when (page) {
         "review" -> {
             if (this is LevelMapActivity) return

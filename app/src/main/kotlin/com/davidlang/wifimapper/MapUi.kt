@@ -186,6 +186,7 @@ fun addSolverSettings(context: Context, parent: LinearLayout) {
     fun caption(text: String): TextView = captionOf(context, text)
     fun placeField(start: Double, apply: (Double) -> Unit): EditText {
         val edit = EditText(context)
+        edit.styleInputBox()
         edit.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         edit.setText(trimCoverageNumber(start))
         edit.addTextChangedListener(after { text ->
@@ -197,6 +198,7 @@ fun addSolverSettings(context: Context, parent: LinearLayout) {
     }
     fun signedField(start: Double, apply: (Double) -> Unit): EditText {
         val edit = EditText(context)
+        edit.styleInputBox()
         edit.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
         edit.setText(trimCoverageNumber(start))
         edit.addTextChangedListener(after { text ->
@@ -206,7 +208,10 @@ fun addSolverSettings(context: Context, parent: LinearLayout) {
         })
         return edit
     }
-    parent.addView(caption(S("Placement")))
+    parent.addView(TextView(context).apply {
+        text = S("Placement")
+        styleSectionTitle()
+    })
     parent.addView(caption(S("Use a GPS fix within")))
     parent.addView(placeField(WalkSettings.gpsAnchorAccuracyM(context)) { WalkSettings.setGpsAnchorAccuracyM(context, it) })
     parent.addView(caption(S("meters")))
@@ -261,7 +266,7 @@ private fun spinnerOf(activity: Activity, labels: List<String>): Spinner {
 private fun captionOf(context: Context, text: String): TextView {
     val view = TextView(context)
     view.text = text
-    view.setPadding(0, (8 * context.resources.displayMetrics.density).toInt(), 0, 0)
+    view.styleCaption()
     return view
 }
 
@@ -281,11 +286,14 @@ private fun after(apply: (String) -> Unit) = object : TextWatcher {
 private fun hiddenRow(context: Context, name: String, unhide: () -> Unit): LinearLayout {
     val row = LinearLayout(context)
     row.orientation = LinearLayout.HORIZONTAL
+    row.gravity = android.view.Gravity.CENTER_VERTICAL
     val label = TextView(context)
     label.text = name
+    label.setTextColor(UiColors.TEXT_PRIMARY)
     label.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     val button = Button(context)
     button.text = S("Unhide")
+    button.styleTonal()
     button.setOnClickListener { unhide() }
     row.addView(label)
     row.addView(button)

@@ -580,3 +580,21 @@
 - Configured release build type in app/build.gradle.kts with isMinifyEnabled = true, isShrinkResources = true, proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"), and ndk { debugSymbolLevel = "SYMBOL_TABLE" }.
 - Created app/proguard-rules.pro keeping com.davidlang.walkformat.Engine and its native methods intact, plus SourceFile and LineNumberTable attributes.
 - Added WalkUiTest.releaseMinifyKeepsEngineJniBindings regression test verifying release R8 configuration, proguard keep rules, and bidirectional correspondence of all 35 JNI bindings between native/walkengine/walk_jni.c and Engine.kt.
+
+## 2026-11-23 - Modernize app look and feel to Material 3 execution start
+
+- Approved plan: sandbox/plans/modernize-ui-look-and-feel-20261123-0600-plan.md
+- Work: Replace Android 5.0 flat gray widgets with a cohesive Material 3 visual system across Walk, Prepare, Settings, Review, Navigation Drawer, Filter dialogs, DGPS, Help, About, and Manual while preserving all view IDs, widget classes, user strings, and test contracts.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-11-23 - Modernize app look and feel landed
+
+- Plan: sandbox/plans/modernize-ui-look-and-feel-20261123-0600-plan.md
+- Created AppTheme in app/src/main/res/values/styles.xml extending Theme.DeviceDefault.Light.NoActionBar with Material 3 palette and allCaps = false.
+- Created XML shape drawables in app/src/main/res/drawable/ for rounded cards (bg_card, bg_floating_card), dark-glass map HUD pills (bg_hud_pill), outlined input boxes (bg_input_box), and top app bars (bg_top_bar).
+- Implemented central UiStyle.kt providing programmatic styling for primary, danger, warning, tonal, dark-glass map floating, compact 44dp icon, nav item buttons, outlined input boxes, styled spinners, and typography helpers.
+- Updated nav_drawer.xml and Nav.kt with app header title, section divider, compact 44dp icon button on nav_menu, and active-destination pill highlights.
+- Modernized recording.xml and RecordingActivity.kt with dark-glass map HUD pills, rounded floating cards, semantic Start/Stop/Pause buttons, and card-grouped Prepare and Settings forms with 3-column thresholds.
+- Modernized level_map.xml, LevelMapActivity.kt, WalkTransfer.kt, and MapUi.kt with top app bar, floating Fit pill, bottom HUD pill, 2x2 walk action grid, and active gesture button highlighting in Review Tools.
+- Modernized DgpsActivity.kt, AboutActivity.kt, HelpActivity.kt, and ManualActivity.kt with consistent top app bars, rounded content cards, and styled action buttons.
+- Added WalkUiTest.modernThemeAndUiStyleApplied unit test verifying AppTheme, allCaps = false, and UiStyle helper contracts.

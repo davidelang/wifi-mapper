@@ -16,6 +16,12 @@ class HelpActivity : Activity() {
         setContentView(R.layout.help)
         applySystemBarInsets()
         title = S("Help")
+        findViewById<Button>(R.id.back)?.apply {
+            text = S("Back")
+            styleTonal()
+            setOnClickListener { finish() }
+        }
+        findViewById<TextView>(R.id.app_bar_title)?.text = S("Help")
         findViewById<TextView>(R.id.title).text = S("Help")
         findViewById<TextView>(R.id.body).text = listOf(
             S("A run records the current level."),
@@ -30,12 +36,14 @@ class HelpActivity : Activity() {
         val notice = findViewById<TextView>(R.id.notice)
         findViewById<Button>(R.id.send_report).apply {
             text = S("Send debug report")
+            stylePrimary()
             setOnClickListener {
                 if (sendDebugReport()) notice.text = "" else notice.text = S("No email app was found.")
             }
         }
         findViewById<Button>(R.id.open_manual).apply {
             text = S("Manual")
+            styleTonal()
             setOnClickListener {
                 startActivity(
                     Intent(this@HelpActivity, ManualActivity::class.java)

@@ -42,10 +42,11 @@ class DgpsActivity : Activity() {
         edit.hint = hintText
         edit.inputType = inputType
         edit.setSingleLine(true)
-        edit.setTextColor(0xFF111111.toInt())
-        edit.setHintTextColor(0xFF666666.toInt())
-        val pad = (10 * resources.displayMetrics.density).toInt()
-        edit.setPadding(pad, pad, pad, pad)
+        edit.setTextColor(UiColors.TEXT_PRIMARY)
+        edit.setHintTextColor(UiColors.TEXT_MUTED)
+        val padH = (12 * resources.displayMetrics.density).toInt()
+        val padV = (10 * resources.displayMetrics.density).toInt()
+        edit.setPadding(padH, padV, padH, padV)
         val lp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -56,8 +57,8 @@ class DgpsActivity : Activity() {
         val border = GradientDrawable()
         border.setColor(0xFFFFFFFF.toInt())
         val stroke = (1 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
-        val radius = 4 * resources.displayMetrics.density
-        border.setStroke(stroke, 0xFF888888.toInt())
+        val radius = 10 * resources.displayMetrics.density
+        border.setStroke(stroke, UiColors.BORDER)
         border.cornerRadius = radius
         edit.background = border
         return edit
@@ -98,6 +99,7 @@ class DgpsActivity : Activity() {
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(pad, pad, pad, pad)
         val scroll = android.widget.ScrollView(this)
+        scroll.setBackgroundColor(UiColors.BACKGROUND)
         scroll.addView(root)
         setContentView(scroll)
         root.addView(button(S("Back")) { finish() })
@@ -383,6 +385,14 @@ class DgpsActivity : Activity() {
     private fun button(label: String, onClick: () -> Unit): Button {
         val view = Button(this)
         view.text = label
+        view.styleTonal()
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        )
+        val margin = (4 * resources.displayMetrics.density).toInt()
+        lp.setMargins(0, margin, 0, margin)
+        view.layoutParams = lp
         view.setOnClickListener { onClick() }
         return view
     }
@@ -390,7 +400,7 @@ class DgpsActivity : Activity() {
     private fun caption(label: String): TextView {
         val view = TextView(this)
         view.text = label
-        view.setPadding(0, (8 * resources.displayMetrics.density).toInt(), 0, 0)
+        view.styleCaption()
         return view
     }
 

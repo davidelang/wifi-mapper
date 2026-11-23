@@ -161,15 +161,24 @@ class RecordingActivity : Activity() {
         findViewById<TextView>(R.id.marks_caption).text = S("Marks")
         levelLabel.hint = S("Label")
         markLabel.hint = S("Label")
+        levelLabel.styleInputBox()
+        markLabel.styleInputBox()
+        levels.styleSpinnerBox()
+        venuePick.styleSpinnerBox()
+        markBssidPick.styleSpinnerBox()
         wireDrawer()
         findViewById<Button>(R.id.use_level).apply {
             text = S("Use this level")
+            stylePrimary()
             setOnClickListener { useLevel() }
         }
         startStop = findViewById(R.id.start)
+        startStop.stylePrimary()
         pauseWalk = findViewById(R.id.pause_walk)
+        pauseWalk.styleWarning()
         newWalk = findViewById(R.id.new_walk)
         newWalk.text = S("New walk")
+        newWalk.styleTonal()
         startStop.setOnClickListener {
             when {
                 app.recorder.openRunId != null -> {
@@ -194,16 +203,19 @@ class RecordingActivity : Activity() {
         }
         findViewById<Button>(R.id.mark).apply {
             text = S("Mark")
+            styleTonal()
             setOnClickListener {
                 markCard.visibility = if (markCard.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
         }
         findViewById<Button>(R.id.mark_save).apply {
             text = S("Save mark")
+            stylePrimary()
             setOnClickListener { mark() }
         }
         markScanQr = findViewById(R.id.mark_scan_qr)
         markScanQr.text = S("Scan QR")
+        markScanQr.styleTonal()
         markScanQr.setOnClickListener { startQrScan() }
         qrScanCard = findViewById(R.id.qr_scan_card)
         qrScanCaption = findViewById(R.id.qr_scan_caption)
@@ -211,15 +223,17 @@ class RecordingActivity : Activity() {
         qrPreview = findViewById(R.id.qr_preview)
         qrCancel = findViewById(R.id.qr_cancel)
         qrCancel.text = S("Cancel")
+        qrCancel.styleTonal()
         qrCancel.setOnClickListener { stopQrScan() }
         findViewById<Button>(R.id.blank).apply {
             text = S("Blank the screen")
+            styleTonal()
             setOnClickListener { setBlank(true) }
         }
         findViewById<Button>(R.id.criteria).apply {
             text = ""
             contentDescription = S("Filter")
-            setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_filter, 0, 0, 0)
+            styleIconButton(R.drawable.ic_filter)
             setOnClickListener { openCriteria() }
         }
         gpsOn = findViewById(R.id.gps_on)
@@ -248,6 +262,7 @@ class RecordingActivity : Activity() {
         attemptsBox.setOnCheckedChangeListener { _, checked -> WalkSettings.setRecordAttempts(this, checked) }
         findViewById<TextView>(R.id.channel_plan_caption).text = S("Channel plan")
         val planMode = findViewById<Spinner>(R.id.channel_plan_mode)
+        planMode.styleSpinnerBox()
         val planAdapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
@@ -275,6 +290,7 @@ class RecordingActivity : Activity() {
         }
         val planCountry = findViewById<EditText>(R.id.channel_plan_country)
         planCountry.hint = S("Country")
+        planCountry.styleInputBox()
         planCountry.setText(WalkSettings.channelPlanCountry(this))
         planCountry.setOnFocusChangeListener { _, hasFocus ->
             if (!hasFocus) {
@@ -359,10 +375,13 @@ class RecordingActivity : Activity() {
         findViewById<TextView>(R.id.contention_margin_caption).text = S("Contention margin")
         val floorEdit = findViewById<EditText>(R.id.contention_floor)
         val marginEdit = findViewById<EditText>(R.id.contention_margin)
+        floorEdit.styleInputBox()
+        marginEdit.styleInputBox()
         floorEdit.setText(WalkSettings.contentionFloor(this).toString())
         marginEdit.setText(WalkSettings.contentionMargin(this).toString())
         findViewById<Button>(R.id.apply_contention).apply {
             text = S("Use this floor and margin")
+            styleTonal()
             setOnClickListener {
                 val floor = floorEdit.text?.toString()?.trim()?.toIntOrNull()
                 val margin = marginEdit.text?.toString()?.trim()?.toIntOrNull()
@@ -378,6 +397,7 @@ class RecordingActivity : Activity() {
         }
         findViewById<Button>(R.id.open_dgps).apply {
             text = S("DGPS/NTRIP")
+            stylePrimary()
             setOnClickListener { startActivity(Intent(this@RecordingActivity, DgpsActivity::class.java)) }
         }
         addSolverSettings(this, findViewById(R.id.settings_solver))
@@ -386,6 +406,7 @@ class RecordingActivity : Activity() {
         findViewById<TextView>(R.id.startup_title).text = S("Some checks failed.")
         findViewById<Button>(R.id.startup_continue).apply {
             text = S("Continue")
+            stylePrimary()
             setOnClickListener {
                 checksContinued = true
                 hideStartupChecks()
@@ -1249,6 +1270,11 @@ class RecordingActivity : Activity() {
             finished -> S("Continue")
             else -> S("Start")
         }
+        if (recording) {
+            startStop.styleDanger()
+        } else {
+            startStop.stylePrimary()
+        }
         pauseWalk.visibility = if (recording) View.VISIBLE else View.GONE
         pauseWalk.text = if (paused) S("Continue") else S("Pause")
         newWalk.visibility = if (finished) View.VISIBLE else View.GONE
@@ -1343,16 +1369,22 @@ class RecordingActivity : Activity() {
         mapLegend = findViewById(R.id.map_legend)
         mapDetail = findViewById(R.id.map_detail)
         followButton = findViewById(R.id.follow_map)
+        followButton.styleMapFloating()
         hiddenList = findViewById(R.id.hidden_list)
         thresholdGreen = findViewById(R.id.threshold_green)
         thresholdYellow = findViewById(R.id.threshold_yellow)
         thresholdOrange = findViewById(R.id.threshold_orange)
+        thresholdGreen.styleInputBox()
+        thresholdYellow.styleInputBox()
+        thresholdOrange.styleInputBox()
         findViewById<TextView>(R.id.thresholds_caption).text = S("Thresholds")
         findViewById<TextView>(R.id.hidden_caption).text = S("Hidden")
         val hideSsid = findViewById<EditText>(R.id.hide_ssid)
         hideSsid.hint = S("SSID")
+        hideSsid.styleInputBox()
         findViewById<Button>(R.id.hide_ssid_button).apply {
             text = S("Hide SSID")
+            styleTonal()
             setOnClickListener {
                 WalkSettings.hideSsid(this@RecordingActivity, hideSsid.text?.toString().orEmpty())
                 hideSsid.setText("")
@@ -1362,8 +1394,10 @@ class RecordingActivity : Activity() {
         }
         val hideBssid = findViewById<EditText>(R.id.hide_bssid)
         hideBssid.hint = S("BSSID")
+        hideBssid.styleInputBox()
         findViewById<Button>(R.id.hide_bssid_button).apply {
             text = S("Hide BSSID")
+            styleTonal()
             setOnClickListener {
                 WalkSettings.hideBssid(this@RecordingActivity, hideBssid.text?.toString().orEmpty())
                 hideBssid.setText("")
@@ -1374,6 +1408,7 @@ class RecordingActivity : Activity() {
         if (saved != null) following = saved.getBoolean("follow", true)
         atApButton = findViewById(R.id.at_ap)
         atApButton.text = S("I am at an AP")
+        atApButton.styleTonal()
         atApButton.setOnClickListener { atAp() }
         atApCard = findViewById(R.id.at_ap_card)
         atApFound = findViewById(R.id.at_ap_found)
@@ -1382,8 +1417,11 @@ class RecordingActivity : Activity() {
         atApLeave = findViewById(R.id.at_ap_leave)
         atApOthers = findViewById(R.id.at_ap_others)
         atApConfirm.text = S("Confirm")
+        atApConfirm.stylePrimary()
         atApReject.text = S("Reject")
+        atApReject.styleTonal()
         atApLeave.text = S("Leave")
+        atApLeave.styleTonal()
         findViewById<TextView>(R.id.lldp_note).text = if (lldpNeighborOnSdk()) {
             ""
         } else {
@@ -1391,6 +1429,7 @@ class RecordingActivity : Activity() {
         }
         findViewById<Button>(R.id.fit_map).apply {
             text = S("Fit")
+            styleMapFloating()
             setOnClickListener {
                 following = false
                 followButton.text = S("Follow")
@@ -1412,6 +1451,7 @@ class RecordingActivity : Activity() {
         }
         findViewById<Button>(R.id.apply_thresholds).apply {
             text = S("Use these thresholds")
+            styleTonal()
             setOnClickListener {
                 val next = readThresholds(thresholdGreen, thresholdYellow, thresholdOrange)
                 if (next == null) {
@@ -1799,6 +1839,7 @@ class RecordingActivity : Activity() {
     private fun bindTimeout(captionId: Int, spinnerId: Int, caption: String, choices: List<Long>, current: Long, save: (Long) -> Unit) {
         findViewById<TextView>(captionId).text = caption
         val spinner = findViewById<Spinner>(spinnerId)
+        spinner.styleSpinnerBox()
         val labels = choices.map { S("%1\$d s", (it / 1000L).toInt()) }
         val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
@@ -1842,6 +1883,7 @@ class RecordingActivity : Activity() {
         findViewById<View>(R.id.page_prepare).visibility = if (page == "prepare") View.VISIBLE else View.GONE
         findViewById<View>(R.id.page_settings).visibility = if (page == "settings") View.VISIBLE else View.GONE
         closeDrawer()
+        highlightNavDrawer(page)
     }
 
     /** Start is already resumed, so the countdown cannot wait for the next onResume. */

@@ -41,11 +41,18 @@ class CoverageBar @JvmOverloads constructor(
         val widthPx = width.coerceAtLeast(1)
         val steps = (widthPx - 1).coerceAtLeast(1)
         val bottom = height.toFloat()
+        val radius = 6f * resources.displayMetrics.density
+        val path = android.graphics.Path()
+        val rect = android.graphics.RectF(0f, top, widthPx.toFloat(), bottom)
+        path.addRoundRect(rect, radius, radius, android.graphics.Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(path)
         for (x in 0 until widthPx) {
             val rssi = -80.0 + 50.0 * x / steps
             paint.color = coverageColor(rssi.roundToInt())
             canvas.drawLine(x.toFloat(), top, x.toFloat(), bottom, paint)
         }
+        canvas.restore()
         canvas.drawText("-80", 0f, label.textSize, label)
         val end = "-30"
         canvas.drawText(end, widthPx - label.measureText(end), label.textSize, label)
@@ -102,6 +109,7 @@ private fun openSignal(
 ) {
     val layout = paddedColumn(activity)
     val modePick = spinnerOf(activity, listOf(S("All"), S("SSID"), S("BSSID"), S("Band")))
+    modePick.styleSpinnerBox()
     modePick.setSelection(when (filter.mode) {
         ShowMode.SSID -> 1
         ShowMode.BSSID -> 2
@@ -109,8 +117,11 @@ private fun openSignal(
         else -> 0
     })
     val ssidPick = spinnerOf(activity, heard.ssids)
+    ssidPick.styleSpinnerBox()
     val bssidPick = spinnerOf(activity, heard.radios.map { radioLabel(it) })
+    bssidPick.styleSpinnerBox()
     val bandPick = spinnerOf(activity, listOf(S("2.4 GHz"), S("5 GHz"), S("6 GHz")))
+    bandPick.styleSpinnerBox()
     val ssidAt = heard.ssids.indexOf(filter.ssid)
     if (ssidAt >= 0) ssidPick.setSelection(ssidAt)
     val bssidAt = heard.radios.indexOfFirst { it.bssid.equals(filter.bssid, ignoreCase = true) }
@@ -121,6 +132,7 @@ private fun openSignal(
         else -> 0
     })
     val spacing = EditText(activity)
+    spacing.styleInputBox()
     spacing.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
     spacing.setText(trimCoverageNumber(WalkSettings.walkSpacingM(activity)))
     layout.addView(modePick)
@@ -178,6 +190,7 @@ private fun openRadio(
 ) {
     val layout = paddedColumn(activity)
     val channel = EditText(activity)
+    channel.styleInputBox()
     channel.inputType = InputType.TYPE_CLASS_NUMBER
     channel.hint = S("Channel")
     channel.setText(filter.channel)
@@ -188,7 +201,9 @@ private fun openRadio(
     layout.addView(captionOf(activity, S("Generation")))
     val generations = checks(activity, layout, FILTER_GENERATIONS, filter.generations)
     val from = signedNumber(activity, filter.rssiFrom)
+    from.styleInputBox()
     val to = signedNumber(activity, filter.rssiTo)
+    to.styleInputBox()
     layout.addView(captionOf(activity, S("RSSI from")))
     layout.addView(from)
     layout.addView(captionOf(activity, S("RSSI to")))
@@ -254,6 +269,7 @@ private fun openTime(
         layout.addView(toLabel)
     }
     val min = EditText(activity)
+    min.styleInputBox()
     min.inputType = InputType.TYPE_CLASS_NUMBER
     min.hint = S("Minimum samples")
     min.setText(filter.minSamples)
@@ -279,17 +295,26 @@ private fun sectionDialog(
     onBack: () -> Unit,
     onApply: () -> Unit,
 ) {
-    AlertDialog.Builder(activity)
+    val dialog = AlertDialog.Builder(activity)
         .setTitle(title)
         .setView(layout)
         .setNegativeButton(S("Back")) { _, _ -> onBack() }
         .setPositiveButton(S("Apply")) { _, _ -> onApply() }
-        .show()
+        .create()
+    dialog.setOnShowListener {
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.stylePrimary()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.styleTonal()
+    }
+    dialog.show()
 }
 
 private fun sectionButton(activity: Activity, label: String, onClick: () -> Unit): Button {
     val button = Button(activity)
     button.text = label
+    button.styleTonal()
+    val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+    lp.bottomMargin = (8 * activity.resources.displayMetrics.density).toInt()
+    button.layoutParams = lp
     button.setOnClickListener { onClick() }
     return button
 }

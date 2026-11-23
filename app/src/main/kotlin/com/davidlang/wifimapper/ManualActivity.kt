@@ -23,12 +23,19 @@ class ManualActivity : Activity() {
         setContentView(R.layout.manual)
         applySystemBarInsets()
         title = S("Manual")
+        findViewById<Button>(R.id.back)?.apply {
+            text = S("Back")
+            styleTonal()
+            setOnClickListener { finish() }
+        }
+        findViewById<TextView>(R.id.app_bar_title)?.text = S("Manual")
         val body = findViewById<TextView>(R.id.body)
         body.text = readBundledManual() ?: S("The manual could not be read.")
         val section = intent.getStringExtra(MANUAL_SECTION)
         if (!section.isNullOrEmpty()) body.post { scrollToSection(body, section) }
         val language = findViewById<Button>(R.id.language_web)
         language.text = S("This language on the web")
+        language.styleTonal()
         val showLanguage = MANUAL_LANGUAGE_URL.isNotEmpty() && !englishLocale()
         language.visibility = if (showLanguage) View.VISIBLE else View.GONE
         if (showLanguage) {
@@ -36,6 +43,7 @@ class ManualActivity : Activity() {
         }
         val translate = findViewById<Button>(R.id.translate_latest)
         translate.text = S("Translate the latest English")
+        translate.styleTonal()
         val showTranslate = MANUAL_TRANSLATE_URL.isNotEmpty()
         translate.visibility = if (showTranslate) View.VISIBLE else View.GONE
         if (showTranslate) {

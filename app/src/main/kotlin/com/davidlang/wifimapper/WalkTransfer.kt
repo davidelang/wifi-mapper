@@ -41,15 +41,23 @@ internal class WalkTransfer(
                 for (item in listed) {
                     val row = LinearLayout(activity)
                     row.orientation = LinearLayout.HORIZONTAL
+                    row.gravity = android.view.Gravity.CENTER_VERTICAL
+                    val rowLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    rowLp.topMargin = (4 * activity.resources.displayMetrics.density).toInt()
+                    rowLp.bottomMargin = (4 * activity.resources.displayMetrics.density).toInt()
+                    row.layoutParams = rowLp
                     val box = CheckBox(activity)
                     box.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     box.text = item.label
+                    box.textSize = 15f
+                    box.setTextColor(UiColors.TEXT_PRIMARY)
                     box.isChecked = item.key in selected
                     box.setOnCheckedChangeListener { _, checked ->
                         if (checked) selected.add(item.key) else selected.remove(item.key)
                     }
                     val open = Button(activity)
                     open.text = S("Open")
+                    open.stylePrimary()
                     open.setOnClickListener { onOpen?.invoke(item) }
                     row.addView(box)
                     row.addView(open)
@@ -246,18 +254,22 @@ internal class WalkTransfer(
 internal fun Activity.wireWalkButtons(transfer: WalkTransfer, walks: LinearLayout) {
     findViewById<Button>(R.id.export_run).apply {
         text = S("Share")
+        styleTonal()
         setOnClickListener { transfer.share() }
     }
     findViewById<Button>(R.id.delete_walks).apply {
         text = S("Delete")
+        styleDanger()
         setOnClickListener { transfer.delete(walks) }
     }
     findViewById<Button>(R.id.import_run).apply {
         text = S("Import")
+        styleTonal()
         setOnClickListener { transfer.import() }
     }
     findViewById<Button>(R.id.choose_folder).apply {
         text = S("Choose folder")
+        styleTonal()
         setOnClickListener { transfer.chooseFolder() }
     }
     findViewById<View>(R.id.walks_caption).let { caption ->

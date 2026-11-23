@@ -30,15 +30,23 @@ class AboutActivity : Activity() {
         setContentView(R.layout.about)
         applySystemBarInsets()
         title = S("About")
+        findViewById<Button>(R.id.back)?.apply {
+            text = S("Back")
+            styleTonal()
+            setOnClickListener { finish() }
+        }
+        findViewById<TextView>(R.id.app_bar_title)?.text = S("About")
         findViewById<TextView>(R.id.title).text = S("Wi-Fi Mapper")
         findViewById<TextView>(R.id.version).text = S("Version %1\$s", versionName())
         findViewById<TextView>(R.id.body).text = S("The app records a walk on this phone as a file another phone can import.")
         tipButton = findViewById(R.id.tip)
         tipButton.text = S("Tip")
+        tipButton.stylePrimary()
         tipButton.setOnClickListener { onTipClicked() }
         tipChoices = findViewById(R.id.tip_choices)
         findViewById<Button>(R.id.open_manual).apply {
             text = S("Manual")
+            styleTonal()
             setOnClickListener {
                 startActivity(
                     Intent(this@AboutActivity, ManualActivity::class.java)
@@ -142,6 +150,13 @@ class AboutActivity : Activity() {
         for (item in details) {
             val choice = Button(this)
             choice.text = item.name.ifBlank { item.productId }
+            choice.styleTonal()
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            lp.topMargin = (6 * resources.displayMetrics.density).toInt()
+            choice.layoutParams = lp
             choice.setOnClickListener { launchTip(item) }
             tipChoices.addView(choice)
         }

@@ -12,10 +12,12 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:background="@drawable/bg_top_bar"
             android:gravity="center_vertical"
+            android:minHeight="56dp"
             android:orientation="horizontal"
-            android:paddingLeft="4dp"
-            android:paddingRight="8dp">
+            android:paddingStart="8dp"
+            android:paddingEnd="12dp">
 
             <Button
                 android:id="@+id/nav_menu"
@@ -26,13 +28,17 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:orientation="vertical">
+                android:orientation="vertical"
+                android:paddingStart="8dp">
 
                 <TextView
                     android:id="@+id/status"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:maxLines="4" />
+                    android:lineSpacingMultiplier="1.2"
+                    android:maxLines="4"
+                    android:textColor="#1E293B"
+                    android:textSize="13sp" />
             </LinearLayout>
         </LinearLayout>
 
@@ -56,14 +62,18 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_gravity="top|start"
-                    android:layout_margin="8dp"
-                    android:orientation="vertical">
+                    android:layout_margin="12dp"
+                    android:background="@drawable/bg_hud_pill"
+                    android:orientation="vertical"
+                    android:padding="10dp">
 
                     <TextView
                         android:id="@+id/map_level"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:textColor="#FFFFFFFF" />
+                        android:textColor="#FFFFFFFF"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/scan_clock"
@@ -87,13 +97,14 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_gravity="top|end"
-                    android:orientation="vertical"
-                    android:padding="4dp">
+                    android:layout_margin="12dp"
+                    android:orientation="vertical">
 
                     <Button
                         android:id="@+id/follow_map"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" />
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="8dp" />
 
                     <Button
                         android:id="@+id/fit_map"
@@ -106,7 +117,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_gravity="bottom"
-                    android:layout_marginBottom="112dp"
+                    android:layout_marginBottom="120dp"
                     android:background="#CC000000"
                     android:padding="8dp"
                     android:textColor="#FFFFFFFF"
@@ -117,11 +128,11 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_gravity="center"
-                    android:layout_margin="12dp"
-                    android:background="#FFFFFFFF"
-                    android:elevation="6dp"
+                    android:layout_margin="16dp"
+                    android:background="@drawable/bg_floating_card"
+                    android:elevation="8dp"
                     android:orientation="vertical"
-                    android:padding="12dp"
+                    android:padding="16dp"
                     android:visibility="gone">
 
                     <TextView
@@ -132,18 +143,21 @@
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
                         android:orientation="horizontal">
 
                         <Button
                             android:id="@+id/at_ap_confirm"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="4dp"
                             android:layout_weight="1" />
 
                         <Button
                             android:id="@+id/at_ap_reject"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="4dp"
                             android:layout_weight="1" />
 
                         <Button
@@ -157,6 +171,7 @@
                         android:id="@+id/at_ap_others"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
                         android:orientation="vertical" />
                 </LinearLayout>
 
@@ -169,10 +184,10 @@
                     android:layout_marginTop="8dp"
                     android:layout_marginEnd="8dp"
                     android:layout_marginBottom="64dp"
-                    android:background="#FFFFFFFF"
-                    android:elevation="6dp"
+                    android:background="@drawable/bg_floating_card"
+                    android:elevation="8dp"
                     android:orientation="vertical"
-                    android:padding="12dp"
+                    android:padding="16dp"
                     android:visibility="gone">
 
                     <EditText
@@ -184,17 +199,20 @@
                     <Spinner
                         android:id="@+id/mark_bssid"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp" />
 
                     <Button
                         android:id="@+id/mark_save"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp" />
 
                     <Button
                         android:id="@+id/mark_scan_qr"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp" />
 
                     <TextView
                         android:id="@+id/marks_caption"
@@ -219,7 +237,7 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="center"
                     android:layout_margin="16dp"
-                    android:background="#FFFFFFFF"
+                    android:background="@drawable/bg_floating_card"
                     android:elevation="8dp"
                     android:orientation="vertical"
                     android:padding="16dp"
@@ -253,12 +271,14 @@
                     android:layout_width="match_parent"
                     android:layout_height="48dp"
                     android:layout_gravity="bottom"
-                    android:layout_marginBottom="56dp"
-                    android:background="#CC000000"
-                    android:gravity="center_vertical"
+                    android:layout_marginStart="12dp"
+                    android:layout_marginEnd="12dp"
+                    android:layout_marginBottom="64dp"
+                    android:background="@drawable/bg_hud_pill"
+                    android:gravity="center"
                     android:orientation="horizontal"
-                    android:paddingLeft="8dp"
-                    android:paddingRight="8dp">
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp">
 
                     <ImageView
                         android:id="@+id/source_gps_icon"
@@ -298,7 +318,6 @@
                     <TextView
                         android:id="@+id/source_steps"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
                         android:textColor="#FFFFFFFF" />
                 </LinearLayout>
 
@@ -306,45 +325,54 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_gravity="bottom"
-                    android:background="#FFFFFFFF">
+                    android:background="@drawable/bg_top_bar"
+                    android:elevation="4dp">
 
                     <LinearLayout
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:orientation="horizontal">
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="6dp">
 
                         <Button
                             android:id="@+id/start"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp" />
 
                         <Button
                             android:id="@+id/pause_walk"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
                             android:visibility="gone" />
 
                         <Button
                             android:id="@+id/new_walk"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
                             android:visibility="gone" />
 
                         <Button
                             android:id="@+id/at_ap"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
                             android:enabled="false" />
 
                         <Button
                             android:id="@+id/mark"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp" />
 
                         <Button
                             android:id="@+id/blank"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp" />
 
                         <Button
                             android:id="@+id/criteria"
@@ -358,6 +386,7 @@
                 android:id="@+id/page_prepare"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
+                android:background="#F4F6F9"
                 android:visibility="gone">
 
                 <ScrollView
@@ -371,108 +400,143 @@
                         android:orientation="vertical"
                         android:padding="16dp">
 
-                        <TextView
-                            android:id="@+id/level_caption"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
-
-                        <Spinner
-                            android:id="@+id/levels"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
-
-                        <TextView
-                            android:id="@+id/venue_caption"
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:paddingTop="12dp" />
+                            android:layout_marginBottom="12dp"
+                            android:background="@drawable/bg_card"
+                            android:orientation="vertical"
+                            android:padding="16dp">
 
-                        <Spinner
-                            android:id="@+id/venue_files"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
+                            <TextView
+                                android:id="@+id/level_caption"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
 
-                        <EditText
-                            android:id="@+id/level_label"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:inputType="text" />
+                            <Spinner
+                                android:id="@+id/levels"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp" />
 
-                        <Button
-                            android:id="@+id/use_level"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
+                            <TextView
+                                android:id="@+id/venue_caption"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:paddingTop="12dp" />
 
-                        <CheckBox
-                            android:id="@+id/gps_on"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
+                            <Spinner
+                                android:id="@+id/venue_files"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp" />
 
-                        <CheckBox
-                            android:id="@+id/ble_on"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
+                            <EditText
+                                android:id="@+id/level_label"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="12dp"
+                                android:inputType="text" />
 
-                        <CheckBox
-                            android:id="@+id/steps_on"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
+                            <Button
+                                android:id="@+id/use_level"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="12dp" />
+                        </LinearLayout>
 
-                        <CheckBox
-                            android:id="@+id/arcore_on"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
-
-                        <CheckBox
-                            android:id="@+id/uwb_on"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
-
-                        <CheckBox
-                            android:id="@+id/send_position"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
-
-                        <TextView
-                            android:id="@+id/arcore_notice"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
-
-                        <CheckBox
-                            android:id="@+id/record_attempts"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
-
-                        <TextView
-                            android:id="@+id/channel_plan_caption"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
-
-                        <Spinner
-                            android:id="@+id/channel_plan_mode"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
-
-                        <EditText
-                            android:id="@+id/channel_plan_country"
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:inputType="textCapCharacters" />
+                            android:layout_marginBottom="12dp"
+                            android:background="@drawable/bg_card"
+                            android:orientation="vertical"
+                            android:padding="16dp">
 
-                        <TextView
-                            android:id="@+id/channel_plan_groups"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
+                            <CheckBox
+                                android:id="@+id/gps_on"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
 
-                        <CheckBox
-                            android:id="@+id/channel_plan_dfs"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
+                            <CheckBox
+                                android:id="@+id/ble_on"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
 
-                        <CheckBox
-                            android:id="@+id/channel_plan_nonstandard"
+                            <CheckBox
+                                android:id="@+id/steps_on"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
+
+                            <CheckBox
+                                android:id="@+id/arcore_on"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
+
+                            <CheckBox
+                                android:id="@+id/uwb_on"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
+
+                            <CheckBox
+                                android:id="@+id/send_position"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
+
+                            <TextView
+                                android:id="@+id/arcore_notice"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:paddingTop="4dp" />
+
+                            <CheckBox
+                                android:id="@+id/record_attempts"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
+                        </LinearLayout>
+
+                        <LinearLayout
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content" />
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="12dp"
+                            android:background="@drawable/bg_card"
+                            android:orientation="vertical"
+                            android:padding="16dp">
+
+                            <TextView
+                                android:id="@+id/channel_plan_caption"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
+
+                            <Spinner
+                                android:id="@+id/channel_plan_mode"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp" />
+
+                            <EditText
+                                android:id="@+id/channel_plan_country"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:inputType="textCapCharacters" />
+
+                            <TextView
+                                android:id="@+id/channel_plan_groups"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:paddingTop="6dp" />
+
+                            <CheckBox
+                                android:id="@+id/channel_plan_dfs"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
+
+                            <CheckBox
+                                android:id="@+id/channel_plan_nonstandard"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content" />
+                        </LinearLayout>
 
                         <View
                             android:id="@+id/ar_view"
@@ -521,6 +585,7 @@
                 android:id="@+id/page_settings"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
+                android:background="#F4F6F9"
                 android:visibility="gone">
 
                 <LinearLayout
@@ -532,184 +597,255 @@
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="horizontal">
+                        android:layout_marginBottom="12dp"
+                        android:background="@drawable/bg_card"
+                        android:orientation="vertical"
+                        android:padding="16dp">
 
                         <LinearLayout
-                            android:layout_width="0dp"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:orientation="vertical">
+                            android:orientation="horizontal">
 
-                            <TextView
-                                android:id="@+id/scan_timeout_caption"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content" />
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
 
-                            <Spinner
-                                android:id="@+id/scan_timeout"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content" />
+                                <TextView
+                                    android:id="@+id/scan_timeout_caption"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content" />
+
+                                <Spinner
+                                    android:id="@+id/scan_timeout"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:id="@+id/ble_window_caption"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content" />
+
+                                <Spinner
+                                    android:id="@+id/ble_window"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp" />
+                            </LinearLayout>
                         </LinearLayout>
 
-                        <LinearLayout
-                            android:layout_width="0dp"
+                        <TextView
+                            android:id="@+id/rtt_timeout_caption"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:orientation="vertical"
-                            android:paddingStart="8dp">
+                            android:paddingTop="12dp" />
 
-                            <TextView
-                                android:id="@+id/ble_window_caption"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content" />
+                        <Spinner
+                            android:id="@+id/rtt_timeout"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp" />
 
-                            <Spinner
-                                android:id="@+id/ble_window"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content" />
-                        </LinearLayout>
+                        <TextView
+                            android:id="@+id/pause_caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="12dp" />
+
+                        <Spinner
+                            android:id="@+id/pause"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp" />
                     </LinearLayout>
 
-                    <TextView
-                        android:id="@+id/rtt_timeout_caption"
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingTop="8dp" />
+                        android:layout_marginBottom="12dp"
+                        android:background="@drawable/bg_card"
+                        android:orientation="vertical"
+                        android:padding="16dp">
 
-                    <Spinner
-                        android:id="@+id/rtt_timeout"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
+                        <TextView
+                            android:id="@+id/thresholds_caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
 
-                    <TextView
-                        android:id="@+id/pause_caption"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="8dp" />
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
 
-                    <Spinner
-                        android:id="@+id/pause"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
+                            <EditText
+                                android:id="@+id/threshold_green"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:inputType="numberSigned" />
 
-                    <TextView
-                        android:id="@+id/thresholds_caption"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="12dp" />
+                            <EditText
+                                android:id="@+id/threshold_yellow"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:inputType="numberSigned" />
 
-                    <EditText
-                        android:id="@+id/threshold_green"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="numberSigned" />
+                            <EditText
+                                android:id="@+id/threshold_orange"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:inputType="numberSigned" />
+                        </LinearLayout>
 
-                    <EditText
-                        android:id="@+id/threshold_yellow"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="numberSigned" />
-
-                    <EditText
-                        android:id="@+id/threshold_orange"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="numberSigned" />
-
-                    <Button
-                        android:id="@+id/apply_thresholds"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
-
-                    <TextView
-                        android:id="@+id/contention_floor_caption"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="12dp" />
-
-                    <EditText
-                        android:id="@+id/contention_floor"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="numberSigned" />
-
-                    <TextView
-                        android:id="@+id/contention_margin_caption"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
-
-                    <EditText
-                        android:id="@+id/contention_margin"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="number" />
-
-                    <Button
-                        android:id="@+id/apply_contention"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
-
-                    <CheckBox
-                        android:id="@+id/contention_tint"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
-
-                    <CheckBox
-                        android:id="@+id/nfc_locations"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
-
-                    <TextView
-                        android:id="@+id/hidden_caption"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="12dp" />
-
-                    <EditText
-                        android:id="@+id/hide_ssid"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="text" />
-
-                    <Button
-                        android:id="@+id/hide_ssid_button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
-
-                    <EditText
-                        android:id="@+id/hide_bssid"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="text" />
-
-                    <Button
-                        android:id="@+id/hide_bssid_button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
+                        <Button
+                            android:id="@+id/apply_thresholds"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp" />
+                    </LinearLayout>
 
                     <LinearLayout
-                        android:id="@+id/hidden_list"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical" />
+                        android:layout_marginBottom="12dp"
+                        android:background="@drawable/bg_card"
+                        android:orientation="vertical"
+                        android:padding="16dp">
 
-                    <TextView
-                        android:id="@+id/throttle"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="12dp" />
+                        <TextView
+                            android:id="@+id/contention_floor_caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
 
-                    <Button
-                        android:id="@+id/open_dgps"
+                        <EditText
+                            android:id="@+id/contention_floor"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:inputType="numberSigned" />
+
+                        <TextView
+                            android:id="@+id/contention_margin_caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="12dp" />
+
+                        <EditText
+                            android:id="@+id/contention_margin"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:inputType="number" />
+
+                        <Button
+                            android:id="@+id/apply_contention"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp" />
+
+                        <CheckBox
+                            android:id="@+id/contention_tint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp" />
+
+                        <CheckBox
+                            android:id="@+id/nfc_locations"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
+                    </LinearLayout>
+
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp" />
+                        android:layout_marginBottom="12dp"
+                        android:background="@drawable/bg_card"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            android:id="@+id/hidden_caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
+
+                        <EditText
+                            android:id="@+id/hide_ssid"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:inputType="text" />
+
+                        <Button
+                            android:id="@+id/hide_ssid_button"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp" />
+
+                        <EditText
+                            android:id="@+id/hide_bssid"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:inputType="text" />
+
+                        <Button
+                            android:id="@+id/hide_bssid_button"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp" />
+
+                        <LinearLayout
+                            android:id="@+id/hidden_list"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="12dp"
+                        android:background="@drawable/bg_card"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            android:id="@+id/throttle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
+
+                        <Button
+                            android:id="@+id/open_dgps"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp" />
+                    </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/settings_solver"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical" />
+                        android:layout_marginBottom="12dp"
+                        android:background="@drawable/bg_card"
+                        android:orientation="vertical"
+                        android:padding="16dp" />
                 </LinearLayout>
             </ScrollView>
         </FrameLayout>

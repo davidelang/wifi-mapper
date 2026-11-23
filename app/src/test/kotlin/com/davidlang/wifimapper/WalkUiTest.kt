@@ -607,6 +607,25 @@ class WalkUiTest {
         assertEquals(cExports, ktMethods)
     }
 
+    @Test
+    fun modernThemeAndUiStyleApplied() {
+        val manifest = repoFile("app/src/main/AndroidManifest.xml").readText()
+        assertTrue(manifest.contains("android:theme=\"@style/AppTheme\""))
+
+        val styles = repoFile("app/src/main/res/values/styles.xml").readText()
+        assertTrue(styles.contains("<style name=\"AppTheme\""))
+        assertTrue(styles.contains("name=\"android:textAllCaps\">false</item>"))
+
+        val uiStyle = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/UiStyle.kt").readText()
+        assertTrue(uiStyle.contains("fun Button.stylePrimary("))
+        assertTrue(uiStyle.contains("fun Button.styleTonal("))
+        assertTrue(uiStyle.contains("fun Button.styleMapFloating("))
+        assertTrue(uiStyle.contains("fun Button.styleIconButton("))
+        assertTrue(uiStyle.contains("fun Button.styleNavItem("))
+        assertTrue(uiStyle.contains("fun EditText.styleInputBox("))
+        assertTrue(uiStyle.contains("fun Spinner.styleSpinnerBox("))
+    }
+
     private fun pack(rssi: Int): Int {
         val rgb = when (rssi) {
             -80 -> intArrayOf(0xE5, 0x39, 0x35)
