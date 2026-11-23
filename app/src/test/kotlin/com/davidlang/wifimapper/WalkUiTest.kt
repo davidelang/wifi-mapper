@@ -577,6 +577,36 @@ class WalkUiTest {
         assertTrue(markCard.contains("android:layout_marginBottom=\"64dp\""))
     }
 
+    @Test
+    fun releaseMinifyKeepsEngineJniBindings() {
+        val buildGradle = repoFile("app/build.gradle.kts").readText()
+        val releaseBlock = buildGradle.substringAfter("getByName(\"release\")")
+            .substringBefore("create(\"qa\")")
+        assertTrue(releaseBlock.contains("isMinifyEnabled = true"))
+        assertTrue(releaseBlock.contains("isShrinkResources = true"))
+        assertTrue(releaseBlock.contains("\"proguard-rules.pro\""))
+        assertTrue(releaseBlock.contains("debugSymbolLevel = \"SYMBOL_TABLE\""))
+
+        val proguardRules = repoFile("app/proguard-rules.pro").readText()
+        assertTrue(proguardRules.contains("-keep class com.davidlang.walkformat.Engine"))
+        assertTrue(proguardRules.contains("native <methods>;"))
+
+        val cSource = repoFile("native/walkengine/walk_jni.c").readText()
+        val cExports = Regex("""Java_com_davidlang_walkformat_Engine_([A-Za-z0-9_]+)\s*\(""")
+            .findAll(cSource)
+            .map { it.groupValues[1] }
+            .toSet()
+
+        val ktSource = repoFile("walkformat/src/main/kotlin/com/davidlang/walkformat/Engine.kt").readText()
+        val ktMethods = Regex("""@JvmStatic\s+external\s+fun\s+([A-Za-z0-9_]+)\s*\(""")
+            .findAll(ktSource)
+            .map { it.groupValues[1] }
+            .toSet()
+
+        assertTrue(cExports.isNotEmpty())
+        assertEquals(cExports, ktMethods)
+    }
+
     private fun pack(rssi: Int): Int {
         val rgb = when (rssi) {
             -80 -> intArrayOf(0xE5, 0x39, 0x35)

@@ -77,6 +77,17 @@ android {
             isMinifyEnabled = false
             isDebuggable = true
         }
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            ndk {
+                debugSymbolLevel = "SYMBOL_TABLE"
+            }
+        }
         create("qa") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".qa"

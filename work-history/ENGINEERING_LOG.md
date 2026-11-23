@@ -567,3 +567,16 @@
 - Suppressed hollow DIFF_NONE open circles for non-scan marks when valid filled Difference pixels exist.
 - Fixed Review contention tinting for walks loaded via native Engine.mapOpen (mappedSamples path) using contentionForObservations.
 - Added comprehensive unit tests in CoverageSurfaceTest and LevelMapTest verifying bit-for-bit order independence, footprint clipping, overlap blending, uniform alpha, large-span non-vanishing, and Review contention.
+
+## 2026-11-23 - Enable R8 minification execution start
+
+- Approved plan: sandbox/plans/enable-r8-minify-20261123-0525-plan.md
+- Work: Enable R8 code shrinking/obfuscation, resource shrinking, and native symbol tables for release builds; add ProGuard rules preserving com.davidlang.walkformat.Engine and native methods; add regression test verifying release R8 config and Engine JNI exports.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-11-23 - Enable R8 minification landed
+
+- Plan: sandbox/plans/enable-r8-minify-20261123-0525-plan.md
+- Configured release build type in app/build.gradle.kts with isMinifyEnabled = true, isShrinkResources = true, proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"), and ndk { debugSymbolLevel = "SYMBOL_TABLE" }.
+- Created app/proguard-rules.pro keeping com.davidlang.walkformat.Engine and its native methods intact, plus SourceFile and LineNumberTable attributes.
+- Added WalkUiTest.releaseMinifyKeepsEngineJniBindings regression test verifying release R8 configuration, proguard keep rules, and bidirectional correspondence of all 35 JNI bindings between native/walkengine/walk_jni.c and Engine.kt.
