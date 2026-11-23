@@ -197,9 +197,12 @@ internal fun rasterizeCoverageSurface(
         if (dist >= Float.POSITIVE_INFINITY) continue
 
         val edge = ((effectiveR - dist) / cellM).coerceIn(0.0, 1.0)
+        val cmW = contendMarginW?.get(idx) ?: 0.0
+        val cfW = contendFloorW?.get(idx) ?: 0.0
+        val cW = cleanW?.get(idx) ?: 0.0
 
         val baseColor = when {
-            sumDeltaW != null && sumDeltaW[idx] > 0.0 -> {
+            sumDelta != null && sumDeltaW != null && sumDeltaW[idx] > 0.0 -> {
                 val merged = sumDelta[idx] / sumDeltaW[idx]
                 when {
                     merged >= 0.5 -> (0xA0 shl 24) or 0x1565C0
@@ -207,15 +210,14 @@ internal fun rasterizeCoverageSurface(
                     else -> (0xA0 shl 24) or 0x757575
                 }
             }
-            hasContention && (contendMarginW!![idx] + contendFloorW!![idx]) > 0.0 &&
-                (contendMarginW[idx] + contendFloorW[idx]) >= (cleanW?.get(idx) ?: 0.0) -> {
-                if (contendMarginW[idx] > 0.0 && contendMarginW[idx] >= contendFloorW[idx]) {
+            hasContention && (cmW + cfW) > 0.0 && (cmW + cfW) >= cW -> {
+                if (cmW > 0.0 && cmW >= cfW) {
                     (0xC0 shl 24) or 0xC2185B
                 } else {
                     (0xC0 shl 24) or 0x3949AB
                 }
             }
-            sumRssiW != null && sumRssiW[idx] > 0.0 -> {
+            sumRssi != null && sumRssiW != null && sumRssiW[idx] > 0.0 -> {
                 coverageColor((sumRssi[idx] / sumRssiW[idx]).roundToInt())
             }
             sumNamedW != null && sumNamedW[idx] > 0.0 -> {
