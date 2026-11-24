@@ -246,6 +246,12 @@ private fun remapAxes(inR: FloatArray, xAxis: Int, yAxis: Int, outR: FloatArray)
     return true
 }
 
+internal fun arNowMs(): Long = try {
+    android.os.SystemClock.elapsedRealtime()
+} catch (_: Throwable) {
+    System.nanoTime() / 1_000_000L
+}
+
 /**
  * Generation moves when a session is created or tracking leaves TRACKING.
  * A level change is not an input.
@@ -277,7 +283,7 @@ class ArGeneration(
     @Synchronized
     fun onTracking(
         isTracking: Boolean,
-        nowMs: Long = android.os.SystemClock.elapsedRealtime(),
+        nowMs: Long = arNowMs(),
         groundX: Double = Double.NaN,
         groundZ: Double = Double.NaN,
         stepDistM: Double = Double.NaN,

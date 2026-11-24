@@ -579,15 +579,16 @@ class WalkCodecTest {
         val generation = ArGeneration()
         assertEquals(0, generation.value)
         generation.onSessionCreated()
-        generation.onTracking(true)
+        generation.onTracking(true, nowMs = 1000L)
         assertEquals(1, generation.value)
-        generation.onTracking(true)
+        generation.onTracking(true, nowMs = 2000L)
         assertEquals(1, generation.value)
-        generation.onTracking(false)
+        generation.onTracking(false, nowMs = 3000L)
+        generation.onTracking(true, nowMs = 4000L)
+        assertEquals(1, generation.value)
+        generation.onTracking(false, nowMs = 5000L)
+        generation.onTracking(true, nowMs = 9000L)
         assertEquals(2, generation.value)
-        val levelBefore = generation.value
-        generation.onTracking(true)
-        assertEquals(levelBefore, generation.value)
     }
 
     @Test
