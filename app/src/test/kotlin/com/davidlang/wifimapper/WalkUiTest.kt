@@ -438,7 +438,8 @@ class WalkUiTest {
         assertEquals(SourceState.BAD, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = false, gpsAccuracyM = 3.0, gpsLimitM = 10.0))
         assertEquals(SourceState.BAD, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = null, gpsLimitM = 10.0))
         assertEquals(SourceState.BAD, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = Double.NaN, gpsLimitM = 10.0))
-        assertEquals(SourceState.BAD, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = 10.1, gpsLimitM = 10.0))
+        assertEquals(SourceState.DEGRADED, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = 10.1, gpsLimitM = 10.0))
+        assertEquals(SourceState.OK, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = 10.0, gpsLimitM = 10.0))
         assertEquals(SourceState.OK, gpsSourceState(running = true, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = 5.0, gpsLimitM = 10.0))
 
         // Steps
@@ -448,7 +449,8 @@ class WalkUiTest {
         assertEquals(SourceState.BAD, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = false, stepDriftM = 2.0, stepLimitM = 10.0))
         assertEquals(SourceState.BAD, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = null, stepLimitM = 10.0))
         assertEquals(SourceState.BAD, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = Double.NaN, stepLimitM = 10.0))
-        assertEquals(SourceState.BAD, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = 10.5, stepLimitM = 10.0))
+        assertEquals(SourceState.DEGRADED, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = 10.5, stepLimitM = 10.0))
+        assertEquals(SourceState.OK, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = 10.0, stepLimitM = 10.0))
         assertEquals(SourceState.OK, stepsSourceState(running = true, stepsOn = true, stepsPresent = true, stepsUpdating = true, stepDriftM = 5.0, stepLimitM = 10.0))
 
         // AR
@@ -483,7 +485,7 @@ class WalkUiTest {
         assertTrue(dgps.contains("addTextChangedListener"))
         assertTrue(dgps.contains("commitEmail(s?.toString().orEmpty(), triggerSearch = false)"))
         assertTrue(dgps.contains("override fun onPause()"))
-        assertTrue(dgps.contains("commitEmail(emailField.text?.toString().orEmpty(), triggerSearch = true)"))
+        assertTrue(dgps.contains("commitEmail(emailField.text?.toString().orEmpty(), triggerSearch = false)"))
         assertTrue(dgps.contains("GradientDrawable"))
 
         val platform = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
@@ -506,7 +508,7 @@ class WalkUiTest {
         assertTrue(manual.contains("An email entry box provides the username for RTK2go."))
         assertTrue(manual.contains("Pause pauses Wi-Fi scanning while keeping position tracking running"))
         assertTrue(manual.contains("green when usable, amber when degraded, red when not functioning"))
-        assertTrue(manual.contains("Stopping a walk preserves the satellite status."))
+        assertTrue(manual.contains("Stopping a walk turns all three sources off."))
         assertFalse(manual.contains("The next start is a new run."))
         assertFalse(manual.contains("caster and solver"))
         assertFalse(manual.contains("Prepare then Walk"))
@@ -644,6 +646,96 @@ class WalkUiTest {
         }
 
         assertEquals("dXNlcjpwYXNz", encodeBase64("user:pass".toByteArray(Charsets.UTF_8)))
+    }
+
+    @Test
+    fun waasAndCorrectionBadges() {
+        assertEquals("W" to COLOR_WAAS_IN_FIX, waasBadge(WaasState.IN_FIX))
+        assertEquals("W" to COLOR_WAAS_VISIBLE_UNUSED, waasBadge(WaasState.VISIBLE_UNUSED))
+        assertNull(waasBadge(WaasState.NOT_REPORTED))
+        assertNull(waasBadge(WaasState.GPS_OFF))
+        assertNull(waasBadge(WaasState.LOCATION_DENIED))
+        assertNull(waasBadge(WaasState.NO_STATUS))
+
+        // RTK2GO caster -> "R"
+        assertEquals("R", correctionBadge("rtk2go.com", 2101, "TEST", ageMs = 5000L, intervalMs = 10000L))
+        // Local caster -> "L"
+        assertEquals("L", correctionBadge("159.87.113.135", 8080, "TEST", ageMs = 5000L, intervalMs = 10000L))
+        // Blank mount -> null
+        assertNull(correctionBadge("rtk2go.com", 2101, "", ageMs = 5000L, intervalMs = 10000L))
+        assertNull(correctionBadge("rtk2go.com", 2101, null, ageMs = 5000L, intervalMs = 10000L))
+        // Stale age -> null
+        assertNull(correctionBadge("rtk2go.com", 2101, "TEST", ageMs = 15000L, intervalMs = 10000L))
+        assertNull(correctionBadge("rtk2go.com", 2101, "TEST", ageMs = -1L, intervalMs = 10000L))
+    }
+
+    @Test
+    fun sourceTapReasons() {
+        // GPS
+        assertEquals(S("Fine location denied"), gpsSourceReason(WaasState.LOCATION_DENIED, true, true, 2.0, 10.0))
+        assertEquals(S("GPS off"), gpsSourceReason(WaasState.GPS_OFF, true, true, 2.0, 10.0))
+        assertEquals(S("No satellite status yet"), gpsSourceReason(WaasState.NO_STATUS, true, true, 2.0, 10.0))
+        assertEquals(S("Not updating"), gpsSourceReason(WaasState.NOT_REPORTED, false, true, 2.0, 10.0))
+        assertEquals(S("Not updating"), gpsSourceReason(WaasState.NOT_REPORTED, true, false, 2.0, 10.0))
+        assertEquals(S("Not updating"), gpsSourceReason(WaasState.NOT_REPORTED, true, true, null, 10.0))
+        assertEquals(S("Over limit"), gpsSourceReason(WaasState.NOT_REPORTED, true, true, 12.0, 10.0))
+        assertEquals(S("OK"), gpsSourceReason(WaasState.IN_FIX, true, true, 5.0, 10.0))
+
+        // Steps
+        assertEquals(S("Steps off"), stepsSourceReason(false, true, true, 1.0, 5.0))
+        assertEquals(S("Not updating"), stepsSourceReason(true, false, true, 1.0, 5.0))
+        assertEquals(S("Not updating"), stepsSourceReason(true, true, false, 1.0, 5.0))
+        assertEquals(S("Not updating"), stepsSourceReason(true, true, true, null, 5.0))
+        assertEquals(S("Over limit"), stepsSourceReason(true, true, true, 8.0, 5.0))
+        assertEquals(S("OK"), stepsSourceReason(true, true, true, 2.0, 5.0))
+
+        // AR
+        assertEquals(S("ARCore off"), arSourceReason(false, true, true, true, false, false, "strong", 1.0, 5.0))
+        assertEquals(S("Not updating"), arSourceReason(true, false, true, true, false, false, "strong", 1.0, 5.0))
+        assertEquals(S("Not updating"), arSourceReason(true, true, false, true, false, false, "strong", 1.0, 5.0))
+        assertEquals(S("Not updating"), arSourceReason(true, true, true, false, false, false, "strong", 1.0, 5.0))
+        assertEquals(S("Compass rejected"), arSourceReason(true, true, true, true, true, false, "strong", 1.0, 5.0))
+        assertEquals(S("Fit unstable"), arSourceReason(true, true, true, true, false, true, "strong", 1.0, 5.0))
+        assertEquals(S("Unplaced"), arSourceReason(true, true, true, true, false, false, null, 1.0, 5.0))
+        assertEquals(S("Unplaced"), arSourceReason(true, true, true, true, false, false, GRADE_UNPLACED, 1.0, 5.0))
+        assertEquals(S("Over limit"), arSourceReason(true, true, true, true, false, false, "strong", 10.0, 5.0))
+        assertEquals(S("OK"), arSourceReason(true, true, true, true, false, false, "strong", 2.0, 5.0))
+    }
+
+    @Test
+    fun arGenerationTrackingPauseAndJump() {
+        val gen = ArGeneration()
+        gen.onSessionCreated()
+        assertEquals(1, gen.generation)
+
+        // 2 second pause keeps generation
+        gen.onTracking(10_000_000_000L, 0.0, 0.0, 0.0)
+        gen.onTracking(12_000_000_000L, 0.5, 0.0, 0.5)
+        assertEquals(1, gen.generation)
+
+        // 5 second pause bumps generation
+        gen.onTracking(17_000_000_000L, 0.5, 0.0, 0.5)
+        assertEquals(2, gen.generation)
+
+        // 2 second pause with jump > 3m beyond steps bumps generation
+        gen.onTracking(20_000_000_000L, 0.0, 0.0, 0.0)
+        gen.onTracking(22_000_000_000L, 4.0, 0.0, 0.5)
+        assertEquals(3, gen.generation)
+    }
+
+    @Test
+    fun scanClockPausedLabel() {
+        val clock = ScanClock(ScanPhase.RUNNING, 1000L)
+        assertEquals(S("Paused"), scanClockLabel(clock, 0L, paused = true))
+    }
+
+    @Test
+    fun countrySaveValidation() {
+        assertNotNull(regdbRules("US"))
+        assertNotNull(regdbRules("us"))
+        assertNull(regdbRules("QQ"))
+        assertNull(regdbRules(""))
+        assertNull(regdbRules("   "))
     }
 
     private fun pack(rssi: Int): Int {

@@ -647,10 +647,11 @@ fun leExtendedAdvertising(context: Context): Boolean? {
 
 enum class ScanPhase { IDLE, RUNNING, PAUSING }
 
-data class ScanClock(val phase: ScanPhase, val pauseEndsAt: Long)
+data class ScanClock(val phase: ScanPhase, val pauseEndsAt: Long, val pauseTotalMs: Long = 0L)
 
 /** Blank while idle. Running has no countdown. The pause counts down to the next startScan. */
-fun scanClockLabel(clock: ScanClock, now: Long): String {
+fun scanClockLabel(clock: ScanClock, now: Long, paused: Boolean = false): String {
+    if (paused) return S("Paused")
     return when (clock.phase) {
         ScanPhase.IDLE -> ""
         ScanPhase.RUNNING -> S("Scan running")
@@ -709,6 +710,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     @Volatile private var lastAttemptDoneElapsed: Long = 0L
     @Volatile private var scanPhase = ScanPhase.IDLE
     @Volatile private var pauseEndsAt = 0L
+    @Volatile private var pauseTotalMs = 0L
     private var lastRaw: Long? = null
     private var lastStepRaw: Long? = null
     @Volatile private var lastHeading: Double? = null
@@ -1070,12 +1072,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (wrote != null) synchronized(joinLock) { lldpWritten += markSeq }
     }
 
-    fun scanClock(): ScanClock = ScanClock(scanPhase, pauseEndsAt)
+    fun scanClock(): ScanClock = ScanClock(scanPhase, pauseEndsAt, pauseTotalMs)
 
     fun stop() {
         walkPaused = false
         finishAnchorEarly()
         scanPhase = ScanPhase.IDLE
+        pauseEndsAt = 0L
+        pauseTotalMs = 0L
         recorder.onFileFull = null
         LinkNames.stop()
         releaseApJoin()
@@ -1493,6 +1497,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun sleepMs(ms: Long, gen: Int) {
         val end = SystemClock.elapsedRealtime() + ms
+        pauseTotalMs = ms
         pauseEndsAt = end
         scanPhase = ScanPhase.PAUSING
         val seen = atApKick
@@ -2192,6 +2197,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         writeDifferential(fix, now)
     }
 
+    private var lastDiffSolvedAt: Long = 0L
+
     private fun writeDifferential(epoch: GnssFix, now: Clocks) {
         val (rtcm, receivedMs) = synchronized(correctionLock) {
             val stored = storedRtcm ?: return
@@ -2199,8 +2206,22 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
         val age = now.utcMs - receivedMs
         val fix = solveCodeDifferential(rtcm, epoch, gps, age, ntripIntervalMs) ?: return
+        synchronized(correctionLock) {
+            lastDiffSolvedAt = now.utcMs
+        }
         if (!guardSensor { recorder.addDifferential(now, fix, trailSnapshot()) }) return
         onLine?.let { main.post(it) }
+    }
+
+    fun correctionBadge(): String? {
+        val cfg = WalkSettings.ntrip(context)
+        if (cfg.mount.isBlank()) return null
+        val (receivedMs, solvedAt) = synchronized(correctionLock) {
+            storedReceivedMs to lastDiffSolvedAt
+        }
+        if (receivedMs <= 0L || solvedAt <= 0L) return null
+        val age = clocks().utcMs - receivedMs
+        return correctionBadge(cfg.mount, cfg.host, cfg.port, age, ntripIntervalMs, hasSolve = true)
     }
 
     private fun rememberCorrection(rtcm: ByteArray, receivedMs: Long) {

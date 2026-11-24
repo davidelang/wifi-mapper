@@ -36,7 +36,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:lineSpacingMultiplier="1.2"
-                    android:maxLines="4"
+                    android:maxLines="2"
+                    android:ellipsize="end"
                     android:textColor="#1E293B"
                     android:textSize="13sp" />
             </LinearLayout>
@@ -75,16 +76,35 @@
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/scan_clock"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:textColor="#FFFFFFFF" />
-
                     <com.davidlang.wifimapper.CoverageBar
                         android:id="@+id/coverage_bar"
                         android:layout_width="160dp"
                         android:layout_height="36dp" />
+
+                    <LinearLayout
+                        android:id="@+id/scan_clock_slot"
+                        android:layout_width="160dp"
+                        android:layout_height="36dp"
+                        android:gravity="center_vertical"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/scan_clock"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <ProgressBar
+                            android:id="@+id/scan_clock_progress"
+                            style="?android:attr/progressBarStyleHorizontal"
+                            android:layout_width="match_parent"
+                            android:layout_height="3dp"
+                            android:layout_marginTop="2dp"
+                            android:max="1000"
+                            android:visibility="gone" />
+                    </LinearLayout>
 
                     <TextView
                         android:id="@+id/map_legend"
@@ -277,48 +297,135 @@
                     android:background="@drawable/bg_hud_pill"
                     android:gravity="center"
                     android:orientation="horizontal"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp">
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp">
 
-                    <ImageView
-                        android:id="@+id/source_gps_icon"
-                        android:layout_width="24dp"
-                        android:layout_height="24dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_satellite" />
+                    <LinearLayout
+                        android:id="@+id/source_group_gps"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
 
-                    <TextView
-                        android:id="@+id/source_gps"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginRight="12dp"
-                        android:textColor="#FFFFFFFF" />
+                        <TextView
+                            android:id="@+id/source_gps_mark"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="2dp"
+                            android:text="•"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="14sp"
+                            android:visibility="invisible" />
 
-                    <ImageView
-                        android:id="@+id/source_ar_icon"
-                        android:layout_width="24dp"
-                        android:layout_height="24dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_goggles" />
+                        <ImageView
+                            android:id="@+id/source_gps_icon"
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_satellite" />
 
-                    <TextView
-                        android:id="@+id/source_ar"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginRight="12dp"
-                        android:textColor="#FFFFFFFF" />
+                        <TextView
+                            android:id="@+id/source_gps"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="12sp" />
 
-                    <ImageView
-                        android:id="@+id/source_steps_icon"
-                        android:layout_width="24dp"
-                        android:layout_height="24dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_person" />
+                        <TextView
+                            android:id="@+id/source_gps_w"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
 
-                    <TextView
-                        android:id="@+id/source_steps"
-                        android:layout_width="wrap_content"
-                        android:textColor="#FFFFFFFF" />
+                        <TextView
+                            android:id="@+id/source_gps_corr"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/source_group_ar"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/source_ar_mark"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="2dp"
+                            android:text="•"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="14sp"
+                            android:visibility="invisible" />
+
+                        <ImageView
+                            android:id="@+id/source_ar_icon"
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_goggles" />
+
+                        <TextView
+                            android:id="@+id/source_ar"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/source_group_steps"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/source_steps_mark"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="2dp"
+                            android:text="•"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="14sp"
+                            android:visibility="invisible" />
+
+                        <ImageView
+                            android:id="@+id/source_steps_icon"
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_person" />
+
+                        <TextView
+                            android:id="@+id/source_steps"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="2dp"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="12sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <HorizontalScrollView
@@ -712,12 +819,6 @@
                                 android:layout_weight="1"
                                 android:inputType="numberSigned" />
                         </LinearLayout>
-
-                        <Button
-                            android:id="@+id/apply_thresholds"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -752,12 +853,6 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:inputType="number" />
-
-                        <Button
-                            android:id="@+id/apply_contention"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp" />
 
                         <CheckBox
                             android:id="@+id/contention_tint"

@@ -250,23 +250,77 @@ private fun remapAxes(inR: FloatArray, xAxis: Int, yAxis: Int, outR: FloatArray)
  * Generation moves when a session is created or tracking leaves TRACKING.
  * A level change is not an input.
  */
-class ArGeneration {
+class ArGeneration(
+    private val holdDurationMs: Long = 3_000L,
+    private val jumpThresholdM: Double = 3.0,
+) {
     @Volatile
     var value: Int = 0
         private set
 
     private var tracking = false
+    private var lostAtMs: Long = 0L
+    private var lastGroundX: Double = Double.NaN
+    private var lastGroundZ: Double = Double.NaN
+    private var lastStepDistM: Double = Double.NaN
 
     @Synchronized
     fun onSessionCreated() {
         value += 1
         tracking = false
+        lostAtMs = 0L
+        lastGroundX = Double.NaN
+        lastGroundZ = Double.NaN
+        lastStepDistM = Double.NaN
     }
 
     @Synchronized
-    fun onTracking(isTracking: Boolean) {
-        if (tracking && !isTracking) value += 1
-        tracking = isTracking
+    fun onTracking(
+        isTracking: Boolean,
+        nowMs: Long = android.os.SystemClock.elapsedRealtime(),
+        groundX: Double = Double.NaN,
+        groundZ: Double = Double.NaN,
+        stepDistM: Double = Double.NaN,
+    ) {
+        if (tracking && !isTracking) {
+            lostAtMs = nowMs
+            lastGroundX = groundX
+            lastGroundZ = groundZ
+            lastStepDistM = stepDistM
+            tracking = false
+        } else if (!tracking && isTracking) {
+            val pausedMs = nowMs - lostAtMs
+            val bumped = if (lostAtMs == 0L) {
+                false
+            } else if (pausedMs > holdDurationMs) {
+                true
+            } else if (groundX.isFinite() && lastGroundX.isFinite() && groundZ.isFinite() && lastGroundZ.isFinite()) {
+                val camMoved = kotlin.math.hypot(groundX - lastGroundX, groundZ - lastGroundZ)
+                val stepMoved = if (stepDistM.isFinite() && lastStepDistM.isFinite()) {
+                    kotlin.math.abs(stepDistM - lastStepDistM)
+                } else {
+                    0.0
+                }
+                (camMoved - stepMoved) > jumpThresholdM
+            } else {
+                false
+            }
+            if (bumped) {
+                value += 1
+            }
+            tracking = true
+            lostAtMs = 0L
+            lastGroundX = groundX
+            lastGroundZ = groundZ
+            lastStepDistM = stepDistM
+        } else {
+            tracking = isTracking
+            if (isTracking) {
+                lastGroundX = groundX
+                lastGroundZ = groundZ
+                lastStepDistM = stepDistM
+            }
+        }
     }
 }
 

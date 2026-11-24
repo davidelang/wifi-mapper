@@ -1057,16 +1057,19 @@ class LevelMapActivity : Activity() {
     private fun placeField(start: Double, apply: (Double) -> Unit): EditText {
         val edit = decimalField()
         edit.setText(trimNumber(start))
-        edit.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                val value = s?.toString()?.trim()?.toDoubleOrNull() ?: return
-                if (!value.isFinite() || value <= 0.0) return
+        val save = {
+            val value = edit.text?.toString()?.trim()?.toDoubleOrNull()
+            if (value != null && value.isFinite() && value > 0.0) {
                 apply(value)
                 if (ready) render()
+            } else {
+                edit.setText(trimNumber(start))
             }
-        })
+        }
+        edit.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) save() }
+        edit.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) { save(); true } else false
+        }
         return edit
     }
 

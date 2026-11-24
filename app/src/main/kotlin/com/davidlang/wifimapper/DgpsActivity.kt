@@ -77,7 +77,7 @@ class DgpsActivity : Activity() {
         }
     }
 
-    private fun commitAccounts() {
+    private fun commitAccounts(triggerSearch: Boolean = false) {
         for (group in accountFields) {
             WalkSettings.setAccountLogin(
                 this,
@@ -86,7 +86,7 @@ class DgpsActivity : Activity() {
                 group.pass.text?.toString().orEmpty(),
             )
             if (WalkSettings.ntrip(this).mount.isBlank()) WalkSettings.clearNtripSearchPlace(this)
-            considerSearch(group.lat, group.lon)
+            if (triggerSearch) considerSearch(group.lat, group.lon)
         }
     }
 
@@ -211,12 +211,12 @@ class DgpsActivity : Activity() {
 
     override fun onPause() {
         if (::emailField.isInitialized) {
-            commitEmail(emailField.text?.toString().orEmpty(), triggerSearch = true)
+            commitEmail(emailField.text?.toString().orEmpty(), triggerSearch = false)
         }
         if (::intervalField.isInitialized && ::shortestField.isInitialized) {
             saveSeconds(intervalField, shortestField, intervalField = false)
         }
-        commitAccounts()
+        commitAccounts(triggerSearch = false)
         super.onPause()
     }
 

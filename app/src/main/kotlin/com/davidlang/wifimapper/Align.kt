@@ -865,7 +865,7 @@ internal fun turnedPoseQuaternion(qx: Double, qy: Double, qz: Double, qw: Double
     val y = qy / n
     val z = qz / n
     val w = qw / n
-    val half = -radians / 2.0
+    val half = radians / 2.0
     val ry = sin(half)
     val rw = cos(half)
     return doubleArrayOf(

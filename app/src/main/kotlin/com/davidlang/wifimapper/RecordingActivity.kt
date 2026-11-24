@@ -109,6 +109,31 @@ class RecordingActivity : Activity() {
     private lateinit var thresholdGreen: EditText
     private lateinit var thresholdYellow: EditText
     private lateinit var thresholdOrange: EditText
+    private lateinit var planCountry: EditText
+    private lateinit var floorEdit: EditText
+    private lateinit var marginEdit: EditText
+    private lateinit var groupGps: View
+    private lateinit var markGps: TextView
+    private lateinit var wGps: TextView
+    private lateinit var corrGps: TextView
+    private lateinit var groupAr: View
+    private lateinit var markAr: TextView
+    private lateinit var groupSteps: View
+    private lateinit var markSteps: TextView
+    private lateinit var scanClockProgress: ProgressBar
+    private var lastStatusFullText = ""
+    private var lastArGen: Int? = null
+    private var lastArYawRad: Double? = null
+    private var arFitUnstable = false
+    internal var navigatingInternal = false
+    private var leaveGracePending = false
+    private val leaveGraceHandler = Handler(Looper.getMainLooper())
+    private val leaveGraceRunnable = Runnable {
+        leaveGracePending = false
+        if (app.recorder.openRunId != null) {
+            app.endRecording()
+        }
+    }
     private var heard = HeardLists(emptyList(), emptyList())
     private var following = true
     private var shownLevel: String? = null
@@ -138,6 +163,18 @@ class RecordingActivity : Activity() {
         applySystemBarInsets()
         title = S("Wi-Fi Mapper")
         status = findViewById(R.id.status)
+        status.setOnClickListener {
+            val text = lastStatusFullText.ifBlank { status.text?.toString().orEmpty() }
+            if (text.isNotBlank()) {
+                AlertDialog.Builder(this)
+                    .setMessage(text)
+                    .setPositiveButton(S("OK"), null)
+                    .show()
+            }
+        }
+        if (intent?.action == RecordingService.ACTION_EXIT) {
+            requestExit()
+        }
         scanClock = findViewById(R.id.scan_clock)
         recordingRoot = findViewById(R.id.recording_root)
         levels = findViewById(R.id.levels)
@@ -288,15 +325,18 @@ class RecordingActivity : Activity() {
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
-        val planCountry = findViewById<EditText>(R.id.channel_plan_country)
+        planCountry = findViewById<EditText>(R.id.channel_plan_country)
         planCountry.hint = S("Country")
         planCountry.styleInputBox()
         planCountry.setText(WalkSettings.channelPlanCountry(this))
         planCountry.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) {
-                WalkSettings.setChannelPlanCountry(this, planCountry.text?.toString().orEmpty())
-                showChannelGroups()
-            }
+            if (!hasFocus) saveCountry(showWarning = true)
+        }
+        planCountry.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                saveCountry(showWarning = true)
+                true
+            } else false
         }
         val planDfs = findViewById<CheckBox>(R.id.channel_plan_dfs)
         planDfs.text = S("DFS")
@@ -373,32 +413,28 @@ class RecordingActivity : Activity() {
         if (showThrottle) throttle.setOnClickListener { openDeveloperSettings() }
         findViewById<TextView>(R.id.contention_floor_caption).text = S("Contention floor")
         findViewById<TextView>(R.id.contention_margin_caption).text = S("Contention margin")
-        val floorEdit = findViewById<EditText>(R.id.contention_floor)
-        val marginEdit = findViewById<EditText>(R.id.contention_margin)
+        floorEdit = findViewById(R.id.contention_floor)
+        marginEdit = findViewById(R.id.contention_margin)
         floorEdit.styleInputBox()
         marginEdit.styleInputBox()
         floorEdit.setText(WalkSettings.contentionFloor(this).toString())
         marginEdit.setText(WalkSettings.contentionMargin(this).toString())
-        findViewById<Button>(R.id.apply_contention).apply {
-            text = S("Use this floor and margin")
-            styleTonal()
-            setOnClickListener {
-                val floor = floorEdit.text?.toString()?.trim()?.toIntOrNull()
-                val margin = marginEdit.text?.toString()?.trim()?.toIntOrNull()
-                if (floor == null || margin == null) {
-                    floorEdit.setText(WalkSettings.contentionFloor(this@RecordingActivity).toString())
-                    marginEdit.setText(WalkSettings.contentionMargin(this@RecordingActivity).toString())
-                    return@setOnClickListener
-                }
-                WalkSettings.setContention(this@RecordingActivity, floor, margin)
-                marginEdit.setText(WalkSettings.contentionMargin(this@RecordingActivity).toString())
-                refreshMap()
-            }
+        val saveContentionAction = { saveContention() }
+        floorEdit.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveContentionAction() }
+        floorEdit.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) { saveContentionAction(); true } else false
+        }
+        marginEdit.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveContentionAction() }
+        marginEdit.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) { saveContentionAction(); true } else false
         }
         findViewById<Button>(R.id.open_dgps).apply {
             text = S("DGPS/NTRIP")
             stylePrimary()
-            setOnClickListener { startActivity(Intent(this@RecordingActivity, DgpsActivity::class.java)) }
+            setOnClickListener {
+                navigatingInternal = true
+                startActivity(Intent(this@RecordingActivity, DgpsActivity::class.java))
+            }
         }
         addSolverSettings(this, findViewById(R.id.settings_solver))
         if (savedInstanceState != null) page = savedInstanceState.getString("page") ?: "walk"
@@ -457,6 +493,9 @@ class RecordingActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == RecordingService.ACTION_EXIT) {
+            requestExit()
+        }
         val named = intent.getStringExtra(EXTRA_PAGE)
         if (!named.isNullOrEmpty()) showNamedPage(named)
         takeShared(intent)
@@ -465,6 +504,11 @@ class RecordingActivity : Activity() {
     override fun onResume() {
         super.onResume()
         isResumedActivity = true
+        navigatingInternal = false
+        if (leaveGracePending) {
+            leaveGraceHandler.removeCallbacks(leaveGraceRunnable)
+            leaveGracePending = false
+        }
         arWalker?.onHostResume()
         checksReady = true
         if (::venuePick.isInitialized) reloadVenueSpinner(selectedLevel(create = false))
@@ -482,13 +526,40 @@ class RecordingActivity : Activity() {
         syncNfcReaderMode()
         scanClock.removeCallbacks(scanClockTick)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        arWalker?.onHostPause()
+        saveCountry(showWarning = false)
+        saveContention()
+        saveThresholds()
+        val recording = app.recorder.openRunId != null
+        if (!recording) {
+            arWalker?.onHostPause()
+        } else {
+            val pm = getSystemService(PowerManager::class.java)
+            val interactive = pm?.isInteractive != false
+            if (!navigatingInternal && interactive) {
+                if (!leaveGracePending) {
+                    leaveGracePending = true
+                    leaveGraceHandler.postDelayed(leaveGraceRunnable, 15_000L)
+                }
+            }
+        }
         super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        AppStrings.install(this)
+        reapplyStaticStrings()
+        refreshMap()
+        refresh()
     }
 
     override fun onDestroy() {
         stopQrScan()
         syncNfcReaderMode()
+        if (leaveGracePending) {
+            leaveGraceHandler.removeCallbacks(leaveGraceRunnable)
+            leaveGracePending = false
+        }
         if (::scanClock.isInitialized) scanClock.removeCallbacks(scanClockTick)
         if (::arcoreOn.isInitialized) arcoreOn.removeCallbacks(cameraDefaultRetry)
         arWalker?.stop()
@@ -507,6 +578,10 @@ class RecordingActivity : Activity() {
     override fun onBackPressed() {
         if (qrScanning) {
             stopQrScan()
+            return
+        }
+        if (app.recorder.openRunId != null) {
+            moveTaskToBack(true)
             return
         }
         super.onBackPressed()
@@ -887,6 +962,7 @@ class RecordingActivity : Activity() {
         review.action = Intent.ACTION_VIEW
         review.data = uri
         review.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        navigatingInternal = true
         startActivity(review)
     }
 
@@ -1342,7 +1418,9 @@ class RecordingActivity : Activity() {
         val lines = ArrayList<String>()
         if (positionNote.isNotBlank()) lines += positionNote
         lines += statusNotes
-        status.text = lines.filter { it.isNotBlank() }.joinToString("\n")
+        val fullText = lines.filter { it.isNotBlank() }.joinToString("\n")
+        lastStatusFullText = fullText
+        status.text = fullText
         paintScanClock()
         refreshMap()
     }
@@ -1454,18 +1532,18 @@ class RecordingActivity : Activity() {
             mapView.resumeFollow()
             refreshMap()
         }
-        findViewById<Button>(R.id.apply_thresholds).apply {
-            text = S("Use these thresholds")
-            styleTonal()
-            setOnClickListener {
-                val next = readThresholds(thresholdGreen, thresholdYellow, thresholdOrange)
-                if (next == null) {
-                    writeThresholds(WalkSettings.thresholds(this@RecordingActivity), thresholdGreen, thresholdYellow, thresholdOrange)
-                    return@setOnClickListener
-                }
-                WalkSettings.setThresholds(this@RecordingActivity, next)
-                refreshMap()
-            }
+        val saveThresholdsAction = { saveThresholds() }
+        thresholdGreen.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveThresholdsAction() }
+        thresholdGreen.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) { saveThresholdsAction(); true } else false
+        }
+        thresholdYellow.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveThresholdsAction() }
+        thresholdYellow.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) { saveThresholdsAction(); true } else false
+        }
+        thresholdOrange.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveThresholdsAction() }
+        thresholdOrange.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) { saveThresholdsAction(); true } else false
         }
         findViewById<CheckBox>(R.id.contention_tint).apply {
             text = S("Contention warning")
@@ -1488,6 +1566,80 @@ class RecordingActivity : Activity() {
         arText = findViewById(R.id.source_ar)
         stepIcon = findViewById(R.id.source_steps_icon)
         stepText = findViewById(R.id.source_steps)
+        groupGps = findViewById(R.id.source_group_gps)
+        markGps = findViewById(R.id.source_gps_mark)
+        wGps = findViewById(R.id.source_gps_w)
+        corrGps = findViewById(R.id.source_gps_corr)
+        groupAr = findViewById(R.id.source_group_ar)
+        markAr = findViewById(R.id.source_ar_mark)
+        groupSteps = findViewById(R.id.source_group_steps)
+        markSteps = findViewById(R.id.source_steps_mark)
+        scanClockProgress = findViewById(R.id.scan_clock_progress)
+
+        groupGps.setOnClickListener {
+            val hub = app.hub
+            val gpsFix = hub?.snapshot()?.gps
+            val waas = if (hub != null) {
+                hub.waasState()
+            } else {
+                waasStateOf(granted(this, Manifest.permission.ACCESS_FINE_LOCATION), WalkSettings.gpsOn(this), false, emptyMap())
+            }
+            val acc = gpsFix?.accuracyM
+            val limit = app.recorder.gpsAnchorLimit()
+            val updating = hub?.snapshot()?.gpsUpdating != false
+            val reason = gpsSourceReason(
+                waasState = waas,
+                gpsPresent = gpsFix != null,
+                gpsUpdating = updating,
+                gpsAccuracyM = acc,
+                gpsLimitM = limit,
+            )
+            AlertDialog.Builder(this)
+                .setMessage(reason)
+                .setPositiveButton(S("OK"), null)
+                .show()
+        }
+
+        groupAr.setOnClickListener {
+            val snap = app.hub?.snapshot()
+            val ar = snap?.arcore
+            val place = if (ar != null) app.recorder.arPlacement(ar.generation) else null
+            val limit = app.recorder.placeSettings().fitWeakM
+            val placed = if (ar != null) app.recorder.placementAccuracyM(ar.generation) else Double.NaN
+            val acc = if (placed.isFinite()) placed else null
+            val reason = arSourceReason(
+                arOn = WalkSettings.arcoreOn(this),
+                arPresent = ar != null,
+                arUpdating = snap?.arcoreUpdating != false,
+                arTracking = ar?.tracking == "TRACKING",
+                arCompassRejected = place?.compassRejected == true,
+                arFitUnstable = arFitUnstable,
+                arGrade = place?.grade,
+                arAccuracyM = acc,
+                arLimitM = limit,
+            )
+            AlertDialog.Builder(this)
+                .setMessage(reason)
+                .setPositiveButton(S("OK"), null)
+                .show()
+        }
+
+        groupSteps.setOnClickListener {
+            val snap = app.hub?.snapshot()
+            val steps = snap?.steps
+            val drift = if (steps != null) app.recorder.liveDriftM() else Double.NaN
+            val reason = stepsSourceReason(
+                stepsOn = WalkSettings.stepsOn(this),
+                stepsPresent = steps != null,
+                stepsUpdating = snap?.stepsUpdating != false,
+                stepDriftM = if (steps != null && drift.isFinite()) drift else null,
+                stepLimitM = app.recorder.stepDriftLimitM,
+            )
+            AlertDialog.Builder(this)
+                .setMessage(reason)
+                .setPositiveButton(S("OK"), null)
+                .show()
+        }
         writeThresholds(WalkSettings.thresholds(this), thresholdGreen, thresholdYellow, thresholdOrange)
         mapView.follow = following
         followButton.text = if (following) S("Following") else S("Follow")
@@ -1577,7 +1729,9 @@ class RecordingActivity : Activity() {
         } catch (error: Throwable) {
             app.recorder.noteDrawFailure(error)
             mapError = S("The map hit an error. Recording continues.")
-            status.text = listOf(mapError).plus(statusNotes).filter { !it.isNullOrBlank() }.joinToString("\n")
+            val fullText = listOf(mapError).plus(statusNotes).filter { !it.isNullOrBlank() }.joinToString("\n")
+            lastStatusFullText = fullText
+            status.text = fullText
             return
         }
         val index = app.recorder.liveIndex()
@@ -1619,7 +1773,9 @@ class RecordingActivity : Activity() {
                 runOnUiThread {
                     if (!isDestroyed) {
                     mapError = S("The map hit an error. Recording continues.")
-                    status.text = listOf(mapError).plus(statusNotes).filter { !it.isNullOrBlank() }.joinToString("\n")
+                    val fullText = listOf(mapError).plus(statusNotes).filter { !it.isNullOrBlank() }.joinToString("\n")
+                    lastStatusFullText = fullText
+                    status.text = fullText
                 }
                 }
             }
@@ -1738,16 +1894,15 @@ class RecordingActivity : Activity() {
 
     private fun paintSourceRow(pose: DoubleArray, hasPose: Boolean) {
         val recording = app.recorder.openRunId != null
-        if (!hasPose || (!recording && app.shownRunId == null)) {
-            val hub = app.hub
-            val waas = if (hub != null) {
-                waasCaption(hub.waasState())
-            } else {
-                waasCaption(waasStateOf(granted(this, Manifest.permission.ACCESS_FINE_LOCATION), WalkSettings.gpsOn(this), false, emptyMap()))
-            }
-            paintSource(gpsIcon, gpsText, Double.NaN, SourceState.OFF, waas)
-            paintSource(arIcon, arText, Double.NaN, SourceState.OFF, null)
-            paintSource(stepIcon, stepText, Double.NaN, SourceState.OFF, null)
+        if (!hasPose || !recording) {
+            if (::markGps.isInitialized) markGps.visibility = View.INVISIBLE
+            if (::markAr.isInitialized) markAr.visibility = View.INVISIBLE
+            if (::markSteps.isInitialized) markSteps.visibility = View.INVISIBLE
+            if (::wGps.isInitialized) wGps.visibility = View.GONE
+            if (::corrGps.isInitialized) corrGps.visibility = View.GONE
+            paintSource(gpsIcon, gpsText, Double.NaN, SourceState.OFF)
+            paintSource(arIcon, arText, Double.NaN, SourceState.OFF)
+            paintSource(stepIcon, stepText, Double.NaN, SourceState.OFF)
             return
         }
         val bits = pose[9].toInt()
@@ -1758,24 +1913,69 @@ class RecordingActivity : Activity() {
             val ord = pose[10].toInt()
             WaasState.values().getOrNull(ord) ?: WaasState.NO_STATUS
         }
-        val waas = waasCaption(waasState)
+        val w = waasBadge(waasState)
+        if (::wGps.isInitialized) {
+            if (w != null) {
+                wGps.text = w.first
+                wGps.setTextColor(w.second)
+                wGps.visibility = View.VISIBLE
+            } else {
+                wGps.visibility = View.GONE
+            }
+        }
+        val corr = hub?.correctionBadge()
+        if (::corrGps.isInitialized) {
+            if (!corr.isNullOrEmpty()) {
+                corrGps.text = corr
+                corrGps.visibility = View.VISIBLE
+            } else {
+                corrGps.visibility = View.GONE
+            }
+        }
+        val markDriving = pose[4].toInt()
+        if (::markGps.isInitialized) markGps.visibility = View.INVISIBLE
+        if (::markAr.isInitialized) markAr.visibility = if (markDriving == 1) View.VISIBLE else View.INVISIBLE
+        if (::markSteps.isInitialized) markSteps.visibility = if (markDriving == 2) View.VISIBLE else View.INVISIBLE
+
         val states = SourceState.values()
         val gpsState = states.getOrNull(pose[11].toInt()) ?: if (bits and SOURCE_BIT_GPS != 0) SourceState.OK else SourceState.BAD
         val arState = states.getOrNull(pose[12].toInt()) ?: if (bits and SOURCE_BIT_AR != 0) SourceState.OK else SourceState.BAD
         val stepState = states.getOrNull(pose[13].toInt()) ?: if (bits and SOURCE_BIT_STEPS != 0) SourceState.OK else SourceState.BAD
-        paintSource(gpsIcon, gpsText, pose[6], gpsState, waas)
-        paintSource(arIcon, arText, pose[8], arState, null)
-        paintSource(stepIcon, stepText, pose[7], stepState, null)
+        paintSource(gpsIcon, gpsText, pose[6], gpsState)
+        paintSource(arIcon, arText, pose[8], arState)
+        paintSource(stepIcon, stepText, pose[7], stepState)
+
+        val ar = hub?.snapshot()?.arcore
+        if (ar != null) {
+            val place = app.recorder.arPlacement(ar.generation)
+            val yaw = place?.yawRad
+            if (lastArGen != ar.generation) {
+                lastArGen = ar.generation
+                lastArYawRad = yaw
+                arFitUnstable = false
+            } else if (yaw != null && lastArYawRad != null) {
+                var diff = Math.abs((yaw - lastArYawRad!!) % (2 * Math.PI))
+                if (diff > Math.PI) diff = 2 * Math.PI - diff
+                if (diff > Math.PI / 2.0) {
+                    arFitUnstable = true
+                }
+                lastArYawRad = yaw
+            } else if (yaw != null) {
+                lastArYawRad = yaw
+            }
+        } else {
+            lastArGen = null
+            lastArYawRad = null
+            arFitUnstable = false
+        }
     }
 
-    private fun paintSource(icon: ImageView, text: TextView, meters: Double, state: SourceState, waas: String?) {
+    private fun paintSource(icon: ImageView, text: TextView, meters: Double, state: SourceState) {
         val color = sourceStateColor(state)
         icon.setColorFilter(color)
         text.setTextColor(color)
         val badge = sourceStateBadge(state)
-        val base = metersLabel(meters)
-        val metersText = if (badge.isEmpty()) base else "$badge $base"
-        text.text = if (waas == null) metersText else "$metersText $waas"
+        text.text = sourceText(badge, meters)
     }
 
     private fun filterSpan(): Pair<Long, Long>? {
@@ -1879,11 +2079,16 @@ class RecordingActivity : Activity() {
     }
 
     internal fun showNamedPage(name: String?) {
-        page = when (name) {
+        val prev = page
+        val next = when (name) {
             "prepare" -> "prepare"
             "settings" -> "settings"
             else -> "walk"
         }
+        if (prev == "prepare" && next != "prepare") {
+            saveCountry(showWarning = true)
+        }
+        page = next
         findViewById<View>(R.id.page_walk).visibility = if (page == "walk") View.VISIBLE else View.GONE
         findViewById<View>(R.id.page_prepare).visibility = if (page == "prepare") View.VISIBLE else View.GONE
         findViewById<View>(R.id.page_settings).visibility = if (page == "settings") View.VISIBLE else View.GONE
@@ -1897,6 +2102,7 @@ class RecordingActivity : Activity() {
         scanClock.removeCallbacks(scanClockTick)
         if (app.recorder.openRunId == null) {
             scanClock.text = ""
+            if (::scanClockProgress.isInitialized) scanClockProgress.visibility = View.GONE
             return
         }
         paintScanClock()
@@ -1906,6 +2112,7 @@ class RecordingActivity : Activity() {
     private fun onScanClockTick() {
         if (isDestroyed || app.recorder.openRunId == null) {
             if (::scanClock.isInitialized) scanClock.text = ""
+            if (::scanClockProgress.isInitialized) scanClockProgress.visibility = View.GONE
             return
         }
         paintScanClock()
@@ -1918,9 +2125,22 @@ class RecordingActivity : Activity() {
         if (app.recorder.openRunId == null || hub == null) {
             scanClock.removeCallbacks(scanClockTick)
             scanClock.text = ""
+            if (::scanClockProgress.isInitialized) scanClockProgress.visibility = View.GONE
             return
         }
-        scanClock.text = scanClockLabel(hub.scanClock(), SystemClock.elapsedRealtime())
+        val now = SystemClock.elapsedRealtime()
+        val clock = hub.scanClock()
+        scanClock.text = scanClockLabel(clock, now, paused = hub.walkPaused)
+        if (::scanClockProgress.isInitialized) {
+            if (clock.phase == ScanPhase.PAUSING && clock.pauseTotalMs > 0 && !hub.walkPaused) {
+                val remaining = (clock.pauseEndsAt - now).coerceAtLeast(0L)
+                val progress = ((clock.pauseTotalMs - remaining).toDouble() / clock.pauseTotalMs.toDouble() * 1000).toInt().coerceIn(0, 1000)
+                scanClockProgress.progress = progress
+                scanClockProgress.visibility = View.VISIBLE
+            } else {
+                scanClockProgress.visibility = View.GONE
+            }
+        }
     }
 
     private fun streamUri(intent: Intent): Uri? {
@@ -2059,6 +2279,109 @@ class RecordingActivity : Activity() {
             notice = if (matchedOnLevel) S("QR anchor recorded: %1\$s", anchorName) else S("QR mark recorded: %1\$s", rawText)
             refresh()
         }
+    }
+
+    private fun saveCountry(showWarning: Boolean) {
+        if (!::planCountry.isInitialized) return
+        val text = planCountry.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) {
+            WalkSettings.setChannelPlanCountry(this, "")
+            showChannelGroups()
+            return
+        }
+        if (regdbRules(text) != null) {
+            val code = text.uppercase(java.util.Locale.US)
+            WalkSettings.setChannelPlanCountry(this, code)
+            if (planCountry.text?.toString() != code) {
+                planCountry.setText(code)
+            }
+            showChannelGroups()
+        } else {
+            val prev = WalkSettings.channelPlanCountry(this)
+            planCountry.setText(prev)
+            if (showWarning) {
+                notice = S("Unknown country code")
+                refresh()
+            }
+        }
+    }
+
+    private fun saveContention() {
+        if (!::floorEdit.isInitialized || !::marginEdit.isInitialized) return
+        val floor = floorEdit.text?.toString()?.trim()?.toIntOrNull()
+        val margin = marginEdit.text?.toString()?.trim()?.toIntOrNull()
+        if (floor == null || margin == null) {
+            floorEdit.setText(WalkSettings.contentionFloor(this).toString())
+            marginEdit.setText(WalkSettings.contentionMargin(this).toString())
+            return
+        }
+        WalkSettings.setContentionFloor(this, floor)
+        WalkSettings.setContentionMargin(this, margin)
+        refreshMap()
+    }
+
+    private fun saveThresholds() {
+        if (!::thresholdGreen.isInitialized || !::thresholdYellow.isInitialized || !::thresholdOrange.isInitialized) return
+        val next = readThresholds(thresholdGreen, thresholdYellow, thresholdOrange)
+        if (next == null) {
+            writeThresholds(WalkSettings.thresholds(this), thresholdGreen, thresholdYellow, thresholdOrange)
+            return
+        }
+        WalkSettings.setThresholds(this, next)
+        refreshMap()
+    }
+
+    internal fun requestExit() {
+        if (app.recorder.openRunId != null) {
+            AlertDialog.Builder(this)
+                .setMessage(S("End the walk and leave?"))
+                .setPositiveButton(S("Yes")) { _, _ ->
+                    app.endRecording()
+                    finishAndRemoveTask()
+                }
+                .setNegativeButton(S("No"), null)
+                .show()
+        } else {
+            finishAndRemoveTask()
+        }
+    }
+
+    private fun reapplyStaticStrings() {
+        title = S("Wi-Fi Mapper")
+        findViewById<TextView>(R.id.level_caption)?.text = S("Level")
+        findViewById<TextView>(R.id.venue_caption)?.text = S("Venue file")
+        findViewById<TextView>(R.id.marks_caption)?.text = S("Marks")
+        if (::levelLabel.isInitialized) levelLabel.hint = S("Label")
+        if (::markLabel.isInitialized) markLabel.hint = S("Label")
+        findViewById<Button>(R.id.use_level)?.text = S("Use this level")
+        if (::newWalk.isInitialized) newWalk.text = S("New walk")
+        findViewById<Button>(R.id.mark)?.text = S("Mark")
+        findViewById<Button>(R.id.mark_save)?.text = S("Save mark")
+        if (::markScanQr.isInitialized) markScanQr.text = S("Scan QR")
+        if (::qrScanCaption.isInitialized) qrScanCaption.text = S("Scanning QR code...")
+        if (::qrCancel.isInitialized) qrCancel.text = S("Cancel")
+        findViewById<Button>(R.id.blank)?.text = S("Blank the screen")
+        findViewById<Button>(R.id.criteria)?.contentDescription = S("Filter")
+        if (::gpsOn.isInitialized) gpsOn.text = S("GPS")
+        if (::bleOn.isInitialized) bleOn.text = S("Record Bluetooth devices we hear")
+        if (::stepsOn.isInitialized) stepsOn.text = S("Steps")
+        if (::arcoreOn.isInitialized) arcoreOn.text = S("Camera tracking")
+        findViewById<CheckBox>(R.id.uwb_on)?.text = S("UWB ranging")
+        findViewById<CheckBox>(R.id.send_position)?.text = S("Send approximate position to the correction service")
+        findViewById<TextView>(R.id.arcore_notice)?.text = S("This application runs on Google Play Services for AR (ARCore), which is provided by Google and governed by the Google Privacy Policy")
+        findViewById<CheckBox>(R.id.record_attempts)?.text = S("Record scan attempts")
+        findViewById<TextView>(R.id.channel_plan_caption)?.text = S("Channel plan")
+        if (::planCountry.isInitialized) planCountry.hint = S("Country")
+        findViewById<CheckBox>(R.id.channel_plan_dfs)?.text = S("DFS")
+        findViewById<CheckBox>(R.id.channel_plan_nonstandard)?.text = S("Non-standard channels")
+        if (::nfcLocations.isInitialized) nfcLocations.text = S("Support NFC tag locations")
+        findViewById<TextView>(R.id.contention_floor_caption)?.text = S("Contention floor")
+        findViewById<TextView>(R.id.contention_margin_caption)?.text = S("Contention margin")
+        findViewById<Button>(R.id.open_dgps)?.text = S("DGPS/NTRIP")
+        findViewById<TextView>(R.id.startup_title)?.text = S("Some checks failed.")
+        findViewById<Button>(R.id.startup_continue)?.text = S("Continue")
+        findViewById<CheckBox>(R.id.contention_tint)?.text = S("Contention warning")
+        wireDrawer()
     }
 
     companion object {

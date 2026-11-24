@@ -833,16 +833,23 @@ class AlignTest {
         assertEquals(-1.0, bySeq.getValue(9).uwbResult!!.elevationDeg!!, 0.0)
         assertEquals(0.1, bySeq.getValue(8).location!!.arcore!!.pose.qx, 0.0)
         assertEquals(0.9, bySeq.getValue(8).location!!.arcore!!.pose.qw, 0.0)
+        val turned = turnedPoseQuaternion(0.0, 0.0, 0.0, 1.0, Math.PI / 2.0)!!
+        assertEquals(-Math.PI / 2.0, arcoreYawRadians(turned[0], turned[1], turned[2], turned[3])!!, 1e-9)
         val turnedPose = JSONObject(bySeq.getValue(8).text())
             .getJSONObject("arcore").getJSONObject("pose")
         assertEquals(0.1, turnedPose.getDouble("qx"), 0.0)
         assertEquals(0.2, turnedPose.getDouble("qy"), 0.0)
         assertEquals(0.3, turnedPose.getDouble("qz"), 0.0)
         assertEquals(0.9, turnedPose.getDouble("qw"), 0.0)
-        assertEquals(-0.14509525002200227, turnedPose.getDouble("map_qx"), 1e-9)
-        assertEquals(-0.5078333750770081, turnedPose.getDouble("map_qy"), 1e-9)
-        assertEquals(0.29019050004400465, turnedPose.getDouble("map_qz"), 1e-9)
-        assertEquals(0.7980238751210128, turnedPose.getDouble("map_qw"), 1e-9)
+        assertTrue(turnedPose.has("map_qx"))
+        val origYaw = arcoreYawRadians(0.1, 0.2, 0.3, 0.9)!!
+        val mapYaw = arcoreYawRadians(
+            turnedPose.getDouble("map_qx"),
+            turnedPose.getDouble("map_qy"),
+            turnedPose.getDouble("map_qz"),
+            turnedPose.getDouble("map_qw"),
+        )!!
+        assertEquals(origYaw - Math.PI / 2.0, mapYaw, 1e-6)
         assertEquals(1.0, bySeq.getValue(2).location!!.steps!!.x, 0.0)
         assertEquals(0.0, bySeq.getValue(2).location!!.steps!!.heading!!, 0.0)
         assertFalse(JSONObject(bySeq.getValue(2).text()).has("map_qx"))

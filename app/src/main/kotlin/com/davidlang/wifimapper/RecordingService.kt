@@ -99,6 +99,13 @@ class RecordingService : Service() {
             stop,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val exit = Intent(this, RecordingActivity::class.java).setAction(ACTION_EXIT)
+        val pendingExit = PendingIntent.getActivity(
+            this,
+            2,
+            exit,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val builder = if (Build.VERSION.SDK_INT >= 26) {
             Notification.Builder(this, CHANNEL)
         } else {
@@ -111,11 +118,13 @@ class RecordingService : Service() {
             .setContentText(S("A walk is recording"))
             .setOngoing(true)
             .addAction(Notification.Action.Builder(0, S("Stop"), pending).build())
+            .addAction(Notification.Action.Builder(0, S("Exit"), pendingExit).build())
             .build()
     }
 
     companion object {
         const val ACTION_STOP = "com.davidlang.wifimapper.STOP_RECORDING"
+        const val ACTION_EXIT = "com.davidlang.wifimapper.EXIT_APP"
         const val REASON_UWB = "uwb"
         const val REASON_AT_AP = "at_ap"
         private const val CHANNEL = "recording"

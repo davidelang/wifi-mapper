@@ -616,3 +616,23 @@
 - Handled java.time.Duration in Radio.kt retryAfterMillis via reflection to prevent bytecode class verification issues on API 23.
 - Replaced java.util.Base64 with pure-Kotlin RFC 4648 Base64 encoder in Ntrip.kt; replaced HashMap.putIfAbsent (API 24) in Placement.kt and Venue.kt; guarded Configuration.locales[0] in ManualActivity.kt.
 - Added WalkUiTest.android6Api23CompatibilityIsConfiguredAndGuarded unit test verifying minSdk 23, manifest override, and absence of unguarded API 24/26 standard library calls.
+
+## 2026-11-24 - Walk-screen round execution start
+
+- Approved plan: sandbox/plans/walk-round-20261124-0521-plan.md
+- Scope: Source row live short GPS label with W/R/L, scan clock and status wrap fix, 15-second leave grace, Exit confirmation dialog, aligned heading sign, DGPS search-on-leave bug, country save, and placement save model.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-11-24 - Walk-screen round landed
+
+- Plan: sandbox/plans/walk-round-20261124-0521-plan.md
+- Corrected aligned heading rotation sign in `turnedPoseQuaternion` and updated `AlignTest` to verify synthetic +90° rotation yields map yaw -90°.
+- Preserved pose fields 10–13 in `publish_pose` (native walkengine) alongside fields 6–9.
+- Updated source row to show live short GPS label with W/R/L badges and fixed-width groups; clamp status text to 2 lines with tap dialog; paint OFF and hide marks when stopped.
+- Moved scan clock below colour bar in fixed-height slot with 20 sp bold text, thin pause countdown progress bar, and "Paused" state label.
+- Added 15-second grace period for leaving app via Home/Back/switch before walk closes; wired Exit in nav drawer and notification to confirm before ending open walk.
+- Handled configuration changes (rotation, theme, locale) in RecordingActivity without AR restart; added 3 s hold and 3 m ground-point jump detection in ArGeneration.
+- Fixed DGPS onPause search-on-leave bug; added country save without focus loss and regdbRules validation.
+- Converted Placement settings and LevelMapActivity to focus loss / IME Done save model with validation and collapsible Placement helper; removed apply buttons.
+- Updated user manual to reflect drawer Exit, Stop & Exit confirmation, 15-second grace period, scan clock, and source row badges.
+- Added unit tests in WalkUiTest for source row states, W/R/L badges, tap reasons, ArGeneration pause/jump, scan clock label, and country validation.

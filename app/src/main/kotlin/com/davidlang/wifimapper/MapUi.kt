@@ -181,78 +181,171 @@ fun fillHiddenList(context: Context, parent: LinearLayout, onChanged: () -> Unit
     }
 }
 
+/** Helper for collapsible settings groups. State persists in prefs across restarts. */
+fun collapsibleGroup(
+    context: Context,
+    parent: LinearLayout,
+    title: String,
+    prefKey: String,
+    defaultOpen: Boolean = false,
+    populate: (LinearLayout) -> Unit,
+) {
+    val prefs = context.getSharedPreferences("ui_state", Context.MODE_PRIVATE)
+    var isOpen = prefs.getBoolean(prefKey, defaultOpen)
+
+    val header = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        val padH = (8 * context.resources.displayMetrics.density).toInt()
+        val padV = (8 * context.resources.displayMetrics.density).toInt()
+        setPadding(padH, padV, padH, padV)
+        isClickable = true
+        isFocusable = true
+    }
+
+    val titleView = TextView(context).apply {
+        text = title
+        styleSectionTitle()
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+    }
+
+    val arrowView = TextView(context).apply {
+        text = if (isOpen) "▼" else "▶"
+        textSize = 14f
+        setTextColor(UiColors.TEXT_MUTED)
+    }
+
+    header.addView(titleView)
+    header.addView(arrowView)
+    parent.addView(header)
+
+    val body = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = if (isOpen) View.VISIBLE else View.GONE
+    }
+    populate(body)
+    parent.addView(body)
+
+    header.setOnClickListener {
+        isOpen = !isOpen
+        prefs.edit().putBoolean(prefKey, isOpen).apply()
+        body.visibility = if (isOpen) View.VISIBLE else View.GONE
+        arrowView.text = if (isOpen) "▼" else "▶"
+    }
+}
+
 /** Solver numbers under Placement. Review reads the same preferences. They are not in the walk file. */
 fun addSolverSettings(context: Context, parent: LinearLayout) {
-    fun caption(text: String): TextView = captionOf(context, text)
-    fun placeField(start: Double, apply: (Double) -> Unit): EditText {
-        val edit = EditText(context)
-        edit.styleInputBox()
-        edit.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        edit.setText(trimCoverageNumber(start))
-        edit.addTextChangedListener(after { text ->
-            val value = text.toDoubleOrNull() ?: return@after
-            if (!value.isFinite() || value <= 0.0) return@after
-            apply(value)
-        })
-        return edit
+    collapsibleGroup(context, parent, S("Placement"), "collapse_placement", defaultOpen = false) { body ->
+        fun caption(text: String): TextView = captionOf(context, text)
+        fun placeField(
+            getLatest: () -> Double,
+            apply: (Double) -> Unit,
+            validate: ((Double) -> Boolean)? = null,
+        ): EditText {
+            val edit = EditText(context)
+            edit.styleInputBox()
+            edit.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            edit.setText(trimCoverageNumber(getLatest()))
+            val save = {
+                val raw = edit.text?.toString()?.trim().orEmpty()
+                val value = raw.toDoubleOrNull()
+                if (value != null && value.isFinite() && value > 0.0 && (validate == null || validate(value))) {
+                    apply(value)
+                } else {
+                    edit.setText(trimCoverageNumber(getLatest()))
+                }
+            }
+            edit.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) save() }
+            edit.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) { save(); true } else false
+            }
+            return edit
+        }
+        fun countField(getLatest: () -> Int, apply: (Int) -> Unit): EditText {
+            val edit = EditText(context)
+            edit.styleInputBox()
+            edit.inputType = InputType.TYPE_CLASS_NUMBER
+            edit.setText(getLatest().toString())
+            val save = {
+                val raw = edit.text?.toString()?.trim().orEmpty()
+                val value = if (raw.contains('.')) null else raw.toIntOrNull()
+                if (value != null && value >= 1) {
+                    apply(value)
+                } else {
+                    edit.setText(getLatest().toString())
+                }
+            }
+            edit.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) save() }
+            edit.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) { save(); true } else false
+            }
+            return edit
+        }
+        fun signedField(getLatest: () -> Double, apply: (Double) -> Unit): EditText {
+            val edit = EditText(context)
+            edit.styleInputBox()
+            edit.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+            edit.setText(trimCoverageNumber(getLatest()))
+            val save = {
+                val raw = edit.text?.toString()?.trim().orEmpty()
+                val value = raw.toDoubleOrNull()
+                if (value != null && value.isFinite()) {
+                    apply(value)
+                } else {
+                    edit.setText(trimCoverageNumber(getLatest()))
+                }
+            }
+            edit.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) save() }
+            edit.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) { save(); true } else false
+            }
+            return edit
+        }
+
+        body.addView(caption(S("Use a GPS fix within")))
+        body.addView(placeField({ WalkSettings.gpsAnchorAccuracyM(context) }, { WalkSettings.setGpsAnchorAccuracyM(context, it) }))
+        body.addView(caption(S("meters")))
+        body.addView(caption(S("Move notice")))
+        body.addView(placeField({ WalkSettings.moveNoticeM(context) }, { WalkSettings.setMoveNoticeM(context, it) }))
+        body.addView(caption(S("ARCore scale min")))
+        body.addView(placeField({ WalkSettings.arcoreScaleMin(context) }, { WalkSettings.setArcoreScaleMin(context, it) }, { it <= WalkSettings.arcoreScaleMax(context) }))
+        body.addView(caption(S("ARCore scale max")))
+        body.addView(placeField({ WalkSettings.arcoreScaleMax(context) }, { WalkSettings.setArcoreScaleMax(context, it) }, { it >= WalkSettings.arcoreScaleMin(context) }))
+        body.addView(caption(S("GPS pair factor")))
+        body.addView(placeField({ WalkSettings.gpsPairFactor(context) }, { WalkSettings.setGpsPairFactor(context, it) }))
+        body.addView(caption(S("Direction disagree")))
+        body.addView(placeField({ WalkSettings.directionDisagreeDeg(context) }, { WalkSettings.setDirectionDisagreeDeg(context, it) }))
+        body.addView(caption(S("Outlier sigma")))
+        body.addView(placeField({ WalkSettings.outlierSigma(context) }, { WalkSettings.setOutlierSigma(context, it) }))
+        body.addView(caption(S("Venue max")))
+        body.addView(placeField({ WalkSettings.venueMaxM(context) }, { WalkSettings.setVenueMaxM(context, it) }))
+        body.addView(caption(S("RTT max stddev")))
+        body.addView(placeField({ WalkSettings.rttMaxStddevM(context) }, { WalkSettings.setRttMaxStddevM(context, it) }))
+        body.addView(caption(S("RTT min successes")))
+        body.addView(countField({ WalkSettings.rttMinSuccesses(context) }, { WalkSettings.setRttMinSuccesses(context, it) }))
+        body.addView(caption(S("RTT max")))
+        body.addView(placeField({ WalkSettings.rttMaxM(context) }, { WalkSettings.setRttMaxM(context, it) }))
+        body.addView(caption(S("Fit strong")))
+        body.addView(placeField({ WalkSettings.fitStrongM(context) }, { WalkSettings.setFitStrongM(context, it) }, { it <= WalkSettings.fitWeakM(context) }))
+        body.addView(caption(S("Fit weak")))
+        body.addView(placeField({ WalkSettings.fitWeakM(context) }, { WalkSettings.setFitWeakM(context, it) }, { it >= WalkSettings.fitStrongM(context) }))
+        body.addView(caption(S("UWB max error")))
+        body.addView(placeField({ WalkSettings.uwbMaxErrorM(context) }, { WalkSettings.setUwbMaxErrorM(context, it) }))
+        body.addView(caption(S("UWB min count")))
+        body.addView(countField({ WalkSettings.uwbMinCount(context) }, { WalkSettings.setUwbMinCount(context, it) }))
+        body.addView(caption(S("UWB off axis")))
+        body.addView(placeField({ WalkSettings.uwbOffAxisDeg(context) }, { WalkSettings.setUwbOffAxisDeg(context, it) }))
+        body.addView(caption(S("UWB angle weight")))
+        body.addView(placeField({ WalkSettings.uwbAngleWeight(context) }, { WalkSettings.setUwbAngleWeight(context, it) }))
+        body.addView(caption(S("RSSI min APs")))
+        body.addView(countField({ WalkSettings.rssiMinAps(context) }, { WalkSettings.setRssiMinAps(context, it) }))
+        body.addView(caption(S("RSSI min")))
+        body.addView(signedField({ WalkSettings.rssiMinDbm(context).toDouble() }, { WalkSettings.setRssiMinDbm(context, it.toInt()) }))
+        body.addView(caption(S("RSSI agree")))
+        body.addView(placeField({ WalkSettings.rssiAgreeDb(context) }, { WalkSettings.setRssiAgreeDb(context, it) }))
     }
-    fun signedField(start: Double, apply: (Double) -> Unit): EditText {
-        val edit = EditText(context)
-        edit.styleInputBox()
-        edit.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
-        edit.setText(trimCoverageNumber(start))
-        edit.addTextChangedListener(after { text ->
-            val value = text.toDoubleOrNull() ?: return@after
-            if (!value.isFinite()) return@after
-            apply(value)
-        })
-        return edit
-    }
-    parent.addView(TextView(context).apply {
-        text = S("Placement")
-        styleSectionTitle()
-    })
-    parent.addView(caption(S("Use a GPS fix within")))
-    parent.addView(placeField(WalkSettings.gpsAnchorAccuracyM(context)) { WalkSettings.setGpsAnchorAccuracyM(context, it) })
-    parent.addView(caption(S("meters")))
-    parent.addView(caption(S("Move notice")))
-    parent.addView(placeField(WalkSettings.moveNoticeM(context)) { WalkSettings.setMoveNoticeM(context, it) })
-    parent.addView(caption(S("ARCore scale min")))
-    parent.addView(placeField(WalkSettings.arcoreScaleMin(context)) { WalkSettings.setArcoreScaleMin(context, it) })
-    parent.addView(caption(S("ARCore scale max")))
-    parent.addView(placeField(WalkSettings.arcoreScaleMax(context)) { WalkSettings.setArcoreScaleMax(context, it) })
-    parent.addView(caption(S("GPS pair factor")))
-    parent.addView(placeField(WalkSettings.gpsPairFactor(context)) { WalkSettings.setGpsPairFactor(context, it) })
-    parent.addView(caption(S("Direction disagree")))
-    parent.addView(placeField(WalkSettings.directionDisagreeDeg(context)) { WalkSettings.setDirectionDisagreeDeg(context, it) })
-    parent.addView(caption(S("Outlier sigma")))
-    parent.addView(placeField(WalkSettings.outlierSigma(context)) { WalkSettings.setOutlierSigma(context, it) })
-    parent.addView(caption(S("Venue max")))
-    parent.addView(placeField(WalkSettings.venueMaxM(context)) { WalkSettings.setVenueMaxM(context, it) })
-    parent.addView(caption(S("RTT max stddev")))
-    parent.addView(placeField(WalkSettings.rttMaxStddevM(context)) { WalkSettings.setRttMaxStddevM(context, it) })
-    parent.addView(caption(S("RTT min successes")))
-    parent.addView(placeField(WalkSettings.rttMinSuccesses(context).toDouble()) { WalkSettings.setRttMinSuccesses(context, it) })
-    parent.addView(caption(S("RTT max")))
-    parent.addView(placeField(WalkSettings.rttMaxM(context)) { WalkSettings.setRttMaxM(context, it) })
-    parent.addView(caption(S("Fit strong")))
-    parent.addView(placeField(WalkSettings.fitStrongM(context)) { WalkSettings.setFitStrongM(context, it) })
-    parent.addView(caption(S("Fit weak")))
-    parent.addView(placeField(WalkSettings.fitWeakM(context)) { WalkSettings.setFitWeakM(context, it) })
-    parent.addView(caption(S("UWB max error")))
-    parent.addView(placeField(WalkSettings.uwbMaxErrorM(context)) { WalkSettings.setUwbMaxErrorM(context, it) })
-    parent.addView(caption(S("UWB min count")))
-    parent.addView(placeField(WalkSettings.uwbMinCount(context).toDouble()) { WalkSettings.setUwbMinCount(context, it) })
-    parent.addView(caption(S("UWB off axis")))
-    parent.addView(placeField(WalkSettings.uwbOffAxisDeg(context)) { WalkSettings.setUwbOffAxisDeg(context, it) })
-    parent.addView(caption(S("UWB angle weight")))
-    parent.addView(placeField(WalkSettings.uwbAngleWeight(context)) { WalkSettings.setUwbAngleWeight(context, it) })
-    parent.addView(caption(S("RSSI min APs")))
-    parent.addView(placeField(WalkSettings.rssiMinAps(context).toDouble()) { WalkSettings.setRssiMinAps(context, it) })
-    parent.addView(caption(S("RSSI min")))
-    parent.addView(signedField(WalkSettings.rssiMinDbm(context).toDouble()) { WalkSettings.setRssiMinDbm(context, it) })
-    parent.addView(caption(S("RSSI agree")))
-    parent.addView(placeField(WalkSettings.rssiAgreeDb(context)) { WalkSettings.setRssiAgreeDb(context, it) })
+}
 }
 
 private fun spinnerOf(activity: Activity, labels: List<String>): Spinner {

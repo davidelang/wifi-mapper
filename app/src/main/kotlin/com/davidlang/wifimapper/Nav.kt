@@ -33,6 +33,7 @@ internal fun Activity.wireDrawer() {
         text = S("Help")
         setOnClickListener {
             closeDrawer()
+            (this@wireDrawer as? RecordingActivity)?.navigatingInternal = true
             startActivity(Intent(this@wireDrawer, HelpActivity::class.java))
         }
     }
@@ -40,7 +41,20 @@ internal fun Activity.wireDrawer() {
         text = S("About")
         setOnClickListener {
             closeDrawer()
+            (this@wireDrawer as? RecordingActivity)?.navigatingInternal = true
             startActivity(Intent(this@wireDrawer, AboutActivity::class.java))
+        }
+    }
+    findViewById<Button>(R.id.nav_exit)?.apply {
+        text = S("Exit")
+        setOnClickListener {
+            closeDrawer()
+            if (this@wireDrawer is RecordingActivity) {
+                requestExit()
+            } else {
+                val intent = Intent(this@wireDrawer, RecordingActivity::class.java).setAction(RecordingService.ACTION_EXIT)
+                startActivity(intent)
+            }
         }
     }
     findViewById<View>(R.id.drawer_scrim).setOnClickListener { closeDrawer() }
@@ -78,6 +92,7 @@ private fun Activity.goPage(page: String) {
     when (page) {
         "review" -> {
             if (this is LevelMapActivity) return
+            (this as? RecordingActivity)?.navigatingInternal = true
             startActivity(Intent(this, LevelMapActivity::class.java))
         }
         else -> {

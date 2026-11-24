@@ -40,9 +40,10 @@ internal fun gpsSourceState(
     gpsLimitM: Double,
 ): SourceState {
     if (!running || !gpsOn) return SourceState.OFF
-    if (!gpsPresent || !gpsUpdating || gpsAccuracyM == null || !gpsAccuracyM.isFinite() || gpsAccuracyM > gpsLimitM) {
+    if (!gpsPresent || !gpsUpdating || gpsAccuracyM == null || !gpsAccuracyM.isFinite()) {
         return SourceState.BAD
     }
+    if (gpsAccuracyM > gpsLimitM) return SourceState.DEGRADED
     return SourceState.OK
 }
 
@@ -55,9 +56,10 @@ internal fun stepsSourceState(
     stepLimitM: Double,
 ): SourceState {
     if (!running || !stepsOn) return SourceState.OFF
-    if (!stepsPresent || !stepsUpdating || stepDriftM == null || !stepDriftM.isFinite() || stepDriftM > stepLimitM) {
+    if (!stepsPresent || !stepsUpdating || stepDriftM == null || !stepDriftM.isFinite()) {
         return SourceState.BAD
     }
+    if (stepDriftM > stepLimitM) return SourceState.DEGRADED
     return SourceState.OK
 }
 
@@ -168,4 +170,86 @@ internal fun waasCaption(state: WaasState): String = when (state) {
 internal fun metersLabel(meters: Double): String {
     if (!meters.isFinite()) return "—"
     return S("%1$.1f m", meters)
+}
+
+internal const val COLOR_WAAS_IN_FIX = 0xFF66BB6A.toInt() // green
+internal const val COLOR_WAAS_VISIBLE_UNUSED = 0xFF42A5F5.toInt() // blue
+
+internal fun waasBadge(state: WaasState): Pair<String, Int>? = when (state) {
+    WaasState.IN_FIX -> "W" to COLOR_WAAS_IN_FIX
+    WaasState.VISIBLE_UNUSED -> "W" to COLOR_WAAS_VISIBLE_UNUSED
+    WaasState.NOT_REPORTED,
+    WaasState.GPS_OFF,
+    WaasState.LOCATION_DENIED,
+    WaasState.NO_STATUS -> null
+}
+
+internal fun correctionBadge(
+    mount: String?,
+    host: String?,
+    port: Int?,
+    ageMs: Long?,
+    intervalMs: Long?,
+    hasSolve: Boolean = true,
+): String? {
+    if (mount.isNullOrBlank()) return null
+    if (host.isNullOrBlank() || port == null) return null
+    if (ageMs == null || intervalMs == null) return null
+    if (ageMs !in 0..intervalMs) return null
+    if (!hasSolve) return null
+    return if (host.equals(RTK2GO.host, ignoreCase = true) && port == RTK2GO.port) "R" else "L"
+}
+
+internal fun sourceText(badge: String, meters: Double): String {
+    val base = metersLabel(meters)
+    return if (badge.isEmpty()) base else "$badge $base"
+}
+
+internal fun gpsSourceReason(
+    waasState: WaasState,
+    gpsPresent: Boolean,
+    gpsUpdating: Boolean,
+    gpsAccuracyM: Double?,
+    gpsLimitM: Double,
+): String {
+    if (waasState == WaasState.LOCATION_DENIED) return S("Fine location denied")
+    if (waasState == WaasState.GPS_OFF) return S("GPS off")
+    if (waasState == WaasState.NO_STATUS) return S("No satellite status yet")
+    if (!gpsPresent || !gpsUpdating || gpsAccuracyM == null || !gpsAccuracyM.isFinite()) return S("Not updating")
+    if (gpsAccuracyM > gpsLimitM) return S("Over limit")
+    return S("OK")
+}
+
+internal fun stepsSourceReason(
+    stepsOn: Boolean,
+    stepsPresent: Boolean,
+    stepsUpdating: Boolean,
+    stepDriftM: Double?,
+    stepLimitM: Double,
+): String {
+    if (!stepsOn) return S("Steps off")
+    if (!stepsPresent || !stepsUpdating) return S("Not updating")
+    if (stepDriftM == null || !stepDriftM.isFinite()) return S("Not updating")
+    if (stepDriftM > stepLimitM) return S("Over limit")
+    return S("OK")
+}
+
+internal fun arSourceReason(
+    arOn: Boolean,
+    arPresent: Boolean,
+    arUpdating: Boolean,
+    arTracking: Boolean,
+    arCompassRejected: Boolean,
+    arFitUnstable: Boolean,
+    arGrade: String?,
+    arAccuracyM: Double?,
+    arLimitM: Double,
+): String {
+    if (!arOn) return S("ARCore off")
+    if (!arPresent || !arUpdating || !arTracking) return S("Not updating")
+    if (arCompassRejected) return S("Compass rejected")
+    if (arFitUnstable) return S("Fit unstable")
+    if (arGrade == null || arGrade == GRADE_UNPLACED) return S("Unplaced")
+    if (arAccuracyM != null && (!arAccuracyM.isFinite() || arAccuracyM > arLimitM)) return S("Over limit")
+    return S("OK")
 }
