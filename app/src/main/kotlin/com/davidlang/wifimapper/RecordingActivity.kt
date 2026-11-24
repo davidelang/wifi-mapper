@@ -2,17 +2,25 @@ package com.davidlang.wifimapper
 
 import android.Manifest
 import android.app.Activity
-import android.graphics.Color
+import android.app.AlertDialog
+import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
-import android.net.wifi.WifiManager
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -20,6 +28,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.util.AttributeSet
@@ -533,7 +542,7 @@ class RecordingActivity : Activity() {
         if (!recording) {
             arWalker?.onHostPause()
         } else {
-            val pm = getSystemService(PowerManager::class.java)
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             val interactive = pm?.isInteractive != false
             if (!navigatingInternal && interactive) {
                 if (!leaveGracePending) {
@@ -2315,8 +2324,7 @@ class RecordingActivity : Activity() {
             marginEdit.setText(WalkSettings.contentionMargin(this).toString())
             return
         }
-        WalkSettings.setContentionFloor(this, floor)
-        WalkSettings.setContentionMargin(this, margin)
+        WalkSettings.setContention(this, floor, margin)
         refreshMap()
     }
 
@@ -2335,7 +2343,7 @@ class RecordingActivity : Activity() {
         if (app.recorder.openRunId != null) {
             AlertDialog.Builder(this)
                 .setMessage(S("End the walk and leave?"))
-                .setPositiveButton(S("Yes")) { _, _ ->
+                .setPositiveButton(S("Yes")) { _: DialogInterface, _: Int ->
                     app.endRecording()
                     finishAndRemoveTask()
                 }

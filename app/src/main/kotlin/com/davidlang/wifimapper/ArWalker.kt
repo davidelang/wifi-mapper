@@ -143,11 +143,11 @@ class ArWalker(
         }
         val camera = frame.camera
         val tracking = camera.trackingState == TrackingState.TRACKING
-        val pose = if (tracking) camera.pose else null
+        val camPose = if (tracking) camera.pose else null
         generation.onTracking(
             tracking,
-            groundX = pose?.tx()?.toDouble() ?: Double.NaN,
-            groundZ = if (pose != null) -pose.tz().toDouble() else Double.NaN,
+            groundX = camPose?.tx()?.toDouble() ?: Double.NaN,
+            groundZ = if (camPose != null) -camPose.tz().toDouble() else Double.NaN,
         )
         val listener = qrListener
         if (listener != null) {

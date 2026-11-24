@@ -7,6 +7,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -323,7 +324,7 @@ fun addSolverSettings(context: Context, parent: LinearLayout) {
         body.addView(caption(S("RTT max stddev")))
         body.addView(placeField({ WalkSettings.rttMaxStddevM(context) }, { WalkSettings.setRttMaxStddevM(context, it) }))
         body.addView(caption(S("RTT min successes")))
-        body.addView(countField({ WalkSettings.rttMinSuccesses(context) }, { WalkSettings.setRttMinSuccesses(context, it) }))
+        body.addView(countField({ WalkSettings.rttMinSuccesses(context) }, { WalkSettings.setRttMinSuccesses(context, it.toDouble()) }))
         body.addView(caption(S("RTT max")))
         body.addView(placeField({ WalkSettings.rttMaxM(context) }, { WalkSettings.setRttMaxM(context, it) }))
         body.addView(caption(S("Fit strong")))
@@ -333,19 +334,18 @@ fun addSolverSettings(context: Context, parent: LinearLayout) {
         body.addView(caption(S("UWB max error")))
         body.addView(placeField({ WalkSettings.uwbMaxErrorM(context) }, { WalkSettings.setUwbMaxErrorM(context, it) }))
         body.addView(caption(S("UWB min count")))
-        body.addView(countField({ WalkSettings.uwbMinCount(context) }, { WalkSettings.setUwbMinCount(context, it) }))
+        body.addView(countField({ WalkSettings.uwbMinCount(context) }, { WalkSettings.setUwbMinCount(context, it.toDouble()) }))
         body.addView(caption(S("UWB off axis")))
         body.addView(placeField({ WalkSettings.uwbOffAxisDeg(context) }, { WalkSettings.setUwbOffAxisDeg(context, it) }))
         body.addView(caption(S("UWB angle weight")))
         body.addView(placeField({ WalkSettings.uwbAngleWeight(context) }, { WalkSettings.setUwbAngleWeight(context, it) }))
         body.addView(caption(S("RSSI min APs")))
-        body.addView(countField({ WalkSettings.rssiMinAps(context) }, { WalkSettings.setRssiMinAps(context, it) }))
+        body.addView(countField({ WalkSettings.rssiMinAps(context) }, { WalkSettings.setRssiMinAps(context, it.toDouble()) }))
         body.addView(caption(S("RSSI min")))
-        body.addView(signedField({ WalkSettings.rssiMinDbm(context).toDouble() }, { WalkSettings.setRssiMinDbm(context, it.toInt()) }))
+        body.addView(signedField({ WalkSettings.rssiMinDbm(context).toDouble() }, { WalkSettings.setRssiMinDbm(context, it) }))
         body.addView(caption(S("RSSI agree")))
         body.addView(placeField({ WalkSettings.rssiAgreeDb(context) }, { WalkSettings.setRssiAgreeDb(context, it) }))
     }
-}
 }
 
 private fun spinnerOf(activity: Activity, labels: List<String>): Spinner {
