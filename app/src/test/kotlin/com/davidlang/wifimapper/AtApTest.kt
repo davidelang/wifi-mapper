@@ -350,7 +350,8 @@ class AtApTest {
         val line = h.recorder.recordedLines().last { it.type == "position" }
         assertEquals(gen, line.location!!.arcore!!.generation)
         assertEquals(0.4, line.location!!.arcore!!.pose.tx, 0.0)
-        generation.onTracking(false)
+        generation.onTracking(false, nowMs = 0L)
+        generation.onTracking(true, nowMs = 5_000L)
         assertEquals(gen + 1, generation.value)
         h.recorder.addMark(clocks(), null, far, "aa:aa:aa:aa:aa:01", moved = atApMoved(start, far, WalkConstants.AT_AP_MOVE_M), posStart = start)
         h.recorder.addMark(clocks(), null, LocationSnapshot(), "aa:aa:aa:aa:aa:01", moved = atApMoved(start, LocationSnapshot(), WalkConstants.AT_AP_MOVE_M), posStart = start)
