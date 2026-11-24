@@ -658,15 +658,15 @@ class WalkUiTest {
         assertNull(waasBadge(WaasState.NO_STATUS))
 
         // RTK2GO caster -> "R"
-        assertEquals("R", correctionBadge("rtk2go.com", 2101, "TEST", ageMs = 5000L, intervalMs = 10000L))
+        assertEquals("R", correctionBadge(mount = "TEST", host = "rtk2go.com", port = 2101, ageMs = 5000L, intervalMs = 10000L))
         // Local caster -> "L"
-        assertEquals("L", correctionBadge("159.87.113.135", 8080, "TEST", ageMs = 5000L, intervalMs = 10000L))
+        assertEquals("L", correctionBadge(mount = "TEST", host = "159.87.113.135", port = 8080, ageMs = 5000L, intervalMs = 10000L))
         // Blank mount -> null
-        assertNull(correctionBadge("rtk2go.com", 2101, "", ageMs = 5000L, intervalMs = 10000L))
-        assertNull(correctionBadge("rtk2go.com", 2101, null, ageMs = 5000L, intervalMs = 10000L))
+        assertNull(correctionBadge(mount = "", host = "rtk2go.com", port = 2101, ageMs = 5000L, intervalMs = 10000L))
+        assertNull(correctionBadge(mount = null, host = "rtk2go.com", port = 2101, ageMs = 5000L, intervalMs = 10000L))
         // Stale age -> null
-        assertNull(correctionBadge("rtk2go.com", 2101, "TEST", ageMs = 15000L, intervalMs = 10000L))
-        assertNull(correctionBadge("rtk2go.com", 2101, "TEST", ageMs = -1L, intervalMs = 10000L))
+        assertNull(correctionBadge(mount = "TEST", host = "rtk2go.com", port = 2101, ageMs = 15000L, intervalMs = 10000L))
+        assertNull(correctionBadge(mount = "TEST", host = "rtk2go.com", port = 2101, ageMs = -1L, intervalMs = 10000L))
     }
 
     @Test
@@ -704,23 +704,35 @@ class WalkUiTest {
 
     @Test
     fun arGenerationTrackingPauseAndJump() {
-        val gen = ArGeneration()
+        val gen = ArGeneration(holdDurationMs = 3000L, jumpThresholdM = 3.0)
         gen.onSessionCreated()
-        assertEquals(1, gen.generation)
+        assertEquals(1, gen.value)
 
-        // 2 second pause keeps generation
-        gen.onTracking(10_000_000_000L, 0.0, 0.0, 0.0)
-        gen.onTracking(12_000_000_000L, 0.5, 0.0, 0.5)
-        assertEquals(1, gen.generation)
+        // Tracking on at t=10_000ms
+        gen.onTracking(isTracking = true, nowMs = 10_000L, groundX = 0.0, groundZ = 0.0, stepDistM = 0.0)
+        // Lost tracking at t=10_500ms
+        gen.onTracking(isTracking = false, nowMs = 10_500L, groundX = 0.0, groundZ = 0.0, stepDistM = 0.0)
 
-        // 5 second pause bumps generation
-        gen.onTracking(17_000_000_000L, 0.5, 0.0, 0.5)
-        assertEquals(2, gen.generation)
+        // 2 second pause: tracking restored at t=12_500ms (paused 2000ms <= 3000ms)
+        gen.onTracking(isTracking = true, nowMs = 12_500L, groundX = 0.5, groundZ = 0.0, stepDistM = 0.5)
+        assertEquals(1, gen.value)
+
+        // Lost tracking at t=13_000ms
+        gen.onTracking(isTracking = false, nowMs = 13_000L, groundX = 0.5, groundZ = 0.0, stepDistM = 0.5)
+
+        // 5 second pause: tracking restored at t=18_000ms (paused 5000ms > 3000ms) -> bumps generation
+        gen.onTracking(isTracking = true, nowMs = 18_000L, groundX = 0.5, groundZ = 0.0, stepDistM = 0.5)
+        assertEquals(2, gen.value)
+
+        // Tracking at t=20_000ms
+        gen.onTracking(isTracking = true, nowMs = 20_000L, groundX = 0.0, groundZ = 0.0, stepDistM = 0.0)
+        // Lost tracking at t=20_500ms
+        gen.onTracking(isTracking = false, nowMs = 20_500L, groundX = 0.0, groundZ = 0.0, stepDistM = 0.0)
 
         // 2 second pause with jump > 3m beyond steps bumps generation
-        gen.onTracking(20_000_000_000L, 0.0, 0.0, 0.0)
-        gen.onTracking(22_000_000_000L, 4.0, 0.0, 0.5)
-        assertEquals(3, gen.generation)
+        // camera moved (0,0) to (4,0) = 4m; step moved 0.5m; excess = 3.5m > 3.0m
+        gen.onTracking(isTracking = true, nowMs = 22_500L, groundX = 4.0, groundZ = 0.0, stepDistM = 0.5)
+        assertEquals(3, gen.value)
     }
 
     @Test
