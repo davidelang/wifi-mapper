@@ -833,8 +833,8 @@ class AlignTest {
         assertEquals(-1.0, bySeq.getValue(9).uwbResult!!.elevationDeg!!, 0.0)
         assertEquals(0.1, bySeq.getValue(8).location!!.arcore!!.pose.qx, 0.0)
         assertEquals(0.9, bySeq.getValue(8).location!!.arcore!!.pose.qw, 0.0)
-        val turned = turnedPoseQuaternion(0.0, 0.0, 0.0, 1.0, Math.PI / 2.0)!!
-        assertEquals(-Math.PI / 2.0, arcoreYawRadians(turned[0], turned[1], turned[2], turned[3])!!, 1e-9)
+        val turnedQuat = turnedPoseQuaternion(0.0, 0.0, 0.0, 1.0, Math.PI / 2.0)!!
+        assertEquals(-Math.PI / 2.0, arcoreYawRadians(turnedQuat[0], turnedQuat[1], turnedQuat[2], turnedQuat[3])!!, 1e-9)
         val turnedPose = JSONObject(bySeq.getValue(8).text())
             .getJSONObject("arcore").getJSONObject("pose")
         assertEquals(0.1, turnedPose.getDouble("qx"), 0.0)
