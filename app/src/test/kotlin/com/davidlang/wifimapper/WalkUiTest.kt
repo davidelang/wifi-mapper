@@ -634,7 +634,7 @@ class WalkUiTest {
         val manifest = repoFile("app/src/main/AndroidManifest.xml").readText()
         assertTrue(manifest.contains("""tools:overrideLibrary="com.google.ar.core""""))
 
-        val mainKotlinDir = repoFile("app/src/main/kotlin/com/davidlang/wifimapper")
+        val mainKotlinDir = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").parentFile
         val mainKotlinFiles = mainKotlinDir.listFiles()?.filter { it.isFile && it.extension == "kt" }.orEmpty()
         assertTrue(mainKotlinFiles.isNotEmpty())
         for (file in mainKotlinFiles) {
