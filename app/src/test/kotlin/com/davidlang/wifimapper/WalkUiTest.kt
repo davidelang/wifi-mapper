@@ -626,6 +626,26 @@ class WalkUiTest {
         assertTrue(uiStyle.contains("fun Spinner.styleSpinnerBox("))
     }
 
+    @Test
+    fun android6Api23CompatibilityIsConfiguredAndGuarded() {
+        val gradle = repoFile("app/build.gradle.kts").readText()
+        assertTrue(gradle.contains("minSdk = 23"))
+
+        val manifest = repoFile("app/src/main/AndroidManifest.xml").readText()
+        assertTrue(manifest.contains("""tools:overrideLibrary="com.google.ar.core""""))
+
+        val mainKotlinDir = repoFile("app/src/main/kotlin/com/davidlang/wifimapper")
+        val mainKotlinFiles = mainKotlinDir.listFiles()?.filter { it.isFile && it.extension == "kt" }.orEmpty()
+        assertTrue(mainKotlinFiles.isNotEmpty())
+        for (file in mainKotlinFiles) {
+            val text = file.readText()
+            assertFalse("${file.name} contains java.util.Base64", text.contains("java.util.Base64"))
+            assertFalse("${file.name} contains .putIfAbsent(", text.contains(".putIfAbsent("))
+        }
+
+        assertEquals("dXNlcjpwYXNz", encodeBase64("user:pass".toByteArray(Charsets.UTF_8)))
+    }
+
     private fun pack(rssi: Int): Int {
         val rgb = when (rssi) {
             -80 -> intArrayOf(0xE5, 0x39, 0x35)

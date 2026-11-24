@@ -50,11 +50,16 @@ internal fun rttExceptionRetries(error: Throwable): Boolean = false
 
 /** Reflective getRetryAfterDurationMillis. Long, Int, or java.time.Duration. */
 internal fun retryAfterMillis(value: Any?): Long? {
-    return when (value) {
-        null -> null
-        is Long -> value
-        is Int -> value.toLong()
-        is java.time.Duration -> value.toMillis()
+    return when {
+        value == null -> null
+        value is Long -> value
+        value is Int -> value.toLong()
+        value.javaClass.name == "java.time.Duration" ->
+            try {
+                (value.javaClass.getMethod("toMillis").invoke(value) as? Number)?.toLong()
+            } catch (_: Throwable) {
+                null
+            }
         else -> null
     }
 }

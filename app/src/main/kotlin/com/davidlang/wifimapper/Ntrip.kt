@@ -5,7 +5,6 @@ import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.util.Base64
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
@@ -57,6 +56,35 @@ internal fun fetchNtripSet(
     }
 }
 
+private const val BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+internal fun encodeBase64(bytes: ByteArray): String {
+    val out = StringBuilder((bytes.size + 2) / 3 * 4)
+    var i = 0
+    while (i < bytes.size) {
+        val b0 = bytes[i].toInt() and 0xFF
+        val b1 = if (i + 1 < bytes.size) bytes[i + 1].toInt() and 0xFF else -1
+        val b2 = if (i + 2 < bytes.size) bytes[i + 2].toInt() and 0xFF else -1
+
+        out.append(BASE64_ALPHABET[b0 ushr 2])
+        if (b1 != -1) {
+            out.append(BASE64_ALPHABET[((b0 and 0x03) shl 4) or (b1 ushr 4)])
+            if (b2 != -1) {
+                out.append(BASE64_ALPHABET[((b1 and 0x0F) shl 2) or (b2 ushr 6)])
+                out.append(BASE64_ALPHABET[b2 and 0x3F])
+            } else {
+                out.append(BASE64_ALPHABET[(b1 and 0x0F) shl 2])
+                out.append('=')
+            }
+        } else {
+            out.append(BASE64_ALPHABET[(b0 and 0x03) shl 4])
+            out.append("==")
+        }
+        i += 3
+    }
+    return out.toString()
+}
+
 internal fun ntripRequest(mount: String, username: String, password: String, gga: String? = null): ByteArray {
     val path = mount.trim().replace("\r", "").replace("\n", "")
     val sb = StringBuilder()
@@ -65,7 +93,7 @@ internal fun ntripRequest(mount: String, username: String, password: String, gga
     sb.append("Accept: */*\r\n")
     sb.append("Connection: close\r\n")
     if (username.isNotEmpty() || password.isNotEmpty()) {
-        val token = Base64.getEncoder().encodeToString("$username:$password".toByteArray(Charsets.UTF_8))
+        val token = encodeBase64("$username:$password".toByteArray(Charsets.UTF_8))
         sb.append("Authorization: Basic ").append(token).append("\r\n")
     }
     sb.append("\r\n")

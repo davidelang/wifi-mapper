@@ -785,10 +785,10 @@ private object DhcpListen {
         } catch (_: Throwable) {
         }
         try {
-            if (!proc.waitFor(200, TimeUnit.MILLISECONDS)) proc.destroyForcibly()
+            if (!proc.waitForTimeout(200L)) proc.killForcibly()
         } catch (_: Throwable) {
             try {
-                proc.destroyForcibly()
+                proc.killForcibly()
             } catch (_: Throwable) {
             }
         }

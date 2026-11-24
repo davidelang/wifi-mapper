@@ -31,7 +31,7 @@ android {
     ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "com.davidlang.wifimapper"
-        minSdk = 26
+        minSdk = 23
         targetSdk = 36
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")

@@ -40,7 +40,7 @@ class ArWalker(
     fun start() {
         synchronized(life) {
             if (started) return
-            if (!granted(context, Manifest.permission.CAMERA) || !installed()) {
+            if (Build.VERSION.SDK_INT < 24 || !granted(context, Manifest.permission.CAMERA) || !installed()) {
                 publish(null)
                 return
             }

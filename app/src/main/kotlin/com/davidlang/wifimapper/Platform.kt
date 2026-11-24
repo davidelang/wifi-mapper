@@ -117,6 +117,7 @@ fun readCapabilities(context: Context): RunInfo {
 }
 
 fun arcoreLabel(context: Context): String? {
+    if (Build.VERSION.SDK_INT < 24) return null
     return try {
         val availability = com.google.ar.core.ArCoreApk.getInstance().checkAvailability(context)
         if (availability.isUnknown) null else availability.name
@@ -129,6 +130,7 @@ enum class CameraTracking { PRESENT, ABSENT, UNKNOWN }
 
 /** Camera tracking is usable only when ARCore is installed. A transient check is not a no. */
 fun cameraTracking(context: Context): CameraTracking {
+    if (Build.VERSION.SDK_INT < 24) return CameraTracking.ABSENT
     return try {
         val availability = com.google.ar.core.ArCoreApk.getInstance().checkAvailability(context)
         when {
@@ -308,7 +310,7 @@ private fun informationElements(result: ScanResult): List<Pair<Int, ByteArray>> 
     return out
 }
 
-data class PendingAp(val obs: BssidObs, val mac: MacAddress?, val responder: ResponderConfig?)
+data class PendingAp(val obs: BssidObs, val mac: Any? = null, val responder: Any? = null)
 
 fun toPending(result: ScanResult): PendingAp? {
     val bssid = result.BSSID?.lowercase() ?: return null
@@ -356,7 +358,13 @@ fun toPending(result: ScanResult): PendingAp? {
     } else {
         null
     }
-    val mac = if (responder != null) MacAddress.fromString(result.BSSID) else null
+    val mac = if (responder != null && Build.VERSION.SDK_INT >= 28) {
+        try {
+            MacAddress.fromString(result.BSSID)
+        } catch (_: Throwable) {
+            null
+        }
+    } else null
     return PendingAp(obs, mac, responder)
 }
 
@@ -373,9 +381,9 @@ fun fixOf(location: Location): Fix {
         speedMps = if (location.hasSpeed()) location.speed.toDouble() else null,
         bearingDeg = if (location.hasBearing()) location.bearing.toDouble() else null,
         timeMs = location.time,
-        verticalAccuracyM = if (location.hasVerticalAccuracy()) location.verticalAccuracyMeters.toDouble() else null,
-        speedAccuracyMps = if (location.hasSpeedAccuracy()) location.speedAccuracyMetersPerSecond.toDouble() else null,
-        bearingAccuracyDeg = if (location.hasBearingAccuracy()) location.bearingAccuracyDegrees.toDouble() else null,
+        verticalAccuracyM = if (Build.VERSION.SDK_INT >= 26 && location.hasVerticalAccuracy()) location.verticalAccuracyMeters.toDouble() else null,
+        speedAccuracyMps = if (Build.VERSION.SDK_INT >= 26 && location.hasSpeedAccuracy()) location.speedAccuracyMetersPerSecond.toDouble() else null,
+        bearingAccuracyDeg = if (Build.VERSION.SDK_INT >= 26 && location.hasBearingAccuracy()) location.bearingAccuracyDegrees.toDouble() else null,
         mock = mock,
         elapsedRealtimeMs = location.elapsedRealtimeNanos / 1_000_000L,
     )
@@ -478,13 +486,13 @@ fun readWifiIdentity(context: Context): WifiMacRead {
         return classifyWifiMac(iface, null, suMissing = true)
     }
     val finished = try {
-        proc.waitFor(2, TimeUnit.SECONDS)
+        proc.waitForTimeout(2_000L)
     } catch (_: Throwable) {
         false
     }
     if (!finished) {
         try {
-            proc.destroyForcibly()
+            proc.killForcibly()
         } catch (_: Throwable) {
         }
         return classifyWifiMac(iface, null, readFailed = true)
@@ -526,13 +534,13 @@ private fun neighShow(iface: String): String? {
         return null
     }
     val finished = try {
-        proc.waitFor(2, TimeUnit.SECONDS)
+        proc.waitForTimeout(2_000L)
     } catch (_: Throwable) {
         false
     }
     if (!finished) {
         try {
-            proc.destroyForcibly()
+            proc.killForcibly()
         } catch (_: Throwable) {
         }
         return null
@@ -544,6 +552,35 @@ private fun neighShow(iface: String): String? {
     }
     if (text.isNullOrBlank() || proc.exitValue() != 0) return null
     return text
+}
+
+internal fun Process.waitForTimeout(timeoutMs: Long): Boolean {
+    if (Build.VERSION.SDK_INT >= 26) {
+        return waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+    val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0L)
+    while (true) {
+        try {
+            exitValue()
+            return true
+        } catch (_: IllegalThreadStateException) {
+            if (SystemClock.elapsedRealtime() >= deadline) return false
+            try {
+                Thread.sleep(20L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+    }
+}
+
+internal fun Process.killForcibly() {
+    if (Build.VERSION.SDK_INT >= 26) {
+        destroyForcibly()
+    } else {
+        destroy()
+    }
 }
 
 /**
@@ -598,6 +635,7 @@ internal fun noteBleOffer(closed: Boolean, queued: Boolean, dropped: AtomicLong)
 /** Whole-request RTT failure. Busy retries once. Not-available pauses and does not retry. */
 
 fun leExtendedAdvertising(context: Context): Boolean? {
+    if (Build.VERSION.SDK_INT < 26) return null
     return try {
         val manager = context.getSystemService(android.bluetooth.BluetoothManager::class.java) ?: return null
         val adapter = manager.adapter ?: return null
@@ -629,7 +667,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val callbacks: ExecutorService = Executors.newSingleThreadExecutor()
     private val rangeExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val wifi = context.getSystemService(WifiManager::class.java)
-    private val rtt = if (Build.VERSION.SDK_INT >= 28) context.getSystemService(WifiRttManager::class.java) else null
+    private val rtt: Any? = if (Build.VERSION.SDK_INT >= 28) context.getSystemService(WifiRttManager::class.java) else null
     private val location = context.getSystemService(LocationManager::class.java)
     private val sensors = context.getSystemService(SensorManager::class.java)
     private var scanner: BluetoothLeScanner? = null
@@ -1840,7 +1878,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent?.action != WifiRttManager.ACTION_WIFI_RTT_STATE_CHANGED) return
             val available = try {
-                rtt?.isAvailable == true
+                (rtt as? WifiRttManager)?.isAvailable == true
             } catch (_: Throwable) {
                 false
             }
@@ -2008,8 +2046,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
     }
 
-    private var gnssMeasurements: GnssMeasurementsEvent.Callback? = null
-    private var gnssStatus: GnssStatus.Callback? = null
+    private var gnssMeasurements: Any? = null
+    private var gnssStatus: Any? = null
     private var skyBySat = mapOf<Pair<String, Int>, SkyAngle>()
     private val gnssGate = GnssSecondGate()
     @Volatile private var gnssMeasurementsOn: Boolean? = null
@@ -2049,11 +2087,19 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     /** True when the measurement callback is registered. A refusal is false and writes no gnss lines. */
     fun ensureGnss(): Boolean {
+        if (Build.VERSION.SDK_INT < 24) {
+            gnssMeasurementsOn = false
+            return false
+        }
         gnssMeasurementsOn?.let { return it }
         return registerGnss()
     }
 
     private fun registerGnss(): Boolean {
+        if (Build.VERSION.SDK_INT < 24) {
+            gnssMeasurementsOn = false
+            return false
+        }
         val lm = location
         if (lm == null || !granted(context, Manifest.permission.ACCESS_FINE_LOCATION)) {
             gnssMeasurementsOn = false
@@ -2323,14 +2369,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     private fun stopGnss() {
+        if (Build.VERSION.SDK_INT < 24) return
         val lm = location ?: return
-        gnssStatus?.let {
+        (gnssStatus as? GnssStatus.Callback)?.let {
             try {
                 lm.unregisterGnssStatusCallback(it)
             } catch (_: Throwable) {
             }
         }
-        gnssMeasurements?.let {
+        (gnssMeasurements as? GnssMeasurementsEvent.Callback)?.let {
             try {
                 lm.unregisterGnssMeasurementsCallback(it)
             } catch (_: Throwable) {
@@ -2373,7 +2420,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 used = sky?.used,
                 adrM = if (adrOk) m.accumulatedDeltaRangeMeters else null,
                 adrUncertaintyM = if (adrOk) m.accumulatedDeltaRangeUncertaintyMeters else null,
-                carrierHz = if (m.hasCarrierFrequencyHz()) m.carrierFrequencyHz.toDouble() else null,
+                carrierHz = if (Build.VERSION.SDK_INT >= 26 && m.hasCarrierFrequencyHz()) m.carrierFrequencyHz.toDouble() else null,
                 azimuthDeg = sky?.azimuthDeg,
                 elevationDeg = sky?.elevationDeg,
             )
@@ -2428,7 +2475,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             } catch (_: Throwable) {
             }
         }
-        if (bleExtended == true) builder.setLegacy(false)
+        if (Build.VERSION.SDK_INT >= 26 && bleExtended == true) builder.setLegacy(false)
         val settings = builder.build()
         val filters = scanFilters()
         if (filters.isNullOrEmpty()) {
@@ -2479,6 +2526,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } catch (_: Throwable) {
             null
         } ?: enqueuedUs
+        val api26 = Build.VERSION.SDK_INT >= 26
         return BleSighting(
             address = address,
             rssi = result.rssi,
@@ -2486,13 +2534,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             placement = parsed.placements.firstOrNull(),
             adv = hexBytes(payload),
             eventMonoUs = eventUs,
-            connectable = scanBool { result.isConnectable },
-            primaryPhy = scanInt { result.primaryPhy }?.takeUnless { it == BleScanResult.PHY_UNUSED },
-            secondaryPhy = scanInt { result.secondaryPhy }?.takeUnless { it == BleScanResult.PHY_UNUSED },
-            advertisingSid = scanInt { result.advertisingSid }?.takeUnless { it == 0xFF },
-            scanTxPower = scanInt { result.txPower }?.takeUnless { it == BleScanResult.TX_POWER_NOT_PRESENT },
-            periodicInterval = scanInt { result.periodicAdvertisingInterval }?.takeUnless { it == 0 },
-            dataStatus = scanInt { result.dataStatus },
+            connectable = if (api26) scanBool { result.isConnectable } else null,
+            primaryPhy = if (api26) scanInt { result.primaryPhy }?.takeUnless { it == BleScanResult.PHY_UNUSED } else null,
+            secondaryPhy = if (api26) scanInt { result.secondaryPhy }?.takeUnless { it == BleScanResult.PHY_UNUSED } else null,
+            advertisingSid = if (api26) scanInt { result.advertisingSid }?.takeUnless { it == 0xFF } else null,
+            scanTxPower = if (api26) scanInt { result.txPower }?.takeUnless { it == BleScanResult.TX_POWER_NOT_PRESENT } else null,
+            periodicInterval = if (api26) scanInt { result.periodicAdvertisingInterval }?.takeUnless { it == 0 } else null,
+            dataStatus = if (api26) scanInt { result.dataStatus } else null,
         )
     }
 
@@ -2844,10 +2892,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } catch (_: Throwable) {
         }
         try {
-            if (!proc.waitFor(200, TimeUnit.MILLISECONDS)) proc.destroyForcibly()
+            if (!proc.waitForTimeout(200L)) proc.killForcibly()
         } catch (_: Throwable) {
             try {
-                proc.destroyForcibly()
+                proc.killForcibly()
             } catch (_: Throwable) {
             }
         }
@@ -2896,7 +2944,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         /** True when a real ranging call was queued. Status-only rows do not wait. */
         fun submit(scanSeq: Int, rows: List<PendingAp>, scanSnap: LocationSnapshot?): Boolean {
             val available = try {
-                rtt?.isAvailable == true
+                (rtt as? WifiRttManager)?.isAvailable == true
             } catch (_: Throwable) {
                 false
             }
@@ -3021,7 +3069,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
 
         private fun launch(group: Group) {
-            val manager = rtt ?: run {
+            val manager = (rtt as? WifiRttManager) ?: run {
                 synchronized(lock) { inflight.remove(group.id) }
                 record(group, "fail", attempt = false)
                 return
@@ -3030,7 +3078,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             try {
                 val builder = RangingRequest.Builder()
                 for (item in group.peers) {
-                    val config = item.responder ?: continue
+                    val config = (item.responder as? ResponderConfig) ?: continue
                     builder.addResponder(config)
                 }
                 scheduleTimeout(id)

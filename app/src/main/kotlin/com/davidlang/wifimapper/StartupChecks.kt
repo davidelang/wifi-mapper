@@ -159,6 +159,7 @@ fun startupChecksOf(input: StartupCheckInput): StartupChecks = StartupChecks(
 )
 
 fun readArcoreAvailability(context: Context): ArcoreAvailability {
+    if (Build.VERSION.SDK_INT < 24) return ArcoreAvailability.UNSUPPORTED
     return try {
         val availability = com.google.ar.core.ArCoreApk.getInstance().checkAvailability(context)
         if (availability.isTransient) return ArcoreAvailability.TRANSIENT

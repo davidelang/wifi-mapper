@@ -717,13 +717,13 @@ fun buildVenue(
             if (!passes(obs, query)) continue
             val ssid = obs.ssid?.trim()?.takeIf { it.isNotEmpty() && it in marked } ?: continue
             val mac = realMac(obs.bssid) ?: continue
-            parent.putIfAbsent(mac, mac)
+            if (mac !in parent) parent[mac] = mac
             val group = ArrayList<String>()
             group += mac
             for (profile in obs.mbssid.orEmpty()) {
                 val other = realMac(profile.bssid) ?: continue
                 if (other == mac) continue
-                parent.putIfAbsent(other, other)
+                if (other !in parent) parent[other] = other
                 union(mac, other)
                 group += other
             }

@@ -52,7 +52,13 @@ class ManualActivity : Activity() {
     }
 
     private fun englishLocale(): Boolean {
-        return resources.configuration.locales[0].language.equals("en", ignoreCase = true)
+        val locale = if (android.os.Build.VERSION.SDK_INT >= 24) {
+            resources.configuration.locales[0]
+        } else {
+            @Suppress("DEPRECATION")
+            resources.configuration.locale
+        }
+        return locale?.language?.equals("en", ignoreCase = true) == true
     }
 
     private fun readBundledManual(): String? {

@@ -1036,7 +1036,7 @@ internal class RadioGroups(
 internal fun radioIndex(lines: List<RecordedLine>): RadioGroups {
     val parent = HashMap<String, String>()
     fun add(mac: String) {
-        parent.putIfAbsent(mac, mac)
+        if (mac !in parent) parent[mac] = mac
     }
     fun find(mac: String): String {
         var at = mac

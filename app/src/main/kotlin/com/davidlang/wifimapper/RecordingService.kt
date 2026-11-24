@@ -86,9 +86,11 @@ class RecordingService : Service() {
 
     private fun notification(): Notification {
         val manager = getSystemService(NotificationManager::class.java)
-        if (manager.getNotificationChannel(CHANNEL) == null) {
-            val channel = NotificationChannel(CHANNEL, S("Recording"), NotificationManager.IMPORTANCE_DEFAULT)
-            manager.createNotificationChannel(channel)
+        if (Build.VERSION.SDK_INT >= 26) {
+            if (manager.getNotificationChannel(CHANNEL) == null) {
+                val channel = NotificationChannel(CHANNEL, S("Recording"), NotificationManager.IMPORTANCE_DEFAULT)
+                manager.createNotificationChannel(channel)
+            }
         }
         val stop = Intent(this, RecordingService::class.java).setAction(ACTION_STOP)
         val pending = PendingIntent.getService(
@@ -97,7 +99,13 @@ class RecordingService : Service() {
             stop,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return Notification.Builder(this, CHANNEL)
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentTitle(S("Wi-Fi Mapper"))
             .setContentText(S("A walk is recording"))
@@ -118,7 +126,11 @@ class RecordingService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, RecordingService::class.java)
-            context.startForegroundService(intent)
+            if (Build.VERSION.SDK_INT >= 26) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
 
         /** Drops a previous walk's reasons before this walk starts the service. */

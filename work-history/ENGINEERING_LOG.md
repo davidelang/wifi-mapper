@@ -598,3 +598,21 @@
 - Modernized level_map.xml, LevelMapActivity.kt, WalkTransfer.kt, and MapUi.kt with top app bar, floating Fit pill, bottom HUD pill, 2x2 walk action grid, and active gesture button highlighting in Review Tools.
 - Modernized DgpsActivity.kt, AboutActivity.kt, HelpActivity.kt, and ManualActivity.kt with consistent top app bars, rounded content cards, and styled action buttons.
 - Added WalkUiTest.modernThemeAndUiStyleApplied unit test verifying AppTheme, allCaps = false, and UiStyle helper contracts.
+
+## 2026-11-23 - Android 6.0 (API 23) Compatibility execution start
+
+- Approved plan: sandbox/plans/android-6-compatibility-20261123-2135-plan.md
+- Work: Lower minSdk from 26 to 23, add manifest ARCore override, guard or replace API 24-26+ platform/library/Java 8 calls across app.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-11-23 - Android 6.0 (API 23) Compatibility landed
+
+- Plan: sandbox/plans/android-6-compatibility-20261123-2135-plan.md
+- Lowered minSdk from 26 to 23 in app/build.gradle.kts and added <uses-sdk tools:overrideLibrary="com.google.ar.core" /> in app/src/main/AndroidManifest.xml.
+- Guarded all ARCore entry points in Platform.kt, StartupChecks.kt, RecordingActivity.kt, and ArWalker.kt with Build.VERSION.SDK_INT >= 24.
+- Prevented class verification failures on API 23 for GNSS / Wi-Fi RTT by typing PendingAp (mac, responder) and SourceHub (rtt, gnssMeasurements, gnssStatus) fields as Any?, guarding GNSS callbacks and carrierFrequencyHz, and casting inside guarded blocks.
+- Guarded RecordingService startForegroundService, NotificationChannel, and Notification.Builder for API 26 compatibility, falling back to startService and deprecated Notification.Builder on API 23-25.
+- Added API 26 guards for Location accuracy getters and BLE scan fields; replaced Process.waitFor / destroyForcibly with API 23-safe waitForTimeout and killForcibly in Platform.kt and Dhcp.kt.
+- Handled java.time.Duration in Radio.kt retryAfterMillis via reflection to prevent bytecode class verification issues on API 23.
+- Replaced java.util.Base64 with pure-Kotlin RFC 4648 Base64 encoder in Ntrip.kt; replaced HashMap.putIfAbsent (API 24) in Placement.kt and Venue.kt; guarded Configuration.locales[0] in ManualActivity.kt.
+- Added WalkUiTest.android6Api23CompatibilityIsConfiguredAndGuarded unit test verifying minSdk 23, manifest override, and absence of unguarded API 24/26 standard library calls.

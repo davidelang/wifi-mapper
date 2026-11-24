@@ -1103,6 +1103,11 @@ class RecordingActivity : Activity() {
     }
 
     private fun requestArcoreInstall() {
+        if (Build.VERSION.SDK_INT < 24) {
+            arInstallRequested = false
+            onArcoreInstallFinished(cancelled = true)
+            return
+        }
         val userRequested = !arInstallRequested
         try {
             when (ArCoreApk.getInstance().requestInstall(this, userRequested)) {
