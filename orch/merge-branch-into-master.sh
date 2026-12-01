@@ -8,7 +8,7 @@
 #     name is a symlink. Index updates use the blob path, never mode 100644
 #     on the symlink.
 #   TODO.md / project-facts.md — merge=ve-special-ours; restore_special enforces master.
-#   app/versionCode.txt — Play versionCode (deploy --play). Larger integer of the
+#   app/versionCode.txt — versionCode base (deploy --play ships base*10). Larger integer of the
 #     two branches. The fast-forward path and a one-sided edit do not run the
 #     merge driver, so versioncode_take_max enforces it after every successful path.
 #
@@ -199,7 +199,7 @@ write_merge_head() {
   printf '%s\n' "$(git rev-parse "$BRANCH")" > "$(git rev-parse --git-path MERGE_HEAD)"
 }
 
-# app/versionCode.txt is the integer deploy --play ships. Keep the larger of the
+# app/versionCode.txt is the versionCode base (deploy --play ships base*10). Keep the larger of the
 # two branch tips. One-sided edits and the fast-forward path never call the
 # merge driver, so this runs after every successful merge path. No such file on
 # either tip: nothing to do (this host has no Play version).
@@ -445,7 +445,8 @@ ENGINEERING_LOG.md
 
 TODO.md / project-facts.md
   merge=ve-special-ours keeps master in git index; restore_special enforces master on disk.
-  Still required: todo-close / todo-append vs branch+PR; project-facts prune/add vs branch delta.
+  Then review TODO items the branch touched or made stale, and update them: tick done with a note, reword, or remove (`./orch/todo-close` / `./orch/todo-append`, or a direct edit when closing is not the right change). A stale or open TODO is never by itself a reason to refuse or block a merge. Only something that makes the merged result wrong blocks a merge; a fixable item is fixed in place rather than reported as a blocker.
+  Also apply project-facts prune/add vs the branch delta.
 
 app/versionCode.txt (when either branch has it)
   The staged file is the larger integer of the two branches. deploy --play ships that number.
@@ -456,7 +457,7 @@ POST-MERGE CHECK (do this before ./build_app):
   → must include feature paths (e.g. .kt), not ONLY ENGINEERING_LOG.md
   If only eng-log is staged → FAILED. Do not build_app. See docs/obsolete/MERGE_POSTMORTEM_IMPROVE_PUMP_CLASSIFICATION.md
 
-Next: complete TODO + project-facts protocol → git status → ./build_app --standard --test (never --play)
+Next: complete the TODO and project-facts updates above → git status → ./build_app --standard --test (never --play)
 ========================================================================
 EOF
 
