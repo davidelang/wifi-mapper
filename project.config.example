@@ -105,3 +105,17 @@ java_home=/usr/lib/jvm/java-17-openjdk-amd64
 # usermod -aG @@CODE_GROUP@@ @@ORCHESTRATOR_USER@@
 
 # Notes for filters: use @@VAR@@ in source scripts for substitution.
+
+# User manual on GitHub Pages (tools/publish-manual; all optional, see its --help):
+# manual=none                   skip this project
+# manual_src=docs/user-manual   folder with the Markdown (default: docs/user-manual, else docs/manual)
+#                               index.md is the front page, else manual.md
+# manual_path=manual/           where the manual sits in the site ('' = site root)
+# manual_i18n_dir=docs/i18n     translations: <dir>/<locale>/<manual_i18n_file> becomes
+# manual_i18n_file=user-manual.md   <manual_path><locale>/index.html (default values shown)
+# manual_domain=                custom domain: written to CNAME (this moves the WHOLE site's
+#                               host to GitHub Pages; leave unset when the host serves other pages)
+# manual_branch=gh-pages        branch that holds the site
+# manual_remote=                remote to compare with and push to (default: push, else origin)
+# manual_lang=en                language of the main pages
+# manual_blob_ref=master        branch used in GitHub blob links for files outside the manual
