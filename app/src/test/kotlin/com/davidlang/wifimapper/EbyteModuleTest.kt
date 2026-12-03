@@ -358,6 +358,32 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun aResetWithNoReplyLeavesAtMode() {
+        val port = TimedPort(
+            queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500) +
+                listOf("+OK\r\n", "+OK\r\n", "+OK\r\n"),
+        )
+        val session = ModuleSession(port, {}, nowMs = { port.now })
+        assertFalse(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
+        assertFalse(session.lastRefused())
+        assertEquals(
+            listOf(
+                "+++",
+                "AT+ROLE=?",
+                "AT+DSTADDR=?",
+                "AT+RESPONDER_NUM=?",
+                "AT+INTV=?",
+                "AT+DSTADDR=00020003000200030002",
+                "AT+RESPONDER_NUM=5",
+                "AT+INTV=80",
+                "AT+RESET",
+                "AT+EXIT",
+            ),
+            port.sent,
+        )
+    }
+
+    @Test
     fun aFailedConfigureIsReadAgainAndASuccessStaysForThatOpen() {
         val blanks = queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500)
         val port = TimedPort(
@@ -371,6 +397,13 @@ class EbyteModuleTest {
         assertEquals("AT+RESET", port.sent[port.sent.lastIndex - 1])
         assertEquals("AT+EXIT", port.sent.last())
         val afterError = port.sent.size
+        val failedAt = port.now
+        devices.applyDevices(session, 0L, 1L)
+        assertEquals(afterError, port.sent.size)
+        port.now = failedAt + 4_999L
+        devices.applyDevices(session, 0L, 1L)
+        assertEquals(afterError, port.sent.size)
+        port.now = failedAt + 5_000L
         devices.applyDevices(session, 0L, 1L)
         assertEquals(
             listOf(
@@ -389,6 +422,62 @@ class EbyteModuleTest {
         val applied = port.sent.size
         devices.applyDevices(session, 0L, 1L)
         assertEquals(applied, port.sent.size)
+    }
+
+    @Test
+    fun aMissingReplyWaitsFiveSecondsWithoutAnotherPlusPlus() {
+        val silent = TimedPort(emptyList())
+        val silentDevices = ModuleDevices()
+        silentDevices.setDevices(listOf("ebyte:0002"))
+        val silentSession = ModuleSession(silent, {}, nowMs = { silent.now })
+        silentDevices.applyDevices(silentSession, 0L, 1L)
+        assertEquals(listOf("+++"), silent.sent)
+        val silentFailed = silent.now
+        silentDevices.applyDevices(silentSession, 0L, 1L)
+        silent.now = silentFailed + 4_999L
+        silentDevices.applyDevices(silentSession, 0L, 1L)
+        assertEquals(listOf("+++"), silent.sent)
+        silent.now = silentFailed + 5_000L
+        silentDevices.applyDevices(silentSession, 0L, 1L)
+        assertEquals(listOf("+++", "+++"), silent.sent)
+
+        val dropped = TimedPort(listOf("AT_MODE\r\n"))
+        val droppedDevices = ModuleDevices()
+        droppedDevices.setDevices(listOf("ebyte:0002"))
+        val droppedSession = ModuleSession(dropped, {}, nowMs = { dropped.now })
+        droppedDevices.applyDevices(droppedSession, 0L, 1L)
+        assertEquals(listOf("+++", "AT+ROLE=?", "AT+EXIT"), dropped.sent)
+        assertFalse(droppedSession.lastRefused())
+        val droppedFailed = dropped.now
+        droppedDevices.applyDevices(droppedSession, 0L, 1L)
+        dropped.now = droppedFailed + 4_999L
+        droppedDevices.applyDevices(droppedSession, 0L, 1L)
+        assertEquals(3, dropped.sent.size)
+        dropped.now = droppedFailed + 5_000L
+        droppedDevices.applyDevices(droppedSession, 0L, 1L)
+        assertEquals("+++", dropped.sent[3])
+    }
+
+    @Test
+    fun aNewDeviceListOrOpenTriesDuringTheWait() {
+        val port = TimedPort(emptyList())
+        val devices = ModuleDevices()
+        devices.setDevices(listOf("ebyte:0002"))
+        val session = ModuleSession(port, {}, nowMs = { port.now })
+        devices.applyDevices(session, 0L, 1L)
+        assertEquals(listOf("+++"), port.sent)
+        val failedAt = port.now
+        devices.applyDevices(session, 0L, 1L)
+        assertEquals(1, port.sent.size)
+        devices.applyDevices(session, 0L, 2L)
+        assertEquals(listOf("+++", "+++"), port.sent)
+        val secondFailure = port.now
+        assertTrue(secondFailure < failedAt + 5_000L)
+        devices.applyDevices(session, 0L, 2L)
+        assertEquals(2, port.sent.size)
+        devices.setDevices(listOf("ebyte:0003"))
+        devices.applyDevices(session, 0L, 2L)
+        assertEquals(listOf("+++", "+++", "+++"), port.sent)
     }
 
     @Test

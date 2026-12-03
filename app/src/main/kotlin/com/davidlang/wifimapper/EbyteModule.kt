@@ -354,6 +354,9 @@ internal class ModuleSession(
     /** True when the last `configure` stopped on `SlotPlan.Refuse`. A failed write leaves this false. */
     internal fun lastRefused(): Boolean = refused
 
+    /** The clock `configure` uses for reply deadlines. */
+    internal fun elapsedMs(): Long = nowMs()
+
     /** `+++`, then `AT+VERSION`, then `AT+EXIT`. Returns false when identify does not answer. */
     fun handshake(openedAtMs: Long): Boolean {
         port.write("+++".toByteArray(MODULE_CHARSET))
@@ -368,8 +371,8 @@ internal class ModuleSession(
     /**
      * Read the slots, the responder count, and the interval. A match leaves with
      * `AT+EXIT` and does not reset. A refused set does not reset. `AT+RESET`
-     * answered `+OK` leaves AT mode by the reset. `+ERROR` does not, so that
-     * answer is followed by `AT+EXIT`. Range lines in the replies are delivered;
+     * answered `+OK` leaves AT mode by the reset. No reply and `+ERROR` do not,
+     * so those are followed by `AT+EXIT`. Range lines in the replies are delivered;
      * the replies themselves are not range lines.
      */
     fun configure(devices: List<String>, openedAtMs: Long): Boolean {
@@ -401,7 +404,7 @@ internal class ModuleSession(
                 }
                 val reset = exchange("AT+RESET", openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
                 if (!okReply(reset)) {
-                    if (reset != null && reset.contains("+ERROR")) leaveAt(openedAtMs)
+                    leaveAt(openedAtMs)
                     return false
                 }
                 return true
@@ -498,7 +501,9 @@ private const val PREFS = "uwb_module"
 /**
  * The tag list for one reader. `appliedEpoch` advances only when `configure` returns
  * true, and only for the rest of that open. A refusal is held for that open so the
- * AT exchange is not repeated, and it is not a success. A failed write is not remembered.
+ * AT exchange is not repeated, and it is not a success. Any other failure waits five
+ * seconds on that open before the next try. A new device list or a new open tries at
+ * once. That wait is not a success or a refusal.
  */
 internal class ModuleDevices {
     private val lock = Any()
@@ -508,6 +513,9 @@ internal class ModuleDevices {
     private var appliedOpen = Long.MIN_VALUE
     private var heldEpoch = 0
     private var heldOpen = Long.MIN_VALUE
+    private var failedEpoch = 0
+    private var failedOpen = Long.MIN_VALUE
+    private var failedAt = Long.MIN_VALUE
 
     fun setDevices(devices: List<String>) {
         synchronized(lock) {
@@ -520,6 +528,7 @@ internal class ModuleDevices {
         val (epoch, list) = synchronized(lock) { deviceEpoch to deviceList }
         if (appliedOpen == openId && appliedEpoch == epoch) return
         if (heldOpen == openId && heldEpoch == epoch) return
+        if (failedOpen == openId && failedEpoch == epoch && session.elapsedMs() < failedAt + 5_000L) return
         if (list.isEmpty()) return
         val ok = session.configure(list, openedAt)
         val nowEpoch = synchronized(lock) { deviceEpoch }
@@ -530,6 +539,10 @@ internal class ModuleDevices {
         } else if (session.lastRefused()) {
             heldEpoch = epoch
             heldOpen = openId
+        } else {
+            failedEpoch = epoch
+            failedOpen = openId
+            failedAt = session.elapsedMs()
         }
     }
 }

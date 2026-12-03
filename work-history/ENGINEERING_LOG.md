@@ -663,3 +663,9 @@
 - Approved plan: sandbox/plans/uwb-configure-retry-20261203-1057-plan.md
 - Work: remember a configure only when it succeeded on this open, and leave AT mode when AT+RESET is refused.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-03 - Back off a failed Ebyte configure
+
+- Approved plan: sandbox/plans/uwb-configure-backoff-20261203-1331-plan.md
+- Work: a configure that fails for a reason other than a refusal waits 5 seconds before the next try on that open, and a missing AT+RESET reply leaves AT mode.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
