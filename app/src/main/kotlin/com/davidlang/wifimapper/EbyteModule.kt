@@ -61,6 +61,9 @@ data class ModuleRange(
 
 private val BASE_LINE = Regex("""P(\d),([0-9A-Fa-f]{4}),(-?\d+)cm,(-?\d+)dB""")
 private val TAG_LINE = Regex("""P,([0-9A-Fa-f]{4}),(-?\d+)cm""")
+private val ROLE_REPLY = Regex("""ROLE:(\d+)""")
+private val RN_REPLY = Regex("""RESPONDER_NUM:(\d+)""")
+private val INTV_REPLY = Regex("""INTV:(\d+)""")
 private val MODULE_CHARSET = Charset.forName("ISO-8859-1")
 
 /** Byte-swapped 4-hex address, as the module prints it. `0200` is tag `0002`. */
@@ -76,7 +79,12 @@ internal fun moduleAddress(printed: String): String {
 internal fun parseModuleLine(text: String): ModuleRange? {
     val line = text.trim('\r', '\n')
     if (line.isEmpty()) return null
-    if (line == "AT_MODE" || line == "+OK" || line.startsWith("VERSION:") || line.startsWith("AT+")) return null
+    if (line == "AT_MODE" || line == "+OK" || line.startsWith("+ERROR") ||
+        line.startsWith("VERSION:") || line.startsWith("AT+") ||
+        line.startsWith("ROLE:") || line.startsWith("SRC_ADDR:") ||
+        line.startsWith("DST_ADDR") || line.startsWith("RESPONDER_NUM:") ||
+        line.startsWith("CH:") || line.startsWith("INTV:")
+    ) return null
     val base = BASE_LINE.matchEntire(line)
     if (base != null) {
         val cm = base.groupValues[3].toInt()
@@ -146,6 +154,191 @@ internal interface ModulePort {
     fun read(timeoutMs: Int): ByteArray
 }
 
+/** Operating point. RN 5 at 80 ms is above the proven RN 5 floor of 70 ms. */
+internal const val OPERATING_RN = 5
+internal const val OPERATING_INTV_MS = 80
+
+internal enum class ModuleRole { TAG, BASE }
+
+internal data class StoredModule(
+    val role: ModuleRole,
+    val slots: List<String>,
+    val responderNum: Int,
+    val intvMs: Int,
+)
+
+internal sealed class SlotPlan {
+    data object Skip : SlotPlan()
+    data class Write(val commands: List<String>) : SlotPlan()
+    data object Refuse : SlotPlan()
+}
+
+internal data class ModuleJob(
+    val role: ModuleRole,
+    val belowFloor: Boolean,
+    val plan: SlotPlan,
+)
+
+/** Proven floor for a responder count. RN 3 and RN 4 have none, so they are not written. */
+internal fun provenFloorMs(rn: Int): Int? = when (rn) {
+    1 -> 30
+    2 -> 40
+    5 -> 70
+    else -> null
+}
+
+internal fun pairAllowed(rn: Int, intvMs: Int): Boolean {
+    val floor = provenFloorMs(rn) ?: return false
+    return intvMs >= floor
+}
+
+/** Logical 4-hex address. `0000` is an empty slot and is not a device. */
+internal fun deviceHex(token: String): String? {
+    val match = Regex("""^(?:ebyte:)?([0-9A-Fa-f]{4})$""").matchEntire(token.trim()) ?: return null
+    val hex = match.groupValues[1].uppercase()
+    if (hex == "0000") return null
+    return hex
+}
+
+/**
+ * Five destination slots. Fewer than five devices are repeated, in the order given.
+ * An empty slot is not produced. No devices, or more than five, is not a write.
+ */
+internal fun filledSlots(devices: List<String>): List<String>? {
+    val unique = ArrayList<String>()
+    for (device in devices) {
+        val hex = deviceHex(device) ?: continue
+        if (hex !in unique) unique += hex
+    }
+    if (unique.isEmpty() || unique.size > 5) return null
+    return List(5) { unique[it % unique.size] }
+}
+
+/** A tag whose stored interval is below the proven floor for its responder count. */
+internal fun tagBelowFloor(current: StoredModule): Boolean {
+    if (current.role != ModuleRole.TAG) return false
+    val floor = provenFloorMs(current.responderNum) ?: return false
+    return current.intvMs < floor
+}
+
+/** Tags stored below their floor come before any base write. */
+internal fun orderJobs(jobs: List<ModuleJob>): List<ModuleJob> {
+    val first = ArrayList<ModuleJob>()
+    val rest = ArrayList<ModuleJob>()
+    for (job in jobs) {
+        if (job.role == ModuleRole.TAG && job.belowFloor) first += job else rest += job
+    }
+    return first + rest
+}
+
+/**
+ * True when the interval is written before the responder count.
+ * Null when no intermediate pair stays on a proven floor, so nothing is written.
+ * A tag below its floor is moved off that value before the count changes.
+ */
+internal fun intvBeforeResponder(current: StoredModule): Boolean? {
+    val floor = provenFloorMs(current.responderNum)
+    val targetFloor = provenFloorMs(OPERATING_RN) ?: return null
+    if (current.intvMs < targetFloor) {
+        if (floor == null || OPERATING_INTV_MS < floor) return null
+        return true
+    }
+    if (tagBelowFloor(current)) {
+        if (floor == null || OPERATING_INTV_MS < floor) return null
+        return true
+    }
+    return false
+}
+
+internal fun parseSlots(text: String): List<String>? {
+    val slots = ArrayList<String>(5)
+    for (n in 1..5) {
+        val match = Regex("""DST_ADDR$n:([0-9A-Fa-f]{4})""").find(text) ?: return null
+        slots += match.groupValues[1].uppercase()
+    }
+    return slots
+}
+
+internal fun commandsAllowed(commands: List<String>): Boolean {
+    if (commands.isEmpty()) return false
+    for (cmd in commands) {
+        when {
+            cmd.startsWith("AT+DSTADDR=") -> {
+                val body = cmd.removePrefix("AT+DSTADDR=")
+                if (!Regex("""[0-9A-F]{20}""").matches(body)) return false
+                if (body.chunked(4).any { it == "0000" }) return false
+            }
+            cmd.startsWith("AT+RESPONDER_NUM=") -> {
+                val rn = cmd.removePrefix("AT+RESPONDER_NUM=").toIntOrNull() ?: return false
+                if (rn != OPERATING_RN || !pairAllowed(rn, OPERATING_INTV_MS)) return false
+            }
+            cmd.startsWith("AT+INTV=") -> {
+                val intv = cmd.removePrefix("AT+INTV=").toIntOrNull() ?: return false
+                if (intv != OPERATING_INTV_MS || !pairAllowed(OPERATING_RN, intv)) return false
+            }
+            else -> return false
+        }
+    }
+    return true
+}
+
+internal fun slotPlan(current: StoredModule, devices: List<String>): SlotPlan {
+    val slots = filledSlots(devices) ?: return SlotPlan.Refuse
+    if (!pairAllowed(OPERATING_RN, OPERATING_INTV_MS)) return SlotPlan.Refuse
+    if (current.slots == slots && current.responderNum == OPERATING_RN && current.intvMs == OPERATING_INTV_MS) {
+        return SlotPlan.Skip
+    }
+    val commands = ArrayList<String>()
+    if (current.slots != slots) commands += "AT+DSTADDR=" + slots.joinToString("")
+    val needIntv = current.intvMs != OPERATING_INTV_MS
+    val needRn = current.responderNum != OPERATING_RN
+    if (needIntv || needRn) {
+        val intvFirst = intvBeforeResponder(current) ?: return SlotPlan.Refuse
+        val floor = provenFloorMs(current.responderNum)
+        if (intvFirst && needIntv) {
+            if (floor == null || OPERATING_INTV_MS < floor) return SlotPlan.Refuse
+            commands += "AT+INTV=$OPERATING_INTV_MS"
+        }
+        if (needRn) {
+            val intvNow = if (intvFirst && needIntv) OPERATING_INTV_MS else current.intvMs
+            if (!pairAllowed(OPERATING_RN, intvNow)) return SlotPlan.Refuse
+            commands += "AT+RESPONDER_NUM=$OPERATING_RN"
+        }
+        if (!intvFirst && needIntv) {
+            if (!pairAllowed(OPERATING_RN, OPERATING_INTV_MS)) return SlotPlan.Refuse
+            commands += "AT+INTV=$OPERATING_INTV_MS"
+        }
+    }
+    if (commands.isEmpty() || !commandsAllowed(commands)) return SlotPlan.Refuse
+    return SlotPlan.Write(commands)
+}
+
+/**
+ * One plan per module. A tag that is below its floor is planned before any base.
+ * When that tag cannot be moved off the floor, the base is not written either.
+ */
+internal fun plansInOrder(modules: List<Pair<StoredModule, List<String>>>): List<SlotPlan> {
+    val jobs = modules.map { (current, devices) ->
+        ModuleJob(current.role, tagBelowFloor(current), slotPlan(current, devices))
+    }
+    val ordered = orderJobs(jobs)
+    val out = ArrayList<SlotPlan>()
+    var blocked = false
+    for (job in ordered) {
+        if (blocked) {
+            out += SlotPlan.Refuse
+            continue
+        }
+        if (job.role == ModuleRole.TAG && job.belowFloor && job.plan is SlotPlan.Refuse) blocked = true
+        out += job.plan
+    }
+    return out
+}
+
+internal fun planConfigure(current: StoredModule, devices: List<String>): SlotPlan {
+    return plansInOrder(listOf(current to devices)).first()
+}
+
 /**
  * Handshake and line split for one open port. Range lines are delivered as they complete.
  * This object does not run on the Wi-Fi scan thread.
@@ -166,6 +359,90 @@ internal class ModuleSession(
         port.write("AT+EXIT".toByteArray(MODULE_CHARSET))
         pumpUntil("+OK", openedAtMs)
         return true
+    }
+
+    /**
+     * Read the slots, the responder count, and the interval. A match leaves with
+     * `AT+EXIT` and does not reset. A refused set does not reset. Range lines in
+     * the replies are delivered; the replies themselves are not range lines.
+     */
+    fun configure(devices: List<String>, openedAtMs: Long): Boolean {
+        port.write("+++".toByteArray(MODULE_CHARSET))
+        if (!pumpUntil("AT_MODE", openedAtMs)) return false
+        val current = readStored(openedAtMs)
+        if (current == null) {
+            leaveAt(openedAtMs)
+            return false
+        }
+        when (val plan = planConfigure(current, devices)) {
+            SlotPlan.Skip -> {
+                leaveAt(openedAtMs)
+                return true
+            }
+            SlotPlan.Refuse -> {
+                leaveAt(openedAtMs)
+                return false
+            }
+            is SlotPlan.Write -> {
+                for (cmd in plan.commands) {
+                    val reply = exchange(cmd, openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
+                    if (!okReply(reply)) {
+                        leaveAt(openedAtMs)
+                        return false
+                    }
+                }
+                val reset = exchange("AT+RESET", openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
+                return okReply(reset)
+            }
+        }
+    }
+
+    private fun readStored(openedAtMs: Long): StoredModule? {
+        val roleText = query("AT+ROLE=?", openedAtMs) { ROLE_REPLY.containsMatchIn(it) } ?: return null
+        val role = when (ROLE_REPLY.find(roleText)?.groupValues?.get(1)?.toIntOrNull()) {
+            0 -> ModuleRole.TAG
+            1 -> ModuleRole.BASE
+            else -> return null
+        }
+        val dstText = query("AT+DSTADDR=?", openedAtMs) { parseSlots(it) != null } ?: return null
+        val slots = parseSlots(dstText) ?: return null
+        val rnText = query("AT+RESPONDER_NUM=?", openedAtMs) { RN_REPLY.containsMatchIn(it) } ?: return null
+        val rn = RN_REPLY.find(rnText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val intvText = query("AT+INTV=?", openedAtMs) { INTV_REPLY.containsMatchIn(it) } ?: return null
+        val intv = INTV_REPLY.find(intvText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return StoredModule(role, slots, rn, intv)
+    }
+
+    private fun query(command: String, openedAtMs: Long, ready: (String) -> Boolean): String? {
+        val text = exchange(command, openedAtMs) { ready(it) || it.contains("+ERROR") } ?: return null
+        if (text.contains("+ERROR") || !ready(text)) return null
+        return text
+    }
+
+    private fun exchange(command: String, openedAtMs: Long, done: (String) -> Boolean): String? {
+        port.write(command.toByteArray(MODULE_CHARSET))
+        val seen = StringBuilder()
+        val deadline = nowMs() + 1_500L
+        while (nowMs() < deadline) {
+            val bytes = port.read(200)
+            if (bytes.isEmpty()) continue
+            seen.append(bytes.toString(MODULE_CHARSET))
+            accept(bytes, openedAtMs)
+            if (done(seen.toString())) return seen.toString()
+            if (seen.length > 4096) seen.delete(0, seen.length - 2048)
+        }
+        return null
+    }
+
+    private fun leaveAt(openedAtMs: Long) {
+        port.write("AT+EXIT".toByteArray(MODULE_CHARSET))
+        pumpUntil("+OK", openedAtMs)
+    }
+
+    private fun okReply(text: String?): Boolean {
+        if (text == null) return false
+        if (text.contains("+ERROR")) return false
+        return text.contains("+OK")
     }
 
     fun accept(bytes: ByteArray, openedAtMs: Long) {
@@ -208,7 +485,7 @@ private const val PREFS = "uwb_module"
 
 /**
  * USB serial reader for the Ebyte module. Owns the port on its own thread.
- * The Wi-Fi scan thread does not call this.
+ * The Wi-Fi scan thread does not call this. Slot fills and interval writes run here.
  */
 internal class EbyteReader(
     private val context: Context,
@@ -217,6 +494,10 @@ internal class EbyteReader(
     private val usb = context.getSystemService(UsbManager::class.java)
     private val wake = Object()
     private val gate = ModuleGate(loadKnown())
+    private val deviceLock = Any()
+    private var deviceList: List<String> = emptyList()
+    private var deviceEpoch = 0
+    private var appliedEpoch = 0
     @Volatile private var stopped = false
     @Volatile private var connection: UsbDeviceConnection? = null
     private var thread: Thread? = null
@@ -273,6 +554,15 @@ internal class EbyteReader(
         }
         thread?.join(1_000L)
         thread = null
+    }
+
+    /** Tag list for the next configure. The uwb-module thread performs the write. */
+    fun setDevices(devices: List<String>) {
+        synchronized(deviceLock) {
+            deviceList = devices.toList()
+            deviceEpoch += 1
+        }
+        synchronized(wake) { wake.notifyAll() }
     }
 
     fun deliver(intent: Intent?) {
@@ -368,6 +658,8 @@ internal class EbyteReader(
             if (!session.handshake(openedAt)) return false
             val buf = ByteArray(512)
             while (!stopped && offered == device) {
+                applyDevices(session, openedAt)
+                if (stopped || offered != device) break
                 val n = conn.bulkTransfer(ends.inn, buf, buf.size, 200)
                 if (n <= 0) continue
                 session.accept(buf.copyOf(n), openedAt)
@@ -384,6 +676,14 @@ internal class EbyteReader(
             }
             closePort()
         }
+    }
+
+    private fun applyDevices(session: ModuleSession, openedAt: Long) {
+        val (epoch, list) = synchronized(deviceLock) { deviceEpoch to deviceList }
+        if (epoch == appliedEpoch) return
+        if (list.isNotEmpty()) session.configure(list, openedAt)
+        val nowEpoch = synchronized(deviceLock) { deviceEpoch }
+        if (nowEpoch == epoch) appliedEpoch = epoch
     }
 
     private fun requestPermission(manager: UsbManager, device: UsbDevice) {

@@ -781,6 +781,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var lastAssociation: Association? = null
     private var uwbRanger: UwbRanger? = null
     private var module: EbyteReader? = null
+    private var moduleDevices: List<String> = emptyList()
     private val ranging = RangingPump()
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val joinLock = Any()
@@ -1163,6 +1164,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         ranger.start()
     }
 
+    /** Tag list for the Ebyte module. The uwb-module thread writes it. wifi-scan does not. */
+    fun setModuleDevices(devices: List<String>) {
+        moduleDevices = devices.toList()
+        module?.setDevices(moduleDevices)
+    }
+
     /** Ebyte serial port. The wifi-scan thread does not start this and does not read the port. */
     private fun startModule() {
         if (module != null) return
@@ -1172,6 +1179,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
         }
         module = reader
+        if (moduleDevices.isNotEmpty()) reader.setDevices(moduleDevices)
         reader.start()
     }
 

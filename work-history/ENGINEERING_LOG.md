@@ -640,3 +640,7 @@
 ## 2026-12-02 - UWB position records
 
 - Implementing uwb-position-records-20261202-1859-plan.md: each phone-UWB sighting and each Ebyte range line is its own track record. The scan keeps one position. The module reader runs on the location side of SourceHub, not on the wifi-scan thread.
+
+## 2026-12-02 - UWB responder slots
+
+- Implementing uwb-responder-slots-20261202-1859-plan.md: the location-side module thread fills all five destination slots, repeating devices when fewer than five are present, and sets INTV 80 with RN 5. A matching connect does not reset. A refused set does not reset. Writes stay at or above the proven floors.

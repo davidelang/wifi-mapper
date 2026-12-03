@@ -138,14 +138,19 @@ class RadioTest {
         assertFalse(loop.contains("Ebyte"))
         assertFalse(loop.contains("uwb-module"))
         assertFalse(loop.contains("AT+VERSION"))
+        assertFalse(loop.contains("AT+DSTADDR"))
+        assertFalse(loop.contains("AT+RESET"))
+        assertFalse(loop.contains("AT+INTV"))
+        assertFalse(loop.contains("AT+RESPONDER_NUM"))
         assertFalse(loop.contains("UsbDevice"))
         val start = src.substring(src.indexOf("fun start(options: SessionOptions)"), src.indexOf("private fun scanLoop"))
         assertTrue(start.contains("startModule()"))
         val reader = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/EbyteModule.kt").readText()
         assertTrue(reader.contains("\"uwb-module\""))
-        assertFalse(reader.contains("AT+DSTADDR"))
-        assertFalse(reader.contains("AT+RESET"))
-        assertFalse(reader.contains("AT+INTV"))
+        assertTrue(reader.contains("AT+DSTADDR="))
+        assertTrue(reader.contains("AT+RESET"))
+        assertTrue(reader.contains("AT+INTV="))
+        assertTrue(reader.contains("AT+RESPONDER_NUM="))
     }
 
     private fun plan(mode: String, country: String, dfs: Boolean, nonstandard: Boolean) = ChannelPlan(
