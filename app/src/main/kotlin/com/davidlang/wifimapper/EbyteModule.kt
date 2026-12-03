@@ -349,6 +349,10 @@ internal class ModuleSession(
     private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     private val pending = StringBuilder()
+    private var refused = false
+
+    /** True when the last `configure` stopped on `SlotPlan.Refuse`. A failed write leaves this false. */
+    internal fun lastRefused(): Boolean = refused
 
     /** `+++`, then `AT+VERSION`, then `AT+EXIT`. Returns false when identify does not answer. */
     fun handshake(openedAtMs: Long): Boolean {
@@ -363,10 +367,13 @@ internal class ModuleSession(
 
     /**
      * Read the slots, the responder count, and the interval. A match leaves with
-     * `AT+EXIT` and does not reset. A refused set does not reset. Range lines in
-     * the replies are delivered; the replies themselves are not range lines.
+     * `AT+EXIT` and does not reset. A refused set does not reset. `AT+RESET`
+     * answered `+OK` leaves AT mode by the reset. `+ERROR` does not, so that
+     * answer is followed by `AT+EXIT`. Range lines in the replies are delivered;
+     * the replies themselves are not range lines.
      */
     fun configure(devices: List<String>, openedAtMs: Long): Boolean {
+        refused = false
         port.write("+++".toByteArray(MODULE_CHARSET))
         if (!pumpUntil("AT_MODE", openedAtMs)) return false
         val current = readStored(openedAtMs)
@@ -381,6 +388,7 @@ internal class ModuleSession(
             }
             SlotPlan.Refuse -> {
                 leaveAt(openedAtMs)
+                refused = true
                 return false
             }
             is SlotPlan.Write -> {
@@ -392,7 +400,11 @@ internal class ModuleSession(
                     }
                 }
                 val reset = exchange("AT+RESET", openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
-                return okReply(reset)
+                if (!okReply(reset)) {
+                    if (reset != null && reset.contains("+ERROR")) leaveAt(openedAtMs)
+                    return false
+                }
+                return true
             }
         }
     }
@@ -484,6 +496,45 @@ private const val USB_PERMISSION = "com.davidlang.wifimapper.USB_PERMISSION"
 private const val PREFS = "uwb_module"
 
 /**
+ * The tag list for one reader. `appliedEpoch` advances only when `configure` returns
+ * true, and only for the rest of that open. A refusal is held for that open so the
+ * AT exchange is not repeated, and it is not a success. A failed write is not remembered.
+ */
+internal class ModuleDevices {
+    private val lock = Any()
+    private var deviceList: List<String> = emptyList()
+    private var deviceEpoch = 0
+    private var appliedEpoch = 0
+    private var appliedOpen = Long.MIN_VALUE
+    private var heldEpoch = 0
+    private var heldOpen = Long.MIN_VALUE
+
+    fun setDevices(devices: List<String>) {
+        synchronized(lock) {
+            deviceList = devices.toList()
+            deviceEpoch += 1
+        }
+    }
+
+    fun applyDevices(session: ModuleSession, openedAt: Long, openId: Long) {
+        val (epoch, list) = synchronized(lock) { deviceEpoch to deviceList }
+        if (appliedOpen == openId && appliedEpoch == epoch) return
+        if (heldOpen == openId && heldEpoch == epoch) return
+        if (list.isEmpty()) return
+        val ok = session.configure(list, openedAt)
+        val nowEpoch = synchronized(lock) { deviceEpoch }
+        if (nowEpoch != epoch) return
+        if (ok) {
+            appliedEpoch = epoch
+            appliedOpen = openId
+        } else if (session.lastRefused()) {
+            heldEpoch = epoch
+            heldOpen = openId
+        }
+    }
+}
+
+/**
  * USB serial reader for the Ebyte module. Owns the port on its own thread.
  * The Wi-Fi scan thread does not call this. Slot fills and interval writes run here.
  */
@@ -494,10 +545,8 @@ internal class EbyteReader(
     private val usb = context.getSystemService(UsbManager::class.java)
     private val wake = Object()
     private val gate = ModuleGate(loadKnown())
-    private val deviceLock = Any()
-    private var deviceList: List<String> = emptyList()
-    private var deviceEpoch = 0
-    private var appliedEpoch = 0
+    private val moduleDevices = ModuleDevices()
+    private var openSerial = 0L
     @Volatile private var stopped = false
     @Volatile private var connection: UsbDeviceConnection? = null
     private var thread: Thread? = null
@@ -558,10 +607,7 @@ internal class EbyteReader(
 
     /** Tag list for the next configure. The uwb-module thread performs the write. */
     fun setDevices(devices: List<String>) {
-        synchronized(deviceLock) {
-            deviceList = devices.toList()
-            deviceEpoch += 1
-        }
+        moduleDevices.setDevices(devices)
         synchronized(wake) { wake.notifyAll() }
     }
 
@@ -656,9 +702,10 @@ internal class EbyteReader(
             val openedAt = SystemClock.elapsedRealtime()
             val session = ModuleSession(port, onRange)
             if (!session.handshake(openedAt)) return false
+            val openId = ++openSerial
             val buf = ByteArray(512)
             while (!stopped && offered == device) {
-                applyDevices(session, openedAt)
+                moduleDevices.applyDevices(session, openedAt, openId)
                 if (stopped || offered != device) break
                 val n = conn.bulkTransfer(ends.inn, buf, buf.size, 200)
                 if (n <= 0) continue
@@ -676,14 +723,6 @@ internal class EbyteReader(
             }
             closePort()
         }
-    }
-
-    private fun applyDevices(session: ModuleSession, openedAt: Long) {
-        val (epoch, list) = synchronized(deviceLock) { deviceEpoch to deviceList }
-        if (epoch == appliedEpoch) return
-        if (list.isNotEmpty()) session.configure(list, openedAt)
-        val nowEpoch = synchronized(deviceLock) { deviceEpoch }
-        if (nowEpoch == epoch) appliedEpoch = epoch
     }
 
     private fun requestPermission(manager: UsbManager, device: UsbDevice) {

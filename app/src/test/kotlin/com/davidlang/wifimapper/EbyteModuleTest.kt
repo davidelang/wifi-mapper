@@ -302,6 +302,7 @@ class EbyteModuleTest {
             ),
             port.sent,
         )
+        assertFalse(port.sent.contains("AT+EXIT"))
         assertEquals(1, got.size)
         assertEquals("ebyte:0002", got[0].address)
         assertEquals(885, got[0].distanceCm)
@@ -328,6 +329,142 @@ class EbyteModuleTest {
         assertFalse(refused.sent.contains("AT+RESET"))
         assertFalse(refused.sent.any { it.startsWith("AT+INTV=") && it != "AT+INTV=?" })
         assertFalse(refused.sent.any { it.startsWith("AT+RESPONDER_NUM=") && it != "AT+RESPONDER_NUM=?" })
+    }
+
+    @Test
+    fun aResetErrorLeavesAtModeAndAResetOkDoesNot() {
+        val errorPort = ScriptPort(
+            queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500) +
+                listOf("+OK\r\n", "+OK\r\n", "+OK\r\n", "+ERROR\r\n", "+OK\r\n"),
+        )
+        val errorSession = ModuleSession(errorPort, {}, nowMs = { 0L })
+        assertFalse(errorSession.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
+        assertFalse(errorSession.lastRefused())
+        assertEquals(
+            listOf(
+                "+++",
+                "AT+ROLE=?",
+                "AT+DSTADDR=?",
+                "AT+RESPONDER_NUM=?",
+                "AT+INTV=?",
+                "AT+DSTADDR=00020003000200030002",
+                "AT+RESPONDER_NUM=5",
+                "AT+INTV=80",
+                "AT+RESET",
+                "AT+EXIT",
+            ),
+            errorPort.sent,
+        )
+    }
+
+    @Test
+    fun aFailedConfigureIsReadAgainAndASuccessStaysForThatOpen() {
+        val blanks = queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500)
+        val port = TimedPort(
+            blanks + listOf("+OK\r\n", "+OK\r\n", "+OK\r\n", "+ERROR\r\n", "+OK\r\n") +
+                blanks + listOf("+OK\r\n", "+OK\r\n", "+OK\r\n", "+OK\r\n"),
+        )
+        val devices = ModuleDevices()
+        devices.setDevices(listOf("ebyte:0002", "ebyte:0003"))
+        val session = ModuleSession(port, {}, nowMs = { port.now })
+        devices.applyDevices(session, 0L, 1L)
+        assertEquals("AT+RESET", port.sent[port.sent.lastIndex - 1])
+        assertEquals("AT+EXIT", port.sent.last())
+        val afterError = port.sent.size
+        devices.applyDevices(session, 0L, 1L)
+        assertEquals(
+            listOf(
+                "+++",
+                "AT+ROLE=?",
+                "AT+DSTADDR=?",
+                "AT+RESPONDER_NUM=?",
+                "AT+INTV=?",
+                "AT+DSTADDR=00020003000200030002",
+                "AT+RESPONDER_NUM=5",
+                "AT+INTV=80",
+                "AT+RESET",
+            ),
+            port.sent.subList(afterError, port.sent.size),
+        )
+        val applied = port.sent.size
+        devices.applyDevices(session, 0L, 1L)
+        assertEquals(applied, port.sent.size)
+    }
+
+    @Test
+    fun aNewOpenReadsAgainAfterTheSameListEpochWasApplied() {
+        val match = queryReplies(role = 1, slots = List(5) { "0002" }, rn = 5, intv = 80) + listOf("+OK\r\n")
+        val port = TimedPort(match + match)
+        val devices = ModuleDevices()
+        devices.setDevices(listOf("ebyte:0002"))
+        val session = ModuleSession(port, {}, nowMs = { port.now })
+        devices.applyDevices(session, 0L, 1L)
+        assertEquals("AT+EXIT", port.sent.last())
+        assertFalse(port.sent.contains("AT+RESET"))
+        assertFalse(port.sent.any { it.startsWith("AT+DSTADDR=") && it != "AT+DSTADDR=?" })
+        assertFalse(port.sent.any { it.startsWith("AT+INTV=") && it != "AT+INTV=?" })
+        assertFalse(port.sent.any { it.startsWith("AT+RESPONDER_NUM=") && it != "AT+RESPONDER_NUM=?" })
+        val once = port.sent.size
+        devices.applyDevices(session, 0L, 1L)
+        assertEquals(once, port.sent.size)
+        devices.applyDevices(session, 0L, 2L)
+        assertEquals(once * 2, port.sent.size)
+        assertEquals("AT+EXIT", port.sent.last())
+        assertFalse(port.sent.contains("AT+RESET"))
+    }
+
+    @Test
+    fun aRefusalDoesNotResetOrQueryAgainOnThatOpen() {
+        val blanks = queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500)
+        val match = queryReplies(role = 1, slots = List(5) { "0002" }, rn = 5, intv = 80) + listOf("+OK\r\n")
+        val port = TimedPort(
+            blanks + listOf("+OK\r\n") +
+                blanks + listOf("+OK\r\n") +
+                blanks + listOf("+OK\r\n", "+OK\r\n", "+OK\r\n", "+OK\r\n") +
+                match,
+        )
+        val devices = ModuleDevices()
+        devices.setDevices(listOf("0002", "0003", "0004", "0005", "0006", "0007"))
+        val session = ModuleSession(port, {}, nowMs = { port.now })
+        devices.applyDevices(session, 0L, 1L)
+        assertTrue(session.lastRefused())
+        assertEquals("AT+EXIT", port.sent.last())
+        assertFalse(port.sent.contains("AT+RESET"))
+        assertFalse(port.sent.any { it.startsWith("AT+INTV=") && it != "AT+INTV=?" })
+        assertFalse(port.sent.any { it.startsWith("AT+RESPONDER_NUM=") && it != "AT+RESPONDER_NUM=?" })
+        val held = port.sent.size
+        devices.applyDevices(session, 0L, 1L)
+        assertEquals(held, port.sent.size)
+        devices.applyDevices(session, 0L, 2L)
+        assertTrue(port.sent.size > held)
+        assertEquals("AT+EXIT", port.sent.last())
+        assertFalse(port.sent.contains("AT+RESET"))
+        val reread = port.sent.size
+        devices.applyDevices(session, 0L, 2L)
+        assertEquals(reread, port.sent.size)
+        devices.setDevices(listOf("ebyte:0002"))
+        devices.applyDevices(session, 0L, 2L)
+        assertEquals(
+            listOf(
+                "+++",
+                "AT+ROLE=?",
+                "AT+DSTADDR=?",
+                "AT+RESPONDER_NUM=?",
+                "AT+INTV=?",
+                "AT+DSTADDR=00020002000200020002",
+                "AT+RESPONDER_NUM=5",
+                "AT+INTV=80",
+                "AT+RESET",
+            ),
+            port.sent.subList(reread, port.sent.size),
+        )
+        assertFalse(port.sent.subList(reread, port.sent.size).contains("AT+EXIT"))
+        val applied = port.sent.size
+        devices.applyDevices(session, 0L, 2L)
+        assertEquals(applied, port.sent.size)
+        devices.applyDevices(session, 0L, 3L)
+        assertEquals("AT+EXIT", port.sent.last())
+        assertEquals(1, port.sent.count { it == "AT+RESET" })
     }
 
     @Test
@@ -439,6 +576,24 @@ class EbyteModuleTest {
             "RESPONDER_NUM:$rn\r\n",
             "INTV:$intv\r\n",
         )
+    }
+
+    /** Empty reads advance the clock so a short script cannot hang `configure`. */
+    private class TimedPort(private val replies: List<String>) : ModulePort {
+        val sent = ArrayList<String>()
+        var now = 0L
+        private var at = 0
+        override fun write(bytes: ByteArray) {
+            sent += bytes.toString(LATIN)
+        }
+        override fun read(timeoutMs: Int): ByteArray {
+            if (at >= replies.size) {
+                now += 2_000L
+                return ByteArray(0)
+            }
+            val next = replies[at++]
+            return next.toByteArray(LATIN)
+        }
     }
 
     private class ScriptPort(private val replies: List<String>) : ModulePort {

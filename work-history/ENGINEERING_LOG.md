@@ -657,3 +657,9 @@
 ## 2026-12-03 - detached GPS fixes anchor the current pose
 
 - Review of uwb-separate-samples: a gps record anchors the AR or steps stretch that was current within two seconds, and a fresh last-known GPS fix is written as its own gps record.
+
+## 2026-12-03 - Retry a failed Ebyte configure
+
+- Approved plan: sandbox/plans/uwb-configure-retry-20261203-1057-plan.md
+- Work: remember a configure only when it succeeded on this open, and leave AT mode when AT+RESET is refused.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
