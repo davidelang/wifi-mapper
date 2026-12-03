@@ -131,6 +131,23 @@ class RadioTest {
         assertFalse(loop.contains("labelChannelPlan"))
     }
 
+    @Test
+    fun theModuleReaderIsNotOnTheWifiScanThread() {
+        val src = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
+        val loop = src.substring(src.indexOf("private fun scanLoop"), src.indexOf("private fun finishAttempt"))
+        assertFalse(loop.contains("Ebyte"))
+        assertFalse(loop.contains("uwb-module"))
+        assertFalse(loop.contains("AT+VERSION"))
+        assertFalse(loop.contains("UsbDevice"))
+        val start = src.substring(src.indexOf("fun start(options: SessionOptions)"), src.indexOf("private fun scanLoop"))
+        assertTrue(start.contains("startModule()"))
+        val reader = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/EbyteModule.kt").readText()
+        assertTrue(reader.contains("\"uwb-module\""))
+        assertFalse(reader.contains("AT+DSTADDR"))
+        assertFalse(reader.contains("AT+RESET"))
+        assertFalse(reader.contains("AT+INTV"))
+    }
+
     private fun plan(mode: String, country: String, dfs: Boolean, nonstandard: Boolean) = ChannelPlan(
         mode = mode,
         country = country,

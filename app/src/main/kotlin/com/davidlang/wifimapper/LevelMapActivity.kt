@@ -1473,7 +1473,7 @@ class LevelMapActivity : Activity() {
         val file = item?.appFile
         val venues = venuesFor(snapshot)
         if (file != null && file.isFile) {
-            return openWalkFile(file, null, snapshot, venues, settings)
+            return openWalkFile(file, trackFileFor(file), snapshot, venues, settings)
         }
         return openWalkResult(snapshot, venues, settings, null)
     }

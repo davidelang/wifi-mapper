@@ -616,7 +616,7 @@ static bool earlier_stretch(const Ref &key, const vector<Line> &members, const v
     int start = members[0].seq;
     for (const Line &line : members) start = std::min(start, line.seq);
     for (const Line &line : lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan") continue;
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "ble" || line.type == "scan") continue;
         if (line.level != key.level) continue;
         if (line.seq >= start) continue;
         auto placed = place_sample(line);
@@ -1152,7 +1152,7 @@ static void note_group_seq(Groups &groups, const Ref &key, int seq) {
 }
 
 static bool kept_aside(const Line &line) {
-    return line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan";
+    return line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "ble" || line.type == "scan";
 }
 
 static void group_append_line(Groups &groups, vector<Line> &side, const Line &line) {
@@ -1208,7 +1208,7 @@ std::map<Ref, bool> opening_set(const vector<Line> &lines) {
     std::map<string, int> best_seq;
     std::map<string, Ref> best;
     for (const Line &line : lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue;
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue;
         auto placed = place_sample(line);
         if (!placed) continue;
         string run = source_run(line);

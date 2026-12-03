@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-private val TRACK_TYPES = setOf("position", "gps", "gnss")
+private val TRACK_TYPES = setOf("position", "gps", "gnss", "uwb", "uwb_range")
 
 /** Official `.wm` plus the sibling track. Pending frames stay off disk until [sync]. */
 class WalkSession(val file: File, val trackFile: File) {

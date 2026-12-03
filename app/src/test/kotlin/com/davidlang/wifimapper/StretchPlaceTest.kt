@@ -983,8 +983,9 @@ class StretchPlaceTest {
         at(7_000_000L, 0.0, 0.0, 0.0, 0.0)
         recorder.joinPlacement()
         val rows = recorder.recordedLines()
-        val early = rows.filter { it.type == "scan" && it.location?.uwb.orEmpty().any { sight -> sight.distanceM != null } }
+        val early = rows.filter { it.type == "uwb" && it.uwbResult?.distanceM != null }
         assertEquals(3, early.size)
+        assertTrue(rows.none { it.type == "scan" && it.location?.uwb.orEmpty().isNotEmpty() })
         val run = recorder.openRunId!!
         val placed = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         val node = placed.nodes.single { it.address == "uwb-1" }
@@ -999,8 +1000,9 @@ class StretchPlaceTest {
         assertEquals(placed.grade, latest.grade)
         assertEquals(placed.tx, latest.tx, 1e-6)
         assertEquals(placed.ty, latest.ty, 1e-6)
-        val stored = after.last { it.location?.uwb.orEmpty().any { sight -> sight.distanceM == null } }
-        assertEquals("arcore", stored.location!!.goodSource)
+        val stored = after.last { it.type == "uwb" && it.uwbResult?.distanceM == null }
+        assertEquals("uwb-1", stored.uwbResult!!.address)
+        assertNull(stored.location?.uwb)
         } finally {
             root.deleteRecursively()
         }

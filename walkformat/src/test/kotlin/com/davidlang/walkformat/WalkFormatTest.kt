@@ -79,11 +79,25 @@ class WalkFormatTest {
             track.append("position", position)
             track.append("gps", identity("gps", 2))
             track.append("gnss", identity("gnss", 3).also { it["gnss"] = mapOf("time_nanos" to 4L) })
+            track.append("uwb", identity("uwb", 4).also {
+                it["address"] = "aa:bb"
+                it["distance_m"] = 1.25
+            })
+            track.append("uwb_range", identity("uwb_range", 5).also {
+                it["raw"] = "P0,0200,885cm,2dB"
+                it["qual"] = "ok"
+                it["address"] = "ebyte:0002"
+                it["distance_cm"] = 885
+                it["distance_m"] = 8.85
+            })
             track.sync()
             val tracked = track.readMaps()
             track.close()
-            assertEquals(listOf("position", "gps", "gnss"), tracked.map { it.type })
+            assertEquals(listOf("position", "gps", "gnss", "uwb", "uwb_range"), tracked.map { it.type })
             assertEquals(1.5, ((tracked[0].map["gps"] as Map<*, *>)["lat"]))
+            assertEquals(1.25, tracked[3].map["distance_m"])
+            assertEquals(885, (tracked[4].map["distance_cm"] as Number).toInt())
+            assertEquals(8.85, tracked[4].map["distance_m"])
             val torn = corruptLastRecord(file.readBytes())
             val damaged = File(dir, "torn.wm")
             damaged.writeBytes(torn)

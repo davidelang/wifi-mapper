@@ -2134,6 +2134,7 @@ class WalkCodecTest {
                 "anchor",
                 "placement",
                 "uwb",
+                "uwb_range",
             ),
             lines.map { it.getString("type") }.toSet(),
         )
@@ -2254,6 +2255,20 @@ class WalkCodecTest {
             ),
         )
         h.recorder.addUwbState(clocks(), true)
+        h.recorder.addModuleRange(
+            clocks(),
+            ModuleRange(
+                raw = "P0,0200,885cm,2dB",
+                qual = "ok",
+                address = "ebyte:0002",
+                distanceCm = 885,
+                distanceM = 8.85,
+                db = 2,
+                slot = 0,
+                role = "base",
+                buffered = true,
+            ),
+        )
         val markSeq = h.recorder.addMark(
             clocks(),
             "door",

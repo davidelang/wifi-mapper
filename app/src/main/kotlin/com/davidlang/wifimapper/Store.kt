@@ -203,7 +203,6 @@ class WalkRecorder(
     private val anchorByGeneration = HashMap<Int, NorthAnchor>()
     private val stopRun = ArrayList<RecordedLine>()
     private val sinceMove = ArrayList<HeldDiff>()
-    private val uwbBuf = ArrayList<UwbNote>()
     private val uwbExpected = HashSet<String>()
     private val uwbSeen = HashSet<String>()
     private var uwbAccept = false
@@ -361,7 +360,6 @@ class WalkRecorder(
         anchorByGeneration.clear()
         stopRun.clear()
         sinceMove.clear()
-        uwbBuf.clear()
         uwbAccept = false
         rttNotes.clear()
         pendingStop = null
@@ -566,7 +564,6 @@ class WalkRecorder(
         seq += 1
         staged = StagedScan(clocks, judged, location, association, cached, resultsUpdated, requestedUs, how, durationUs, dropped, scanLines, seq)
         uwbAccept = true
-        uwbBuf.clear()
         uwbExpected.clear()
         uwbSeen.clear()
         return scanLines
@@ -579,20 +576,12 @@ class WalkRecorder(
         staged = null
         uwbAccept = false
         check(session != null) { "no open run" }
-        val carried = uwbBuf.toList()
-        uwbBuf.clear()
-        val withUwb = if (carried.isEmpty()) {
-            held.location
-        } else {
-            val sightings = carried.map { it.sighting }
-            val base = held.location ?: bracketSnapshot(carried.last().clocks.monoUs)
-            if (base != null) base.copy(uwb = sightings) else LocationSnapshot(uwb = sightings)
-        }
+        val pose = held.location?.copy(uwb = null)
         val written = append(
             "scan",
             held.clocks,
             bssids = held.bssids,
-            location = stopMean(withUwb),
+            location = stopMean(pose),
             promptFlag = promptOpen,
             association = held.association,
             cached = held.cached,
@@ -612,7 +601,7 @@ class WalkRecorder(
             obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
         }))
         while (scanLog.size > 8) scanLog.removeFirst()
-        offerAnchorPose(held.bssids, withUwb)
+        offerAnchorPose(held.bssids, pose)
         return written
     }
 
@@ -799,11 +788,10 @@ class WalkRecorder(
     @Synchronized
     fun addUwb(clocks: Clocks, sighting: UwbSighting): Int {
         check(session != null) { "no open run" }
-        val held = staged
-        if (held == null || !uwbAccept) return 0
-        uwbBuf += UwbNote(clocks, sighting)
-        uwbSeen += sighting.address
-        return held.recordSeq
+        if (staged != null && uwbAccept) uwbSeen += sighting.address
+        val written = append("uwb", clocks, uwbResult = sighting)
+        offerAnchorPose(emptyList(), LocationSnapshot(uwb = listOf(sighting)))
+        return written
     }
 
     /** Peers ranging in this cycle. Each one stays outstanding until a result or a failure. */
@@ -812,7 +800,6 @@ class WalkRecorder(
         check(session != null) { "no open run" }
         uwbExpected.clear()
         uwbExpected.addAll(addresses)
-        for (note in uwbBuf) uwbSeen += note.sighting.address
     }
 
     /** A probe that failed or disconnected. It does not add a range. */
@@ -829,15 +816,22 @@ class WalkRecorder(
     @Synchronized
     fun uwbHeard(): Set<String> = uwbSeen.toSet()
 
-    /** Further UWB results belong to a later cycle. Results already taken stay on this scan. */
+    /** Further phone-UWB results belong to a later cycle. Records already written stay written. */
     @Synchronized
     fun sealUwbCycle() {
         uwbAccept = false
     }
 
-    /** UWB from this cycle is written with the staged scan. A finished scan is not rewritten. */
+    /** The staged scan, if one is still open. Phone-UWB ranges are already their own records. */
     @Synchronized
     fun flushUwb(): Int = if (staged == null) 0 else commitStaged()
+
+    /** One Ebyte module line. Written as it arrives, during a scan or between scans. */
+    @Synchronized
+    fun addModuleRange(clocks: Clocks, range: ModuleRange): Int {
+        check(session != null) { "no open run" }
+        return append("uwb_range", clocks, moduleRange = range)
+    }
 
     @Synchronized
     fun addUwbState(clocks: Clocks, ranging: Boolean): Int {
@@ -1173,7 +1167,6 @@ class WalkRecorder(
             anchorByGeneration.clear()
             stopRun.clear()
             sinceMove.clear()
-            uwbBuf.clear()
             uwbAccept = false
             rttNotes.clear()
             marksBySeq.clear()
@@ -1232,6 +1225,7 @@ class WalkRecorder(
         rtt: RttFix? = null,
         uwbResult: UwbSighting? = null,
         uwbRanging: Boolean? = null,
+        moduleRange: ModuleRange? = null,
         lldpChassis: String? = null,
         lldpPort: String? = null,
         lldpSystem: String? = null,
@@ -1328,6 +1322,7 @@ class WalkRecorder(
             rtt = rtt,
             uwbResult = uwbResult,
             uwbRanging = uwbRanging,
+            moduleRange = moduleRange,
             lldpChassis = lldpChassis,
             lldpPort = lldpPort,
             lldpSystem = lldpSystem,
@@ -1423,7 +1418,7 @@ class WalkRecorder(
             originToWrite = null
             writeLevel(clocks)
         }
-        if (type in setOf("position", "mark", "anchor", "scan", "gps", "gnss")) {
+        if (type in setOf("position", "mark", "anchor", "scan", "gps", "gnss", "uwb")) {
             val placedLine = if (type == "scan") {
                 val slim = retainedForMap(graded)
                 if (graded.scanSeq != null) slim.copy(seq = graded.scanSeq) else slim
@@ -1787,8 +1782,6 @@ class WalkRecorder(
     private class OpenMark(val level: String, val location: LocationSnapshot?, val bssid: String?)
 
     private class RttNote(val clocks: Clocks, val bssid: String, val fix: RttFix, val location: LocationSnapshot?)
-
-    private class UwbNote(val clocks: Clocks, val sighting: UwbSighting)
 
     private class StagedScan(
         val clocks: Clocks,

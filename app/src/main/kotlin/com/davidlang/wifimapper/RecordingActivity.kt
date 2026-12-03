@@ -505,6 +505,11 @@ class RecordingActivity : Activity() {
         if (intent.action == RecordingService.ACTION_EXIT) {
             requestExit()
         }
+        if (intent.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED ||
+            intent.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED
+        ) {
+            app.hub?.deliverUsb(intent)
+        }
         val named = intent.getStringExtra(EXTRA_PAGE)
         if (!named.isNullOrEmpty()) showNamedPage(named)
         takeShared(intent)
@@ -826,6 +831,7 @@ class RecordingActivity : Activity() {
                 bleAllow = bleAllow,
             ),
         )
+        hub.deliverUsb(intent)
         if (arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
         if (association.associated) {
             val appContext = applicationContext
@@ -1811,6 +1817,7 @@ class RecordingActivity : Activity() {
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
         hub.onLine = onRecorded
         hub.start(currentSession())
+        hub.deliverUsb(intent)
         if (arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
         refresh()
         armScanClock()

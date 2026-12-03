@@ -411,7 +411,7 @@ private fun firstMonoAtLeast(list: List<PoseStamp>, target: Long): Int {
     return ans
 }
 
-private val NON_MEMBER = setOf("rtt", "uwb", "ble", "scan", "placement", "placement_save", "placement_error")
+private val NON_MEMBER = setOf("rtt", "uwb", "uwb_range", "ble", "scan", "placement", "placement_save", "placement_error")
 private val FAST_TYPES = setOf("position", "gps", "rtt", "ble", "scan")
 
 private data class FitPoint(

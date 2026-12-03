@@ -636,3 +636,7 @@
 - Converted Placement settings and LevelMapActivity to focus loss / IME Done save model with validation and collapsible Placement helper; removed apply buttons.
 - Updated user manual to reflect drawer Exit, Stop & Exit confirmation, 15-second grace period, scan clock, and source row badges.
 - Added unit tests in WalkUiTest for source row states, W/R/L badges, tap reasons, ArGeneration pause/jump, scan clock label, and country validation.
+
+## 2026-12-02 - UWB position records
+
+- Implementing uwb-position-records-20261202-1859-plan.md: each phone-UWB sighting and each Ebyte range line is its own track record. The scan keeps one position. The module reader runs on the location side of SourceHub, not on the wifi-scan thread.

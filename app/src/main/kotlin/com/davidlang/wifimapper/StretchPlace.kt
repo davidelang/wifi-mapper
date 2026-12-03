@@ -164,7 +164,7 @@ internal fun openingRefs(lines: List<RecordedLine>): Set<StretchRef> {
     var bestSeq: Int? = null
     var best: StretchRef? = null
     for (line in lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue
         val placed = placeSample(line) ?: continue
         if (bestSeq != null && line.seq >= bestSeq) continue
         bestSeq = line.seq
@@ -267,8 +267,18 @@ fun openWalkResult(
     return OpenedWalk(placementIndexFrom(lines, map), map)
 }
 
+/** Phone-UWB track records. A walk without them still opens from the `.wm` alone. */
+private fun trackHasPhoneUwb(track: java.io.File): Boolean {
+    return try {
+        readWalk(track, null).any { it.type == "uwb" }
+    } catch (_: Throwable) {
+        false
+    }
+}
+
 /**
- * Places an opened `.wm`. The track is not read. A missing track still opens.
+ * Places an opened `.wm`. The track is read when it holds phone-UWB records.
+ * A missing track, and a track with none, still opens from the `.wm` alone.
  * [indexLines] supplies anchors for the drawn index and is not the scan store.
  */
 fun openWalkFile(
@@ -278,8 +288,8 @@ fun openWalkFile(
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
 ): OpenedWalk? {
-    if (track != null && false) return null
-    val solved = nativeSolveFileFull(wm.absolutePath, null, venues, settings)
+    val trackPath = if (track != null && track.isFile && trackHasPhoneUwb(track)) track.absolutePath else null
+    val solved = nativeSolveFileFull(wm.absolutePath, trackPath, venues, settings)
     if (solved.isEmpty()) return null
     val map = LinkedHashMap<StretchRef, StretchPlacement>()
     for (item in solved) {

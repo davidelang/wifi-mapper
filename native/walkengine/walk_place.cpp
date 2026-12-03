@@ -477,34 +477,42 @@ static Line line_from_val(const Val *m, const char *type_override) {
 static std::optional<Placed> place_sample(const Line &line);
 
 static vector<Line> carried(const vector<Line> &lines) {
+    bool has_rtt = false;
+    bool has_uwb = false;
     for (const Line &line : lines) {
-        if (line.type == "rtt" || line.type == "uwb") return lines;
+        if (line.type == "rtt") has_rtt = true;
+        else if (line.type == "uwb") has_uwb = true;
     }
+    if (has_rtt && has_uwb) return lines;
     vector<Line> extra;
     int n = 0;
     for (const Line &line : lines) {
         if (line.type != "scan") continue;
-        for (const Obs &obs : line.bssids) {
-            if (!obs.rtt.ok) continue;
-            n += 1;
-            Line copy = line;
-            copy.seq = 1000000000 + n;
-            copy.type = "rtt";
-            copy.bssids.clear();
-            copy.rtt = obs.rtt;
-            copy.rtt_bssid = obs.bssid;
-            copy.has_rtt_bssid = true;
-            extra.push_back(copy);
+        if (!has_rtt) {
+            for (const Obs &obs : line.bssids) {
+                if (!obs.rtt.ok) continue;
+                n += 1;
+                Line copy = line;
+                copy.seq = 1000000000 + n;
+                copy.type = "rtt";
+                copy.bssids.clear();
+                copy.rtt = obs.rtt;
+                copy.rtt_bssid = obs.bssid;
+                copy.has_rtt_bssid = true;
+                extra.push_back(copy);
+            }
         }
-        for (const Uwb &sight : line.uwb) {
-            n += 1;
-            Line copy = line;
-            copy.seq = 1000000000 + n;
-            copy.type = "uwb";
-            copy.bssids.clear();
-            copy.uwb_result = sight;
-            copy.uwb.clear();
-            extra.push_back(copy);
+        if (!has_uwb) {
+            for (const Uwb &sight : line.uwb) {
+                n += 1;
+                Line copy = line;
+                copy.seq = 1000000000 + n;
+                copy.type = "uwb";
+                copy.bssids.clear();
+                copy.uwb_result = sight;
+                copy.uwb.clear();
+                extra.push_back(copy);
+            }
         }
     }
     if (extra.empty()) return lines;
@@ -513,7 +521,9 @@ static vector<Line> carried(const vector<Line> &lines) {
     return out;
 }
 
-static bool track_type(const string &t) { return t == "position" || t == "gps" || t == "gnss"; }
+static bool track_type(const string &t) {
+    return t == "position" || t == "gps" || t == "gnss" || t == "uwb";
+}
 
 static vector<Line> splice_raw(const vector<Line> &lines, const vector<Line> *raw) {
     if (raw == NULL) return lines;

@@ -780,6 +780,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
     private var lastAssociation: Association? = null
     private var uwbRanger: UwbRanger? = null
+    private var module: EbyteReader? = null
     private val ranging = RangingPump()
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val joinLock = Any()
@@ -928,6 +929,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } catch (_: Throwable) {
         }
         if (options.uwb) startUwb()
+        startModule()
         startNtrip()
         publishPose(trailSnapshot())
         main.postDelayed(positionTick, WalkConstants.POSITION_INTERVAL_MS)
@@ -1102,6 +1104,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val ranger = uwbRanger
         uwbRanger = null
         ranger?.stop()
+        stopModule()
         if (ranger != null) RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, false)
         try {
             context.unregisterReceiver(scanReceiver)
@@ -1158,6 +1161,28 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         uwbRanger = ranger
         RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, true)
         ranger.start()
+    }
+
+    /** Ebyte serial port. The wifi-scan thread does not start this and does not read the port. */
+    private fun startModule() {
+        if (module != null) return
+        val reader = EbyteReader(context) { range ->
+            if (guardSensor { recorder.addModuleRange(clocks(), range) }) {
+                onLine?.let { main.post(it) }
+            }
+        }
+        module = reader
+        reader.start()
+    }
+
+    private fun stopModule() {
+        val reader = module
+        module = null
+        reader?.stop()
+    }
+
+    fun deliverUsb(intent: Intent?) {
+        module?.deliver(intent)
     }
 
     fun snapshot(): LocationSnapshot {

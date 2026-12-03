@@ -142,6 +142,18 @@ private val UWB = listOf(
     f("orient_frame", "bytes", "text"),
 )
 
+private val MODULE_RANGE = listOf(
+    f("raw", "bytes", "text"),
+    f("qual", "bytes", "text"),
+    f("address", "bytes", "text"),
+    f("distance_cm", "i32", "cm"),
+    f("distance_m", "f64", "m"),
+    f("db", "i32", "db"),
+    f("slot", "i32", "count"),
+    f("role", "bytes", "text"),
+    f("buffered", "u8", "bool"),
+)
+
 private val BLE_PLACE = listOf(
     f("kind", "bytes", "text"),
     f("uuid", "bytes", "text"),
@@ -700,20 +712,28 @@ sealed class TrackKind(val wire: String, val code: Int) {
     data object Position : TrackKind("position", 1)
     data object Gps : TrackKind("gps", 2)
     data object Gnss : TrackKind("gnss", 3)
+    data object Uwb : TrackKind("uwb", 4)
+    data object UwbRange : TrackKind("uwb_range", 5)
 
     fun schemaFields(): List<Field> = when (this) {
         Position -> ID + LOC
         Gps -> ID + LOC
         Gnss -> ID + listOf(obj("gnss", GNSS))
+        Uwb -> ID + UWB
+        UwbRange -> ID + MODULE_RANGE
     }
 }
 
-fun trackKinds(): List<TrackKind> = listOf(TrackKind.Position, TrackKind.Gps, TrackKind.Gnss)
+fun trackKinds(): List<TrackKind> = listOf(
+    TrackKind.Position, TrackKind.Gps, TrackKind.Gnss, TrackKind.Uwb, TrackKind.UwbRange,
+)
 
 fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
     TrackKind.Position -> kind.schemaFields()
     TrackKind.Gps -> kind.schemaFields()
     TrackKind.Gnss -> kind.schemaFields()
+    TrackKind.Uwb -> kind.schemaFields()
+    TrackKind.UwbRange -> kind.schemaFields()
 }
 
 @Suppress("UNUSED_PARAMETER")
