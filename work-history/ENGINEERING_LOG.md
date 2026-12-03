@@ -653,3 +653,7 @@
 
 - Approved plan: sandbox/plans/uwb-separate-samples-20261203-1047-plan.md
 - Work: a GPS provider fix is its own gps track record and an ARCore pose is its own position record; the 500 ms tick does not store both; a phone-UWB offer and a scan offer both stay in the live anchor
+
+## 2026-12-03 - detached GPS fixes anchor the current pose
+
+- Review of uwb-separate-samples: a gps record anchors the AR or steps stretch that was current within two seconds, and a fresh last-known GPS fix is written as its own gps record.

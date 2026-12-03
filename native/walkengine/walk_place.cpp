@@ -1063,7 +1063,107 @@ static std::optional<std::pair<double, double>> paired_local(const Line &line, c
     };
 }
 
-static vector<FixObs> gps_observations(const vector<Line> &members, const Settings &settings, const Venue &venue, const string *frame) {
+/** A gps record that holds the fix and not a pose. A fix stored on a pose line is not this. */
+static bool detached_gps_fix(const Line &line) {
+    if (line.type != "gps" || line.ar.ok || line.steps.ok) return false;
+    auto own = place_sample(line);
+    return own && own->key == "gps";
+}
+
+static int64_t mono_gap(const Line &a, const Line &b) {
+    int64_t d = a.mono - b.mono;
+    return d < 0 ? -d : d;
+}
+
+/**
+ * The pose of [frame] at this fix.
+ * No elapsed time uses the nearest sample inside two seconds.
+ * A bracket wider than two seconds uses that nearest sample.
+ */
+static std::optional<std::pair<double, double>> pose_near(const Line &fix, const vector<Line> &poses, const string &frame) {
+    struct Row {
+        const Line *line;
+        Placed placed;
+    };
+    vector<Row> rows;
+    for (const Line &row : poses) {
+        auto placed = place_sample(row);
+        if (!placed || placed->key != frame) continue;
+        rows.push_back({&row, *placed});
+    }
+    if (rows.empty()) return std::nullopt;
+    const int64_t age = SOURCE_MAX_AGE_NS / 1000LL;
+    if (!fix.gps.has_elapsed) {
+        int64_t target = fix.gps.has_time ? fix.gps.time_ms : fix.utc;
+        const Row *nearest = NULL;
+        int64_t best = 0;
+        for (const Row &row : rows) {
+            if (mono_gap(*row.line, fix) > age) continue;
+            int64_t d = std::llabs(row.line->utc - target);
+            if (nearest == NULL || d < best) {
+                nearest = &row;
+                best = d;
+            }
+        }
+        if (nearest == NULL) return std::nullopt;
+        return std::pair<double, double>{nearest->placed.x, nearest->placed.y};
+    }
+    int64_t target = fix.gps.elapsed * 1000LL;
+    const Row *before = NULL;
+    const Row *after = NULL;
+    for (const Row &row : rows) {
+        if (row.line->mono <= target && (before == NULL || row.line->mono >= before->line->mono)) before = &row;
+        if (row.line->mono >= target && (after == NULL || row.line->mono <= after->line->mono)) after = &row;
+    }
+    if (before != NULL && after != NULL) {
+        int64_t span = after->line->mono - before->line->mono;
+        if (span <= age) {
+            if (span <= 0) return std::pair<double, double>{before->placed.x, before->placed.y};
+            double t = (double)(target - before->line->mono) / (double)span;
+            return std::pair<double, double>{
+                before->placed.x + (after->placed.x - before->placed.x) * t,
+                before->placed.y + (after->placed.y - before->placed.y) * t,
+            };
+        }
+    }
+    const Row *nearest = NULL;
+    int64_t best = 0;
+    for (const Row &row : rows) {
+        int64_t d = mono_gap(*row.line, fix);
+        if (d > age) continue;
+        if (nearest == NULL || d < best) {
+            nearest = &row;
+            best = d;
+        }
+    }
+    if (nearest == NULL) return std::nullopt;
+    return std::pair<double, double>{nearest->placed.x, nearest->placed.y};
+}
+
+static void push_fix(vector<FixObs> &out, const Line &line, const Good &gps, double lx, double ly, const Venue &venue) {
+    auto world = gps_world(line, gps.east, gps.north, venue);
+    FixObs fix;
+    fix.seq = line.seq;
+    fix.utc = line.utc;
+    fix.mono = line.mono;
+    fix.lx = lx;
+    fix.ly = ly;
+    fix.east = world.first;
+    fix.north = world.second;
+    fix.acc = gps.acc;
+    fix.diff = line.gps.source == "differential";
+    fix.has_time = line.gps.has_time;
+    fix.time_ms = line.gps.time_ms;
+    fix.seqs = {line.seq};
+    fix.vert = line.gps.vert;
+    fix.alt = line.gps.alt;
+    out.push_back(fix);
+}
+
+static string detached_anchor_frame(const Line &fix, const vector<Line> &lines);
+static void append_detached_fixes(vector<FixObs> &out, const vector<Line> &members, const vector<Line> &lines, const string &frame, const Settings &settings, const Venue &venue);
+
+static vector<FixObs> gps_observations(const vector<Line> &members, const Settings &settings, const Venue &venue, const string *frame, const vector<Line> &lines) {
     vector<FixObs> out;
     for (const Line &line : members) {
         auto gps = good_fix(line, settings);
@@ -1071,26 +1171,15 @@ static vector<FixObs> gps_observations(const vector<Line> &members, const Settin
         auto own = place_sample(line);
         if (!own) continue;
         if (frame != NULL && own->key != *frame) continue;
+        if (detached_gps_fix(line)) {
+            string solved = frame != NULL ? *frame : own->key;
+            if (detached_anchor_frame(line, lines) != solved) continue;
+        }
         auto local = paired_local(line, members, own->key);
         if (!local) continue;
-        auto world = gps_world(line, gps->east, gps->north, venue);
-        FixObs fix;
-        fix.seq = line.seq;
-        fix.utc = line.utc;
-        fix.mono = line.mono;
-        fix.lx = local->first;
-        fix.ly = local->second;
-        fix.east = world.first;
-        fix.north = world.second;
-        fix.acc = gps->acc;
-        fix.diff = line.gps.source == "differential";
-        fix.has_time = line.gps.has_time;
-        fix.time_ms = line.gps.time_ms;
-        fix.seqs = {line.seq};
-        fix.vert = line.gps.vert;
-        fix.alt = line.gps.alt;
-        out.push_back(fix);
+        push_fix(out, line, *gps, local->first, local->second, venue);
     }
+    if (frame != NULL && *frame != "gps") append_detached_fixes(out, members, lines, *frame, settings, venue);
     return out;
 }
 
@@ -1407,6 +1496,66 @@ struct LiveKeep {
 
 static std::unordered_map<string, LiveKeep> g_keep;
 static const Groups *g_extra_groups = NULL;
+
+static void each_known_line(const vector<Line> &lines, const std::function<void(const Line &)> &fn) {
+    std::set<int> seen;
+    auto one = [&](const Line &line) {
+        if (!seen.insert(line.seq).second) return;
+        fn(line);
+    };
+    for (const Line &line : lines) one(line);
+    if (g_extra_groups == NULL) return;
+    for (const auto &item : g_extra_groups->by) {
+        for (const Line &line : item.second) one(line);
+    }
+}
+
+/** A detached fix anchors AR within two seconds, else steps, else its own gps stretch. */
+static string detached_anchor_frame(const Line &fix, const vector<Line> &lines) {
+    const int64_t age = SOURCE_MAX_AGE_NS / 1000LL;
+    string best_ar;
+    int64_t best_ar_d = 0;
+    bool have_ar = false;
+    bool have_steps = false;
+    each_known_line(lines, [&](const Line &row) {
+        if (row.seq == fix.seq || row.level != fix.level || source_run(row) != source_run(fix)) return;
+        auto placed = place_sample(row);
+        if (!placed || placed->key == "gps") return;
+        int64_t d = mono_gap(row, fix);
+        if (d > age) return;
+        if (placed->key.rfind("ar:", 0) == 0) {
+            if (!have_ar || d < best_ar_d) {
+                have_ar = true;
+                best_ar_d = d;
+                best_ar = placed->key;
+            }
+        } else if (placed->key == "steps" && !have_steps) {
+            have_steps = true;
+        }
+    });
+    if (have_ar) return best_ar;
+    if (have_steps) return "steps";
+    return "gps";
+}
+
+static void append_detached_fixes(vector<FixObs> &out, const vector<Line> &members, const vector<Line> &lines, const string &frame, const Settings &settings, const Venue &venue) {
+    if (members.empty()) return;
+    const string run = source_run(members[0]);
+    const string level = members[0].level;
+    std::set<int> have;
+    for (const FixObs &fix : out) have.insert(fix.seq);
+    each_known_line(lines, [&](const Line &line) {
+        if (!detached_gps_fix(line) || have.count(line.seq)) return;
+        if (line.level != level || source_run(line) != run) return;
+        if (detached_anchor_frame(line, lines) != frame) return;
+        auto gps = good_fix(line, settings);
+        if (!gps) return;
+        auto local = pose_near(line, members, frame);
+        if (!local) return;
+        push_fix(out, line, *gps, local->first, local->second, venue);
+        have.insert(line.seq);
+    });
+}
 
 static Venue venue_of(const std::map<string, Venue> &venues, const string &level) {
     auto it = venues.find(level);

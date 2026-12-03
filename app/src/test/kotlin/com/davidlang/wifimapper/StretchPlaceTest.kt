@@ -91,6 +91,66 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun aDetachedGpsFixAnchorsThePoseThatWasCurrent() {
+        val onSteps = listOf(
+            stepAt(1, 0.0, 0.0, 0.0, 0L, east = 0.0, north = 0.0).atClock(1_000_000L),
+            stepAt(2, 12.0, 0.0, 0.0, 16L, east = 12.0, north = 0.0).atClock(3_000_000L),
+        )
+        val splitSteps = listOf(
+            stepsOnly(1, 0.0, 0.0, 1_000_000L),
+            gpsOnly(2, 0.0, 0.0, 2.0, 1_000_000L),
+            stepsOnly(3, 12.0, 0.0, 3_000_000L),
+            gpsOnly(4, 12.0, 0.0, 2.0, 3_000_000L),
+        )
+        val wantSteps = solve(onSteps).single().placement
+        val gotSteps = solve(splitSteps).single { it.placement.frame == "steps" }.placement
+        assertEquals(wantSteps.grade, gotSteps.grade)
+        assertEquals(wantSteps.tx, gotSteps.tx, 1e-6)
+        assertEquals(wantSteps.ty, gotSteps.ty, 1e-6)
+        assertEquals(wantSteps.scale, gotSteps.scale, 1e-6)
+        assertTrue(gotSteps.seqs.containsAll(listOf(2, 4)))
+        val onAr = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0, utc = 2_000_000L, mono = 2_000_000L),
+            pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 3.0, utc = 4_000_000L, mono = 4_000_000L),
+        )
+        val splitAr = listOf(
+            anchor(1, 1, 0.0),
+            pose(2, 1, 0.0, 0.0, utc = 2_000_000L, mono = 2_000_000L),
+            stepsOnly(3, 1.0, 0.0, 2_000_000L),
+            gpsOnly(4, 0.0, 0.0, 3.0, 2_000_000L),
+            pose(5, 1, 10.0, 0.0, utc = 4_000_000L, mono = 4_000_000L),
+            stepsOnly(6, 11.0, 0.0, 4_000_000L),
+            gpsOnly(7, 10.0, 0.0, 3.0, 4_000_000L),
+        )
+        val wantAr = solve(onAr).single().placement
+        val solvedAr = solve(splitAr)
+        val gotAr = solvedAr.single { it.placement.frame == "ar:1" }.placement
+        assertEquals(wantAr.grade, gotAr.grade)
+        assertEquals(wantAr.tx, gotAr.tx, 1e-6)
+        assertEquals(wantAr.ty, gotAr.ty, 1e-6)
+        assertEquals(wantAr.scale, gotAr.scale, 1e-6)
+        assertTrue(gotAr.seqs.containsAll(listOf(4, 7)))
+        val steps = solvedAr.single { it.placement.frame == "steps" }.placement
+        assertFalse(steps.seqs.contains(4))
+        assertFalse(steps.seqs.contains(7))
+    }
+
+    @Test
+    fun aGpsFixWithNoNearbyPoseStaysOnTheGpsStretch() {
+        val lines = listOf(
+            stepsOnly(1, 0.0, 0.0, 1_000_000L),
+            gpsOnly(2, 0.0, 0.0, 3.0, 1_000_000L + 5_000_000L),
+            gpsOnly(3, 10.0, 0.0, 3.0, 1_000_000L + 8_000_000L),
+        )
+        val gps = solve(lines).single { it.placement.frame == "gps" }.placement
+        assertTrue(gps.seqs.containsAll(listOf(2, 3)))
+        val steps = solve(lines).single { it.placement.frame == "steps" }.placement
+        assertFalse(steps.seqs.contains(2))
+        assertFalse(steps.seqs.contains(3))
+    }
+
+    @Test
     fun differentialTakenWhileStoppedJoinsTheStop() {
         val third = pose(
             3,
@@ -2360,6 +2420,41 @@ class StretchPlaceTest {
                 azimuthDeg = azimuth,
                 elevationDeg = elevation,
                 heading = if (azimuth != null || elevation != null) 0.0 else null,
+            ),
+        )
+    }
+
+    private fun RecordedLine.atClock(us: Long): RecordedLine {
+        val gps = location?.gps?.copy(timeMs = us)
+        val loc = if (gps == null) location else location?.copy(gps = gps)
+        return copy(clocks = Clocks(us, us), location = loc)
+    }
+
+    private fun stepsOnly(seq: Int, x: Double, y: Double, clock: Long): RecordedLine {
+        return line(
+            seq,
+            "position",
+            utc = clock,
+            mono = clock,
+            location = LocationSnapshot(
+                steps = StepSample(seq.toLong(), 0.0, 0.75, x, y),
+                goodSource = "steps",
+                heading = 0.0,
+            ),
+        )
+    }
+
+    private fun gpsOnly(seq: Int, east: Double, north: Double, accuracy: Double, clock: Long): RecordedLine {
+        return line(
+            seq,
+            "gps",
+            utc = clock,
+            mono = clock,
+            location = LocationSnapshot(
+                gps = Fix(1.0, 2.0, accuracyM = accuracy, timeMs = clock),
+                gpsEastM = east,
+                gpsNorthM = north,
+                goodSource = "gps",
             ),
         )
     }

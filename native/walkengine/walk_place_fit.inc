@@ -878,7 +878,7 @@ static SurveyDec survey_decision(const Line &line, const Ref &key, const vector<
 }
 
 static vector<Constraint> absolute_constraints(const Ref &key, const vector<Line> &members, const vector<Line> &lines, const Venue &venue, const Settings &settings, const std::map<string, Venue> &venues) {
-    vector<FixObs> fixes = collapse_times(gps_observations(members, settings, venue, NULL));
+    vector<FixObs> fixes = collapse_times(gps_observations(members, settings, venue, &key.frame, lines));
     vector<Constraint> gps = assemble_gps(fixes, members, settings);
     bool tied = !venue.gps.empty();
     vector<Constraint> survey;

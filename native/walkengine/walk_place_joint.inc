@@ -97,9 +97,9 @@ static vector<Reject> keep_residual(const vector<Reject> &base, const vector<Rej
     return out;
 }
 
-static vector<WPoint> gps_points(const Ref &key, const vector<Line> &members, const Settings &settings, const Venue &venue) {
+static vector<WPoint> gps_points(const Ref &key, const vector<Line> &members, const vector<Line> &lines, const Settings &settings, const Venue &venue) {
     vector<WPoint> out;
-    for (const FixObs &fix : collapse_times(gps_observations(members, settings, venue, &key.frame))) {
+    for (const FixObs &fix : collapse_times(gps_observations(members, settings, venue, &key.frame, lines))) {
         WPoint point;
         point.seq = fix.seq;
         point.lx = fix.lx;
@@ -167,7 +167,7 @@ static Refit refit_stretch(const Ref &key, const Groups &groups, const vector<Li
     bool omit_gps = venue.gps.empty() && !survey_accepted.empty();
     vector<WPoint> gps;
     if (!omit_gps) {
-        for (const WPoint &point : gps_points(key, members, settings, venue)) {
+        for (const WPoint &point : gps_points(key, members, lines, settings, venue)) {
             if (!held.count(point.seq)) gps.push_back(drifted_point(point, rate));
         }
     }
@@ -1251,6 +1251,9 @@ static std::map<Ref, bool> touched_closure(const vector<Line> &lines, const Grou
     for (const Line &line : fresh) {
         auto direct = direct_stretch(line, lines);
         if (direct) dirty[*direct] = true;
+        if (!detached_gps_fix(line)) continue;
+        string anchored = detached_anchor_frame(line, lines);
+        if (anchored != "gps") dirty[Ref{source_run(line), line.level, anchored}] = true;
     }
     bool grew = true;
     while (grew) {

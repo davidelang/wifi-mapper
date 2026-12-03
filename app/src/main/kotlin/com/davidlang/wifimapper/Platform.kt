@@ -2131,8 +2131,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             if (gps == null) {
                 val known = lastKnown(lm, LocationManager.GPS_PROVIDER)
                 if (known != null && sourceSampleFresh(true, known.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos())) {
-                    gps = fixOf(known)
+                    val fix = fixOf(known)
+                    gps = fix
                     gpsElapsed = known.elapsedRealtimeNanos
+                    if (running) writeGpsFix(fix)
                 }
             }
         }
