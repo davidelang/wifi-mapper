@@ -2,6 +2,7 @@ package com.davidlang.wifimapper
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -89,13 +90,16 @@ class EbyteModuleTest {
             val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
             val level = recorder.createLevel(null)
             recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
-            recorder.addPosition(
+            recorder.addGpsFix(
                 Clocks(10, 10_000L),
-                LocationSnapshot(gps = Fix(37.0, -122.0, accuracyM = 3.0, timeMs = 10), goodSource = "gps"),
+                LocationSnapshot(gps = Fix(37.0, -122.0, accuracyM = 3.0, timeMs = 10)),
             )
-            recorder.addPosition(
+            recorder.addGpsFix(
                 Clocks(11, 11_000L),
-                LocationSnapshot(gps = Fix(37.1, -122.1, accuracyM = 4.0, timeMs = 11), goodSource = "gps"),
+                LocationSnapshot(
+                    gps = Fix(37.1, -122.1, accuracyM = 4.0, timeMs = 11),
+                    arcore = ArFix("TRACKING", 1, ArPose(9.0, 0.0, 9.0, 0.0, 0.0, 0.0, 1.0)),
+                ),
             )
             repeat(3) { i ->
                 recorder.addPosition(
@@ -124,8 +128,12 @@ class EbyteModuleTest {
                 recorder.addModuleRange(Clocks(200L + i, 200_000L + i), parseModuleLine("P0,0300,${cm}cm,1dB")!!)
             }
             val lines = recorder.recordedLines()
-            val track = lines.filter { it.type == "position" || it.type == "uwb" || it.type == "uwb_range" }
+            val track = lines.filter {
+                it.type == "position" || it.type == "gps" || it.type == "uwb" || it.type == "uwb_range"
+            }
             assertEquals(17, track.size)
+            assertEquals(2, lines.count { it.type == "gps" })
+            assertEquals(3, lines.count { it.type == "position" })
             for (line in track) {
                 var samples = 0
                 if (line.location?.gps != null) samples += 1
@@ -134,6 +142,8 @@ class EbyteModuleTest {
                 if (line.type == "uwb_range") samples += 1
                 assertEquals(1, samples)
             }
+            assertTrue(lines.filter { it.type == "gps" }.all { it.location?.arcore == null && it.location?.steps == null })
+            assertTrue(lines.filter { it.type == "position" }.all { it.location?.gps == null })
             val ranges = lines.filter { it.type == "uwb_range" }
             assertEquals(7, ranges.size)
             assertEquals(listOf(100_000L, 100_001L, 100_002L, 200_000L, 200_001L, 200_002L, 200_003L), ranges.map { it.clocks.monoUs })
@@ -148,6 +158,106 @@ class EbyteModuleTest {
             recorder.close()
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun theTickDoesNotStoreAGpsFixWithAnArcorePose() {
+        val pose = ArPose(1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0)
+        val fix = Fix(37.0, -122.0, accuracyM = 3.0, timeMs = 10)
+        val ar = ArFix("TRACKING", 1, pose)
+        val steps = StepSample(4L, 0.0, 0.75, 1.0, 2.0)
+        val both = LocationSnapshot(gps = fix, arcore = ar, steps = steps)
+        val gps = gpsTrackSnapshot(fix, both)
+        assertEquals(37.0, gps.gps!!.lat, 0.0)
+        assertNull(gps.arcore)
+        assertNull(gps.steps)
+        val camera = arTrackSnapshot(ar, both)
+        assertNull(camera.gps)
+        assertEquals("TRACKING", camera.arcore!!.tracking)
+        assertEquals(4L, camera.steps!!.raw)
+        assertNull(positionTickRecord(both))
+        val stepsOnly = positionTickRecord(LocationSnapshot(gps = fix, steps = steps))
+        assertNotNull(stepsOnly)
+        assertNull(stepsOnly!!.gps)
+        assertNull(stepsOnly.arcore)
+        assertEquals(4L, stepsOnly.steps!!.raw)
+        assertNull(positionTickRecord(both.copy(steps = null)))
+        assertNull(positionTickRecord(LocationSnapshot(gps = fix, arcore = ar)))
+    }
+
+    @Test
+    fun aGpsFixDuringAStopStillAveragesTheScan() {
+        val root = TestTemp.create("gps-stop-mean")
+        try {
+            val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+            val level = recorder.createLevel(null)
+            recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
+            val still = StepSample(1L, 0.0, 0.7, 1.0, 2.0)
+            val here = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 1_000L)
+            val again = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 2_000L)
+            recorder.addPosition(Clocks(1_000L, 1_000_000L), LocationSnapshot(steps = still))
+            recorder.addGpsFix(Clocks(1_100L, 1_100_000L), LocationSnapshot(gps = here))
+            recorder.addPosition(Clocks(2_000L, 2_000_000L), LocationSnapshot(steps = still))
+            recorder.addGpsFix(Clocks(2_100L, 2_100_000L), LocationSnapshot(gps = again))
+            val far = Fix(lat = 37.0, lon = -122.0 + 0.01, accuracyM = 4.0, timeMs = 3_000L)
+            recorder.stageScan(
+                Clocks(3_000L, 3_000_000L),
+                listOf(BssidObs("aa:aa:aa:aa:aa:11", -40, 2412, 1L)),
+                LocationSnapshot(gps = far, steps = still),
+            )
+            val seq = recorder.commitStaged()
+            val scan = recorder.recordedLines().first { it.seq == seq }
+            assertEquals(2, scan.stopN)
+            assertEquals(0.0, scan.location!!.gpsEastM!!, 0.05)
+            assertEquals(0.0, scan.location!!.gpsNorthM!!, 0.05)
+            assertTrue(scan.location!!.uwb.isNullOrEmpty())
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun phoneUwbAndScanWifiBothStayInTheLiveAnchor() {
+        val wifi = BssidObs(
+            "aa:aa:aa:aa:aa:01",
+            -40,
+            2412,
+            1L,
+            rtt = RttFix(status = "success", distanceM = 2.0, distanceStddevM = 0.25),
+        )
+        val sight = UwbSighting(address = "peer-1", distanceM = 3.0)
+        val first = TestTemp.create("anchor-uwb-then-scan")
+        val second = TestTemp.create("anchor-scan-then-uwb")
+        try {
+            val uwbThenScan = anchoredRecorder(first)
+            uwbThenScan.addUwb(Clocks(2, 2_000L), sight)
+            assertTrue(offerHas(uwbThenScan.lastAnchorOffer, 4.0, 0.0, 3.0))
+            assertFalse(offerHas(uwbThenScan.lastAnchorOffer, 0.0, 0.0, 2.0))
+            uwbThenScan.stageScan(Clocks(3, 3_000L), listOf(wifi), LocationSnapshot())
+            uwbThenScan.commitStaged()
+            assertTrue(offerHas(uwbThenScan.lastAnchorOffer, 4.0, 0.0, 3.0))
+            assertTrue(offerHas(uwbThenScan.lastAnchorOffer, 0.0, 0.0, 2.0))
+            val afterUwb = uwbThenScan.recordedLines().last { it.type == "scan" }
+            assertTrue(afterUwb.location!!.uwb.isNullOrEmpty())
+            assertNull(afterUwb.moduleRange)
+            uwbThenScan.close()
+
+            val scanThenUwb = anchoredRecorder(second)
+            scanThenUwb.stageScan(Clocks(3, 3_000L), listOf(wifi), LocationSnapshot(uwb = listOf(sight)))
+            scanThenUwb.commitStaged()
+            assertTrue(offerHas(scanThenUwb.lastAnchorOffer, 0.0, 0.0, 2.0))
+            assertFalse(offerHas(scanThenUwb.lastAnchorOffer, 4.0, 0.0, 3.0))
+            scanThenUwb.addUwb(Clocks(4, 4_000L), sight)
+            assertTrue(offerHas(scanThenUwb.lastAnchorOffer, 0.0, 0.0, 2.0))
+            assertTrue(offerHas(scanThenUwb.lastAnchorOffer, 4.0, 0.0, 3.0))
+            val afterScan = scanThenUwb.recordedLines().last { it.type == "scan" }
+            assertTrue(afterScan.location!!.uwb.isNullOrEmpty())
+            scanThenUwb.close()
+        } finally {
+            first.deleteRecursively()
+            second.deleteRecursively()
         }
     }
 
@@ -290,6 +400,34 @@ class EbyteModuleTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    private fun anchoredRecorder(root: File): WalkRecorder {
+        val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+        val level = recorder.createLevel(null)
+        recorder.venueForLevel = { anchorVenue() }
+        recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
+        return recorder
+    }
+
+    private fun anchorVenue(): VenueMap {
+        return VenueMap(
+            emptyList(),
+            listOf(VenueRadio("aa:aa:aa:aa:aa:01", listOf("aa:aa:aa:aa:aa:01"), emptyList(), 0.0, 0.0, 1.0, false, "s")),
+            emptyList(),
+            entries = listOf(
+                VenueEntry(id = "u", mapId = "L", x = 4.0, y = 0.0, sigmaH = 0.3, kind = "surveyed", uwb = "peer-1"),
+            ),
+        )
+    }
+
+    private fun offerHas(packed: DoubleArray, x: Double, y: Double, range: Double): Boolean {
+        var i = 0
+        while (i + 3 < packed.size) {
+            if (packed[i] == x && packed[i + 1] == y && packed[i + 2] == range) return true
+            i += 4
+        }
+        return false
     }
 
     private fun queryReplies(role: Int, slots: List<String>, rn: Int, intv: Int): List<String> {

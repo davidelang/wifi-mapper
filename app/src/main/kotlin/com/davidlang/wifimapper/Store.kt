@@ -286,6 +286,7 @@ class WalkRecorder(
         venueStamp: VenueStamp? = null,
     ) {
         catalog.add(id, label)
+        if (levelId != id) clearAnchorSources()
         levelId = id
         if (venueStamp != null) {
             venueLive = venueStamp
@@ -358,6 +359,7 @@ class WalkRecorder(
         markLines.clear()
         pauseBle.clear()
         anchorByGeneration.clear()
+        clearAnchorSources()
         stopRun.clear()
         sinceMove.clear()
         uwbAccept = false
@@ -445,6 +447,7 @@ class WalkRecorder(
         drift.clear()
         anchoredGeneration = null
         trail.clear()
+        clearAnchorSources()
         stopRun.clear()
         sinceMove.clear()
         pendingStop = null
@@ -601,7 +604,7 @@ class WalkRecorder(
             obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
         }))
         while (scanLog.size > 8) scanLog.removeFirst()
-        offerAnchorPose(held.bssids, pose)
+        offerAnchorPose(held.bssids, null)
         return written
     }
 
@@ -639,6 +642,28 @@ class WalkRecorder(
     fun addPosition(clocks: Clocks, location: LocationSnapshot?): Int {
         check(session != null) { "no open run" }
         return append("position", clocks, location = location)
+    }
+
+    /** One GPS provider fix. The record holds that fix and not an ARCore pose. */
+    @Synchronized
+    fun addGpsFix(clocks: Clocks, location: LocationSnapshot): Int {
+        check(session != null) { "no open run" }
+        if (location.gps == null) return 0
+        val only = location.copy(
+            network = null,
+            fused = null,
+            gnss = null,
+            arcore = null,
+            steps = null,
+            uwb = null,
+            ble = null,
+            nan = null,
+            arcoreUpdating = null,
+            stepsUpdating = null,
+            goodSource = null,
+            stepDriftM = null,
+        )
+        return append("gps", clocks, location = only)
     }
 
     /** One GNSS epoch. Azimuth and elevation stay off the line. */
@@ -790,7 +815,7 @@ class WalkRecorder(
         check(session != null) { "no open run" }
         if (staged != null && uwbAccept) uwbSeen += sighting.address
         val written = append("uwb", clocks, uwbResult = sighting)
-        offerAnchorPose(emptyList(), LocationSnapshot(uwb = listOf(sighting)))
+        offerAnchorPose(null, listOf(sighting))
         return written
     }
 
@@ -1165,6 +1190,7 @@ class WalkRecorder(
             markLines.clear()
             pauseBle.clear()
             anchorByGeneration.clear()
+            clearAnchorSources()
             stopRun.clear()
             sinceMove.clear()
             uwbAccept = false
@@ -1471,7 +1497,7 @@ class WalkRecorder(
             for (held in sinceMove) {
                 if (held.monoUs < start) continue
                 val (east, north) = localMeters(held.fix.lat, held.fix.lon, origin.lat, origin.lon)
-                push(east, north, held.fix, true)
+                push(east, north, held.fix, held.fix.source == "differential")
             }
         }
         val n = packedN
@@ -1798,11 +1824,30 @@ class WalkRecorder(
         val recordSeq: Int,
     )
 
-    /** Ranges from the scan just written, against the mapped venue positions. Does not read the file. */
-    private fun offerAnchorPose(bssids: List<BssidObs>, location: LocationSnapshot?) {
+    private var anchorWifi: List<BssidObs> = emptyList()
+    private var anchorUwb: List<UwbSighting> = emptyList()
+
+    /** The last array passed to the live anchor. A phone-UWB offer and a scan offer share it. */
+    internal var lastAnchorOffer: DoubleArray = DoubleArray(0)
+        private set
+
+    private fun clearAnchorSources() {
+        anchorWifi = emptyList()
+        anchorUwb = emptyList()
+        lastAnchorOffer = DoubleArray(0)
+    }
+
+    /**
+     * A null list keeps that source. The scan replaces Wi-Fi ranges and the sighting replaces
+     * phone-UWB ranges. Neither call drops the other source. The native offer still replaces
+     * its array, so this passes the union.
+     */
+    private fun offerAnchorPose(wifi: List<BssidObs>?, uwb: List<UwbSighting>?) {
+        if (wifi != null) anchorWifi = wifi
+        if (uwb != null) anchorUwb = uwb
         val level = levelId ?: return
         val venue = venueForLevel(level)
-        val packed = ArrayList<Double>(bssids.size * 4)
+        val packed = ArrayList<Double>((anchorWifi.size + anchorUwb.size) * 4)
         fun push(x: Double, y: Double, range: Double, sigma: Double) {
             if (!x.isFinite() || !y.isFinite() || !range.isFinite() || range <= 0.0) return
             val err = if (sigma.isFinite() && sigma > 0.0) sigma else range
@@ -1811,7 +1856,7 @@ class WalkRecorder(
             packed.add(range)
             packed.add(err)
         }
-        for (obs in bssids) {
+        for (obs in anchorWifi) {
             val radio = rangedRadio(venue, obs.bssid) ?: continue
             val rtt = obs.rtt
             val distance = rtt?.distanceM
@@ -1822,13 +1867,15 @@ class WalkRecorder(
                 push(radio.x, radio.y, d, maxOf(d, 5.0))
             }
         }
-        for (sight in location?.uwb.orEmpty()) {
+        for (sight in anchorUwb) {
             val distance = sight.distanceM ?: continue
             val at = rangedUwb(venue, sight.address) ?: continue
             push(at.first, at.second, distance, 0.3)
         }
         if (packed.isEmpty()) return
-        com.davidlang.walkformat.Engine.offerAnchorPose(packed.toDoubleArray())
+        val raw = packed.toDoubleArray()
+        lastAnchorOffer = raw
+        com.davidlang.walkformat.Engine.offerAnchorPose(raw)
     }
 }
 

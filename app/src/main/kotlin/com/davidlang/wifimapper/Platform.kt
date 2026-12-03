@@ -663,6 +663,64 @@ fun scanClockLabel(clock: ScanClock, now: Long, paused: Boolean = false): String
     }
 }
 
+/** A GPS provider fix. Heading may sit beside it. The ARCore pose and steps do not. */
+internal fun gpsTrackSnapshot(fix: Fix, around: LocationSnapshot = LocationSnapshot()): LocationSnapshot {
+    return around.copy(
+        gps = fix,
+        network = null,
+        fused = null,
+        gnss = null,
+        arcore = null,
+        steps = null,
+        uwb = null,
+        ble = null,
+        nan = null,
+        arcoreUpdating = null,
+        stepsUpdating = null,
+        goodSource = null,
+        stepDriftM = null,
+    )
+}
+
+/** An ARCore pose. A fresh step sample may sit beside it. The GPS fix does not. */
+internal fun arTrackSnapshot(fix: ArFix, around: LocationSnapshot = LocationSnapshot()): LocationSnapshot {
+    return around.copy(
+        gps = null,
+        network = null,
+        fused = null,
+        gnss = null,
+        arcore = fix,
+        uwb = null,
+        ble = null,
+        nan = null,
+        gpsUpdating = null,
+        goodSource = null,
+    )
+}
+
+/**
+ * The 500 ms trail record. GPS fixes and ARCore poses are written when they arrive.
+ * This record is steps only, and it never holds both a GPS fix and an ARCore pose.
+ */
+internal fun positionTickRecord(snap: LocationSnapshot): LocationSnapshot? {
+    if (snap.arcore != null || snap.steps == null) return null
+    val stored = snap.copy(
+        gps = null,
+        network = null,
+        fused = null,
+        gnss = null,
+        arcore = null,
+        uwb = null,
+        ble = null,
+        nan = null,
+        gpsUpdating = null,
+        arcoreUpdating = null,
+        goodSource = null,
+    )
+    if (stored.gps != null || stored.arcore != null) return null
+    return stored
+}
+
 class SourceHub(private val context: Context, private val recorder: WalkRecorder) {
     private val main = Handler(Looper.getMainLooper())
     private val callbacks: ExecutorService = Executors.newSingleThreadExecutor()
@@ -752,6 +810,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 beginAnchor(fix.generation)
             }
             if (fix != null && fix.tracking == "TRACKING") offerAnchorSample()
+            if (fix != null && running) writeArPose(fix)
             if (previous?.tracking != fix?.tracking || previous?.generation != fix?.generation) {
                 writePositionNow()
             }
@@ -855,8 +914,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         override fun onLocationChanged(location: Location) {
             when (location.provider) {
                 LocationManager.GPS_PROVIDER -> {
-                    gps = fixOf(location)
+                    val fix = fixOf(location)
+                    gps = fix
                     gpsElapsed = location.elapsedRealtimeNanos
+                    if (running && gpsOn) writeGpsFix(fix)
                 }
                 LocationManager.NETWORK_PROVIDER -> {
                     networkFix = fixOf(location)
@@ -1342,12 +1403,24 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private val poseFields = DoubleArray(16)
 
+    private fun writeGpsFix(fix: Fix) {
+        val around = withPose(LocationSnapshot(gps = fix, baroHpa = baro))
+        writeLine { recorder.addGpsFix(clocks(), gpsTrackSnapshot(fix, around)) }
+    }
+
+    /** The pose just set, with fresh steps when there are some, and without the GPS fix. */
+    private fun writeArPose(fix: ArFix) {
+        val around = trailSnapshot().copy(arcore = fix)
+        writeLine { recorder.addPosition(clocks(), arTrackSnapshot(fix, around)) }
+    }
+
     private fun writePositionNow() {
         if (!running) return
         if (!gpsOn && !stepsOn && !arcoreOn) return
         val snap = trailSnapshot()
         publishPose(snap)
-        writeLine { recorder.addPosition(clocks(), snap) }
+        val stored = positionTickRecord(snap) ?: return
+        writeLine { recorder.addPosition(clocks(), stored) }
     }
 
     /** Fresh sources only. A stale source is already absent from [snap] and adds no pose. Fields 6–9 are the location row. */

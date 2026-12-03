@@ -626,6 +626,14 @@ internal data class TrailPlace(val placed: Placed, val snapshot: LocationSnapsho
  * A pair more than [WalkConstants.SOURCE_MAX_AGE_NS] apart is not a bracket.
  * [timeUs] outside every same-frame pair returns null.
  */
+/** Position lines, plus a GPS record that is only that fix. A pose copied onto a gps line stays off. */
+private fun onPositionTrail(line: RecordedLine): Boolean {
+    if (line.type == "position") return true
+    if (line.type != "gps") return false
+    val loc = line.location ?: return false
+    return loc.arcore == null && loc.steps == null
+}
+
 internal fun trailAt(
     lines: List<RecordedLine>,
     levelId: String,
@@ -636,7 +644,7 @@ internal fun trailAt(
     val before = LinkedHashMap<String, RecordedLine>()
     val after = LinkedHashMap<String, RecordedLine>()
     for (line in lines) {
-        if (line.type != "position" || line.level != levelId) continue
+        if (line.level != levelId || !onPositionTrail(line)) continue
         val key = positionFrameKey(line) ?: continue
         val bracket = sourceRunOf(line) + "\u0000" + key
         val mono = line.clocks.monoUs

@@ -648,3 +648,8 @@
 ## 2026-12-03 - project-facts done check
 
 - The Build and Commit lines now say a coder finishes with ./build_app <flags> "<message>" <every changed path>, then ./orch/done-check. <flags> is --standard --test. The Build line alone is never a commit.
+
+## 2026-12-03 - separate GPS and ARCore samples
+
+- Approved plan: sandbox/plans/uwb-separate-samples-20261203-1047-plan.md
+- Work: a GPS provider fix is its own gps track record and an ARCore pose is its own position record; the 500 ms tick does not store both; a phone-UWB offer and a scan offer both stay in the live anchor
