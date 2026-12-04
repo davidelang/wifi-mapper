@@ -863,6 +863,15 @@ class WalkRecorder(
     @Synchronized
     fun flushUwb(): Int = if (staged == null) 0 else commitStaged()
 
+    /**
+     * The 500 ms position tick. Ranges older than [WalkConstants.SOURCE_MAX_AGE_NS] leave the offer.
+     * What remains is offered, including an empty pack. A null source list keeps that source.
+     */
+    @Synchronized
+    fun expireLiveRanges(nowNs: Long) {
+        offerAnchorPose(null, null, nowNs)
+    }
+
     /** One Ebyte module line. Written as it arrives, during a scan or between scans. */
     @Synchronized
     fun addModuleRange(clocks: Clocks, range: ModuleRange): Int {
@@ -1344,10 +1353,16 @@ class WalkRecorder(
                 segmentAnchorSeq = 0
                 segmentStartSeq = -1
                 segmentStartOffset = -1L
+                segmentOpenerStamped = false
             }
         }
         val anchorStamp = if (type == "position" || type == "breadcrumb") {
-            if (segmentAnchored && segmentAnchorSeq > 0) segmentAnchorSeq else 0
+            when {
+                segmentAnchored && segmentAnchorSeq > 0 -> segmentAnchorSeq
+                !segmentAnchored && segmentStartSeq < 0 && !segmentOpenerStamped && pendingAnchorSeq > 0 ->
+                    pendingAnchorSeq
+                else -> 0
+            }
         } else {
             null
         }
@@ -1473,8 +1488,14 @@ class WalkRecorder(
             session.append(graded, extras)
         }
         if ((type == "position" || type == "breadcrumb") && !segmentAnchored && segmentStartSeq < 0) {
-            segmentStartSeq = lineSeq
-            segmentStartOffset = session.trackRecordOffset()
+            if (!segmentOpenerStamped && pendingAnchorSeq > 0) {
+                pendingAnchorSeq = 0
+                segmentOpenerStamped = true
+            } else {
+                segmentStartSeq = lineSeq
+                segmentStartOffset = session.trackRecordOffset()
+                segmentOpenerStamped = false
+            }
         }
         if (type == "gps" || type == "uwb" || type == "uwb_range" || type == "anchor") {
             fillOpenSegment(lineSeq)
@@ -1882,22 +1903,40 @@ class WalkRecorder(
     private var segmentStartSeq = -1
     private var segmentStartOffset = -1L
 
+    /** Seq of an anchor that found no open segment. The next opener carries it. A generation change keeps it. */
+    private var pendingAnchorSeq = 0
+
+    /** The opener was stamped from [pendingAnchorSeq]. A later fill starts at the next record. */
+    private var segmentOpenerStamped = false
+
     private fun resetSegment() {
         segmentGeneration = null
         segmentAnchored = false
         segmentAnchorSeq = 0
         segmentStartSeq = -1
         segmentStartOffset = -1L
+        pendingAnchorSeq = 0
+        segmentOpenerStamped = false
     }
 
-    /** Fill the current unanchored segment in place, then later records of that segment carry the seq. */
+    /**
+     * Fill the current unanchored segment in place. Later records of that segment carry the seq.
+     * When nothing is open, the next pose or breadcrumb that opens the segment carries this seq.
+     */
     private fun fillOpenSegment(anchorSeq: Int) {
+        if (segmentAnchored || anchorSeq <= 0) return
         val offset = segmentStartOffset
-        val open = session
-        if (segmentAnchored || open == null || offset < 0L || anchorSeq <= 0) return
+        val open = session ?: return
+        if (offset < 0L) {
+            pendingAnchorSeq = anchorSeq
+            segmentOpenerStamped = false
+            return
+        }
         open.fillTrack(offset, anchorSeq)
         segmentAnchored = true
         segmentAnchorSeq = anchorSeq
+        pendingAnchorSeq = 0
+        segmentOpenerStamped = false
         segmentStartSeq = -1
         segmentStartOffset = -1L
     }

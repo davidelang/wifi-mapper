@@ -32,6 +32,7 @@ internal data class PoseSample(
     val z: Double,
     val yawRad: Double,
     val uncertaintyM: Double,
+    val generation: Int = 0,
 )
 
 /** Net change since the previous record. It is not an absolute pose. */
@@ -134,9 +135,10 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
         }
         val previous = lastTracking
         val jumped = wasTracking && previous != null && horizontal(previous, sample) >= cfg.sectionJumpM
-        if (!wasTracking || jumped) {
+        val generationBreak = wasTracking && previous != null && previous.generation != sample.generation
+        if (!wasTracking || jumped || generationBreak) {
             val out = ArrayList<PoseWrite>()
-            if (jumped) closeSection(out)
+            if (jumped || generationBreak) closeSection(out)
             broken = true
             still = false
             out.add(store(sample, PoseSlot.CURRENT, allowBreadcrumb = false, uncertainty = sample.uncertaintyM))

@@ -793,6 +793,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val positionTick: Runnable = object : Runnable {
         override fun run() {
             if (!running) return
+            recorder.expireLiveRanges(SystemClock.elapsedRealtimeNanos())
             writePositionNow()
             publishDueGnss()
             if (running) main.postDelayed(this, WalkConstants.POSITION_INTERVAL_MS)
@@ -1459,6 +1460,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             z = fix.pose.tz,
             yawRad = poseYaw(fix.pose),
             uncertaintyM = uncertainty,
+            generation = fix.generation,
         )
     }
 

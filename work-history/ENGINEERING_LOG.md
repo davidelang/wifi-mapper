@@ -687,3 +687,9 @@
 - Approved plan: sandbox/plans/venue-example-20261204-1118-plan.md
 - Work: add a placeholder entries venue example and sidecar, and document that example and the entries schema in the file-format notes. The real venue file stays outside the repo.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Live range expiry and the pose that opens a segment
+
+- Approved plan: sandbox/plans/uwb-live-range-expiry-20261204-1143-plan.md
+- Work: the 500 ms position tick drops a live range older than two seconds and offers what remains, including an empty pack. A GPS fix, phone-UWB sighting, Ebyte line, or manual anchor that finds no open segment is the seq on the next pose or breadcrumb that opens the segment. A later anchor fills from the record after that pose. An ARCore generation change in a camera sample is a section break, so a breadcrumb does not cross it.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

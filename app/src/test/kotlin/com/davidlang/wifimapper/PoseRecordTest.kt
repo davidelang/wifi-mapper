@@ -116,6 +116,28 @@ class PoseRecordTest {
     }
 
     @Test
+    fun aGenerationChangeStoresTheLastGoodPoseAndDoesNotBreadcrumbAcrossIt() {
+        val policy = policy()
+        policy.onCamera(at(0L, 0.0, generation = 1))
+        assertTrue(policy.onCamera(at(TENTH, 0.25, generation = 1)).isEmpty())
+        val changed = policy.onCamera(at(2 * TENTH, 0.4, generation = 2))
+        assertEquals(2, changed.size)
+        assertEquals(PoseSlot.LAST_GOOD, changed[0].slot)
+        assertEquals(0.25, changed[0].breadcrumb!!.dx, 0.0)
+        assertEquals(PoseSlot.CURRENT, changed[1].slot)
+        assertNull(changed[1].breadcrumb)
+        var x = 0.4
+        repeat(7) {
+            x += 0.25
+            assertTrue(policy.onCamera(at(S, x, generation = 2)).isEmpty())
+        }
+        x += 0.25
+        val next = policy.onCamera(at(S + TENTH, x, generation = 2))
+        assertEquals(1, next.size)
+        assertEquals(2.0, next[0].breadcrumb!!.dx, 0.0)
+    }
+
+    @Test
     fun trackingLostStoresTheLastGoodPoseAndNotTheBadFrame() {
         val policy = policy()
         policy.onCamera(at(0L, 0.0))
@@ -231,7 +253,8 @@ class PoseRecordTest {
         yaw: Double = 0.0,
         uncertainty: Double = 1.0,
         tracking: Boolean = true,
-    ) = PoseSample(timeNs, tracking, x, 0.0, 0.0, yaw, uncertainty)
+        generation: Int = 0,
+    ) = PoseSample(timeNs, tracking, x, 0.0, 0.0, yaw, uncertainty, generation)
 
     private companion object {
         const val S = 1_000_000_000L

@@ -332,6 +332,145 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun aLiveRangeLeavesTheOfferWhenTimePassesWithNoNewSighting() {
+        val uwbRoot = TestTemp.create("live-range-expiry")
+        val wifiRoot = TestTemp.create("live-range-expiry-wifi")
+        try {
+            val recorder = anchoredRecorder(uwbRoot)
+            recorder.venueForLevel = { twoPeers() }
+            recorder.addUwb(Clocks(1, 0L), UwbSighting(address = "peer-1", distanceM = 3.0))
+            recorder.addUwb(Clocks(2, 1_000L), UwbSighting(address = "peer-2", distanceM = 5.0))
+            assertEquals(8, recorder.lastAnchorOffer.size)
+            val age = WalkConstants.SOURCE_MAX_AGE_NS
+            val peer2At = 1_000L * 1_000L
+            recorder.expireLiveRanges(peer2At)
+            assertEquals(8, recorder.lastAnchorOffer.size)
+            assertTrue(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
+            recorder.expireLiveRanges(peer2At + age)
+            assertEquals(4, recorder.lastAnchorOffer.size)
+            assertFalse(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
+            recorder.expireLiveRanges(peer2At + age + 1L)
+            assertEquals(0, recorder.lastAnchorOffer.size)
+            assertEquals(0, Engine.anchorOfferCount())
+            recorder.expireLiveRanges(peer2At)
+            assertEquals(0, recorder.lastAnchorOffer.size)
+            assertEquals(0, Engine.anchorOfferCount())
+            recorder.addUwb(Clocks(3, 2_000L), UwbSighting(address = "peer-1", distanceM = 1.5))
+            assertEquals(4, recorder.lastAnchorOffer.size)
+            assertTrue(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 1.5))
+            assertFalse(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
+            recorder.close()
+
+            val wifi = anchoredRecorder(wifiRoot)
+            wifi.stageScan(
+                Clocks(1, 0L),
+                listOf(
+                    BssidObs(
+                        "aa:aa:aa:aa:aa:01",
+                        -40,
+                        2412,
+                        1L,
+                        rtt = RttFix(status = "success", distanceM = 2.0, distanceStddevM = 0.25),
+                    ),
+                ),
+                LocationSnapshot(),
+            )
+            wifi.commitStaged()
+            assertEquals(4, wifi.lastAnchorOffer.size)
+            assertTrue(offerHas(wifi.lastAnchorOffer, 0.0, 0.0, 2.0))
+            assertEquals(1, Engine.anchorOfferCount())
+            wifi.expireLiveRanges(age)
+            assertEquals(4, wifi.lastAnchorOffer.size)
+            wifi.expireLiveRanges(age + 1L)
+            assertEquals(0, wifi.lastAnchorOffer.size)
+            assertEquals(0, Engine.anchorOfferCount())
+            wifi.expireLiveRanges(1_000_000L)
+            assertEquals(0, wifi.lastAnchorOffer.size)
+            assertEquals(0, Engine.anchorOfferCount())
+            wifi.close()
+        } finally {
+            uwbRoot.deleteRecursively()
+            wifiRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aPoseThatOpensASegmentCarriesTheAnchorThatJustArrived() {
+        val gpsRoot = TestTemp.create("segment-opener-gps")
+        val manualRoot = TestTemp.create("segment-opener-manual")
+        val uwbRoot = TestTemp.create("segment-opener-uwb")
+        val ebyteRoot = TestTemp.create("segment-opener-ebyte")
+        try {
+            val pose = ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+            val first = LocationSnapshot(arcore = ArFix("TRACKING", 1, pose), goodSource = "arcore")
+            val crumb = Breadcrumb(0.4, 0.0, 0.0, 0.1, 100_000_000L, 0.0)
+            val fix = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 1_000L)
+            val recorder = anchoredRecorder(gpsRoot)
+            val gpsSeq = recorder.addGpsFix(Clocks(1, 1_000L), LocationSnapshot(gps = fix))
+            recorder.addPosition(Clocks(2, 2_000L), first, 1.5)
+            val opened = recorder.recordedLines().last { it.type == "position" }
+            assertEquals(gpsSeq, opened.segmentAnchor)
+            assertEquals(1.5, opened.uncertaintyM!!, 0.0)
+            recorder.addBreadcrumb(Clocks(3, 3_000L), crumb)
+            recorder.addPosition(Clocks(4, 4_000L), first)
+            val beforeSecond = recorder.recordedLines()
+            assertEquals(gpsSeq, beforeSecond.first { it.type == "position" }.segmentAnchor)
+            assertEquals(0, beforeSecond.first { it.type == "breadcrumb" }.segmentAnchor)
+            assertEquals(0, beforeSecond.last { it.type == "position" }.segmentAnchor)
+            val secondGps = recorder.addGpsFix(
+                Clocks(5, 5_000L),
+                LocationSnapshot(gps = fix.copy(timeMs = 5_000L)),
+            )
+            val filled = recorder.recordedLines()
+            val positions = filled.filter { it.type == "position" }
+            assertEquals(gpsSeq, positions[0].segmentAnchor)
+            assertEquals(secondGps, positions[1].segmentAnchor)
+            assertEquals(secondGps, filled.first { it.type == "breadcrumb" }.segmentAnchor)
+            assertTrue(secondGps != gpsSeq)
+            recorder.addPosition(Clocks(6, 6_000L), first)
+            val thirdGps = recorder.addGpsFix(
+                Clocks(7, 7_000L),
+                LocationSnapshot(gps = fix.copy(timeMs = 7_000L)),
+            )
+            val stayed = recorder.recordedLines().last { it.type == "position" }
+            assertEquals(secondGps, stayed.segmentAnchor)
+            assertTrue(thirdGps != secondGps)
+            recorder.close()
+
+            val manual = anchoredRecorder(manualRoot)
+            val anchorSeq = manual.addAnchor(Clocks(1, 1_000L), 1, 0.2, 0.01)
+            assertNotNull(anchorSeq)
+            manual.addPosition(Clocks(2, 2_000L), first)
+            assertEquals(anchorSeq, manual.recordedLines().last { it.type == "position" }.segmentAnchor)
+            manual.addBreadcrumb(Clocks(3, 3_000L), crumb)
+            val later = manual.addGpsFix(Clocks(4, 4_000L), LocationSnapshot(gps = fix))
+            val manualLines = manual.recordedLines()
+            assertEquals(anchorSeq, manualLines.first { it.type == "position" }.segmentAnchor)
+            assertEquals(later, manualLines.first { it.type == "breadcrumb" }.segmentAnchor)
+            manual.close()
+
+            val uwb = anchoredRecorder(uwbRoot)
+            val uwbSeq = uwb.addUwb(Clocks(1, 1_000L), UwbSighting(address = "peer-1", distanceM = 3.0))
+            uwb.addPosition(Clocks(2, 2_000L), first)
+            assertEquals(uwbSeq, uwb.recordedLines().last { it.type == "position" }.segmentAnchor)
+            uwb.close()
+
+            val ebyte = anchoredRecorder(ebyteRoot)
+            val ebyteSeq = ebyte.addModuleRange(Clocks(1, 1_000L), parseModuleLine("P0,0200,885cm,2dB")!!)
+            ebyte.addPosition(Clocks(2, 2_000L), first)
+            assertEquals(ebyteSeq, ebyte.recordedLines().last { it.type == "position" }.segmentAnchor)
+            ebyte.close()
+        } finally {
+            gpsRoot.deleteRecursively()
+            manualRoot.deleteRecursively()
+            uwbRoot.deleteRecursively()
+            ebyteRoot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun anAnchorFillsOnlyTheCurrentUnanchoredSegment() {
         val root = TestTemp.create("segment-fill")
         try {
