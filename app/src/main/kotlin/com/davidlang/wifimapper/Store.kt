@@ -879,6 +879,13 @@ class WalkRecorder(
         return append("uwb_range", clocks, moduleRange = range)
     }
 
+    /** Start or stop of the attached Ebyte module. */
+    @Synchronized
+    fun addModuleNote(clocks: Clocks, note: ModuleNote): Int {
+        check(session != null) { "no open run" }
+        return append("uwb_module", clocks, moduleNote = note)
+    }
+
     @Synchronized
     fun addUwbState(clocks: Clocks, ranging: Boolean): Int {
         check(session != null) { "no open run" }
@@ -1274,6 +1281,7 @@ class WalkRecorder(
         uwbResult: UwbSighting? = null,
         uwbRanging: Boolean? = null,
         moduleRange: ModuleRange? = null,
+        moduleNote: ModuleNote? = null,
         lldpChassis: String? = null,
         lldpPort: String? = null,
         lldpSystem: String? = null,
@@ -1394,6 +1402,7 @@ class WalkRecorder(
             uwbResult = uwbResult,
             uwbRanging = uwbRanging,
             moduleRange = moduleRange,
+            moduleNote = moduleNote,
             lldpChassis = lldpChassis,
             lldpPort = lldpPort,
             lldpSystem = lldpSystem,

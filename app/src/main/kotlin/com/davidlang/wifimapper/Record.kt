@@ -447,6 +447,7 @@ data class RecordedLine(
     val uwbResult: UwbSighting? = null,
     val uwbRanging: Boolean? = null,
     val moduleRange: ModuleRange? = null,
+    val moduleNote: ModuleNote? = null,
     val mapX: Double? = null,
     val mapY: Double? = null,
     val sourceRun: String? = null,
@@ -547,6 +548,7 @@ data class RecordedLine(
         rtt?.let { o.put("rtt", it.toJson()) }
         if (type == "uwb" && uwbResult != null) uwbResult.writeResult(o)
         if (type == "uwb_range" && moduleRange != null) moduleRange.write(o)
+        if (type == "uwb_module" && moduleNote != null) moduleNote.write(o)
         if (uwbRanging != null) o.put("uwb_ranging", uwbRanging)
         o.putValue("map_x", mapX)
         o.putValue("map_y", mapY)
@@ -684,6 +686,7 @@ data class RecordedLine(
                 uwbResult = if (type == "uwb" && o.has("address")) UwbSighting.parseResult(o) else null,
                 uwbRanging = if (type == "run") null else o.optBoolOrNull("uwb_ranging"),
                 moduleRange = if (type == "uwb_range") ModuleRange.parse(o) else null,
+                moduleNote = if (type == "uwb_module") ModuleNote.parse(o) else null,
                 mapX = o.optDoubleOrNull("map_x"),
                 mapY = o.optDoubleOrNull("map_y"),
                 sourceRun = o.optStringOrNull("source_run"),

@@ -164,7 +164,7 @@ internal fun openingRefs(lines: List<RecordedLine>): Set<StretchRef> {
     var bestSeq: Int? = null
     var best: StretchRef? = null
     for (line in lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "uwb_module" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue
         val placed = placeSample(line) ?: continue
         if (bestSeq != null && line.seq >= bestSeq) continue
         bestSeq = line.seq

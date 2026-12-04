@@ -646,6 +646,40 @@ class RecordingActivity : Activity() {
         }
     }
 
+    private var askingAddress = false
+
+    private fun wireModule(hub: SourceHub) {
+        hub.onModuleNotice = { text ->
+            notice = text
+            if (!isDestroyed) refresh()
+        }
+        hub.onAskOwnAddress = { if (!isDestroyed) askModuleAddress() }
+        if (moduleNeedsRestore(this)) notice = moduleNeedsRestoreMessage()
+    }
+
+    private fun askModuleAddress() {
+        if (askingAddress || isDestroyed) return
+        askingAddress = true
+        val input = EditText(this)
+        input.hint = moduleAddressPrompt()
+        val dialog = AlertDialog.Builder(this)
+            .setMessage(moduleOwnAddressMessage())
+            .setView(input)
+            .setPositiveButton(S("Save")) { _, _ ->
+                val hex = deviceHex(input.text?.toString().orEmpty())
+                if (hex == null || hex in BLOCKED_ANCHOR) {
+                    notice = moduleAddressPrompt()
+                    refresh()
+                    return@setPositiveButton
+                }
+                app.hub?.saveModuleAddress(hex)
+            }
+            .setNegativeButton(S("Cancel"), null)
+            .create()
+        dialog.setOnDismissListener { askingAddress = false }
+        dialog.show()
+    }
+
     private fun beginRecording() {
         notice = null
         if (!granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
@@ -813,6 +847,7 @@ class RecordingActivity : Activity() {
         app.shownRunId = app.recorder.openRunId
         frozenDrawing = null
         hub.onLine = onRecorded
+        wireModule(hub)
         hub.start(
             SessionOptions(
                 gps = gpsOn.isChecked,
@@ -1816,6 +1851,7 @@ class RecordingActivity : Activity() {
         app.arGeneration.onSessionCreated()
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
         hub.onLine = onRecorded
+        wireModule(hub)
         hub.start(currentSession())
         hub.deliverUsb(intent)
         if (arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()

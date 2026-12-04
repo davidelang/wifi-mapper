@@ -152,6 +152,21 @@ private val MODULE_RANGE = listOf(
     f("slot", "i32", "count"),
     f("role", "bytes", "text"),
     f("buffered", "u8", "bool"),
+    f("stale", "u8", "bool"),
+    f("set_id", "bytes", "text"),
+)
+
+private val MODULE_NOTE = listOf(
+    f("phase", "bytes", "text"),
+    f("serial", "bytes", "text"),
+    f("version", "bytes", "text"),
+    f("fields_read", "bytes", "text"),
+    f("fields_written", "bytes", "text"),
+    f("read_back", "bytes", "text"),
+    f("result", "bytes", "text"),
+    f("profile_saved", "u8", "bool"),
+    f("needs_restore", "u8", "bool"),
+    f("set_id", "bytes", "text"),
 )
 
 private val BLE_PLACE = listOf(
@@ -729,6 +744,7 @@ sealed class TrackKind(val wire: String, val code: Int) {
     data object Gnss : TrackKind("gnss", 3)
     data object Uwb : TrackKind("uwb", 4)
     data object UwbRange : TrackKind("uwb_range", 5)
+    data object UwbModule : TrackKind("uwb_module", 7)
     data object Breadcrumb : TrackKind("breadcrumb", 6)
 
     fun schemaFields(): List<Field> = when (this) {
@@ -737,12 +753,14 @@ sealed class TrackKind(val wire: String, val code: Int) {
         Gnss -> ID + listOf(obj("gnss", GNSS))
         Uwb -> ID + UWB
         UwbRange -> ID + MODULE_RANGE
+        UwbModule -> ID + MODULE_NOTE
         Breadcrumb -> ID + BREADCRUMB_BODY
     }
 }
 
 fun trackKinds(): List<TrackKind> = listOf(
-    TrackKind.Position, TrackKind.Gps, TrackKind.Gnss, TrackKind.Uwb, TrackKind.UwbRange, TrackKind.Breadcrumb,
+    TrackKind.Position, TrackKind.Gps, TrackKind.Gnss, TrackKind.Uwb, TrackKind.UwbRange, TrackKind.UwbModule,
+    TrackKind.Breadcrumb,
 )
 
 fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
@@ -751,6 +769,7 @@ fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
     TrackKind.Gnss -> kind.schemaFields()
     TrackKind.Uwb -> kind.schemaFields()
     TrackKind.UwbRange -> kind.schemaFields()
+    TrackKind.UwbModule -> kind.schemaFields()
     TrackKind.Breadcrumb -> kind.schemaFields()
 }
 

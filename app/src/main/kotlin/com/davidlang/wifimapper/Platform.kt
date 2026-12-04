@@ -845,6 +845,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var uwbRanger: UwbRanger? = null
     private var module: EbyteReader? = null
     private var moduleDevices: List<String> = emptyList()
+    private var moduleSetId: String? = null
+    var onModuleNotice: ((String) -> Unit)? = null
+    var onAskOwnAddress: (() -> Unit)? = null
     private val ranging = RangingPump()
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val joinLock = Any()
@@ -1248,25 +1251,51 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     /** Tag list for the Ebyte module. The uwb-module thread writes it. wifi-scan does not. */
     fun setModuleDevices(devices: List<String>) {
         moduleDevices = devices.toList()
-        module?.setDevices(moduleDevices)
+        if (moduleSetId == null && moduleDevices.isNotEmpty()) moduleSetId = java.util.UUID.randomUUID().toString()
+        module?.setDevices(moduleDevices, moduleSetId)
+    }
+
+    /** Store the typed own address and let the next configure write. */
+    fun saveModuleAddress(hex: String) {
+        module?.saveOwnAddress(hex)
     }
 
     /** Ebyte serial port. The wifi-scan thread does not start this and does not read the port. */
     private fun startModule() {
         if (module != null) return
-        val reader = EbyteReader(context) { range ->
-            if (guardSensor { recorder.addModuleRange(clocks(), range) }) {
-                onLine?.let { main.post(it) }
-            }
-        }
+        val reader = EbyteReader(
+            context,
+            onRange = { range ->
+                if (guardSensor { recorder.addModuleRange(clocks(), range) }) {
+                    onLine?.let { main.post(it) }
+                }
+            },
+            onNote = { note ->
+                if (guardSensor { recorder.addModuleNote(clocks(), note) }) {
+                    onLine?.let { main.post(it) }
+                }
+            },
+            onNotice = { text -> main.post { onModuleNotice?.invoke(text) } },
+            onAsk = { main.post { onAskOwnAddress?.invoke() } },
+        )
         module = reader
-        if (moduleDevices.isNotEmpty()) reader.setDevices(moduleDevices)
+        if (moduleDevices.isEmpty()) {
+            val level = recorder.levelId
+            val entries = if (level != null) recorder.venueForLevel(level).entries else emptyList()
+            moduleDevices = usableAnchors(entries).map { "ebyte:$it" }
+        }
+        if (moduleDevices.isNotEmpty()) {
+            if (moduleSetId == null) moduleSetId = java.util.UUID.randomUUID().toString()
+            reader.setDevices(moduleDevices, moduleSetId)
+        }
         reader.start()
     }
 
     private fun stopModule() {
         val reader = module
         module = null
+        moduleDevices = emptyList()
+        moduleSetId = null
         reader?.stop()
     }
 

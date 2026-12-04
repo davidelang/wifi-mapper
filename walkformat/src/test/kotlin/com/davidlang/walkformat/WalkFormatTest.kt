@@ -89,6 +89,16 @@ class WalkFormatTest {
                 it["address"] = "ebyte:0002"
                 it["distance_cm"] = 885
                 it["distance_m"] = 8.85
+                it["stale"] = true
+                it["set_id"] = "set-1"
+            })
+            track.append("uwb_module", identity("uwb_module", 7).also {
+                it["phase"] = "start"
+                it["serial"] = "usb-1"
+                it["version"] = "7530-0-11"
+                it["result"] = "written"
+                it["profile_saved"] = true
+                it["set_id"] = "set-1"
             })
             track.append("breadcrumb", identity("breadcrumb", 6).also {
                 it["dx_m"] = 1.25
@@ -102,13 +112,18 @@ class WalkFormatTest {
             track.sync()
             val tracked = track.readMaps()
             track.close()
-            assertEquals(listOf("position", "gps", "gnss", "uwb", "uwb_range", "breadcrumb"), tracked.map { it.type })
+            assertEquals(
+                listOf("position", "gps", "gnss", "uwb", "uwb_range", "uwb_module", "breadcrumb"),
+                tracked.map { it.type },
+            )
             assertEquals(1.5, ((tracked[0].map["gps"] as Map<*, *>)["lat"]))
             assertEquals(1.25, tracked[3].map["distance_m"])
             assertEquals(885, (tracked[4].map["distance_cm"] as Number).toInt())
             assertEquals(8.85, tracked[4].map["distance_m"])
-            assertEquals(1.25, tracked[5].map["dx_m"])
-            assertEquals(0, (tracked[5].map["segment_anchor"] as Number).toInt())
+            assertEquals("set-1", tracked[4].map["set_id"])
+            assertEquals("start", tracked[5].map["phase"])
+            assertEquals(1.25, tracked[6].map["dx_m"])
+            assertEquals(0, (tracked[6].map["segment_anchor"] as Number).toInt())
             val torn = corruptLastRecord(file.readBytes())
             val damaged = File(dir, "torn.wm")
             damaged.writeBytes(torn)

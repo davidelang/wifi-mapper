@@ -2136,6 +2136,7 @@ class WalkCodecTest {
                 "placement",
                 "uwb",
                 "uwb_range",
+                "uwb_module",
             ),
             lines.map { it.getString("type") }.toSet(),
         )
@@ -2269,6 +2270,23 @@ class WalkCodecTest {
                 slot = 0,
                 role = "base",
                 buffered = true,
+                stale = true,
+                setId = "set-1",
+            ),
+        )
+        h.recorder.addModuleNote(
+            clocks(),
+            ModuleNote(
+                phase = "start",
+                serial = "usb-1",
+                version = "7530-0-11",
+                fieldsRead = "role=0 source=0021",
+                fieldsWritten = "AT+ROLE=1",
+                readBack = "role=1 source=0001",
+                result = "written",
+                profileSaved = true,
+                needsRestore = false,
+                setId = "set-1",
             ),
         )
         val markSeq = h.recorder.addMark(

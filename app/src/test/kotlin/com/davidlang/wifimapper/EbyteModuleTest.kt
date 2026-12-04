@@ -535,27 +535,28 @@ class EbyteModuleTest {
     @Test
     fun aConfigureWritesFiveSlotsAtIntv80AndRn5() {
         val got = ArrayList<ModuleRange>()
+        val written = listOf("0002", "0003", "0002", "0003", "0002")
         val port = ScriptPort(
-            queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500) +
-                listOf("+OK\r\n", "+OK\r\n", "+OK\r\n", "+OK\r\nP4,0200,885cm,2dB\r\n"),
+            queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500) +
+                List(5) { "+OK\r\n" } +
+                listOf("+OK\r\nP4,0200,885cm,2dB\r\n") +
+                queryReplies(role = 1, slots = written, rn = 5, intv = 80, source = "0001") +
+                listOf("+OK\r\n"),
         )
         val session = ModuleSession(port, { got += it }, nowMs = { 0L })
         assertTrue(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
         assertEquals(
-            listOf(
-                "+++",
-                "AT+ROLE=?",
-                "AT+DSTADDR=?",
-                "AT+RESPONDER_NUM=?",
-                "AT+INTV=?",
+            readCommands() + listOf(
+                "AT+ROLE=1",
+                "AT+SRCADDR=0001",
                 "AT+DSTADDR=00020003000200030002",
                 "AT+RESPONDER_NUM=5",
                 "AT+INTV=80",
                 "AT+RESET",
-            ),
+            ) + readCommands() + listOf("AT+EXIT"),
             port.sent,
         )
-        assertFalse(port.sent.contains("AT+EXIT"))
+        assertEquals(1, port.sent.count { it == "AT+RESET" })
         assertEquals(1, got.size)
         assertEquals("ebyte:0002", got[0].address)
         assertEquals(885, got[0].distanceCm)
@@ -563,14 +564,20 @@ class EbyteModuleTest {
 
     @Test
     fun aMatchingConnectDoesNotResetAndARefusalDoesNotReset() {
-        val match = ScriptPort(queryReplies(role = 1, slots = List(5) { "0002" }, rn = 5, intv = 80) + listOf("+OK\r\n"))
+        val memory = keptProfile()
+        val match = ScriptPort(
+            queryReplies(role = 1, slots = List(5) { "0002" }, rn = 5, intv = 80, source = "0001") + listOf("+OK\r\n"),
+        )
         val session = ModuleSession(match, {}, nowMs = { 0L })
-        assertTrue(session.configure(listOf("ebyte:0002"), 0L))
+        assertTrue(session.configure(listOf("ebyte:0002"), 0L, memory = memory))
         assertEquals("AT+EXIT", match.sent.last())
         assertFalse(match.sent.contains("AT+RESET"))
         assertFalse(match.sent.any { it.startsWith("AT+DSTADDR=") && it != "AT+DSTADDR=?" })
         assertFalse(match.sent.any { it.startsWith("AT+INTV=") && it != "AT+INTV=?" })
         assertFalse(match.sent.any { it.startsWith("AT+RESPONDER_NUM=") && it != "AT+RESPONDER_NUM=?" })
+        assertFalse(match.sent.any { it.startsWith("AT+ROLE=") && it != "AT+ROLE=?" })
+        assertFalse(match.sent.any { it.startsWith("AT+SRCADDR=") && it != "AT+SRCADDR=?" })
+        assertEquals("0021", memory.profile("")?.source)
 
         val refused = ScriptPort(
             queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500) +
@@ -582,24 +589,23 @@ class EbyteModuleTest {
         assertFalse(refused.sent.contains("AT+RESET"))
         assertFalse(refused.sent.any { it.startsWith("AT+INTV=") && it != "AT+INTV=?" })
         assertFalse(refused.sent.any { it.startsWith("AT+RESPONDER_NUM=") && it != "AT+RESPONDER_NUM=?" })
+        assertFalse(refusedSession.lastRefused())
     }
 
     @Test
     fun aResetErrorLeavesAtModeAndAResetOkDoesNot() {
         val errorPort = ScriptPort(
-            queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500) +
-                listOf("+OK\r\n", "+OK\r\n", "+OK\r\n", "+ERROR\r\n", "+OK\r\n"),
+            queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500) +
+                List(5) { "+OK\r\n" } +
+                listOf("+ERROR\r\n", "+OK\r\n"),
         )
         val errorSession = ModuleSession(errorPort, {}, nowMs = { 0L })
         assertFalse(errorSession.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
         assertFalse(errorSession.lastRefused())
         assertEquals(
-            listOf(
-                "+++",
-                "AT+ROLE=?",
-                "AT+DSTADDR=?",
-                "AT+RESPONDER_NUM=?",
-                "AT+INTV=?",
+            readCommands() + listOf(
+                "AT+ROLE=1",
+                "AT+SRCADDR=0001",
                 "AT+DSTADDR=00020003000200030002",
                 "AT+RESPONDER_NUM=5",
                 "AT+INTV=80",
@@ -608,24 +614,22 @@ class EbyteModuleTest {
             ),
             errorPort.sent,
         )
+        assertEquals(1, errorPort.sent.count { it == "+++" })
     }
 
     @Test
     fun aResetWithNoReplyLeavesAtMode() {
         val port = TimedPort(
-            queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500) +
-                listOf("+OK\r\n", "+OK\r\n", "+OK\r\n"),
+            queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500) +
+                List(5) { "+OK\r\n" },
         )
         val session = ModuleSession(port, {}, nowMs = { port.now })
         assertFalse(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
         assertFalse(session.lastRefused())
         assertEquals(
-            listOf(
-                "+++",
-                "AT+ROLE=?",
-                "AT+DSTADDR=?",
-                "AT+RESPONDER_NUM=?",
-                "AT+INTV=?",
+            readCommands() + listOf(
+                "AT+ROLE=1",
+                "AT+SRCADDR=0001",
                 "AT+DSTADDR=00020003000200030002",
                 "AT+RESPONDER_NUM=5",
                 "AT+INTV=80",
@@ -639,9 +643,12 @@ class EbyteModuleTest {
     @Test
     fun aFailedConfigureIsReadAgainAndASuccessStaysForThatOpen() {
         val blanks = queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500)
+        val written = listOf("0002", "0003", "0002", "0003", "0002")
         val port = TimedPort(
-            blanks + listOf("+OK\r\n", "+OK\r\n", "+OK\r\n", "+ERROR\r\n", "+OK\r\n") +
-                blanks + listOf("+OK\r\n", "+OK\r\n", "+OK\r\n", "+OK\r\n"),
+            blanks + List(4) { "+OK\r\n" } + listOf("+ERROR\r\n", "+OK\r\n") +
+                blanks + List(4) { "+OK\r\n" } + listOf("+OK\r\n") +
+                queryReplies(role = 1, slots = written, rn = 5, intv = 80, source = "0001") +
+                listOf("+OK\r\n"),
         )
         val devices = ModuleDevices()
         devices.setDevices(listOf("ebyte:0002", "ebyte:0003"))
@@ -659,17 +666,13 @@ class EbyteModuleTest {
         port.now = failedAt + 5_000L
         devices.applyDevices(session, 0L, 1L)
         assertEquals(
-            listOf(
-                "+++",
-                "AT+ROLE=?",
-                "AT+DSTADDR=?",
-                "AT+RESPONDER_NUM=?",
-                "AT+INTV=?",
+            readCommands() + listOf(
+                "AT+SRCADDR=0001",
                 "AT+DSTADDR=00020003000200030002",
                 "AT+RESPONDER_NUM=5",
                 "AT+INTV=80",
                 "AT+RESET",
-            ),
+            ) + readCommands() + listOf("AT+EXIT"),
             port.sent.subList(afterError, port.sent.size),
         )
         val applied = port.sent.size
@@ -699,7 +702,7 @@ class EbyteModuleTest {
         droppedDevices.setDevices(listOf("ebyte:0002"))
         val droppedSession = ModuleSession(dropped, {}, nowMs = { dropped.now })
         droppedDevices.applyDevices(droppedSession, 0L, 1L)
-        assertEquals(listOf("+++", "AT+ROLE=?", "AT+EXIT"), dropped.sent)
+        assertEquals(listOf("+++", "AT+VERSION", "AT+EXIT"), dropped.sent)
         assertFalse(droppedSession.lastRefused())
         val droppedFailed = dropped.now
         droppedDevices.applyDevices(droppedSession, 0L, 1L)
@@ -735,21 +738,23 @@ class EbyteModuleTest {
 
     @Test
     fun aNewOpenReadsAgainAfterTheSameListEpochWasApplied() {
-        val match = queryReplies(role = 1, slots = List(5) { "0002" }, rn = 5, intv = 80) + listOf("+OK\r\n")
+        val match = queryReplies(role = 1, slots = List(5) { "0002" }, rn = 5, intv = 80, source = "0001") +
+            listOf("+OK\r\n")
         val port = TimedPort(match + match)
         val devices = ModuleDevices()
+        val memory = keptProfile()
         devices.setDevices(listOf("ebyte:0002"))
         val session = ModuleSession(port, {}, nowMs = { port.now })
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, memory = memory)
         assertEquals("AT+EXIT", port.sent.last())
         assertFalse(port.sent.contains("AT+RESET"))
         assertFalse(port.sent.any { it.startsWith("AT+DSTADDR=") && it != "AT+DSTADDR=?" })
         assertFalse(port.sent.any { it.startsWith("AT+INTV=") && it != "AT+INTV=?" })
         assertFalse(port.sent.any { it.startsWith("AT+RESPONDER_NUM=") && it != "AT+RESPONDER_NUM=?" })
         val once = port.sent.size
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, memory = memory)
         assertEquals(once, port.sent.size)
-        devices.applyDevices(session, 0L, 2L)
+        devices.applyDevices(session, 0L, 2L, memory = memory)
         assertEquals(once * 2, port.sent.size)
         assertEquals("AT+EXIT", port.sent.last())
         assertFalse(port.sent.contains("AT+RESET"))
@@ -758,55 +763,56 @@ class EbyteModuleTest {
     @Test
     fun aRefusalDoesNotResetOrQueryAgainOnThatOpen() {
         val blanks = queryReplies(role = 1, slots = List(5) { "0000" }, rn = 1, intv = 500)
-        val match = queryReplies(role = 1, slots = List(5) { "0002" }, rn = 5, intv = 80) + listOf("+OK\r\n")
+        val written = List(5) { "0002" }
+        val match = queryReplies(role = 1, slots = written, rn = 5, intv = 80, source = "0001") + listOf("+OK\r\n")
         val port = TimedPort(
             blanks + listOf("+OK\r\n") +
                 blanks + listOf("+OK\r\n") +
-                blanks + listOf("+OK\r\n", "+OK\r\n", "+OK\r\n", "+OK\r\n") +
+                blanks + List(4) { "+OK\r\n" } + listOf("+OK\r\n") +
+                queryReplies(role = 1, slots = written, rn = 5, intv = 80, source = "0001") +
+                listOf("+OK\r\n") +
                 match,
         )
         val devices = ModuleDevices()
+        val memory = MapMemory()
         devices.setDevices(listOf("0002", "0003", "0004", "0005", "0006", "0007"))
         val session = ModuleSession(port, {}, nowMs = { port.now })
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, memory = memory)
         assertTrue(session.lastRefused())
+        assertEquals(WalkRefuse.TOO_MANY, session.lastDetail()?.reason)
         assertEquals("AT+EXIT", port.sent.last())
         assertFalse(port.sent.contains("AT+RESET"))
         assertFalse(port.sent.any { it.startsWith("AT+INTV=") && it != "AT+INTV=?" })
         assertFalse(port.sent.any { it.startsWith("AT+RESPONDER_NUM=") && it != "AT+RESPONDER_NUM=?" })
         val held = port.sent.size
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, memory = memory)
         assertEquals(held, port.sent.size)
-        devices.applyDevices(session, 0L, 2L)
+        devices.applyDevices(session, 0L, 2L, memory = memory)
         assertTrue(port.sent.size > held)
         assertEquals("AT+EXIT", port.sent.last())
         assertFalse(port.sent.contains("AT+RESET"))
         val reread = port.sent.size
-        devices.applyDevices(session, 0L, 2L)
+        devices.applyDevices(session, 0L, 2L, memory = memory)
         assertEquals(reread, port.sent.size)
         devices.setDevices(listOf("ebyte:0002"))
-        devices.applyDevices(session, 0L, 2L)
+        devices.applyDevices(session, 0L, 2L, memory = memory)
         assertEquals(
-            listOf(
-                "+++",
-                "AT+ROLE=?",
-                "AT+DSTADDR=?",
-                "AT+RESPONDER_NUM=?",
-                "AT+INTV=?",
+            readCommands() + listOf(
+                "AT+SRCADDR=0001",
                 "AT+DSTADDR=00020002000200020002",
                 "AT+RESPONDER_NUM=5",
                 "AT+INTV=80",
                 "AT+RESET",
-            ),
+            ) + readCommands() + listOf("AT+EXIT"),
             port.sent.subList(reread, port.sent.size),
         )
-        assertFalse(port.sent.subList(reread, port.sent.size).contains("AT+EXIT"))
         val applied = port.sent.size
-        devices.applyDevices(session, 0L, 2L)
+        devices.applyDevices(session, 0L, 2L, memory = memory)
         assertEquals(applied, port.sent.size)
-        devices.applyDevices(session, 0L, 3L)
+        devices.applyDevices(session, 0L, 3L, memory = memory)
         assertEquals("AT+EXIT", port.sent.last())
         assertEquals(1, port.sent.count { it == "AT+RESET" })
+        assertFalse(session.lastRefused())
     }
 
     @Test
@@ -881,6 +887,255 @@ class EbyteModuleTest {
         }
     }
 
+    @Test
+    fun commandsAllowedTakesRoleAndSourceAndRejectsTheClosedSet() {
+        val own = "0021"
+        assertTrue(
+            commandsAllowed(
+                listOf(
+                    "AT+ROLE=0",
+                    "AT+ROLE=1",
+                    "AT+SRCADDR=0001",
+                    "AT+SRCADDR=0021",
+                    "AT+DSTADDR=00020003000200030002",
+                    "AT+RESPONDER_NUM=5",
+                    "AT+INTV=80",
+                ),
+                own,
+            ),
+        )
+        assertTrue(commandsAllowed(listOf("AT+DSTADDR=00010000000000000000"), own))
+        assertFalse(commandsAllowed(listOf("AT+SLEEP=1")))
+        assertFalse(commandsAllowed(listOf("AT+RESTORE")))
+        assertFalse(commandsAllowed(listOf("AT+BAUD=115200")))
+        assertFalse(commandsAllowed(listOf("AT+POWER=10")))
+        assertFalse(commandsAllowed(listOf("AT+CH=9")))
+        assertFalse(commandsAllowed(listOf("AT+RESPONDER_NUM=4")))
+        assertFalse(commandsAllowed(listOf("AT+INTV=70")))
+        assertFalse(commandsAllowed(listOf("AT+SRCADDR=0003"), own))
+        assertFalse(commandsAllowed(listOf("AT+ROLE=2")))
+    }
+
+    @Test
+    fun aWalkPlanWritesOnlyWhatDiffersAndRefusesBeforeAnyCommand() {
+        val anchors = listOf("ebyte:0002", "ebyte:0003")
+        val ready = StoredModule(ModuleRole.BASE, listOf("0002", "0003", "0002", "0003", "0002"), 5, 80, "0001")
+        assertTrue(walkPlan(ready, anchors, "0021") is WalkPlan.Skip)
+        val tag = StoredModule(ModuleRole.TAG, List(5) { "0000" }, 1, 500, "0021")
+        val write = walkPlan(tag, anchors, "0021") as WalkPlan.Write
+        assertEquals(
+            listOf(
+                "AT+ROLE=1",
+                "AT+SRCADDR=0001",
+                "AT+DSTADDR=00020003000200030002",
+                "AT+RESPONDER_NUM=5",
+                "AT+INTV=80",
+            ),
+            write.commands,
+        )
+        assertEquals(WalkRefuse.VERSION, (walkPlan(tag.copy(version = "7530-0-10"), anchors, "0021") as WalkPlan.Refuse).reason)
+        assertEquals(WalkRefuse.CHANNEL, (walkPlan(tag.copy(channel = 5), anchors, "0021") as WalkPlan.Refuse).reason)
+        assertEquals(WalkRefuse.FLOOR, (walkPlan(tag.copy(responderNum = 3, intvMs = 50), anchors, "0021") as WalkPlan.Refuse).reason)
+        assertEquals(WalkRefuse.TOO_MANY, (walkPlan(tag, listOf("0002", "0003", "0004", "0005", "0006", "0007"), "0021") as WalkPlan.Refuse).reason)
+    }
+
+    @Test
+    fun aMissingProfileWritesNothingAndASavedProfileComesBeforeTheWrite() {
+        val working = ScriptPort(
+            queryReplies(role = 1, slots = List(5) { "0002" }, rn = 5, intv = 80, source = "0001") + listOf("+OK\r\n"),
+        )
+        val empty = MapMemory()
+        val asking = ModuleSession(working, {}, nowMs = { 0L })
+        assertFalse(asking.configure(listOf("ebyte:0002"), 0L, memory = empty))
+        assertTrue(asking.lastRefused())
+        assertEquals(true, asking.lastDetail()?.askOwnAddress)
+        assertEquals(0, empty.saves)
+        assertFalse(working.sent.contains("AT+RESET"))
+
+        val blocked = object : ModuleMemory {
+            override fun profile(serial: String): RestoreProfile? = null
+            override fun saveProfile(serial: String, profile: RestoreProfile) = false
+            override fun needsRestore(serial: String) = false
+            override fun setNeedsRestore(serial: String, needs: Boolean) = Unit
+            override fun anyNeedsRestore() = false
+        }
+        val port = ScriptPort(queryReplies(role = 0, slots = List(5) { "0001" }, rn = 5, intv = 80) + listOf("+OK\r\n"))
+        val session = ModuleSession(port, {}, nowMs = { 0L })
+        assertFalse(session.configure(listOf("ebyte:0002"), 0L, memory = blocked))
+        assertFalse(port.sent.contains("AT+RESET"))
+        assertFalse(port.sent.any { it == "AT+ROLE=1" || it == "AT+SRCADDR=0001" })
+    }
+
+    @Test
+    fun restoreWritesTheTagStateThenReadsItBack() {
+        val now = listOf("0002", "0002", "0002", "0002", "0002")
+        val back = listOf("0001", "0000", "0000", "0000", "0000")
+        val port = ScriptPort(
+            queryReplies(role = 1, slots = now, rn = 5, intv = 80, source = "0001") +
+                List(3) { "+OK\r\n" } +
+                listOf("+OK\r\n") +
+                queryReplies(role = 0, slots = back, rn = 5, intv = 80, source = "0021") +
+                listOf("+OK\r\n"),
+        )
+        val session = ModuleSession(port, {}, nowMs = { 0L })
+        val result = session.restore(RestoreProfile(ModuleRole.TAG, "0021", "0001", 5, 80), 0L, RESTORE_LIMIT_MS)
+        assertTrue(result.ok)
+        assertEquals("restored", result.label)
+        assertEquals(
+            readCommands() + listOf(
+                "AT+ROLE=0",
+                "AT+SRCADDR=0021",
+                "AT+DSTADDR=00010000000000000000",
+                "AT+RESET",
+            ) + readCommands() + listOf("AT+EXIT"),
+            port.sent,
+        )
+        val quiet = ScriptPort(
+            queryReplies(role = 0, slots = back, rn = 5, intv = 80, source = "0021") + listOf("+OK\r\n"),
+        )
+        val again = ModuleSession(quiet, {}, nowMs = { 0L })
+        assertTrue(again.restore(RestoreProfile(ModuleRole.TAG, "0021", "0001", 5, 80), 0L, RESTORE_LIMIT_MS).ok)
+        assertFalse(quiet.sent.contains("AT+RESET"))
+        assertEquals("AT+EXIT", quiet.sent.last())
+    }
+
+    @Test
+    fun aConfigureFailureIsTriedThreeTimesOnThatOpen() {
+        val port = TimedPort(emptyList())
+        val devices = ModuleDevices()
+        devices.setDevices(listOf("ebyte:0002"))
+        val session = ModuleSession(port, {}, nowMs = { port.now })
+        assertTrue(devices.applyDevices(session, 0L, 1L))
+        val first = port.now
+        port.now = first + 5_000L
+        assertTrue(devices.applyDevices(session, 0L, 1L))
+        port.now = port.now + 5_000L
+        assertTrue(devices.applyDevices(session, 0L, 1L))
+        val three = port.sent.size
+        port.now = port.now + 5_000L
+        assertFalse(devices.applyDevices(session, 0L, 1L))
+        assertEquals(three, port.sent.size)
+        assertEquals(3, port.sent.count { it == "+++" })
+    }
+
+    @Test
+    fun theFirstSecondAndTheResetWindowAreStaleAndAWildDistanceIsRejected() {
+        val got = ArrayList<ModuleRange>()
+        var now = 5_000L
+        val session = ModuleSession(ScriptPort(emptyList()), { got += it }, nowMs = { now })
+        session.accept("P0,0200,400cm,1dB\n".toByteArray(LATIN), 0L)
+        assertNull(got[0].buffered)
+        assertNull(got[0].stale)
+        session.noteReset(4_800L)
+        session.accept("P0,0200,401cm,1dB\n".toByteArray(LATIN), 0L)
+        assertEquals(true, got[1].stale)
+        assertNull(got[1].buffered)
+        now = 5_200L
+        session.accept("P0,0200,402cm,1dB\n".toByteArray(LATIN), 0L)
+        assertNull(got[2].stale)
+        val median = DistanceMedian()
+        repeat(5) { assertTrue(median.keep("ebyte:0002", 400)) }
+        assertFalse(median.keep("ebyte:0002", 73))
+        assertFalse(median.keep("ebyte:0002", 630))
+        assertTrue(median.keep("ebyte:0002", 450))
+        val lines = ArrayList<ModuleRange>()
+        val judged = ModuleSession(ScriptPort(emptyList()), { lines += it }, nowMs = { 5_000L })
+        repeat(5) { judged.accept("P0,0200,400cm,1dB\n".toByteArray(LATIN), 0L) }
+        judged.accept("P0,0200,73cm,1dB\n".toByteArray(LATIN), 0L)
+        assertEquals("rejected", lines.last().qual)
+        assertEquals(73, lines.last().distanceCm)
+        assertEquals("P0,0200,73cm,1dB", lines.last().raw)
+    }
+
+    @Test
+    fun noAnchorLineAfterTenSecondsIsNotABadConfiguration() {
+        val watch = AnchorWatch(listOf("0002", "0003"), 10_000L)
+        assertNull(watch.due(9_999L))
+        watch.onRange("ebyte:0002")
+        assertNull(watch.due(20_000L))
+        val silent = AnchorWatch(listOf("0002"), 10_000L)
+        assertEquals(moduleNoAnchorMessage(), silent.due(10_000L))
+        assertNull(silent.due(11_000L))
+    }
+
+    @Test
+    fun homeVenueFileBuildsCandidatesFromItsOwnEbyteEntries() {
+        val text = repoFile("sandbox/venues/home-venue-20261204.json").readText()
+        val doc = VenueDoc.parse(text)
+        val expected = ArrayList<String>()
+        for (entry in doc.map.entries) {
+            val uwb = entry.uwb.trim()
+            if (!uwb.startsWith("ebyte:")) continue
+            val hex = uwb.removePrefix("ebyte:").uppercase()
+            if (hex.length != 4 || hex in BLOCKED_ANCHOR) continue
+            if (hex !in expected) expected += hex
+        }
+        assertEquals(expected, usableAnchors(doc.map.entries))
+        assertTrue(expected.isNotEmpty())
+        assertTrue(expected.size <= 5)
+    }
+
+    @Test
+    fun placeholderTokensAreNotAnchorCandidates() {
+        val entries = listOf(
+            place("a", "ebyte:0001"),
+            place("b", "ebyte:FFFF"),
+            place("c", "ebyte:AA00"),
+            place("d", "10AB"),
+            place("e", "c0de"),
+            place("f", "ebyte:0002"),
+            place("g", "ebyte:0002"),
+            place("h", "ebyte:0021"),
+        )
+        assertEquals(listOf("0002"), usableAnchors(entries, "0021"))
+    }
+
+    @Test
+    fun aModuleNoteRoundTripsOnTheTrack() {
+        val root = TestTemp.create("module-note")
+        try {
+            val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+            val level = recorder.createLevel(null)
+            recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
+            val note = ModuleNote(
+                phase = "start",
+                serial = "usb-1",
+                version = "7530-0-11",
+                fieldsRead = "role=0 source=0021",
+                fieldsWritten = "AT+ROLE=1",
+                readBack = "role=1 source=0001",
+                result = "written",
+                profileSaved = true,
+                setId = "set-1",
+            )
+            recorder.addModuleNote(Clocks(1, 1_000L), note)
+            val range = parseModuleLine("P0,0200,400cm,1dB")!!.copy(setId = "set-1", stale = true)
+            recorder.addModuleRange(Clocks(2, 2_000L), range)
+            val lines = recorder.recordedLines()
+            val stored = lines.single { it.type == "uwb_module" }.moduleNote
+            assertEquals(note, stored)
+            assertEquals("set-1", lines.single { it.type == "uwb_range" }.moduleRange!!.setId)
+            val again = RecordedLine.parse(lines.single { it.type == "uwb_module" }.text())
+            assertEquals(note, again.moduleNote)
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private fun place(id: String, uwb: String): VenueEntry {
+        return VenueEntry(id = id, mapId = "L", x = 1.0, y = 2.0, sigmaH = 0.1, kind = "measured", uwb = uwb)
+    }
+
+    private fun repoFile(name: String): File {
+        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (true) {
+            val candidate = File(dir, name)
+            if (candidate.isFile) return candidate
+            dir = dir.parentFile ?: return File(name)
+        }
+    }
+
     private fun anchoredRecorder(root: File): WalkRecorder {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
@@ -921,13 +1176,41 @@ class EbyteModuleTest {
         return false
     }
 
-    private fun queryReplies(role: Int, slots: List<String>, rn: Int, intv: Int): List<String> {
+    private fun keptProfile(): MapMemory {
+        val memory = MapMemory()
+        memory.saveProfile("", RestoreProfile(ModuleRole.TAG, "0021", "0001", 5, 80))
+        return memory
+    }
+
+    private fun readCommands(): List<String> = listOf(
+        "+++",
+        "AT+VERSION",
+        "AT+ROLE=?",
+        "AT+SRCADDR=?",
+        "AT+DSTADDR=?",
+        "AT+RESPONDER_NUM=?",
+        "AT+CH=?",
+        "AT+INTV=?",
+    )
+
+    private fun queryReplies(
+        role: Int,
+        slots: List<String>,
+        rn: Int,
+        intv: Int,
+        source: String = "0021",
+        channel: Int = 9,
+        version: String = "7530-0-11",
+    ): List<String> {
         val dst = (1..5).joinToString("") { n -> "DST_ADDR$n:${slots[n - 1]}\r\n" }
         return listOf(
             "AT_MODE\r\n",
+            "VERSION:$version\r\n",
             "ROLE:$role\r\n",
+            "SRC_ADDR:$source\r\n",
             dst,
             "RESPONDER_NUM:$rn\r\n",
+            "CH:$channel\r\n",
             "INTV:$intv\r\n",
         )
     }

@@ -29,6 +29,8 @@ data class ModuleRange(
     val slot: Int? = null,
     val role: String? = null,
     val buffered: Boolean? = null,
+    val stale: Boolean? = null,
+    val setId: String? = null,
 ) {
     fun write(o: JSONObject) {
         o.put("raw", raw)
@@ -40,6 +42,8 @@ data class ModuleRange(
         o.putValue("slot", slot)
         o.putValue("role", role)
         if (buffered == true) o.put("buffered", true)
+        if (stale == true) o.put("stale", true)
+        o.putValue("set_id", setId)
     }
 
     companion object {
@@ -54,6 +58,8 @@ data class ModuleRange(
                 slot = o.optIntOrNull("slot"),
                 role = o.optStringOrNull("role"),
                 buffered = if (o.optBoolOrNull("buffered") == true) true else null,
+                stale = if (o.optBoolOrNull("stale") == true) true else null,
+                setId = o.optStringOrNull("set_id"),
             )
         }
     }
@@ -64,6 +70,9 @@ private val TAG_LINE = Regex("""P,([0-9A-Fa-f]{4}),(-?\d+)cm""")
 private val ROLE_REPLY = Regex("""ROLE:(\d+)""")
 private val RN_REPLY = Regex("""RESPONDER_NUM:(\d+)""")
 private val INTV_REPLY = Regex("""INTV:(\d+)""")
+private val SRC_REPLY = Regex("""SRC_ADDR:([0-9A-Fa-f]{4})""")
+private val CH_REPLY = Regex("""CH:(\d+)""")
+private val VERSION_REPLY = Regex("""VERSION:(\S+)""")
 private val MODULE_CHARSET = Charset.forName("ISO-8859-1")
 
 /** Byte-swapped 4-hex address, as the module prints it. `0200` is tag `0002`. */
@@ -157,6 +166,16 @@ internal interface ModulePort {
 /** Operating point. RN 5 at 80 ms is above the proven RN 5 floor of 70 ms. */
 internal const val OPERATING_RN = 5
 internal const val OPERATING_INTV_MS = 80
+internal const val EXPECTED_VERSION = "7530-0-11"
+internal const val EXPECTED_CHANNEL = 9
+internal const val WALKER_SOURCE = "0001"
+internal const val RESTORE_LIMIT_MS = 15_000L
+internal const val ANCHOR_WAIT_MS = 10_000L
+internal const val RESET_STALE_MS = 300L
+internal const val CONFIGURE_TRIES = 3
+
+/** Addresses that are never a venue anchor for the walker. */
+internal val BLOCKED_ANCHOR = setOf("0000", "FFFF", "AA00", "0001")
 
 internal enum class ModuleRole { TAG, BASE }
 
@@ -165,6 +184,9 @@ internal data class StoredModule(
     val slots: List<String>,
     val responderNum: Int,
     val intvMs: Int,
+    val source: String = "",
+    val channel: Int = EXPECTED_CHANNEL,
+    val version: String = EXPECTED_VERSION,
 )
 
 internal sealed class SlotPlan {
@@ -259,14 +281,20 @@ internal fun parseSlots(text: String): List<String>? {
     return slots
 }
 
-internal fun commandsAllowed(commands: List<String>): Boolean {
+internal fun commandsAllowed(commands: List<String>, ownSource: String = ""): Boolean {
     if (commands.isEmpty()) return false
+    val own = ownSource.uppercase()
     for (cmd in commands) {
         when {
+            cmd == "AT+ROLE=0" || cmd == "AT+ROLE=1" -> Unit
+            cmd.startsWith("AT+SRCADDR=") -> {
+                val body = cmd.removePrefix("AT+SRCADDR=")
+                val ownOk = own.length == 4 && body == own && body != "0000"
+                if (body != WALKER_SOURCE && !ownOk) return false
+            }
             cmd.startsWith("AT+DSTADDR=") -> {
                 val body = cmd.removePrefix("AT+DSTADDR=")
                 if (!Regex("""[0-9A-F]{20}""").matches(body)) return false
-                if (body.chunked(4).any { it == "0000" }) return false
             }
             cmd.startsWith("AT+RESPONDER_NUM=") -> {
                 val rn = cmd.removePrefix("AT+RESPONDER_NUM=").toIntOrNull() ?: return false
@@ -339,6 +367,381 @@ internal fun planConfigure(current: StoredModule, devices: List<String>): SlotPl
     return plansInOrder(listOf(current to devices)).first()
 }
 
+internal enum class WalkRefuse { VERSION, CHANNEL, FLOOR, TOO_MANY, NONE, NO_PROFILE }
+
+internal sealed class WalkPlan {
+    data class Skip(val anchors: List<String>) : WalkPlan()
+    data class Write(val commands: List<String>, val anchors: List<String>) : WalkPlan()
+    data class Refuse(val reason: WalkRefuse) : WalkPlan()
+}
+
+/** One Ebyte anchor from a venue `uwb` that begins with `ebyte:`. Bare hex and phone addresses are not candidates. */
+internal fun usableAnchors(entries: Iterable<VenueEntry>, ownHex: String? = null): List<String> {
+    val own = ownHex?.uppercase()
+    val out = ArrayList<String>()
+    for (entry in entries) {
+        val uwb = entry.uwb.trim()
+        if (!uwb.startsWith("ebyte:")) continue
+        val hex = deviceHex(uwb) ?: continue
+        if (hex in BLOCKED_ANCHOR || hex == own) continue
+        if (hex !in out) out += hex
+    }
+    return out
+}
+
+internal fun storedText(module: StoredModule): String {
+    val role = if (module.role == ModuleRole.BASE) "1" else "0"
+    return "role=$role source=${module.source} slots=${module.slots.joinToString(",")} rn=${module.responderNum} ch=${module.channel} intv=${module.intvMs} version=${module.version}"
+}
+
+internal fun moduleVersionMessage(version: String): String =
+    S("The module firmware is %1\$s. Walks use 7530-0-11.", version)
+
+internal fun moduleChannelMessage(channel: Int): String =
+    S("The module channel is %1\$d. Walks use channel 9.", channel)
+
+internal fun moduleFloorMessage(): String =
+    S("Responder count 5 and interval 80 are not on a proven floor for this module.")
+
+internal fun moduleTooManyMessage(): String =
+    S("This venue has more than five Ebyte anchors.")
+
+internal fun moduleNoneMessage(): String =
+    S("This venue has no usable Ebyte anchor.")
+
+internal fun moduleOwnAddressMessage(): String =
+    S("This module is already a base on 0001. Type its own address. Nothing was written.")
+
+internal fun moduleNoAnchorMessage(): String =
+    S("No anchor is answering.")
+
+internal fun moduleMismatchMessage(): String =
+    S("The module read-back did not match what was written.")
+
+internal fun moduleNeedsRestoreMessage(): String =
+    S("This module still needs to be restored.")
+
+internal fun moduleRestoreFailedMessage(): String =
+    S("The module could not be restored. It may still be probing.")
+
+internal fun moduleAddressPrompt(): String =
+    S("Type the module's own 4-digit address.")
+
+/**
+ * Role 1, source 0001, five slots, responder count 5, and interval 80.
+ * Only fields that differ are written. Nothing to write is [WalkPlan.Skip], which does not reset.
+ */
+internal fun walkPlan(current: StoredModule, devices: List<String>, excludeHex: String?): WalkPlan {
+    if (current.version != EXPECTED_VERSION) return WalkPlan.Refuse(WalkRefuse.VERSION)
+    if (current.channel != EXPECTED_CHANNEL) return WalkPlan.Refuse(WalkRefuse.CHANNEL)
+    val exclude = excludeHex?.uppercase()
+    val anchors = ArrayList<String>()
+    for (device in devices) {
+        val hex = deviceHex(device) ?: continue
+        if (hex in BLOCKED_ANCHOR || hex == exclude) continue
+        if (hex !in anchors) anchors += hex
+    }
+    if (anchors.isEmpty()) return WalkPlan.Refuse(WalkRefuse.NONE)
+    if (anchors.size > 5) return WalkPlan.Refuse(WalkRefuse.TOO_MANY)
+    val commands = ArrayList<String>()
+    if (current.role != ModuleRole.BASE) commands += "AT+ROLE=1"
+    if (current.source.uppercase() != WALKER_SOURCE) commands += "AT+SRCADDR=$WALKER_SOURCE"
+    when (val slots = slotPlan(current, anchors)) {
+        SlotPlan.Refuse -> return WalkPlan.Refuse(WalkRefuse.FLOOR)
+        SlotPlan.Skip -> Unit
+        is SlotPlan.Write -> commands += slots.commands
+    }
+    if (commands.isEmpty()) return WalkPlan.Skip(anchors)
+    if (!commandsAllowed(commands, exclude.orEmpty())) return WalkPlan.Refuse(WalkRefuse.FLOOR)
+    return WalkPlan.Write(commands, anchors)
+}
+
+/** Restore target: role 0, the saved source, slot 1 `0001`, the other slots `0000`, responder count 5, interval 80. */
+internal fun restorePlan(current: StoredModule, profile: RestoreProfile): WalkPlan {
+    val source = profile.source.uppercase()
+    if (!Regex("""[0-9A-F]{4}""").matches(source) || source == "0000") return WalkPlan.Refuse(WalkRefuse.FLOOR)
+    val slots = listOf("0001", "0000", "0000", "0000", "0000")
+    val commands = ArrayList<String>()
+    if (current.role != ModuleRole.TAG) commands += "AT+ROLE=0"
+    if (current.source.uppercase() != source) commands += "AT+SRCADDR=$source"
+    if (current.slots != slots) commands += "AT+DSTADDR=" + slots.joinToString("")
+    val needIntv = current.intvMs != OPERATING_INTV_MS
+    val needRn = current.responderNum != OPERATING_RN
+    if (needIntv || needRn) {
+        val intvFirst = intvBeforeResponder(current) ?: return WalkPlan.Refuse(WalkRefuse.FLOOR)
+        val floor = provenFloorMs(current.responderNum)
+        if (intvFirst && needIntv) {
+            if (floor == null || OPERATING_INTV_MS < floor) return WalkPlan.Refuse(WalkRefuse.FLOOR)
+            commands += "AT+INTV=$OPERATING_INTV_MS"
+        }
+        if (needRn) {
+            val intvNow = if (intvFirst && needIntv) OPERATING_INTV_MS else current.intvMs
+            if (!pairAllowed(OPERATING_RN, intvNow)) return WalkPlan.Refuse(WalkRefuse.FLOOR)
+            commands += "AT+RESPONDER_NUM=$OPERATING_RN"
+        }
+        if (!intvFirst && needIntv) {
+            if (!pairAllowed(OPERATING_RN, OPERATING_INTV_MS)) return WalkPlan.Refuse(WalkRefuse.FLOOR)
+            commands += "AT+INTV=$OPERATING_INTV_MS"
+        }
+    }
+    if (commands.isEmpty()) return WalkPlan.Skip(emptyList())
+    if (!commandsAllowed(commands, source)) return WalkPlan.Refuse(WalkRefuse.FLOOR)
+    return WalkPlan.Write(commands, emptyList())
+}
+
+internal fun restoreTarget(current: StoredModule, profile: RestoreProfile): StoredModule {
+    return StoredModule(
+        role = ModuleRole.TAG,
+        slots = listOf("0001", "0000", "0000", "0000", "0000"),
+        responderNum = OPERATING_RN,
+        intvMs = OPERATING_INTV_MS,
+        source = profile.source.uppercase(),
+        channel = current.channel,
+        version = current.version,
+    )
+}
+
+internal fun sameStored(a: StoredModule, b: StoredModule): Boolean {
+    return a.role == b.role &&
+        a.source.equals(b.source, true) &&
+        a.slots == b.slots &&
+        a.responderNum == b.responderNum &&
+        a.intvMs == b.intvMs &&
+        a.channel == b.channel &&
+        a.version == b.version
+}
+
+internal fun walkTarget(current: StoredModule, anchors: List<String>): StoredModule? {
+    val slots = filledSlots(anchors) ?: return null
+    return current.copy(
+        role = ModuleRole.BASE,
+        source = WALKER_SOURCE,
+        slots = slots,
+        responderNum = OPERATING_RN,
+        intvMs = OPERATING_INTV_MS,
+    )
+}
+
+/** The state read before the first write. Slot 1 is the only destination kept. */
+internal data class RestoreProfile(
+    val role: ModuleRole,
+    val source: String,
+    val dst1: String,
+    val responderNum: Int,
+    val intvMs: Int,
+) {
+    fun encode(): String {
+        val roleBit = if (role == ModuleRole.BASE) "1" else "0"
+        return "role=$roleBit source=$source dst1=$dst1 rn=$responderNum intv=$intvMs"
+    }
+
+    companion object {
+        fun fromRead(current: StoredModule): RestoreProfile {
+            return RestoreProfile(
+                role = current.role,
+                source = current.source.uppercase(),
+                dst1 = current.slots.firstOrNull()?.uppercase() ?: "0000",
+                responderNum = current.responderNum,
+                intvMs = current.intvMs,
+            )
+        }
+
+        fun parse(text: String): RestoreProfile? {
+            val parts = HashMap<String, String>()
+            for (token in text.split(' ')) {
+                val cut = token.indexOf('=')
+                if (cut <= 0) return null
+                parts[token.substring(0, cut)] = token.substring(cut + 1)
+            }
+            val role = when (parts["role"]) {
+                "0" -> ModuleRole.TAG
+                "1" -> ModuleRole.BASE
+                else -> return null
+            }
+            val source = parts["source"]?.uppercase() ?: return null
+            val dst1 = parts["dst1"]?.uppercase() ?: return null
+            val rn = parts["rn"]?.toIntOrNull() ?: return null
+            val intv = parts["intv"]?.toIntOrNull() ?: return null
+            if (!Regex("""[0-9A-F]{4}""").matches(source) || !Regex("""[0-9A-F]{4}""").matches(dst1)) return null
+            return RestoreProfile(role, source, dst1, rn, intv)
+        }
+    }
+}
+
+internal interface ModuleMemory {
+    fun profile(serial: String): RestoreProfile?
+    fun saveProfile(serial: String, profile: RestoreProfile): Boolean
+    fun needsRestore(serial: String): Boolean
+    fun setNeedsRestore(serial: String, needs: Boolean)
+    fun anyNeedsRestore(): Boolean
+}
+
+internal class MapMemory : ModuleMemory {
+    private val profiles = HashMap<String, RestoreProfile>()
+    private val needs = HashMap<String, Boolean>()
+    var saves = 0
+        private set
+
+    override fun profile(serial: String): RestoreProfile? = profiles[serial]
+
+    override fun saveProfile(serial: String, profile: RestoreProfile): Boolean {
+        profiles[serial] = profile
+        saves += 1
+        return profile(serial) == profile
+    }
+
+    override fun needsRestore(serial: String): Boolean = needs[serial] == true
+
+    override fun setNeedsRestore(serial: String, needs: Boolean) {
+        this.needs[serial] = needs
+    }
+
+    override fun anyNeedsRestore(): Boolean = needs.values.any { it }
+}
+
+internal class PrefsMemory(private val context: Context) : ModuleMemory {
+    private fun prefs() = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    override fun profile(serial: String): RestoreProfile? {
+        val text = prefs().getString(profileKey(serial), null) ?: return null
+        return RestoreProfile.parse(text)
+    }
+
+    override fun saveProfile(serial: String, profile: RestoreProfile): Boolean {
+        val wrote = prefs().edit().putString(profileKey(serial), profile.encode()).commit()
+        return wrote && profile(serial) == profile
+    }
+
+    override fun needsRestore(serial: String): Boolean = prefs().getBoolean(needsKey(serial), false)
+
+    override fun setNeedsRestore(serial: String, needs: Boolean) {
+        prefs().edit().putBoolean(needsKey(serial), needs).commit()
+    }
+
+    override fun anyNeedsRestore(): Boolean {
+        for ((key, value) in prefs().all) {
+            if (key.startsWith("needs.") && value == true) return true
+        }
+        return false
+    }
+
+    private fun profileKey(serial: String) = "profile.$serial"
+
+    private fun needsKey(serial: String) = "needs.$serial"
+}
+
+internal fun moduleNeedsRestore(context: Context): Boolean = PrefsMemory(context).anyNeedsRestore()
+
+/**
+ * A distance far from the running median for that address is rejected.
+ * Fewer than five accepted samples are kept, because the median is not known yet.
+ * The sample is not added when it is rejected.
+ */
+internal class DistanceMedian {
+    private val samples = HashMap<String, ArrayDeque<Int>>()
+
+    fun keep(address: String, cm: Int): Boolean {
+        val prior = samples[address]
+        if (prior != null && prior.size >= 5) {
+            val sorted = prior.sorted()
+            val med = sorted[sorted.size / 2]
+            val limit = maxOf(200, med / 2)
+            if (kotlin.math.abs(cm - med) > limit) return false
+        }
+        val queue = samples.getOrPut(address) { ArrayDeque() }
+        queue.addLast(cm)
+        while (queue.size > 16) queue.removeFirst()
+        return true
+    }
+}
+
+internal class AnchorWatch(addresses: Collection<String>, private val deadlineMs: Long) {
+    private val want = addresses.map { it.uppercase() }.toSet()
+    private var heard = false
+    private var told = false
+
+    fun onRange(address: String?) {
+        val hex = address?.substringAfter(':')?.uppercase() ?: return
+        if (hex in want) heard = true
+    }
+
+    fun due(nowMs: Long): String? {
+        if (heard || told || nowMs < deadlineMs) return null
+        told = true
+        return moduleNoAnchorMessage()
+    }
+}
+
+/** One start or stop line on the track. */
+data class ModuleNote(
+    val phase: String,
+    val serial: String? = null,
+    val version: String? = null,
+    val fieldsRead: String? = null,
+    val fieldsWritten: String? = null,
+    val readBack: String? = null,
+    val result: String? = null,
+    val profileSaved: Boolean? = null,
+    val needsRestore: Boolean? = null,
+    val setId: String? = null,
+) {
+    fun write(o: JSONObject) {
+        o.put("phase", phase)
+        o.putValue("serial", serial)
+        o.putValue("version", version)
+        o.putValue("fields_read", fieldsRead)
+        o.putValue("fields_written", fieldsWritten)
+        o.putValue("read_back", readBack)
+        o.putValue("result", result)
+        if (profileSaved != null) o.put("profile_saved", profileSaved)
+        if (needsRestore != null) o.put("needs_restore", needsRestore)
+        o.putValue("set_id", setId)
+    }
+
+    companion object {
+        fun parse(o: JSONObject): ModuleNote {
+            return ModuleNote(
+                phase = o.optStringOrNull("phase").orEmpty(),
+                serial = o.optStringOrNull("serial"),
+                version = o.optStringOrNull("version"),
+                fieldsRead = o.optStringOrNull("fields_read"),
+                fieldsWritten = o.optStringOrNull("fields_written"),
+                readBack = o.optStringOrNull("read_back"),
+                result = o.optStringOrNull("result"),
+                profileSaved = o.optBoolOrNull("profile_saved"),
+                needsRestore = o.optBoolOrNull("needs_restore"),
+                setId = o.optStringOrNull("set_id"),
+            )
+        }
+    }
+}
+
+internal data class ConfigureResult(
+    val ok: Boolean,
+    val refused: Boolean,
+    val reason: WalkRefuse? = null,
+    val read: StoredModule? = null,
+    val written: List<String> = emptyList(),
+    val readBack: StoredModule? = null,
+    val profileSaved: Boolean = false,
+    val askOwnAddress: Boolean = false,
+    val label: String = "",
+    val anchors: List<String> = emptyList(),
+    val resetDone: Boolean = false,
+)
+
+internal fun noticeFor(result: ConfigureResult): String? {
+    return when (result.reason) {
+        WalkRefuse.VERSION -> moduleVersionMessage(result.read?.version ?: "")
+        WalkRefuse.CHANNEL -> moduleChannelMessage(result.read?.channel ?: 0)
+        WalkRefuse.FLOOR -> moduleFloorMessage()
+        WalkRefuse.TOO_MANY -> moduleTooManyMessage()
+        WalkRefuse.NONE -> moduleNoneMessage()
+        WalkRefuse.NO_PROFILE -> moduleOwnAddressMessage()
+        null -> if (result.label == "mismatch") moduleMismatchMessage() else null
+    }
+}
+
 /**
  * Handshake and line split for one open port. Range lines are delivered as they complete.
  * This object does not run on the Wi-Fi scan thread.
@@ -349,10 +752,22 @@ internal class ModuleSession(
     private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     private val pending = StringBuilder()
+    private val median = DistanceMedian()
     private var refused = false
+    private var resetAtMs: Long? = null
+    private var detail: ConfigureResult? = null
+    var setId: String? = null
+    var halt: () -> Boolean = { false }
 
-    /** True when the last `configure` stopped on `SlotPlan.Refuse`. A failed write leaves this false. */
+    /** The first 300 ms after this instant are stale on a range line. */
+    internal fun noteReset(atMs: Long) {
+        resetAtMs = atMs
+    }
+
+    /** True when the last configure stopped on a refusal. A failed write leaves this false. */
     internal fun lastRefused(): Boolean = refused
+
+    internal fun lastDetail(): ConfigureResult? = detail
 
     /** The clock `configure` uses for reply deadlines. */
     internal fun elapsedMs(): Long = nowMs()
@@ -369,63 +784,242 @@ internal class ModuleSession(
     }
 
     /**
-     * Read the slots, the responder count, and the interval. A match leaves with
-     * `AT+EXIT` and does not reset. A refused set does not reset. `AT+RESET`
-     * answered `+OK` leaves AT mode by the reset. No reply and `+ERROR` do not,
-     * so those are followed by `AT+EXIT`. Range lines in the replies are delivered;
-     * the replies themselves are not range lines.
+     * Read role, source, slots, responder count, channel, interval, and version.
+     * A field that already matches is not written. A match does not reset.
+     * A refusal does not reset. After a reset the same fields are read back.
+     * `AT+RESET` answered `+OK` leaves AT mode, so the read-back sends `+++` again.
+     * No reply and `+ERROR` are followed by `AT+EXIT`.
      */
-    fun configure(devices: List<String>, openedAtMs: Long): Boolean {
+    fun configure(
+        devices: List<String>,
+        openedAtMs: Long,
+        serial: String = "",
+        memory: ModuleMemory = MapMemory(),
+    ): Boolean {
         refused = false
-        port.write("+++".toByteArray(MODULE_CHARSET))
-        if (!pumpUntil("AT_MODE", openedAtMs)) return false
+        detail = null
+        if (!enterAt(openedAtMs)) {
+            detail = failed("failed")
+            return false
+        }
         val current = readStored(openedAtMs)
         if (current == null) {
             leaveAt(openedAtMs)
+            detail = failed("failed")
             return false
         }
-        when (val plan = planConfigure(current, devices)) {
-            SlotPlan.Skip -> {
-                leaveAt(openedAtMs)
-                return true
-            }
-            SlotPlan.Refuse -> {
+        val working = current.role == ModuleRole.BASE && current.source.equals(WALKER_SOURCE, true)
+        val exclude: String
+        val profileSaved: Boolean
+        if (working) {
+            val kept = memory.profile(serial)
+            if (kept == null) {
                 leaveAt(openedAtMs)
                 refused = true
+                detail = ConfigureResult(
+                    ok = false,
+                    refused = true,
+                    reason = WalkRefuse.NO_PROFILE,
+                    read = current,
+                    askOwnAddress = true,
+                    label = "no-profile",
+                )
                 return false
             }
-            is SlotPlan.Write -> {
-                for (cmd in plan.commands) {
-                    val reply = exchange(cmd, openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
-                    if (!okReply(reply)) {
-                        leaveAt(openedAtMs)
-                        return false
-                    }
+            exclude = kept.source
+            profileSaved = true
+        } else {
+            val profile = RestoreProfile.fromRead(current)
+            if (!memory.saveProfile(serial, profile) || memory.profile(serial)?.source != profile.source) {
+                leaveAt(openedAtMs)
+                detail = failed("failed", current)
+                return false
+            }
+            exclude = current.source
+            profileSaved = true
+        }
+        when (val plan = walkPlan(current, devices, exclude)) {
+            is WalkPlan.Skip -> {
+                leaveAt(openedAtMs)
+                detail = ConfigureResult(
+                    ok = true,
+                    refused = false,
+                    read = current,
+                    written = emptyList(),
+                    profileSaved = profileSaved,
+                    label = "matched",
+                    anchors = plan.anchors,
+                )
+                return true
+            }
+            is WalkPlan.Refuse -> {
+                leaveAt(openedAtMs)
+                refused = true
+                detail = ConfigureResult(
+                    ok = false,
+                    refused = true,
+                    reason = plan.reason,
+                    read = current,
+                    profileSaved = profileSaved,
+                    label = plan.reason.name.lowercase(),
+                )
+                return false
+            }
+            is WalkPlan.Write -> {
+                if (!writeAll(plan.commands, openedAtMs)) {
+                    detail = failed("failed", current, plan.commands, profileSaved)
+                    return false
                 }
+                resetAtMs = nowMs()
                 val reset = exchange("AT+RESET", openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
                 if (!okReply(reset)) {
                     leaveAt(openedAtMs)
+                    detail = failed("failed", current, plan.commands, profileSaved)
                     return false
                 }
+                val back = readBack(openedAtMs)
+                val expected = walkTarget(current, plan.anchors)
+                if (back == null || expected == null || !sameStored(back, expected)) {
+                    detail = failed("mismatch", current, plan.commands, profileSaved, back).copy(resetDone = true)
+                    return false
+                }
+                detail = ConfigureResult(
+                    ok = true,
+                    refused = false,
+                    read = current,
+                    written = plan.commands,
+                    readBack = back,
+                    profileSaved = profileSaved,
+                    label = "written",
+                    anchors = plan.anchors,
+                )
                 return true
             }
         }
     }
 
+    /**
+     * Role 0, the saved source, slot 1 `0001`, the other slots `0000`, responder count 5, and interval 80.
+     * Gives up when [limitMs] has passed. One reset when a field differs, then a read-back and `AT+EXIT`.
+     */
+    fun restore(profile: RestoreProfile?, openedAtMs: Long, limitMs: Long): ConfigureResult {
+        val start = nowMs()
+        fun expired() = nowMs() - start >= limitMs
+        if (profile == null || expired() || !enterAt(openedAtMs)) return failed("restore-failed")
+        val current = readStored(openedAtMs)
+        if (current == null || expired()) {
+            leaveAt(openedAtMs)
+            return failed("restore-failed", current)
+        }
+        when (val plan = restorePlan(current, profile)) {
+            is WalkPlan.Skip -> {
+                leaveAt(openedAtMs)
+                return ConfigureResult(
+                    ok = true,
+                    refused = false,
+                    read = current,
+                    readBack = current,
+                    label = "restored",
+                )
+            }
+            is WalkPlan.Refuse -> {
+                leaveAt(openedAtMs)
+                return failed("restore-failed", current)
+            }
+            is WalkPlan.Write -> {
+                if (expired() || !writeAll(plan.commands, openedAtMs)) {
+                    return failed("restore-failed", current, plan.commands)
+                }
+                if (expired()) return failed("restore-failed", current, plan.commands)
+                resetAtMs = nowMs()
+                val reset = exchange("AT+RESET", openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
+                if (!okReply(reset)) {
+                    leaveAt(openedAtMs)
+                    return failed("restore-failed", current, plan.commands)
+                }
+                val back = readBack(openedAtMs)
+                val expected = restoreTarget(current, profile)
+                if (back == null || !sameStored(back, expected)) {
+                    return failed("restore-failed", current, plan.commands, readBack = back)
+                }
+                return ConfigureResult(
+                    ok = true,
+                    refused = false,
+                    read = current,
+                    written = plan.commands,
+                    readBack = back,
+                    label = "restored",
+                )
+            }
+        }
+    }
+
+    private fun readBack(openedAtMs: Long): StoredModule? {
+        if (!enterAt(openedAtMs)) return null
+        val back = readStored(openedAtMs)
+        leaveAt(openedAtMs)
+        return back
+    }
+
+    private fun writeAll(commands: List<String>, openedAtMs: Long): Boolean {
+        for (cmd in commands) {
+            if (halt()) {
+                leaveAt(openedAtMs)
+                return false
+            }
+            val reply = exchange(cmd, openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
+            if (!okReply(reply)) {
+                leaveAt(openedAtMs)
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun failed(
+        label: String,
+        read: StoredModule? = null,
+        written: List<String> = emptyList(),
+        profileSaved: Boolean = false,
+        readBack: StoredModule? = null,
+    ): ConfigureResult {
+        return ConfigureResult(
+            ok = false,
+            refused = false,
+            read = read,
+            written = written,
+            readBack = readBack,
+            profileSaved = profileSaved,
+            label = label,
+        )
+    }
+
+    private fun enterAt(openedAtMs: Long): Boolean {
+        if (halt()) return false
+        port.write("+++".toByteArray(MODULE_CHARSET))
+        return pumpUntil("AT_MODE", openedAtMs)
+    }
+
     private fun readStored(openedAtMs: Long): StoredModule? {
+        val versionText = query("AT+VERSION", openedAtMs) { VERSION_REPLY.containsMatchIn(it) } ?: return null
+        val version = VERSION_REPLY.find(versionText)?.groupValues?.get(1) ?: return null
         val roleText = query("AT+ROLE=?", openedAtMs) { ROLE_REPLY.containsMatchIn(it) } ?: return null
         val role = when (ROLE_REPLY.find(roleText)?.groupValues?.get(1)?.toIntOrNull()) {
             0 -> ModuleRole.TAG
             1 -> ModuleRole.BASE
             else -> return null
         }
+        val srcText = query("AT+SRCADDR=?", openedAtMs) { SRC_REPLY.containsMatchIn(it) } ?: return null
+        val source = SRC_REPLY.find(srcText)?.groupValues?.get(1)?.uppercase() ?: return null
         val dstText = query("AT+DSTADDR=?", openedAtMs) { parseSlots(it) != null } ?: return null
         val slots = parseSlots(dstText) ?: return null
         val rnText = query("AT+RESPONDER_NUM=?", openedAtMs) { RN_REPLY.containsMatchIn(it) } ?: return null
         val rn = RN_REPLY.find(rnText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val chText = query("AT+CH=?", openedAtMs) { CH_REPLY.containsMatchIn(it) } ?: return null
+        val channel = CH_REPLY.find(chText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
         val intvText = query("AT+INTV=?", openedAtMs) { INTV_REPLY.containsMatchIn(it) } ?: return null
         val intv = INTV_REPLY.find(intvText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        return StoredModule(role, slots, rn, intv)
+        return StoredModule(role, slots, rn, intv, source, channel, version)
     }
 
     private fun query(command: String, openedAtMs: Long, ready: (String) -> Boolean): String? {
@@ -439,6 +1033,7 @@ internal class ModuleSession(
         val seen = StringBuilder()
         val deadline = nowMs() + 1_500L
         while (nowMs() < deadline) {
+            if (halt()) return null
             val bytes = port.read(200)
             if (bytes.isEmpty()) continue
             seen.append(bytes.toString(MODULE_CHARSET))
@@ -472,8 +1067,18 @@ internal class ModuleSession(
             pending.delete(0, cut + 1)
             val parsed = parseModuleLine(line) ?: continue
             val now = nowMs()
-            val buffered = now - openedAtMs < 1_000L
-            onRange(if (buffered) parsed.copy(buffered = true) else parsed)
+            val sinceOpen = now - openedAtMs < 1_000L
+            val sinceReset = resetAtMs?.let { now - it < RESET_STALE_MS } == true
+            var next = parsed
+            if (sinceOpen) next = next.copy(buffered = true)
+            if (sinceOpen || sinceReset) next = next.copy(stale = true)
+            val cm = next.distanceCm
+            val address = next.address
+            if (next.qual == "ok" && cm != null && address != null && !median.keep(address, cm)) {
+                next = next.copy(qual = "rejected")
+            }
+            if (next.setId == null && setId != null) next = next.copy(setId = setId)
+            onRange(next)
         }
     }
 
@@ -481,6 +1086,7 @@ internal class ModuleSession(
         val seen = StringBuilder()
         val deadline = nowMs() + 1_500L
         while (nowMs() < deadline) {
+            if (halt()) return false
             val bytes = port.read(200)
             if (bytes.isNotEmpty()) {
                 seen.append(bytes.toString(MODULE_CHARSET))
@@ -501,9 +1107,9 @@ private const val PREFS = "uwb_module"
 /**
  * The tag list for one reader. `appliedEpoch` advances only when `configure` returns
  * true, and only for the rest of that open. A refusal is held for that open so the
- * AT exchange is not repeated, and it is not a success. Any other failure waits five
- * seconds on that open before the next try. A new device list or a new open tries at
- * once. That wait is not a success or a refusal.
+ * AT exchange is not repeated, and it is not a success. Any other failure is tried
+ * at most three times, five seconds apart, on that open. A new device list or a new
+ * open tries at once. That wait is not a success or a refusal.
  */
 internal class ModuleDevices {
     private val lock = Any()
@@ -516,6 +1122,7 @@ internal class ModuleDevices {
     private var failedEpoch = 0
     private var failedOpen = Long.MIN_VALUE
     private var failedAt = Long.MIN_VALUE
+    private var failCount = 0
 
     fun setDevices(devices: List<String>) {
         synchronized(lock) {
@@ -524,26 +1131,43 @@ internal class ModuleDevices {
         }
     }
 
-    fun applyDevices(session: ModuleSession, openedAt: Long, openId: Long) {
+    /** Bump the epoch so a held refusal is tried again. Used after the own address is typed. */
+    fun retry() {
+        synchronized(lock) { deviceEpoch += 1 }
+    }
+
+    /** True when `configure` ran. */
+    fun applyDevices(
+        session: ModuleSession,
+        openedAt: Long,
+        openId: Long,
+        serial: String = "",
+        memory: ModuleMemory = MapMemory(),
+    ): Boolean {
         val (epoch, list) = synchronized(lock) { deviceEpoch to deviceList }
-        if (appliedOpen == openId && appliedEpoch == epoch) return
-        if (heldOpen == openId && heldEpoch == epoch) return
-        if (failedOpen == openId && failedEpoch == epoch && session.elapsedMs() < failedAt + 5_000L) return
-        if (list.isEmpty()) return
-        val ok = session.configure(list, openedAt)
+        if (appliedOpen == openId && appliedEpoch == epoch) return false
+        if (heldOpen == openId && heldEpoch == epoch) return false
+        val sameFailure = failedOpen == openId && failedEpoch == epoch
+        if (sameFailure && failCount >= CONFIGURE_TRIES) return false
+        if (sameFailure && session.elapsedMs() < failedAt + 5_000L) return false
+        if (list.isEmpty()) return false
+        val ok = session.configure(list, openedAt, serial, memory)
         val nowEpoch = synchronized(lock) { deviceEpoch }
-        if (nowEpoch != epoch) return
+        if (nowEpoch != epoch) return true
         if (ok) {
             appliedEpoch = epoch
             appliedOpen = openId
+            failCount = 0
         } else if (session.lastRefused()) {
             heldEpoch = epoch
             heldOpen = openId
         } else {
+            failCount = if (sameFailure) failCount + 1 else 1
             failedEpoch = epoch
             failedOpen = openId
             failedAt = session.elapsedMs()
         }
+        return true
     }
 }
 
@@ -554,12 +1178,23 @@ internal class ModuleDevices {
 internal class EbyteReader(
     private val context: Context,
     private val onRange: (ModuleRange) -> Unit,
+    private val onNote: (ModuleNote) -> Unit = {},
+    private val onNotice: (String) -> Unit = {},
+    private val onAsk: () -> Unit = {},
+    private val memory: ModuleMemory = PrefsMemory(context),
 ) {
     private val usb = context.getSystemService(UsbManager::class.java)
     private val wake = Object()
+    private val noteLock = Any()
     private val gate = ModuleGate(loadKnown())
     private val moduleDevices = ModuleDevices()
     private var openSerial = 0L
+    private var setId: String? = null
+    private var activeSerial = ""
+    private var anchorWatch: AnchorWatch? = null
+    private var notedStop = false
+    @Volatile private var baseLive = false
+    @Volatile private var restoring = false
     @Volatile private var stopped = false
     @Volatile private var connection: UsbDeviceConnection? = null
     private var thread: Thread? = null
@@ -608,19 +1243,31 @@ internal class EbyteReader(
 
     fun stop() {
         stopped = true
-        closePort()
         synchronized(wake) { wake.notifyAll() }
         try {
             context.unregisterReceiver(receiver)
         } catch (_: Throwable) {
         }
-        thread?.join(1_000L)
+        thread?.join(20_000L)
+        if (baseLive) noteStop(null, false)
+        closePort()
         thread = null
     }
 
     /** Tag list for the next configure. The uwb-module thread performs the write. */
-    fun setDevices(devices: List<String>) {
+    fun setDevices(devices: List<String>, id: String? = null) {
+        if (id != null) setId = id
         moduleDevices.setDevices(devices)
+        synchronized(wake) { wake.notifyAll() }
+    }
+
+    /** Lab default for a base whose own address was not saved. The next configure may write. */
+    fun saveOwnAddress(hex: String) {
+        val serial = activeSerial
+        if (serial.isEmpty()) return
+        val profile = RestoreProfile(ModuleRole.TAG, hex.uppercase(), WALKER_SOURCE, OPERATING_RN, OPERATING_INTV_MS)
+        memory.saveProfile(serial, profile)
+        moduleDevices.retry()
         synchronized(wake) { wake.notifyAll() }
     }
 
@@ -713,21 +1360,38 @@ internal class EbyteReader(
             setLineCoding(conn, ends.control)
             val port = UsbModulePort(conn, ends.inn, ends.out)
             val openedAt = SystemClock.elapsedRealtime()
-            val session = ModuleSession(port, onRange)
+            val session = ModuleSession(port, ::deliverRange)
+            session.halt = { stopped && !restoring }
+            session.setId = setId
             if (!session.handshake(openedAt)) return false
+            activeSerial = serialOf(device)
+            if (memory.needsRestore(activeSerial)) onNotice(moduleNeedsRestoreMessage())
             val openId = ++openSerial
             val buf = ByteArray(512)
-            while (!stopped && offered == device) {
-                moduleDevices.applyDevices(session, openedAt, openId)
-                if (stopped || offered != device) break
+            while (!stopped && offered == device && connection != null) {
+                session.setId = setId
+                if (moduleDevices.applyDevices(session, openedAt, openId, activeSerial, memory)) {
+                    val result = session.lastDetail()
+                    if (result != null) handleConfigure(result)
+                }
+                val due = anchorWatch?.due(SystemClock.elapsedRealtime())
+                if (due != null) onNotice(due)
+                if (stopped || offered != device || connection == null) break
                 val n = conn.bulkTransfer(ends.inn, buf, buf.size, 200)
                 if (n <= 0) continue
                 session.accept(buf.copyOf(n), openedAt)
+            }
+            if (stopped && connection != null && baseLive) {
+                restoring = true
+                val result = session.restore(memory.profile(activeSerial), openedAt, RESTORE_LIMIT_MS)
+                restoring = false
+                noteStop(result.readBack, result.ok)
             }
             return true
         } catch (_: Throwable) {
             return false
         } finally {
+            if (baseLive) noteStop(null, false)
             for (iface in claimed) {
                 try {
                     conn.releaseInterface(iface)
@@ -735,6 +1399,56 @@ internal class EbyteReader(
                 }
             }
             closePort()
+        }
+    }
+
+    private fun deliverRange(range: ModuleRange) {
+        anchorWatch?.onRange(range.address)
+        onRange(range)
+    }
+
+    private fun handleConfigure(result: ConfigureResult) {
+        onNote(
+            ModuleNote(
+                phase = "start",
+                serial = activeSerial,
+                version = result.read?.version,
+                fieldsRead = result.read?.let { storedText(it) },
+                fieldsWritten = if (result.written.isEmpty()) "none" else result.written.joinToString(" "),
+                readBack = result.readBack?.let { storedText(it) },
+                result = result.label,
+                profileSaved = result.profileSaved,
+                setId = setId,
+            ),
+        )
+        noticeFor(result)?.let { onNotice(it) }
+        if (result.askOwnAddress) onAsk()
+        if (result.ok || result.resetDone) {
+            baseLive = true
+            if (result.ok) {
+                anchorWatch = AnchorWatch(result.anchors, SystemClock.elapsedRealtime() + ANCHOR_WAIT_MS)
+            }
+        }
+    }
+
+    private fun noteStop(readBack: StoredModule?, ok: Boolean) {
+        synchronized(noteLock) {
+            if (notedStop) return
+            notedStop = true
+            val needs = !ok
+            if (activeSerial.isNotEmpty()) memory.setNeedsRestore(activeSerial, needs)
+            onNote(
+                ModuleNote(
+                    phase = "stop",
+                    serial = activeSerial,
+                    readBack = readBack?.let { storedText(it) },
+                    result = if (ok) "restored" else "restore-failed",
+                    needsRestore = needs,
+                    setId = setId,
+                ),
+            )
+            if (needs) onNotice(moduleRestoreFailedMessage())
+            baseLive = false
         }
     }
 

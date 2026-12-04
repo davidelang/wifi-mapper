@@ -693,3 +693,9 @@
 - Approved plan: sandbox/plans/uwb-live-range-expiry-20261204-1143-plan.md
 - Work: the 500 ms position tick drops a live range older than two seconds and offers what remains, including an empty pack. A GPS fix, phone-UWB sighting, Ebyte line, or manual anchor that finds no open segment is the seq on the next pose or breadcrumb that opens the segment. A later anchor fills from the record after that pose. An ARCore generation change in a camera sample is a section break, so a breadcrumb does not cross it.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Start and restore the walker's Ebyte module
+
+- Approved plan: sandbox/plans/ebyte-walk-module-20261204-1416-plan.md
+- Work: read the attached module before writing, save a restore profile by USB serial, set role 1 and source 0001 for one to five venue anchors, and restore the module before the port closes when the walk stops.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
