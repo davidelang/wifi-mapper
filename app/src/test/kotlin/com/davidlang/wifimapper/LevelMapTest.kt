@@ -1373,6 +1373,22 @@ class LevelMapTest {
     }
 
     @Test
+    fun exampleVenueFileParsesAndRangesThePlaceholderAddresses() {
+        val text = repoFile("docs/examples/venue-example.json").readText()
+        val doc = VenueDoc.parse(text)
+        assertEquals("example-hall", doc.id)
+        val module = doc.map.entries.single { it.uwb == "ebyte:10ab" }
+        assertTrue(module.id.isNotEmpty())
+        assertTrue(module.kind.isNotEmpty())
+        assertTrue(module.x.isFinite() && module.y.isFinite())
+        assertTrue(module.sigmaH >= 0.0)
+        assertEquals(module.x to module.y, rangedUwb(doc.map, "ebyte:10ab"))
+        val phone = doc.map.entries.single { it.uwb.equals("c0de", true) }
+        assertEquals(phone.x to phone.y, rangedUwb(doc.map, "C0DE"))
+        assertNull(rangedUwb(doc.map, "ebyte:10ff"))
+    }
+
+    @Test
     fun venueFitUsesPinsAndGpsNotSavedEstimates() {
         val query = strong()
         val venueLines = heardPin(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
@@ -2299,5 +2315,14 @@ class LevelMapTest {
         assertNotNull(fit)
         assertEquals(-5.0, fit!!.tx, 0.05)
         assertEquals(-2.0, fit.ty, 0.05)
+    }
+
+    private fun repoFile(name: String): File {
+        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (true) {
+            val candidate = File(dir, name)
+            if (candidate.isFile) return candidate
+            dir = dir.parentFile ?: return File(name)
+        }
     }
 }

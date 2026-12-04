@@ -1,0 +1,55 @@
+{
+  "id": "example-hall",
+  "level": "example-level",
+  "name": "Example hall",
+  "saved_ms": 1609459200000,
+  "source": "example",
+  "ssids": [
+    "ExampleNet"
+  ],
+  "entries": [
+    {
+      "id": "example-module",
+      "map_id": "example-floor",
+      "name": "Example module",
+      "x": 1.5,
+      "y": 2.5,
+      "sigma_h": 0.5,
+      "kind": "surveyed",
+      "uwb": "ebyte:10ab"
+    },
+    {
+      "id": "example-phone",
+      "map_id": "example-floor",
+      "name": "Example phone",
+      "x": 4.0,
+      "y": 8.0,
+      "sigma_h": 1.0,
+      "kind": "measured",
+      "uwb": "c0de"
+    },
+    {
+      "id": "example-radio",
+      "map_id": "example-floor",
+      "name": "Example radio",
+      "x": 3.0,
+      "y": 6.0,
+      "sigma_h": 1.5,
+      "kind": "estimated",
+      "bssid": "02:11:22:33:44:55",
+      "ssids": [
+        "ExampleNet"
+      ]
+    },
+    {
+      "id": "example-plan",
+      "map_id": "example-floor",
+      "name": "Example plan",
+      "x": 9.0,
+      "y": 5.0,
+      "sigma_h": 2.0,
+      "kind": "planned",
+      "uwb": "ebyte:10ff"
+    }
+  ]
+}

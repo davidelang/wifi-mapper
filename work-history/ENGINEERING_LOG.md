@@ -681,3 +681,9 @@
 - Review sandbox/connect/uwb-support/dispatch/coder/20261204-101724-IMPLEMENT/review-1.md on sandbox/plans/uwb-record-policy-20261204-0927-plan.md
 - A new walk resets the pose policy and the last good pose, so still, distance, and the previous pose do not carry into it.
 - An empty live-range pack replaces the native offer, so a removed or expired range leaves it. The packed stride stays four doubles.
+
+## 2026-12-04 - Example venue file
+
+- Approved plan: sandbox/plans/venue-example-20261204-1118-plan.md
+- Work: add a placeholder entries venue example and sidecar, and document that example and the entries schema in the file-format notes. The real venue file stays outside the repo.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
