@@ -961,6 +961,11 @@ int main(int argc, char **argv) {
             }
             expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "anchor pose is published over an AR pose");
         }
+        expect(walk_pos_anchor_count() == 2, "two ranges stay in the offer");
+        walk_pos_anchor_clear();
+        expect(walk_pos_anchor_count() == 0, "an empty offer drops every range");
+        walk_pos_anchor_offer(anchors, 2);
+        expect(walk_pos_anchor_count() == 2, "a later offer fills the empty offer");
         walk_pos_anchor_stop();
     }
     free(file);

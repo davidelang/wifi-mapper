@@ -206,6 +206,23 @@ class PoseRecordTest {
         assertEquals(1, still.onFloor(at(S + 3 * TENTH, 0.1)).size)
     }
 
+    @Test
+    fun resetDropsThePreviousStillDistanceAndLastPose() {
+        val policy = policy()
+        policy.onAccel(0L, 0.0, 0.0, 9.8)
+        policy.onCamera(at(0L, 0.0))
+        policy.onAccel(S, 0.0, 0.0, 9.8)
+        assertEquals(1, policy.onCamera(at(S, 0.0)).size)
+        assertTrue(policy.stillNow())
+        policy.reset()
+        assertFalse(policy.stillNow())
+        val next = policy.onCamera(at(S + 30 * S, 20.0))
+        assertEquals(1, next.size)
+        assertEquals(PoseSlot.CURRENT, next[0].slot)
+        assertNull(next[0].breadcrumb)
+        assertTrue(policy.onCamera(at(S + 30 * S + TENTH, 20.25)).isEmpty())
+    }
+
     private fun policy() = PoseRecordPolicy { PoseRecordSettings() }
 
     private fun at(

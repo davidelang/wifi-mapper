@@ -952,6 +952,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     fun start(options: SessionOptions) {
         val gen = synchronized(sleepLock) {
             if (running) return
+            posePolicy.reset()
+            lastGoodFix = null
             running = true
             generation += 1
             generation
@@ -1171,6 +1173,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             running = false
             generation += 1
             sleepLock.notifyAll()
+            posePolicy.reset()
+            lastGoodFix = null
         }
         recorder.wakeLldp()
         main.removeCallbacks(positionTick)
@@ -1459,9 +1463,16 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     private fun recordCamera(fix: ArFix) {
-        val writes = posePolicy.onCamera(poseSample(fix))
-        storePoseWrites(writes, fix)
-        if (fix.tracking == "TRACKING") lastGoodFix = fix
+        val pending = synchronized(sleepLock) {
+            if (!running) return
+            val walk = generation
+            val writes = posePolicy.onCamera(poseSample(fix))
+            val previous = lastGoodFix
+            if (fix.tracking == "TRACKING") lastGoodFix = fix
+            Triple(writes, previous, walk)
+        }
+        if (pending.third != generation) return
+        storePoseWrites(pending.first, fix, pending.second)
     }
 
     private fun recordFloorChange() {
@@ -1477,9 +1488,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         storePoseWrites(posePolicy.onAnchor(poseSample(fix), sourceM, timingErrorS, speedMps), fix)
     }
 
-    private fun storePoseWrites(writes: List<PoseWrite>, current: ArFix) {
+    private fun storePoseWrites(writes: List<PoseWrite>, current: ArFix, lastGood: ArFix? = null) {
         for (write in writes) {
-            val fix = if (write.slot == PoseSlot.LAST_GOOD) lastGoodFix ?: continue else current
+            val fix = if (write.slot == PoseSlot.LAST_GOOD) lastGood ?: continue else current
             val crumb = write.breadcrumb
             if (crumb != null) {
                 writeLine {

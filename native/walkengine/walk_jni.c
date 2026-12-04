@@ -353,12 +353,24 @@ JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_offerAnchorPose(JNIE
     jdouble *raw;
     int n;
     (void)cls;
-    if (packed == NULL) return;
+    if (packed == NULL) {
+        walk_pos_anchor_clear();
+        return;
+    }
     n = (*env)->GetArrayLength(env, packed) / 4;
-    if (n <= 0) return;
+    if (n <= 0) {
+        walk_pos_anchor_clear();
+        return;
+    }
     raw = (*env)->GetDoubleArrayElements(env, packed, NULL);
     walk_pos_anchor_offer(raw, n);
     (*env)->ReleaseDoubleArrayElements(env, packed, raw, JNI_ABORT);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_anchorOfferCount(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    return walk_pos_anchor_count();
 }
 
 JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_refilterOpen(JNIEnv *env, jclass cls, jint count) {

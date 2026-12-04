@@ -675,3 +675,9 @@
 - Approved plan: sandbox/plans/uwb-record-policy-20261204-0927-plan.md
 - Work: store an ARCore pose only at a significant point, store the net change as a breadcrumb, and keep a debug setting that stores every camera frame. During the walk the position file is append-only except a back-fill of the current unanchored segment. A live range leaves the offer when a newer range for that target arrives or when it is older than two seconds.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Pose record review fix
+
+- Review sandbox/connect/uwb-support/dispatch/coder/20261204-101724-IMPLEMENT/review-1.md on sandbox/plans/uwb-record-policy-20261204-0927-plan.md
+- A new walk resets the pose policy and the last good pose, so still, distance, and the previous pose do not carry into it.
+- An empty live-range pack replaces the native offer, so a removed or expired range leaves it. The packed stride stays four doubles.

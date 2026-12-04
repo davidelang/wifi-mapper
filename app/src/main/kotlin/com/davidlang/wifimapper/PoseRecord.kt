@@ -97,6 +97,21 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
 
     fun stillNow(): Boolean = synchronized(lock) { still }
 
+    /** The next walk starts with no still, distance, or last pose. */
+    fun reset() = synchronized(lock) {
+        poses.clear()
+        accel.clear()
+        origin = null
+        lastTracking = null
+        wasTracking = false
+        distanceM = 0.0
+        broken = false
+        still = false
+        stillX = 0.0
+        stillZ = 0.0
+        recentSpeed = 0.0
+    }
+
     fun onAccel(timeNs: Long, x: Double, y: Double, z: Double) = synchronized(lock) {
         if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return
         accel.addLast(Accel(timeNs, hypot(x, hypot(y, z))))

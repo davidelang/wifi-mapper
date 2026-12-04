@@ -118,6 +118,9 @@ int walk_anchor_pose_solve(const double *packed, int n, double *x_out, double *y
 void walk_pos_anchor_start(void);
 void walk_pos_anchor_stop(void);
 void walk_pos_anchor_offer(const double *packed, int n);
+/* Drop every range from the live offer. Does not start the pose thread. */
+void walk_pos_anchor_clear(void);
+int walk_pos_anchor_count(void);
 
 typedef struct Refilter Refilter;
 int walk_refilter_open(Refilter **out, int count);

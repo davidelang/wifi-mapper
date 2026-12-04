@@ -55,6 +55,8 @@ object Engine {
     ): Int
 
     @JvmStatic external fun offerAnchorPose(packed: DoubleArray)
+
+    @JvmStatic external fun anchorOfferCount(): Int
     @JvmStatic external fun refilterOpen(count: Int): Long
     @JvmStatic external fun refilterStep(handle: Long, budgetMs: Int, out: IntArray): Int
     @JvmStatic external fun refilterClose(handle: Long)

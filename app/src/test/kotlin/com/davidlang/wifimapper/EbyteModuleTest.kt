@@ -1,5 +1,6 @@
 package com.davidlang.wifimapper
 
+import com.davidlang.walkformat.Engine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -299,6 +300,32 @@ class EbyteModuleTest {
             assertFalse(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
             assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
             recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun anEmptyPackDropsTheNativeOffer() {
+        val root = TestTemp.create("uwb-offer-empty")
+        try {
+            val recorder = anchoredRecorder(root)
+            recorder.venueForLevel = { twoPeers() }
+            recorder.addUwb(Clocks(1, 0L), UwbSighting(address = "peer-1", distanceM = 3.0))
+            assertEquals(4, recorder.lastAnchorOffer.size)
+            assertEquals(1, Engine.anchorOfferCount())
+            recorder.addUwb(Clocks(2, 1_000L), UwbSighting(address = "peer-1", distanceM = null))
+            assertEquals(0, recorder.lastAnchorOffer.size)
+            assertEquals(0, Engine.anchorOfferCount())
+            val later = WalkConstants.SOURCE_MAX_AGE_NS / 1000L + 1L
+            recorder.addUwb(Clocks(3, 0L), UwbSighting(address = "peer-1", distanceM = 3.0))
+            recorder.addUwb(Clocks(4, later), UwbSighting(address = "peer-2", distanceM = null))
+            assertEquals(0, recorder.lastAnchorOffer.size)
+            assertEquals(0, Engine.anchorOfferCount())
+            recorder.addUwb(Clocks(5, later), UwbSighting(address = "peer-2", distanceM = 5.0))
+            assertEquals(1, Engine.anchorOfferCount())
+            recorder.close()
+            assertEquals(0, Engine.anchorOfferCount())
         } finally {
             root.deleteRecursively()
         }

@@ -1906,6 +1906,7 @@ class WalkRecorder(
         anchorWifi.clear()
         anchorUwb.clear()
         lastAnchorOffer = DoubleArray(0)
+        com.davidlang.walkformat.Engine.offerAnchorPose(lastAnchorOffer)
     }
 
     private fun MutableMap<String, LiveRange>.dropOlderThan(nowNs: Long) {
@@ -1919,7 +1920,7 @@ class WalkRecorder(
     /**
      * A null list keeps that source. A newer range for the same target replaces the previous one.
      * A range older than [WalkConstants.SOURCE_MAX_AGE_NS] is left out of the pack.
-     * The packed array stays four doubles per range.
+     * The packed array stays four doubles per range. An empty pack still replaces the native offer.
      */
     private fun offerAnchorPose(wifi: List<BssidObs>?, uwb: List<UwbSighting>?, nowNs: Long) {
         val level = levelId
@@ -1972,7 +1973,6 @@ class WalkRecorder(
         for (range in anchorUwb.values) push(range)
         val raw = packed.toDoubleArray()
         lastAnchorOffer = raw
-        if (raw.isEmpty()) return
         com.davidlang.walkformat.Engine.offerAnchorPose(raw)
     }
 }
