@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-private val TRACK_TYPES = setOf("position", "gps", "gnss", "uwb", "uwb_range")
+private val TRACK_TYPES = setOf("position", "gps", "gnss", "uwb", "uwb_range", "breadcrumb")
 
 /** Official `.wm` plus the sibling track. Pending frames stay off disk until [sync]. */
 class WalkSession(val file: File, val trackFile: File) {
@@ -21,6 +21,12 @@ class WalkSession(val file: File, val trackFile: File) {
     var fsyncOn: Boolean = true
 
     fun pendingCount(): Int = official.pendingCount() + track.pendingCount()
+
+    /** File offset of the last track record, the start of that frame. */
+    fun trackRecordOffset(): Long = track.lastRecordOffset()
+
+    /** Fill [segment_anchor] on the current unanchored segment. The end-offset slots are not moved. */
+    fun fillTrack(offset: Long, anchorSeq: Int) = track.fillSegment(offset, anchorSeq)
 
     fun append(line: RecordedLine, extras: Map<String, Any?> = emptyMap()) {
         val values = line.toWalkMap()

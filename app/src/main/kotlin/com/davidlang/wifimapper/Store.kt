@@ -286,7 +286,10 @@ class WalkRecorder(
         venueStamp: VenueStamp? = null,
     ) {
         catalog.add(id, label)
-        if (levelId != id) clearAnchorSources()
+        if (levelId != id) {
+            clearAnchorSources()
+            resetSegment()
+        }
         levelId = id
         if (venueStamp != null) {
             venueLive = venueStamp
@@ -360,6 +363,7 @@ class WalkRecorder(
         pauseBle.clear()
         anchorByGeneration.clear()
         clearAnchorSources()
+        resetSegment()
         stopRun.clear()
         sinceMove.clear()
         uwbAccept = false
@@ -448,6 +452,7 @@ class WalkRecorder(
         anchoredGeneration = null
         trail.clear()
         clearAnchorSources()
+        resetSegment()
         stopRun.clear()
         sinceMove.clear()
         pendingStop = null
@@ -604,7 +609,7 @@ class WalkRecorder(
             obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
         }))
         while (scanLog.size > 8) scanLog.removeFirst()
-        offerAnchorPose(held.bssids, null)
+        offerAnchorPose(held.bssids, null, held.clocks.monoUs * 1_000L)
         return written
     }
 
@@ -639,9 +644,16 @@ class WalkRecorder(
     }
 
     @Synchronized
-    fun addPosition(clocks: Clocks, location: LocationSnapshot?): Int {
+    fun addPosition(clocks: Clocks, location: LocationSnapshot?, uncertaintyM: Double? = null): Int {
         check(session != null) { "no open run" }
-        return append("position", clocks, location = location)
+        return append("position", clocks, location = location, uncertaintyM = uncertaintyM)
+    }
+
+    /** Net change since the previous record. Not an absolute pose. */
+    @Synchronized
+    fun addBreadcrumb(clocks: Clocks, breadcrumb: Breadcrumb): Int {
+        check(session != null) { "no open run" }
+        return append("breadcrumb", clocks, breadcrumb = breadcrumb)
     }
 
     /** One GPS provider fix. The record holds that fix and not an ARCore pose. */
@@ -815,7 +827,7 @@ class WalkRecorder(
         check(session != null) { "no open run" }
         if (staged != null && uwbAccept) uwbSeen += sighting.address
         val written = append("uwb", clocks, uwbResult = sighting)
-        offerAnchorPose(null, listOf(sighting))
+        offerAnchorPose(null, listOf(sighting), clocks.monoUs * 1_000L)
         return written
     }
 
@@ -1191,6 +1203,7 @@ class WalkRecorder(
             pauseBle.clear()
             anchorByGeneration.clear()
             clearAnchorSources()
+            resetSegment()
             stopRun.clear()
             sinceMove.clear()
             uwbAccept = false
@@ -1299,6 +1312,8 @@ class WalkRecorder(
         sourceRun: String? = null,
         markSource: String? = null,
         nfcUid: String? = null,
+        breadcrumb: Breadcrumb? = null,
+        uncertaintyM: Double? = null,
     ): Int {
         val session = checkNotNull(this.session)
         val level = levelOverride ?: checkNotNull(levelId)
@@ -1320,6 +1335,21 @@ class WalkRecorder(
         } else {
             seq += 1
             seq
+        }
+        if (type == "position" || type == "breadcrumb") {
+            val generation = stamped?.arcore?.generation
+            if (generation != null && generation != segmentGeneration) {
+                segmentGeneration = generation
+                segmentAnchored = false
+                segmentAnchorSeq = 0
+                segmentStartSeq = -1
+                segmentStartOffset = -1L
+            }
+        }
+        val anchorStamp = if (type == "position" || type == "breadcrumb") {
+            if (segmentAnchored && segmentAnchorSeq > 0) segmentAnchorSeq else 0
+        } else {
+            null
         }
         val line = RecordedLine(
             seq = lineSeq,
@@ -1403,6 +1433,9 @@ class WalkRecorder(
             stopRho = if (type == "scan") pendingStop?.rho else null,
             stopSource = if (type == "scan") pendingStop?.source else null,
             stopSpanS = if (type == "scan") pendingStop?.spanS else null,
+            breadcrumb = if (type == "breadcrumb") breadcrumb else null,
+            segmentAnchor = anchorStamp,
+            uncertaintyM = if (type == "position") uncertaintyM else null,
         )
         pendingStop = null
         val graded = if (type == "scan") {
@@ -1438,6 +1471,13 @@ class WalkRecorder(
             attemptsWriter!!.append(type, graded.toWalkMap())
         } else {
             session.append(graded, extras)
+        }
+        if ((type == "position" || type == "breadcrumb") && !segmentAnchored && segmentStartSeq < 0) {
+            segmentStartSeq = lineSeq
+            segmentStartOffset = session.trackRecordOffset()
+        }
+        if (type == "gps" || type == "uwb" || type == "uwb_range" || type == "anchor") {
+            fillOpenSegment(lineSeq)
         }
         if (type == "lldp") noteLldp(graded)
         if (type != "level" && originToWrite == level && originNoted.add(level)) {
@@ -1824,57 +1864,115 @@ class WalkRecorder(
         val recordSeq: Int,
     )
 
-    private var anchorWifi: List<BssidObs> = emptyList()
-    private var anchorUwb: List<UwbSighting> = emptyList()
+    private data class LiveRange(val x: Double, val y: Double, val range: Double, val sigma: Double, val atNs: Long)
+
+    /** One live range per Wi-Fi BSSID. Written only by [offerAnchorPose]. */
+    private val anchorWifi = LinkedHashMap<String, LiveRange>()
+
+    /** One live range per phone-UWB address. Written only by [offerAnchorPose]. */
+    private val anchorUwb = LinkedHashMap<String, LiveRange>()
 
     /** The last array passed to the live anchor. A phone-UWB offer and a scan offer share it. */
     internal var lastAnchorOffer: DoubleArray = DoubleArray(0)
         private set
 
+    private var segmentGeneration: Int? = null
+    private var segmentAnchored = false
+    private var segmentAnchorSeq = 0
+    private var segmentStartSeq = -1
+    private var segmentStartOffset = -1L
+
+    private fun resetSegment() {
+        segmentGeneration = null
+        segmentAnchored = false
+        segmentAnchorSeq = 0
+        segmentStartSeq = -1
+        segmentStartOffset = -1L
+    }
+
+    /** Fill the current unanchored segment in place, then later records of that segment carry the seq. */
+    private fun fillOpenSegment(anchorSeq: Int) {
+        val offset = segmentStartOffset
+        val open = session
+        if (segmentAnchored || open == null || offset < 0L || anchorSeq <= 0) return
+        open.fillTrack(offset, anchorSeq)
+        segmentAnchored = true
+        segmentAnchorSeq = anchorSeq
+        segmentStartSeq = -1
+        segmentStartOffset = -1L
+    }
+
     private fun clearAnchorSources() {
-        anchorWifi = emptyList()
-        anchorUwb = emptyList()
+        anchorWifi.clear()
+        anchorUwb.clear()
         lastAnchorOffer = DoubleArray(0)
     }
 
-    /**
-     * A null list keeps that source. The scan replaces Wi-Fi ranges and the sighting replaces
-     * phone-UWB ranges. Neither call drops the other source. The native offer still replaces
-     * its array, so this passes the union.
-     */
-    private fun offerAnchorPose(wifi: List<BssidObs>?, uwb: List<UwbSighting>?) {
-        if (wifi != null) anchorWifi = wifi
-        if (uwb != null) anchorUwb = uwb
-        val level = levelId ?: return
-        val venue = venueForLevel(level)
-        val packed = ArrayList<Double>((anchorWifi.size + anchorUwb.size) * 4)
-        fun push(x: Double, y: Double, range: Double, sigma: Double) {
-            if (!x.isFinite() || !y.isFinite() || !range.isFinite() || range <= 0.0) return
-            val err = if (sigma.isFinite() && sigma > 0.0) sigma else range
-            packed.add(x)
-            packed.add(y)
-            packed.add(range)
-            packed.add(err)
+    private fun MutableMap<String, LiveRange>.dropOlderThan(nowNs: Long) {
+        val dead = ArrayList<String>()
+        for ((key, range) in this) {
+            if (nowNs - range.atNs > WalkConstants.SOURCE_MAX_AGE_NS) dead.add(key)
         }
-        for (obs in anchorWifi) {
-            val radio = rangedRadio(venue, obs.bssid) ?: continue
-            val rtt = obs.rtt
-            val distance = rtt?.distanceM
-            if (distance != null && distance > 0.0) {
-                push(radio.x, radio.y, distance, rtt.distanceStddevM ?: 1.0)
-            } else if (obs.rssi < 0) {
-                val d = Math.pow(10.0, (-40.0 - obs.rssi) / 20.0)
-                push(radio.x, radio.y, d, maxOf(d, 5.0))
+        for (key in dead) remove(key)
+    }
+
+    /**
+     * A null list keeps that source. A newer range for the same target replaces the previous one.
+     * A range older than [WalkConstants.SOURCE_MAX_AGE_NS] is left out of the pack.
+     * The packed array stays four doubles per range.
+     */
+    private fun offerAnchorPose(wifi: List<BssidObs>?, uwb: List<UwbSighting>?, nowNs: Long) {
+        val level = levelId
+        val venue = if (level != null) venueForLevel(level) else null
+        if (wifi != null && venue != null) {
+            for (obs in wifi) {
+                val key = obs.bssid.lowercase()
+                val radio = rangedRadio(venue, obs.bssid)
+                val rtt = obs.rtt
+                val distance = rtt?.distanceM
+                val range = when {
+                    radio == null -> null
+                    distance != null && distance > 0.0 -> LiveRange(radio.x, radio.y, distance, rtt.distanceStddevM ?: 1.0, nowNs)
+                    obs.rssi < 0 -> {
+                        val d = Math.pow(10.0, (-40.0 - obs.rssi) / 20.0)
+                        LiveRange(radio.x, radio.y, d, maxOf(d, 5.0), nowNs)
+                    }
+                    else -> null
+                }
+                if (range != null && range.x.isFinite() && range.y.isFinite() && range.range > 0.0) {
+                    val err = if (range.sigma.isFinite() && range.sigma > 0.0) range.sigma else range.range
+                    anchorWifi[key] = range.copy(sigma = err)
+                } else {
+                    anchorWifi.remove(key)
+                }
             }
         }
-        for (sight in anchorUwb) {
-            val distance = sight.distanceM ?: continue
-            val at = rangedUwb(venue, sight.address) ?: continue
-            push(at.first, at.second, distance, 0.3)
+        if (uwb != null && venue != null) {
+            for (sight in uwb) {
+                val key = sight.address
+                val distance = sight.distanceM
+                val at = if (distance != null) rangedUwb(venue, sight.address) else null
+                if (distance != null && distance > 0.0 && at != null && at.first.isFinite() && at.second.isFinite()) {
+                    anchorUwb[key] = LiveRange(at.first, at.second, distance, 0.3, nowNs)
+                } else if (key.isNotEmpty()) {
+                    anchorUwb.remove(key)
+                }
+            }
         }
-        if (packed.isEmpty()) return
+        anchorWifi.dropOlderThan(nowNs)
+        anchorUwb.dropOlderThan(nowNs)
+        val packed = ArrayList<Double>((anchorWifi.size + anchorUwb.size) * 4)
+        fun push(range: LiveRange) {
+            packed.add(range.x)
+            packed.add(range.y)
+            packed.add(range.range)
+            packed.add(range.sigma)
+        }
+        for (range in anchorWifi.values) push(range)
+        for (range in anchorUwb.values) push(range)
         val raw = packed.toDoubleArray()
         lastAnchorOffer = raw
+        if (raw.isEmpty()) return
         com.davidlang.walkformat.Engine.offerAnchorPose(raw)
     }
 }

@@ -669,3 +669,9 @@
 - Approved plan: sandbox/plans/uwb-configure-backoff-20261203-1331-plan.md
 - Work: a configure that fails for a reason other than a refusal waits 5 seconds before the next try on that open, and a missing AT+RESET reply leaves AT mode.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Pose records during a walk
+
+- Approved plan: sandbox/plans/uwb-record-policy-20261204-0927-plan.md
+- Work: store an ARCore pose only at a significant point, store the net change as a breadcrumb, and keep a debug setting that stores every camera frame. During the walk the position file is append-only except a back-fill of the current unanchored segment. A live range leaves the offer when a newer range for that target arrives or when it is older than two seconds.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

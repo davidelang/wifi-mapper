@@ -432,6 +432,8 @@ static vector<Line> prepare_lines(vector<Line> lines, const vector<Line> *raw) {
 }
 
 static int solve_prepared(const vector<Line> &lines, const std::map<string, Venue> &venues, const Settings &settings, const Val *root, uint8_t **out, int *out_len) {
+    AnchorBatch batch(lines);
+    (void)batch;
     bool ok = false;
     string mode = gets(root, "mode", &ok);
     if (mode == "touched") {
@@ -481,6 +483,7 @@ extern "C" void walk_place_unbind(void *walk) {
         g_lines.erase(key);
         g_keep.erase(key);
         g_live_at.erase(key);
+        anchor_index_clear_live();
     }
 }
 
@@ -519,6 +522,7 @@ extern "C" void walk_place_note(void *walk, const char *type, const uint8_t *bag
     Line line = line_from_val(val, type);
     val_free(val);
     std::lock_guard<std::mutex> lock(g_mu);
+    remember_for_anchor(line);
     auto it = g_walk_path.find(walk);
     if (it == g_walk_path.end()) return;
     const string &path = it->second;

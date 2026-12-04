@@ -2120,6 +2120,7 @@ class WalkCodecTest {
                 "run",
                 "level",
                 "position",
+                "breadcrumb",
                 "gnss",
                 "rtcm",
                 "gps",
@@ -2188,6 +2189,7 @@ class WalkCodecTest {
             altitudeM = 3.0,
         )
         h.recorder.addPosition(clocks(), trailLocation())
+        h.recorder.addBreadcrumb(clocks(), Breadcrumb(0.4, 0.1, 0.0, 0.2, 1_000_000_000L, 0.05))
         val gnssSat = sat(1, true).copy(adrM = 12.5, adrUncertaintyM = 0.02, carrierHz = 1_575_420_000.0)
         h.recorder.addGnss(clocks(), GnssFix(1_000L, -2_000L, 0.5, linkedMapOf("gps" to listOf(gnssSat))))
         h.recorder.addRtcm(clocks(), 1_700_000_000_000L, 0L, "d300", null, "gps")

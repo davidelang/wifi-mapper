@@ -356,6 +356,36 @@ private const val UWB_AZIMUTH_IN_RADIANS = false
 
 data class NanSighting(val address: String, val distanceM: Double? = null, val rssi: Int? = null)
 
+/** Net change since the previous record. A position line stays an absolute pose. */
+data class Breadcrumb(
+    val dxM: Double,
+    val dyM: Double,
+    val dzM: Double,
+    val headingChangeRad: Double,
+    val elapsedNs: Long,
+    val uncertaintyM: Double,
+) {
+    fun write(o: JSONObject) {
+        o.put("dx_m", dxM)
+        o.put("dy_m", dyM)
+        o.put("dz_m", dzM)
+        o.put("heading_change_rad", headingChangeRad)
+        o.put("elapsed_ns", elapsedNs)
+        o.put("uncertainty_m", uncertaintyM)
+    }
+
+    companion object {
+        fun parse(o: JSONObject): Breadcrumb = Breadcrumb(
+            dxM = o.optDouble("dx_m", 0.0),
+            dyM = o.optDouble("dy_m", 0.0),
+            dzM = o.optDouble("dz_m", 0.0),
+            headingChangeRad = o.optDouble("heading_change_rad", 0.0),
+            elapsedNs = o.optLong("elapsed_ns", 0L),
+            uncertaintyM = o.optDouble("uncertainty_m", 0.0),
+        )
+    }
+}
+
 data class LocationSnapshot(
     val gps: Fix? = null,
     val network: Fix? = null,
@@ -476,6 +506,9 @@ data class RecordedLine(
     val durationUs: Long? = null,
     val dropped: Int? = null,
     val mapId: String? = null,
+    val breadcrumb: Breadcrumb? = null,
+    val segmentAnchor: Int? = null,
+    val uncertaintyM: Double? = null,
 ) {
     /** Field values for the native writer. This does not go through [toJson]. */
     fun toWalkMap(): LinkedHashMap<String, Any?> {
@@ -599,6 +632,9 @@ data class RecordedLine(
             o.putValue("error", rtcmError)
             o.putValue("gga", rtcmGga)
         }
+        if (type == "breadcrumb" && breadcrumb != null) breadcrumb.write(o)
+        o.putValue("segment_anchor", segmentAnchor)
+        o.putValue("uncertainty_m", uncertaintyM)
         return jsonToMap(o)
     }
 
@@ -716,6 +752,9 @@ data class RecordedLine(
                 how = if (type == "scan") o.optStringOrNull("how") else null,
                 durationUs = if (type == "scan") o.optLongOrNull("duration_us") else null,
                 dropped = if (type == "scan") o.optIntOrNull("dropped") else null,
+                breadcrumb = if (type == "breadcrumb") Breadcrumb.parse(o) else null,
+                segmentAnchor = if (o.has("segment_anchor")) o.getInt("segment_anchor") else null,
+                uncertaintyM = o.optDoubleOrNull("uncertainty_m"),
             )
         }
     }

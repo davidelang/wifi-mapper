@@ -11,6 +11,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Spinner
@@ -345,6 +346,29 @@ fun addSolverSettings(context: Context, parent: LinearLayout) {
         body.addView(signedField({ WalkSettings.rssiMinDbm(context).toDouble() }, { WalkSettings.setRssiMinDbm(context, it) }))
         body.addView(caption(S("RSSI agree")))
         body.addView(placeField({ WalkSettings.rssiAgreeDb(context) }, { WalkSettings.setRssiAgreeDb(context, it) }))
+        val everyFrame = CheckBox(context)
+        everyFrame.text = S("Record every camera frame")
+        everyFrame.isChecked = WalkSettings.recordEveryFrame(context)
+        everyFrame.setOnCheckedChangeListener { _, checked -> WalkSettings.setRecordEveryFrame(context, checked) }
+        body.addView(everyFrame)
+        body.addView(caption(S("Pose distance")))
+        body.addView(placeField({ WalkSettings.poseDistanceM(context) }, { WalkSettings.setPoseDistanceM(context, it) }))
+        body.addView(caption(S("Pose elapsed")))
+        body.addView(placeField({ WalkSettings.poseElapsedS(context) }, { WalkSettings.setPoseElapsedS(context, it) }))
+        body.addView(caption(S("Heading change")))
+        body.addView(placeField({ WalkSettings.poseHeadingDeg(context) }, { WalkSettings.setPoseHeadingDeg(context, it) }))
+        body.addView(caption(S("Section jump")))
+        body.addView(placeField({ WalkSettings.sectionJumpM(context) }, { WalkSettings.setSectionJumpM(context, it) }))
+        body.addView(caption(S("Still enter")))
+        body.addView(placeField({ WalkSettings.stillEnterM(context) }, { WalkSettings.setStillEnterM(context, it) }))
+        body.addView(caption(S("Still window")))
+        body.addView(placeField({ WalkSettings.stillWindowS(context) }, { WalkSettings.setStillWindowS(context, it) }))
+        body.addView(caption(S("Still leave")))
+        body.addView(placeField({ WalkSettings.stillLeaveM(context) }, { WalkSettings.setStillLeaveM(context, it) }))
+        body.addView(caption(S("Still accel")))
+        body.addView(placeField({ WalkSettings.stillAccelStd(context) }, { WalkSettings.setStillAccelStd(context, it) }))
+        body.addView(caption(S("Uncertainty growth")))
+        body.addView(placeField({ WalkSettings.uncertaintyGrowthM(context) }, { WalkSettings.setUncertaintyGrowthM(context, it) }))
     }
 }
 

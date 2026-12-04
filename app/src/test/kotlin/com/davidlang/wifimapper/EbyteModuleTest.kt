@@ -262,6 +262,93 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun twoFreshPhoneUwbAddressesBothStayAndANewerRangeReplaces() {
+        val root = TestTemp.create("two-uwb-addresses")
+        try {
+            val recorder = anchoredRecorder(root)
+            recorder.venueForLevel = { twoPeers() }
+            recorder.addUwb(Clocks(1, 0L), UwbSighting(address = "peer-1", distanceM = 3.0))
+            recorder.addUwb(Clocks(2, 1_000L), UwbSighting(address = "peer-2", distanceM = 5.0))
+            assertEquals(8, recorder.lastAnchorOffer.size)
+            assertTrue(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
+            recorder.addUwb(Clocks(3, 2_000L), UwbSighting(address = "peer-1", distanceM = 1.5))
+            assertEquals(8, recorder.lastAnchorOffer.size)
+            assertTrue(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 1.5))
+            assertFalse(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
+            recorder.addUwb(Clocks(4, 3_000L), UwbSighting(address = "peer-2", distanceM = null))
+            assertEquals(4, recorder.lastAnchorOffer.size)
+            assertFalse(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aRangeOlderThanTheSourceAgeLeavesTheLiveOffer() {
+        val root = TestTemp.create("uwb-offer-age")
+        try {
+            val recorder = anchoredRecorder(root)
+            recorder.venueForLevel = { twoPeers() }
+            recorder.addUwb(Clocks(1, 0L), UwbSighting(address = "peer-1", distanceM = 3.0))
+            val later = WalkConstants.SOURCE_MAX_AGE_NS / 1000L + 1L
+            recorder.addUwb(Clocks(2, later), UwbSighting(address = "peer-2", distanceM = 5.0))
+            assertEquals(4, recorder.lastAnchorOffer.size)
+            assertFalse(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun anAnchorFillsOnlyTheCurrentUnanchoredSegment() {
+        val root = TestTemp.create("segment-fill")
+        try {
+            val recorder = anchoredRecorder(root)
+            val pose = ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+            val first = LocationSnapshot(arcore = ArFix("TRACKING", 1, pose), goodSource = "arcore")
+            val before = recorder.recordedLines().count { it.type == "position" || it.type == "breadcrumb" }
+            recorder.addPosition(Clocks(1, 1_000L), first)
+            recorder.addBreadcrumb(Clocks(2, 2_000L), Breadcrumb(0.4, 0.0, 0.0, 0.1, 100_000_000L, 0.0))
+            recorder.stageScan(Clocks(3, 3_000L), emptyList(), LocationSnapshot())
+            recorder.commitStaged()
+            assertEquals(before + 2, recorder.recordedLines().count { it.type == "position" || it.type == "breadcrumb" })
+            val gpsSeq = recorder.addGpsFix(
+                Clocks(4, 4_000L),
+                LocationSnapshot(gps = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 4_000L)),
+            )
+            val filled = recorder.recordedLines()
+            assertEquals(gpsSeq, filled.first { it.type == "position" }.segmentAnchor)
+            assertEquals(gpsSeq, filled.first { it.type == "breadcrumb" }.segmentAnchor)
+            recorder.addPosition(Clocks(5, 5_000L), first)
+            val secondGps = recorder.addGpsFix(
+                Clocks(6, 6_000L),
+                LocationSnapshot(gps = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 6_000L)),
+            )
+            val stayed = recorder.recordedLines().last { it.type == "position" }
+            assertEquals(gpsSeq, stayed.segmentAnchor)
+            assertTrue(secondGps != gpsSeq)
+            val next = LocationSnapshot(arcore = ArFix("TRACKING", 2, pose), goodSource = "arcore")
+            recorder.addPosition(Clocks(7, 7_000L), next)
+            assertEquals(0, recorder.recordedLines().last { it.type == "position" }.segmentAnchor)
+            val uwbSeq = recorder.addUwb(Clocks(8, 8_000L), UwbSighting(address = "peer-1", distanceM = 3.0))
+            assertEquals(uwbSeq, recorder.recordedLines().last { it.type == "position" }.segmentAnchor)
+            val manual = LocationSnapshot(arcore = ArFix("TRACKING", 3, pose), goodSource = "arcore")
+            recorder.addPosition(Clocks(9, 9_000L), manual)
+            val anchorSeq = recorder.addAnchor(Clocks(10, 10_000L), 3, 0.2, 0.01)
+            assertNotNull(anchorSeq)
+            assertEquals(anchorSeq, recorder.recordedLines().last { it.type == "position" }.segmentAnchor)
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun oneToFourDevicesFillFiveSlotsAndFiveAreWrittenOnce() {
         assertEquals(listOf("0002", "0002", "0002", "0002", "0002"), filledSlots(listOf("ebyte:0002")))
         assertEquals(listOf("0002", "0003", "0002", "0003", "0002"), filledSlots(listOf("0002", "ebyte:0003")))
@@ -634,6 +721,18 @@ class EbyteModuleTest {
         recorder.venueForLevel = { anchorVenue() }
         recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
         return recorder
+    }
+
+    private fun twoPeers(): VenueMap {
+        return VenueMap(
+            emptyList(),
+            listOf(VenueRadio("aa:aa:aa:aa:aa:01", listOf("aa:aa:aa:aa:aa:01"), emptyList(), 0.0, 0.0, 1.0, false, "s")),
+            emptyList(),
+            entries = listOf(
+                VenueEntry(id = "u", mapId = "L", x = 4.0, y = 0.0, sigmaH = 0.3, kind = "surveyed", uwb = "peer-1"),
+                VenueEntry(id = "v", mapId = "L", x = 8.0, y = 1.0, sigmaH = 0.3, kind = "surveyed", uwb = "peer-2"),
+            ),
+        )
     }
 
     private fun anchorVenue(): VenueMap {

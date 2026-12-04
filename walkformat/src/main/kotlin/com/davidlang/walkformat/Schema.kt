@@ -196,6 +196,21 @@ private val NAN = listOf(
     f("rssi", "i32", "dbm"),
 )
 
+private val POSE_TAIL = listOf(
+    f("uncertainty_m", "f64", "m"),
+    f("segment_anchor", "i32", "count"),
+)
+
+private val BREADCRUMB_BODY = listOf(
+    f("dx_m", "f64", "m"),
+    f("dy_m", "f64", "m"),
+    f("dz_m", "f64", "m"),
+    f("heading_change_rad", "f64", "rad"),
+    f("elapsed_ns", "bytes", "i64"),
+    f("uncertainty_m", "f64", "m"),
+    f("segment_anchor", "i32", "count"),
+)
+
 private val LOC = listOf(
     f("gps_updating", "u8", "bool"),
     f("arcore_updating", "u8", "bool"),
@@ -714,18 +729,20 @@ sealed class TrackKind(val wire: String, val code: Int) {
     data object Gnss : TrackKind("gnss", 3)
     data object Uwb : TrackKind("uwb", 4)
     data object UwbRange : TrackKind("uwb_range", 5)
+    data object Breadcrumb : TrackKind("breadcrumb", 6)
 
     fun schemaFields(): List<Field> = when (this) {
-        Position -> ID + LOC
+        Position -> ID + LOC + POSE_TAIL
         Gps -> ID + LOC
         Gnss -> ID + listOf(obj("gnss", GNSS))
         Uwb -> ID + UWB
         UwbRange -> ID + MODULE_RANGE
+        Breadcrumb -> ID + BREADCRUMB_BODY
     }
 }
 
 fun trackKinds(): List<TrackKind> = listOf(
-    TrackKind.Position, TrackKind.Gps, TrackKind.Gnss, TrackKind.Uwb, TrackKind.UwbRange,
+    TrackKind.Position, TrackKind.Gps, TrackKind.Gnss, TrackKind.Uwb, TrackKind.UwbRange, TrackKind.Breadcrumb,
 )
 
 fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
@@ -734,6 +751,7 @@ fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
     TrackKind.Gnss -> kind.schemaFields()
     TrackKind.Uwb -> kind.schemaFields()
     TrackKind.UwbRange -> kind.schemaFields()
+    TrackKind.Breadcrumb -> kind.schemaFields()
 }
 
 @Suppress("UNUSED_PARAMETER")

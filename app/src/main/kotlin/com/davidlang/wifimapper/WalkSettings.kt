@@ -462,6 +462,59 @@ object WalkSettings {
         return if (stored > 0L) stored else WalkConstants.LLDP_TIMEOUT_MS
     }
 
+    fun recordEveryFrame(context: Context): Boolean = storedBool(context, "record_every_frame") ?: WalkConstants.POSE_RECORD_EVERY_FRAME
+
+    fun setRecordEveryFrame(context: Context, value: Boolean) = putBool(context, "record_every_frame", value)
+
+    fun poseDistanceM(context: Context): Double = positive(context, "pose_distance_m", WalkConstants.POSE_DISTANCE_M)
+
+    fun setPoseDistanceM(context: Context, metres: Double) = putPositive(context, "pose_distance_m", metres)
+
+    fun poseElapsedS(context: Context): Double = positive(context, "pose_elapsed_s", WalkConstants.POSE_ELAPSED_S)
+
+    fun setPoseElapsedS(context: Context, seconds: Double) = putPositive(context, "pose_elapsed_s", seconds)
+
+    fun poseHeadingDeg(context: Context): Double = positive(context, "pose_heading_deg", WalkConstants.POSE_HEADING_DEG)
+
+    fun setPoseHeadingDeg(context: Context, degrees: Double) = putPositive(context, "pose_heading_deg", degrees)
+
+    fun sectionJumpM(context: Context): Double = positive(context, "section_jump_m", WalkConstants.SECTION_JUMP_M)
+
+    fun setSectionJumpM(context: Context, metres: Double) = putPositive(context, "section_jump_m", metres)
+
+    fun stillEnterM(context: Context): Double = positive(context, "still_enter_m", WalkConstants.STILL_ENTER_M)
+
+    fun setStillEnterM(context: Context, metres: Double) = putPositive(context, "still_enter_m", metres)
+
+    fun stillWindowS(context: Context): Double = positive(context, "still_window_s", WalkConstants.STILL_WINDOW_S)
+
+    fun setStillWindowS(context: Context, seconds: Double) = putPositive(context, "still_window_s", seconds)
+
+    fun stillLeaveM(context: Context): Double = positive(context, "still_leave_m", WalkConstants.STILL_LEAVE_M)
+
+    fun setStillLeaveM(context: Context, metres: Double) = putPositive(context, "still_leave_m", metres)
+
+    fun stillAccelStd(context: Context): Double = positive(context, "still_accel_std", WalkConstants.STILL_ACCEL_STD)
+
+    fun setStillAccelStd(context: Context, metresPerSecondSquared: Double) = putPositive(context, "still_accel_std", metresPerSecondSquared)
+
+    fun uncertaintyGrowthM(context: Context): Double = positive(context, "uncertainty_growth_m", WalkConstants.UNCERTAINTY_GROWTH_M)
+
+    fun setUncertaintyGrowthM(context: Context, metres: Double) = putPositive(context, "uncertainty_growth_m", metres)
+
+    internal fun poseRecordSettings(context: Context): PoseRecordSettings = PoseRecordSettings(
+        recordEveryFrame = recordEveryFrame(context),
+        distanceM = poseDistanceM(context),
+        elapsedS = poseElapsedS(context),
+        headingDeg = poseHeadingDeg(context),
+        sectionJumpM = sectionJumpM(context),
+        stillEnterM = stillEnterM(context),
+        stillWindowS = stillWindowS(context),
+        stillLeaveM = stillLeaveM(context),
+        stillAccelStd = stillAccelStd(context),
+        uncertaintyGrowthM = uncertaintyGrowthM(context),
+    )
+
     fun placeSettings(context: Context): PlaceSettings = PlaceSettings(
         gpsAnchorM = gpsAnchorAccuracyM(context),
         stepDriftM = stepDriftM(context),

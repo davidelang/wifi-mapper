@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -1497,64 +1498,126 @@ struct LiveKeep {
 static std::unordered_map<string, LiveKeep> g_keep;
 static const Groups *g_extra_groups = NULL;
 
-static void each_known_line(const vector<Line> &lines, const std::function<void(const Line &)> &fn) {
-    std::set<int> seen;
-    auto one = [&](const Line &line) {
-        if (!seen.insert(line.seq).second) return;
-        fn(line);
-    };
-    for (const Line &line : lines) one(line);
-    if (g_extra_groups == NULL) return;
-    for (const auto &item : g_extra_groups->by) {
-        for (const Line &line : item.second) one(line);
-    }
-}
+struct RecentPose {
+    Line line;
+    string frame;
+    int64_t mono;
+};
 
-/** A detached fix anchors AR within two seconds, else steps, else its own gps stretch. */
-static string detached_anchor_frame(const Line &fix, const vector<Line> &lines) {
+/** Poses and fix attachments from the last SOURCE_MAX_AGE_NS. A fix keeps the frame it attached to. */
+struct AnchorIndex {
+    std::deque<RecentPose> poses;
+    std::deque<Line> recent_fixes;
+    std::unordered_map<int, string> frame_of;
+    std::map<string, vector<Line>> fixes_for;
+};
+
+static AnchorIndex g_live_index;
+static AnchorIndex g_batch_index;
+static AnchorIndex *g_anchor_index = &g_live_index;
+
+static string frame_from_ring(const Line &fix, const std::deque<RecentPose> &ring) {
     const int64_t age = SOURCE_MAX_AGE_NS / 1000LL;
     string best_ar;
     int64_t best_ar_d = 0;
     bool have_ar = false;
     bool have_steps = false;
-    each_known_line(lines, [&](const Line &row) {
-        if (row.seq == fix.seq || row.level != fix.level || source_run(row) != source_run(fix)) return;
-        auto placed = place_sample(row);
-        if (!placed || placed->key == "gps") return;
-        int64_t d = mono_gap(row, fix);
-        if (d > age) return;
-        if (placed->key.rfind("ar:", 0) == 0) {
+    for (const RecentPose &row : ring) {
+        if (row.line.seq == fix.seq || row.line.level != fix.level || source_run(row.line) != source_run(fix)) continue;
+        int64_t d = mono_gap(row.line, fix);
+        if (d > age) continue;
+        if (row.frame.rfind("ar:", 0) == 0) {
             if (!have_ar || d < best_ar_d) {
                 have_ar = true;
                 best_ar_d = d;
-                best_ar = placed->key;
+                best_ar = row.frame;
             }
-        } else if (placed->key == "steps" && !have_steps) {
+        } else if (row.frame == "steps" && !have_steps) {
             have_steps = true;
         }
-    });
+    }
     if (have_ar) return best_ar;
     if (have_steps) return "steps";
     return "gps";
 }
 
+static void set_fix_frame(AnchorIndex &index, const Line &fix, const string &frame) {
+    auto prev = index.frame_of.find(fix.seq);
+    if (prev != index.frame_of.end() && prev->second == frame) return;
+    if (prev != index.frame_of.end() && prev->second != "gps") {
+        vector<Line> &bucket = index.fixes_for[prev->second];
+        bucket.erase(std::remove_if(bucket.begin(), bucket.end(), [&](const Line &line) { return line.seq == fix.seq; }), bucket.end());
+    }
+    index.frame_of[fix.seq] = frame;
+    if (frame != "gps") index.fixes_for[frame].push_back(fix);
+}
+
+static void anchor_index_add(AnchorIndex &index, const Line &line) {
+    const int64_t age = SOURCE_MAX_AGE_NS / 1000LL;
+    while (!index.poses.empty() && line.mono - index.poses.front().mono > age) index.poses.pop_front();
+    while (!index.recent_fixes.empty() && line.mono - index.recent_fixes.front().mono > age) index.recent_fixes.pop_front();
+    auto placed = place_sample(line);
+    if (placed && placed->key != "gps") {
+        index.poses.push_back(RecentPose{line, placed->key, line.mono});
+        for (const Line &fix : index.recent_fixes) set_fix_frame(index, fix, frame_from_ring(fix, index.poses));
+    }
+    if (!detached_gps_fix(line)) return;
+    index.recent_fixes.push_back(line);
+    set_fix_frame(index, line, frame_from_ring(line, index.poses));
+}
+
+static void remember_for_anchor(const Line &line) { anchor_index_add(g_live_index, line); }
+
+static void anchor_index_clear_live(void) { g_live_index = AnchorIndex(); }
+
+static void anchor_index_begin(const vector<Line> &lines) {
+    vector<const Line *> order;
+    order.reserve(lines.size());
+    for (const Line &line : lines) order.push_back(&line);
+    std::sort(order.begin(), order.end(), [](const Line *a, const Line *b) {
+        if (a->mono != b->mono) return a->mono < b->mono;
+        return a->seq < b->seq;
+    });
+    g_batch_index = AnchorIndex();
+    for (const Line *line : order) anchor_index_add(g_batch_index, *line);
+    g_anchor_index = &g_batch_index;
+}
+
+static void anchor_index_end(void) { g_anchor_index = &g_live_index; }
+
+struct AnchorBatch {
+    explicit AnchorBatch(const vector<Line> &lines) { anchor_index_begin(lines); }
+    ~AnchorBatch() { anchor_index_end(); }
+};
+
+/** A detached fix anchors AR within two seconds, else steps, else its own gps stretch. The ring, not every line. */
+static string detached_anchor_frame(const Line &fix, const vector<Line> &lines) {
+    (void)lines;
+    auto it = g_anchor_index->frame_of.find(fix.seq);
+    if (it != g_anchor_index->frame_of.end()) return it->second;
+    return frame_from_ring(fix, g_anchor_index->poses);
+}
+
 static void append_detached_fixes(vector<FixObs> &out, const vector<Line> &members, const vector<Line> &lines, const string &frame, const Settings &settings, const Venue &venue) {
+    (void)lines;
     if (members.empty()) return;
     const string run = source_run(members[0]);
     const string level = members[0].level;
     std::set<int> have;
     for (const FixObs &fix : out) have.insert(fix.seq);
-    each_known_line(lines, [&](const Line &line) {
-        if (!detached_gps_fix(line) || have.count(line.seq)) return;
-        if (line.level != level || source_run(line) != run) return;
-        if (detached_anchor_frame(line, lines) != frame) return;
+    auto known = g_anchor_index->fixes_for.find(frame);
+    if (known == g_anchor_index->fixes_for.end()) return;
+    for (const Line &line : known->second) {
+        if (!detached_gps_fix(line) || have.count(line.seq)) continue;
+        if (line.level != level || source_run(line) != run) continue;
+        if (detached_anchor_frame(line, lines) != frame) continue;
         auto gps = good_fix(line, settings);
-        if (!gps) return;
+        if (!gps) continue;
         auto local = pose_near(line, members, frame);
-        if (!local) return;
+        if (!local) continue;
         push_fix(out, line, *gps, local->first, local->second, venue);
         have.insert(line.seq);
-    });
+    }
 }
 
 static Venue venue_of(const std::map<string, Venue> &venues, const string &level) {

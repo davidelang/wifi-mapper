@@ -24,6 +24,8 @@ uint64_t walk_default_reserve(void);
 int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve);
 int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len);
 int walk_append_code(Walk *w, int code, const uint8_t *bag, int bag_len);
+uint64_t walk_last_offset(Walk *w);
+int walk_fill_segment(Walk *w, uint64_t offset, int anchor_seq);
 const char *walk_type_name(Walk *w, int code);
 int walk_records(Walk *w, uint8_t **out, int *out_len);
 int walk_handle_add(Walk *w);

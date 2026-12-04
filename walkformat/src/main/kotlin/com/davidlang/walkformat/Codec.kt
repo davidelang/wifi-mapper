@@ -208,6 +208,20 @@ class WalkWriter(val file: File, val header: Header) {
         return 1
     }
 
+    /** Start of the frame just appended. */
+    fun lastRecordOffset(): Long {
+        val h = handle
+        if (closed || h == 0L) return -1L
+        return Engine.lastOffset(h)
+    }
+
+    /** Rewrite segment_anchor on position and breadcrumb frames from [offset] to the current end. */
+    fun fillSegment(offset: Long, anchorSeq: Int) {
+        val h = handle
+        if (closed || h == 0L || offset < 0L || anchorSeq <= 0) return
+        Engine.fillSegment(h, offset, anchorSeq)
+    }
+
     /** Indexes one record for live placement. Does not write the file. */
     fun note(type: String, values: Map<String, Any?>) {
         val cleaned = LinkedHashMap<String, Any?>()

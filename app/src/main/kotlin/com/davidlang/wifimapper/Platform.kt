@@ -787,6 +787,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val nan = mutableListOf<NanSighting>()
     @Volatile private var arFix: ArFix? = null
     @Volatile private var arElapsed: Long = 0L
+    private val posePolicy = PoseRecordPolicy { WalkSettings.poseRecordSettings(context) }
+    private var lastGoodFix: ArFix? = null
+    private var anchorWindowStartNs = 0L
     private val positionTick: Runnable = object : Runnable {
         override fun run() {
             if (!running) return
@@ -810,7 +813,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 beginAnchor(fix.generation)
             }
             if (fix != null && fix.tracking == "TRACKING") offerAnchorSample()
-            if (fix != null && running) writeArPose(fix)
+            if (fix != null && running) recordCamera(fix)
             if (previous?.tracking != fix?.tracking || previous?.generation != fix?.generation) {
                 writePositionNow()
             }
@@ -876,7 +879,19 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     val hpa = event.values[0].toDouble()
                     baro = hpa
                     val t = event.timestamp / 1_000_000_000.0
-                    if (recorder.onPressure(t, hpa)) onLine?.let { main.post(it) }
+                    if (recorder.onPressure(t, hpa)) {
+                        onLine?.let { main.post(it) }
+                        recordFloorChange()
+                    }
+                }
+                Sensor.TYPE_ACCELEROMETER -> {
+                    if (event.values.size < 3) return
+                    posePolicy.onAccel(
+                        event.timestamp,
+                        event.values[0].toDouble(),
+                        event.values[1].toDouble(),
+                        event.values[2].toDouble(),
+                    )
                 }
                 Sensor.TYPE_STEP_COUNTER -> {
                     lastRaw = event.values[0].toLong()
@@ -1321,6 +1336,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         synchronized(anchorLock) {
             if (anchorWindow.openGeneration() == generation) return
             anchorWindow.begin(generation, now)
+            anchorWindowStartNs = now
         }
         anchorExpireGeneration = generation
         main.removeCallbacks(anchorExpire)
@@ -1356,9 +1372,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun writeAnchor(generation: Int, heading: Double) {
         if (!running || !heading.isFinite()) return
-        if (guardSensor { recorder.addAnchor(clocks(), generation, heading, lastHeadingAccuracy) }) {
-            onLine?.let { main.post(it) }
+        var wrote = false
+        val ok = guardSensor {
+            wrote = recorder.addAnchor(clocks(), generation, heading, lastHeadingAccuracy) != null
         }
+        if (!ok || !wrote) return
+        onLine?.let { main.post(it) }
+        val now = SystemClock.elapsedRealtimeNanos()
+        val timing = if (anchorWindowStartNs > 0L) (now - anchorWindowStartNs) / 1_000_000_000.0 else 0.0
+        recordAnchorPose(0.0, timing.coerceAtLeast(0.0), null)
     }
 
     private data class DeclinationInputs(val lat: Double, val lon: Double, val alt: Double, val timeMs: Long)
@@ -1406,12 +1428,69 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private fun writeGpsFix(fix: Fix) {
         val around = withPose(LocationSnapshot(gps = fix, baroHpa = baro))
         writeLine { recorder.addGpsFix(clocks(), gpsTrackSnapshot(fix, around)) }
+        val elapsed = fix.elapsedRealtimeMs
+        val timing = if (elapsed != null) {
+            val age = SystemClock.elapsedRealtimeNanos() - elapsed * 1_000_000L
+            kotlin.math.abs(age) / 1_000_000_000.0
+        } else {
+            0.0
+        }
+        recordAnchorPose(fix.accuracyM ?: 0.0, timing, fix.speedMps)
     }
 
     /** The pose just set, with fresh steps when there are some, and without the GPS fix. */
-    private fun writeArPose(fix: ArFix) {
+    private fun writeArPose(fix: ArFix, uncertaintyM: Double? = null) {
         val around = trailSnapshot().copy(arcore = fix)
-        writeLine { recorder.addPosition(clocks(), arTrackSnapshot(fix, around)) }
+        writeLine { recorder.addPosition(clocks(), arTrackSnapshot(fix, around), uncertaintyM) }
+    }
+
+    private fun poseSample(fix: ArFix): PoseSample {
+        val placed = recorder.placementAccuracyM(fix.generation)
+        val uncertainty = if (placed.isFinite()) placed else posePolicy.heldUncertainty()
+        return PoseSample(
+            timeNs = SystemClock.elapsedRealtimeNanos(),
+            tracking = fix.tracking == "TRACKING",
+            x = fix.pose.tx,
+            y = fix.pose.ty,
+            z = fix.pose.tz,
+            yawRad = poseYaw(fix.pose),
+            uncertaintyM = uncertainty,
+        )
+    }
+
+    private fun recordCamera(fix: ArFix) {
+        val writes = posePolicy.onCamera(poseSample(fix))
+        storePoseWrites(writes, fix)
+        if (fix.tracking == "TRACKING") lastGoodFix = fix
+    }
+
+    private fun recordFloorChange() {
+        if (!running) return
+        val fix = arFix ?: return
+        storePoseWrites(posePolicy.onFloor(poseSample(fix)), fix)
+    }
+
+    private fun recordAnchorPose(sourceM: Double, timingErrorS: Double, speedMps: Double?) {
+        if (!running) return
+        val fix = arFix ?: return
+        if (fix.tracking != "TRACKING") return
+        storePoseWrites(posePolicy.onAnchor(poseSample(fix), sourceM, timingErrorS, speedMps), fix)
+    }
+
+    private fun storePoseWrites(writes: List<PoseWrite>, current: ArFix) {
+        for (write in writes) {
+            val fix = if (write.slot == PoseSlot.LAST_GOOD) lastGoodFix ?: continue else current
+            val crumb = write.breadcrumb
+            if (crumb != null) {
+                writeLine {
+                    recorder.addBreadcrumb(
+                        clocks(),
+                        Breadcrumb(crumb.dx, crumb.dy, crumb.dz, crumb.headingChangeRad, crumb.elapsedNs, crumb.uncertaintyM),
+                    )
+                }
+            }
+            writeArPose(fix, write.uncertaintyM)
+        }
     }
 
     private fun writePositionNow() {
@@ -2097,6 +2176,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private fun startSensors() {
         val sm = sensors ?: return
         sm.getDefaultSensor(Sensor.TYPE_PRESSURE)?.let {
+            sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
             sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
         sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
