@@ -1000,6 +1000,51 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun restoreGivesUpDuringTheReadAndStillExits() {
+        val port = ClockPort(
+            queryReplies(role = 1, slots = List(5) { "0002" }, rn = 5, intv = 80, source = "0001"),
+            stepMs = 4_000L,
+        )
+        val session = ModuleSession(port, {}, nowMs = { port.now })
+        val result = session.restore(RestoreProfile(ModuleRole.TAG, "0021", "0001", 5, 80), 0L, RESTORE_LIMIT_MS)
+        assertFalse(result.ok)
+        assertEquals("restore-failed", result.label)
+        assertEquals(
+            listOf("+++", "AT+VERSION", "AT+ROLE=?", "AT+SRCADDR=?", "AT+EXIT"),
+            port.sent,
+        )
+        assertEquals(1, port.sent.count { it == "AT+EXIT" })
+        assertTrue(port.now >= RESTORE_LIMIT_MS)
+    }
+
+    @Test
+    fun restoreGivesUpAfterTheWritesAndStillExits() {
+        val slots = List(5) { "0002" }
+        val port = ClockPort(
+            queryReplies(role = 1, slots = slots, rn = 5, intv = 80, source = "0001") + List(3) { "+OK\r\n" },
+            onRead = { clock ->
+                val last = clock.sent.lastOrNull().orEmpty()
+                if (last.startsWith("AT+DSTADDR=") && !last.contains("?")) clock.now = RESTORE_LIMIT_MS
+            },
+        )
+        val session = ModuleSession(port, {}, nowMs = { port.now })
+        val result = session.restore(RestoreProfile(ModuleRole.TAG, "0021", "0001", 5, 80), 0L, RESTORE_LIMIT_MS)
+        assertFalse(result.ok)
+        assertEquals("restore-failed", result.label)
+        assertEquals(
+            readCommands() + listOf(
+                "AT+ROLE=0",
+                "AT+SRCADDR=0021",
+                "AT+DSTADDR=00010000000000000000",
+                "AT+EXIT",
+            ),
+            port.sent,
+        )
+        assertFalse(port.sent.contains("AT+RESET"))
+        assertEquals(1, port.sent.count { it == "AT+EXIT" })
+    }
+
+    @Test
     fun aConfigureFailureIsTriedThreeTimesOnThatOpen() {
         val port = TimedPort(emptyList())
         val devices = ModuleDevices()
@@ -1213,6 +1258,29 @@ class EbyteModuleTest {
             "CH:$channel\r\n",
             "INTV:$intv\r\n",
         )
+    }
+
+    /**
+     * Each delivered reply adds [stepMs]. An empty read adds 2s so a missed give-up cannot spin.
+     * [onRead] runs after the step, before the reply is consumed.
+     */
+    private class ClockPort(
+        private val replies: List<String>,
+        private val stepMs: Long = 0L,
+        private val onRead: (ClockPort) -> Unit = {},
+    ) : ModulePort {
+        val sent = ArrayList<String>()
+        var now = 0L
+        private var at = 0
+        override fun write(bytes: ByteArray) {
+            sent += bytes.toString(LATIN)
+        }
+        override fun read(timeoutMs: Int): ByteArray {
+            if (at >= replies.size) now += 2_000L else now += stepMs
+            onRead(this)
+            if (at >= replies.size) return ByteArray(0)
+            return replies[at++].toByteArray(LATIN)
+        }
     }
 
     /** Empty reads advance the clock so a short script cannot hang `configure`. */

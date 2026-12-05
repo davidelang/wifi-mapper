@@ -759,6 +759,14 @@ internal class ModuleSession(
     var setId: String? = null
     var halt: () -> Boolean = { false }
 
+    /** Restore stops once this instant has passed. [Long.MAX_VALUE] means no limit. */
+    private var giveUpAtMs: Long = Long.MAX_VALUE
+
+    /** True after the restore limit. Stop alone does not set this. */
+    internal fun restoreExpired(): Boolean = nowMs() >= giveUpAtMs
+
+    private fun abandon(): Boolean = halt() || restoreExpired()
+
     /** The first 300 ms after this instant are stale on a range line. */
     internal fun noteReset(atMs: Long) {
         resetAtMs = atMs
@@ -900,62 +908,78 @@ internal class ModuleSession(
 
     /**
      * Role 0, the saved source, slot 1 `0001`, the other slots `0000`, responder count 5, and interval 80.
-     * Gives up when [limitMs] has passed. One reset when a field differs, then a read-back and `AT+EXIT`.
+     * Gives up when [limitMs] has passed, including during the read, the writes, and the read-back.
+     * One reset when a field differs, then a read-back and `AT+EXIT`. Giving up after `+++` still sends `AT+EXIT`.
      */
     fun restore(profile: RestoreProfile?, openedAtMs: Long, limitMs: Long): ConfigureResult {
-        val start = nowMs()
-        fun expired() = nowMs() - start >= limitMs
-        if (profile == null || expired() || !enterAt(openedAtMs)) return failed("restore-failed")
-        val current = readStored(openedAtMs)
-        if (current == null || expired()) {
-            leaveAt(openedAtMs)
-            return failed("restore-failed", current)
-        }
-        when (val plan = restorePlan(current, profile)) {
-            is WalkPlan.Skip -> {
-                leaveAt(openedAtMs)
-                return ConfigureResult(
-                    ok = true,
-                    refused = false,
-                    read = current,
-                    readBack = current,
-                    label = "restored",
-                )
-            }
-            is WalkPlan.Refuse -> {
+        giveUpAtMs = nowMs() + limitMs
+        try {
+            if (profile == null || restoreExpired() || !enterAt(openedAtMs)) return failed("restore-failed")
+            val current = readStored(openedAtMs)
+            if (current == null || restoreExpired()) {
                 leaveAt(openedAtMs)
                 return failed("restore-failed", current)
             }
-            is WalkPlan.Write -> {
-                if (expired() || !writeAll(plan.commands, openedAtMs)) {
-                    return failed("restore-failed", current, plan.commands)
-                }
-                if (expired()) return failed("restore-failed", current, plan.commands)
-                resetAtMs = nowMs()
-                val reset = exchange("AT+RESET", openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
-                if (!okReply(reset)) {
+            when (val plan = restorePlan(current, profile)) {
+                is WalkPlan.Skip -> {
                     leaveAt(openedAtMs)
-                    return failed("restore-failed", current, plan.commands)
+                    return ConfigureResult(
+                        ok = true,
+                        refused = false,
+                        read = current,
+                        readBack = current,
+                        label = "restored",
+                    )
                 }
-                val back = readBack(openedAtMs)
-                val expected = restoreTarget(current, profile)
-                if (back == null || !sameStored(back, expected)) {
-                    return failed("restore-failed", current, plan.commands, readBack = back)
+                is WalkPlan.Refuse -> {
+                    leaveAt(openedAtMs)
+                    return failed("restore-failed", current)
                 }
-                return ConfigureResult(
-                    ok = true,
-                    refused = false,
-                    read = current,
-                    written = plan.commands,
-                    readBack = back,
-                    label = "restored",
-                )
+                is WalkPlan.Write -> {
+                    if (restoreExpired()) {
+                        leaveAt(openedAtMs)
+                        return failed("restore-failed", current, plan.commands)
+                    }
+                    if (!writeAll(plan.commands, openedAtMs)) {
+                        return failed("restore-failed", current, plan.commands)
+                    }
+                    if (restoreExpired()) {
+                        leaveAt(openedAtMs)
+                        return failed("restore-failed", current, plan.commands)
+                    }
+                    resetAtMs = nowMs()
+                    val reset = exchange("AT+RESET", openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
+                    if (!okReply(reset)) {
+                        leaveAt(openedAtMs)
+                        return failed("restore-failed", current, plan.commands)
+                    }
+                    val back = readBack(openedAtMs)
+                    val expected = restoreTarget(current, profile)
+                    if (back == null || !sameStored(back, expected)) {
+                        return failed("restore-failed", current, plan.commands, readBack = back)
+                    }
+                    return ConfigureResult(
+                        ok = true,
+                        refused = false,
+                        read = current,
+                        written = plan.commands,
+                        readBack = back,
+                        label = "restored",
+                    )
+                }
             }
+        } finally {
+            giveUpAtMs = Long.MAX_VALUE
         }
     }
 
     private fun readBack(openedAtMs: Long): StoredModule? {
+        if (abandon()) return null
         if (!enterAt(openedAtMs)) return null
+        if (abandon()) {
+            leaveAt(openedAtMs)
+            return null
+        }
         val back = readStored(openedAtMs)
         leaveAt(openedAtMs)
         return back
@@ -963,7 +987,7 @@ internal class ModuleSession(
 
     private fun writeAll(commands: List<String>, openedAtMs: Long): Boolean {
         for (cmd in commands) {
-            if (halt()) {
+            if (abandon()) {
                 leaveAt(openedAtMs)
                 return false
             }
@@ -995,45 +1019,57 @@ internal class ModuleSession(
     }
 
     private fun enterAt(openedAtMs: Long): Boolean {
-        if (halt()) return false
+        if (abandon()) return false
         port.write("+++".toByteArray(MODULE_CHARSET))
-        return pumpUntil("AT_MODE", openedAtMs)
+        val entered = pumpUntil("AT_MODE", openedAtMs)
+        if (!entered && restoreExpired()) leaveAt(openedAtMs)
+        return entered
     }
 
     private fun readStored(openedAtMs: Long): StoredModule? {
+        if (abandon()) return null
         val versionText = query("AT+VERSION", openedAtMs) { VERSION_REPLY.containsMatchIn(it) } ?: return null
         val version = VERSION_REPLY.find(versionText)?.groupValues?.get(1) ?: return null
+        if (abandon()) return null
         val roleText = query("AT+ROLE=?", openedAtMs) { ROLE_REPLY.containsMatchIn(it) } ?: return null
         val role = when (ROLE_REPLY.find(roleText)?.groupValues?.get(1)?.toIntOrNull()) {
             0 -> ModuleRole.TAG
             1 -> ModuleRole.BASE
             else -> return null
         }
+        if (abandon()) return null
         val srcText = query("AT+SRCADDR=?", openedAtMs) { SRC_REPLY.containsMatchIn(it) } ?: return null
         val source = SRC_REPLY.find(srcText)?.groupValues?.get(1)?.uppercase() ?: return null
+        if (abandon()) return null
         val dstText = query("AT+DSTADDR=?", openedAtMs) { parseSlots(it) != null } ?: return null
         val slots = parseSlots(dstText) ?: return null
+        if (abandon()) return null
         val rnText = query("AT+RESPONDER_NUM=?", openedAtMs) { RN_REPLY.containsMatchIn(it) } ?: return null
         val rn = RN_REPLY.find(rnText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        if (abandon()) return null
         val chText = query("AT+CH=?", openedAtMs) { CH_REPLY.containsMatchIn(it) } ?: return null
         val channel = CH_REPLY.find(chText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        if (abandon()) return null
         val intvText = query("AT+INTV=?", openedAtMs) { INTV_REPLY.containsMatchIn(it) } ?: return null
         val intv = INTV_REPLY.find(intvText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        if (abandon()) return null
         return StoredModule(role, slots, rn, intv, source, channel, version)
     }
 
     private fun query(command: String, openedAtMs: Long, ready: (String) -> Boolean): String? {
+        if (abandon()) return null
         val text = exchange(command, openedAtMs) { ready(it) || it.contains("+ERROR") } ?: return null
         if (text.contains("+ERROR") || !ready(text)) return null
         return text
     }
 
     private fun exchange(command: String, openedAtMs: Long, done: (String) -> Boolean): String? {
+        if (abandon()) return null
         port.write(command.toByteArray(MODULE_CHARSET))
         val seen = StringBuilder()
-        val deadline = nowMs() + 1_500L
+        val deadline = minOf(nowMs() + 1_500L, giveUpAtMs)
         while (nowMs() < deadline) {
-            if (halt()) return null
+            if (abandon()) return null
             val bytes = port.read(200)
             if (bytes.isEmpty()) continue
             seen.append(bytes.toString(MODULE_CHARSET))
@@ -1084,9 +1120,9 @@ internal class ModuleSession(
 
     private fun pumpUntil(token: String, openedAtMs: Long): Boolean {
         val seen = StringBuilder()
-        val deadline = nowMs() + 1_500L
+        val deadline = minOf(nowMs() + 1_500L, giveUpAtMs)
         while (nowMs() < deadline) {
-            if (halt()) return false
+            if (abandon()) return false
             val bytes = port.read(200)
             if (bytes.isNotEmpty()) {
                 seen.append(bytes.toString(MODULE_CHARSET))
@@ -1248,8 +1284,11 @@ internal class EbyteReader(
             context.unregisterReceiver(receiver)
         } catch (_: Throwable) {
         }
-        thread?.join(20_000L)
+        val worker = thread
+        worker?.join(20_000L)
+        val stillExchanging = worker != null && worker.isAlive
         if (baseLive) noteStop(null, false)
+        if (stillExchanging) return
         closePort()
         thread = null
     }
@@ -1361,7 +1400,7 @@ internal class EbyteReader(
             val port = UsbModulePort(conn, ends.inn, ends.out)
             val openedAt = SystemClock.elapsedRealtime()
             val session = ModuleSession(port, ::deliverRange)
-            session.halt = { stopped && !restoring }
+            session.halt = { session.restoreExpired() || (stopped && !restoring) }
             session.setId = setId
             if (!session.handshake(openedAt)) return false
             activeSerial = serialOf(device)

@@ -699,3 +699,7 @@
 - Approved plan: sandbox/plans/ebyte-walk-module-20261204-1416-plan.md
 - Work: read the attached module before writing, save a restore profile by USB serial, set role 1 and source 0001 for one to five venue anchors, and restore the module before the port closes when the walk stops.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Restore gives up at 15 seconds
+
+- Review fix for sandbox/plans/ebyte-walk-module-20261204-1416-plan.md: the restore checks its 15s limit during the read, the write, and the read-back, sends AT+EXIT when it gives up, and the reader does not close the port while that exchange is still running.
