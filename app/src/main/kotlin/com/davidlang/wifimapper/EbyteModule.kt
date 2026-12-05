@@ -170,6 +170,8 @@ internal const val EXPECTED_VERSION = "7530-0-11"
 internal const val EXPECTED_CHANNEL = 9
 internal const val WALKER_SOURCE = "0001"
 internal const val RESTORE_LIMIT_MS = 15_000L
+/** A base left behind is restored only while its record is newer than this. */
+internal const val RESTORE_FRESH_MS = 4L * 60L * 60L * 1000L
 internal const val ANCHOR_WAIT_MS = 10_000L
 internal const val RESET_STALE_MS = 300L
 internal const val CONFIGURE_TRIES = 3
@@ -389,6 +391,45 @@ internal fun usableAnchors(entries: Iterable<VenueEntry>, ownHex: String? = null
     return out
 }
 
+private val UWB_SSID = Regex("""(?i)^uwb([0-9a-f]{4})$""")
+
+/** Four hex digits after `uwb`. Anything else is not a heard module address. */
+internal fun moduleSsidHex(ssid: String?): String? {
+    val text = unquotedSsid(ssid) ?: return null
+    val match = UWB_SSID.matchEntire(text) ?: return null
+    return match.groupValues[1].uppercase()
+}
+
+/**
+ * Heard module addresses, in scan order.
+ * The same addresses a venue anchor rejects are skipped. At most five, with no rotation.
+ */
+internal fun heardModuleTargets(obs: List<BssidObs>, ownHex: String? = null): List<String> {
+    val own = ownHex?.uppercase()
+    val out = ArrayList<String>()
+    for (row in obs) {
+        val hex = moduleSsidHex(row.ssid) ?: continue
+        if (hex in BLOCKED_ANCHOR || hex == own) continue
+        if (hex !in out) out += hex
+        if (out.size == 5) break
+    }
+    return out
+}
+
+/**
+ * Venue anchors when the level has any. Otherwise the heard `uwbXXXX` modules.
+ * An empty venue list is not a reason to stop: the heard list may still configure.
+ */
+internal fun moduleDeviceList(
+    entries: Iterable<VenueEntry>,
+    heard: List<BssidObs>,
+    ownHex: String? = null,
+): List<String> {
+    val anchors = usableAnchors(entries, ownHex)
+    if (anchors.isNotEmpty()) return anchors.map { "ebyte:$it" }
+    return heardModuleTargets(heard, ownHex).map { "ebyte:$it" }
+}
+
 internal fun storedText(module: StoredModule): String {
     val role = if (module.role == ModuleRole.BASE) "1" else "0"
     return "role=$role source=${module.source} slots=${module.slots.joinToString(",")} rn=${module.responderNum} ch=${module.channel} intv=${module.intvMs} version=${module.version}"
@@ -408,6 +449,9 @@ internal fun moduleTooManyMessage(): String =
 
 internal fun moduleNoneMessage(): String =
     S("This venue has no usable Ebyte anchor.")
+
+internal fun moduleRestoreAgedMessage(): String =
+    S("A module restore record older than four hours was dropped.")
 
 internal fun moduleOwnAddressMessage(): String =
     S("This module is already a base on 0001. Type its own address. Nothing was written.")
@@ -574,29 +618,12 @@ internal interface ModuleMemory {
     fun needsRestore(serial: String): Boolean
     fun setNeedsRestore(serial: String, needs: Boolean)
     fun anyNeedsRestore(): Boolean
-}
-
-internal class MapMemory : ModuleMemory {
-    private val profiles = HashMap<String, RestoreProfile>()
-    private val needs = HashMap<String, Boolean>()
-    var saves = 0
-        private set
-
-    override fun profile(serial: String): RestoreProfile? = profiles[serial]
-
-    override fun saveProfile(serial: String, profile: RestoreProfile): Boolean {
-        profiles[serial] = profile
-        saves += 1
-        return profile(serial) == profile
-    }
-
-    override fun needsRestore(serial: String): Boolean = needs[serial] == true
-
-    override fun setNeedsRestore(serial: String, needs: Boolean) {
-        this.needs[serial] = needs
-    }
-
-    override fun anyNeedsRestore(): Boolean = needs.values.any { it }
+    /** Wall-clock millis when this serial became the base, or null when none is stored. */
+    fun baseAtMs(serial: String): Long?
+    /** The module is the base: the needs-restore flag and the time, in one write. */
+    fun noteBecameBase(serial: String, atMs: Long)
+    fun clearRecord(serial: String)
+    fun recordSerials(): List<String>
 }
 
 internal class PrefsMemory(private val context: Context) : ModuleMemory {
@@ -615,7 +642,9 @@ internal class PrefsMemory(private val context: Context) : ModuleMemory {
     override fun needsRestore(serial: String): Boolean = prefs().getBoolean(needsKey(serial), false)
 
     override fun setNeedsRestore(serial: String, needs: Boolean) {
-        prefs().edit().putBoolean(needsKey(serial), needs).commit()
+        val edit = prefs().edit().putBoolean(needsKey(serial), needs)
+        if (!needs) edit.remove(timeKey(serial))
+        edit.commit()
     }
 
     override fun anyNeedsRestore(): Boolean {
@@ -625,12 +654,115 @@ internal class PrefsMemory(private val context: Context) : ModuleMemory {
         return false
     }
 
+    override fun baseAtMs(serial: String): Long? {
+        if (!prefs().contains(timeKey(serial))) return null
+        return prefs().getLong(timeKey(serial), 0L)
+    }
+
+    override fun noteBecameBase(serial: String, atMs: Long) {
+        prefs().edit()
+            .putBoolean(needsKey(serial), true)
+            .putLong(timeKey(serial), atMs)
+            .commit()
+    }
+
+    override fun clearRecord(serial: String) {
+        prefs().edit()
+            .remove(profileKey(serial))
+            .remove(needsKey(serial))
+            .remove(timeKey(serial))
+            .commit()
+    }
+
+    override fun recordSerials(): List<String> {
+        val out = LinkedHashSet<String>()
+        for (key in prefs().all.keys) {
+            val serial = when {
+                key.startsWith("profile.") -> key.removePrefix("profile.")
+                key.startsWith("needs.") -> key.removePrefix("needs.")
+                key.startsWith("time.") -> key.removePrefix("time.")
+                else -> continue
+            }
+            if (serial.isNotEmpty()) out += serial
+        }
+        return out.toList()
+    }
+
+    fun markAgedNotice() {
+        prefs().edit().putBoolean(AGED_NOTICE, true).commit()
+    }
+
+    fun takeAgedNotice(): Boolean {
+        val stored = prefs()
+        if (!stored.getBoolean(AGED_NOTICE, false)) return false
+        stored.edit().remove(AGED_NOTICE).commit()
+        return true
+    }
+
     private fun profileKey(serial: String) = "profile.$serial"
 
     private fun needsKey(serial: String) = "needs.$serial"
+
+    private fun timeKey(serial: String) = "time.$serial"
+
+    private companion object {
+        const val AGED_NOTICE = "aged.notice"
+    }
 }
 
 internal fun moduleNeedsRestore(context: Context): Boolean = PrefsMemory(context).anyNeedsRestore()
+
+internal fun moduleTakeAgedNotice(context: Context): String? {
+    if (!PrefsMemory(context).takeAgedNotice()) return null
+    return moduleRestoreAgedMessage()
+}
+
+internal enum class RestoreAge { FRESH, AGED, ABSENT }
+
+/**
+ * A pending record is the saved tag profile, the needs-restore flag, and the time.
+ * Newer than [freshMs] can be applied. Older is not. A flag with no time is not applied.
+ */
+internal fun restoreAge(
+    memory: ModuleMemory,
+    serial: String,
+    nowMs: Long,
+    freshMs: Long = RESTORE_FRESH_MS,
+): RestoreAge {
+    if (serial.isEmpty() || !memory.needsRestore(serial) || memory.profile(serial) == null) return RestoreAge.ABSENT
+    val at = memory.baseAtMs(serial) ?: return RestoreAge.ABSENT
+    val age = nowMs - at
+    if (age < 0L) return RestoreAge.FRESH
+    if (age >= freshMs) return RestoreAge.AGED
+    return RestoreAge.FRESH
+}
+
+/** Removes each record that is not newer than four hours. The caller notes the drop. */
+internal fun dropAgedRecords(
+    memory: ModuleMemory,
+    nowMs: Long,
+    freshMs: Long = RESTORE_FRESH_MS,
+): List<String> {
+    val dropped = ArrayList<String>()
+    for (serial in memory.recordSerials()) {
+        if (restoreAge(memory, serial, nowMs, freshMs) != RestoreAge.AGED) continue
+        memory.clearRecord(serial)
+        dropped += serial
+    }
+    return dropped
+}
+
+/** Written when configure sees `ok` or `resetDone`. The tag profile is already saved. */
+internal fun rememberBecameBase(
+    memory: ModuleMemory,
+    serial: String,
+    ok: Boolean,
+    resetDone: Boolean,
+    nowMs: Long,
+) {
+    if (serial.isEmpty() || (!ok && !resetDone)) return
+    memory.noteBecameBase(serial, nowMs)
+}
 
 /**
  * A distance far from the running median for that address is rejected.
@@ -806,8 +938,8 @@ internal class ModuleSession(
     fun configure(
         devices: List<String>,
         openedAtMs: Long,
+        memory: ModuleMemory,
         serial: String = "",
-        memory: ModuleMemory = MapMemory(),
     ): Boolean {
         refused = false
         detail = null
@@ -1186,8 +1318,8 @@ internal class ModuleDevices {
         session: ModuleSession,
         openedAt: Long,
         openId: Long,
+        memory: ModuleMemory,
         serial: String = "",
-        memory: ModuleMemory = MapMemory(),
     ): Boolean {
         val (epoch, list) = synchronized(lock) { deviceEpoch to deviceList }
         if (appliedOpen == openId && appliedEpoch == epoch) return false
@@ -1196,7 +1328,7 @@ internal class ModuleDevices {
         if (sameFailure && failCount >= CONFIGURE_TRIES) return false
         if (sameFailure && session.elapsedMs() < failedAt + 5_000L) return false
         if (list.isEmpty()) return false
-        val ok = session.configure(list, openedAt, serial, memory)
+        val ok = session.configure(list, openedAt, memory, serial)
         val nowEpoch = synchronized(lock) { deviceEpoch }
         if (nowEpoch != epoch) return true
         if (ok) {
@@ -1224,8 +1356,15 @@ internal class ModuleDevices {
 internal fun stopOwesRestore(baseLive: Boolean, resetSent: Boolean): Boolean =
     baseLive || resetSent
 
-internal fun markUnackedReset(memory: ModuleMemory, serial: String, resetSent: Boolean) {
-    if (resetSent && serial.isNotEmpty()) memory.setNeedsRestore(serial, true)
+internal fun markUnackedReset(
+    memory: ModuleMemory,
+    serial: String,
+    resetSent: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+) {
+    if (!resetSent || serial.isEmpty()) return
+    if (memory.baseAtMs(serial) == null) memory.noteBecameBase(serial, nowMs)
+    else memory.setNeedsRestore(serial, true)
 }
 
 /**
@@ -1250,6 +1389,8 @@ internal class EbyteReader(
     private var activeSerial = ""
     private var anchorWatch: AnchorWatch? = null
     private var notedStop = false
+    /** True while the startup restore is exchanging, so those lines are not a walk. */
+    private var suppressRanges = false
     @Volatile private var baseLive = false
     /** `AT+RESET` was written on this open and `+OK` was not read. */
     @Volatile private var resetUnacked = false
@@ -1409,6 +1550,16 @@ internal class EbyteReader(
     }
 
     private fun openAndRead(device: UsbDevice): Boolean {
+        synchronized(ModulePortClaim.lock) { ModulePortClaim.held = true }
+        try {
+            return openClaimed(device)
+        } finally {
+            suppressRanges = false
+            synchronized(ModulePortClaim.lock) { ModulePortClaim.held = false }
+        }
+    }
+
+    private fun openClaimed(device: UsbDevice): Boolean {
         resetUnacked = false
         val manager = usb ?: return false
         val ends = endpoints(device) ?: return false
@@ -1423,17 +1574,48 @@ internal class EbyteReader(
             setLineCoding(conn, ends.control)
             val port = UsbModulePort(conn, ends.inn, ends.out)
             val openedAt = SystemClock.elapsedRealtime()
+            suppressRanges = true
             val session = ModuleSession(port, ::deliverRange)
             session.halt = { session.restoreExpired() || (stopped && !restoring) }
             session.setId = setId
             if (!session.handshake(openedAt)) return false
             activeSerial = serialOf(device)
-            if (memory.needsRestore(activeSerial)) onNotice(moduleNeedsRestoreMessage())
+            val nowWall = System.currentTimeMillis()
+            val dropped = dropAgedRecords(memory, nowWall)
+            if (dropped.isNotEmpty()) {
+                onNotice(moduleRestoreAgedMessage())
+                if (activeSerial in dropped) {
+                    onNote(ModuleNote(phase = "restore", serial = activeSerial, result = "aged"))
+                }
+            }
+            var restoreFailed = false
+            if (restoreAge(memory, activeSerial, nowWall) == RestoreAge.FRESH) {
+                restoring = true
+                try {
+                    val result = session.restore(memory.profile(activeSerial), openedAt, RESTORE_LIMIT_MS)
+                    if (result.ok) memory.setNeedsRestore(activeSerial, false)
+                    else restoreFailed = true
+                    onNote(
+                        ModuleNote(
+                            phase = "restore",
+                            serial = activeSerial,
+                            readBack = result.readBack?.let { storedText(it) },
+                            result = if (result.ok) "restored" else "restore-failed",
+                            needsRestore = memory.needsRestore(activeSerial),
+                        ),
+                    )
+                } finally {
+                    restoring = false
+                }
+            }
+            suppressRanges = false
+            if (restoreFailed) onNotice(moduleRestoreFailedMessage())
+            else if (memory.needsRestore(activeSerial)) onNotice(moduleNeedsRestoreMessage())
             val openId = ++openSerial
             val buf = ByteArray(512)
             while (!stopped && offered == device && connection != null) {
                 session.setId = setId
-                if (moduleDevices.applyDevices(session, openedAt, openId, activeSerial, memory)) {
+                if (moduleDevices.applyDevices(session, openedAt, openId, memory, activeSerial)) {
                     val result = session.lastDetail()
                     if (result != null) handleConfigure(result)
                 }
@@ -1469,6 +1651,7 @@ internal class EbyteReader(
     }
 
     private fun deliverRange(range: ModuleRange) {
+        if (suppressRanges) return
         anchorWatch?.onRange(range.address)
         onRange(range)
     }
@@ -1492,6 +1675,7 @@ internal class EbyteReader(
         resetUnacked = result.resetSent
         if (result.ok || result.resetDone) {
             baseLive = true
+            rememberBecameBase(memory, activeSerial, result.ok, result.resetDone, System.currentTimeMillis())
             if (result.ok) {
                 anchorWatch = AnchorWatch(result.anchors, SystemClock.elapsedRealtime() + ANCHOR_WAIT_MS)
             }
@@ -1554,6 +1738,74 @@ internal class EbyteReader(
         try {
             Thread.sleep(ms)
         } catch (_: InterruptedException) {
+        }
+    }
+}
+
+private object ModulePortClaim {
+    val lock = Any()
+    var held = false
+}
+
+/**
+ * Drops a restore record older than four hours.
+ * A newer record is applied when that USB device is already permitted.
+ * No device, or no permission, leaves the record for the next attach.
+ * This does not configure a walk and does not record ranges.
+ */
+internal fun restoreFreshAtStartup(context: Context, nowMs: Long = System.currentTimeMillis()) {
+    val memory = PrefsMemory(context)
+    if (dropAgedRecords(memory, nowMs).isNotEmpty()) memory.markAgedNotice()
+    val usb = context.getSystemService(UsbManager::class.java) ?: return
+    val devices = usb.deviceList.values.filter { isEbyte(it) && usb.hasPermission(it) }
+    if (devices.isEmpty()) return
+    if (devices.none { restoreAge(memory, serialOf(it), nowMs) == RestoreAge.FRESH }) return
+    Thread({
+        synchronized(ModulePortClaim.lock) {
+            if (!ModulePortClaim.held) {
+                ModulePortClaim.held = true
+                try {
+                    val at = System.currentTimeMillis()
+                    for (device in devices) restoreOneDevice(usb, device, memory, at)
+                } finally {
+                    ModulePortClaim.held = false
+                }
+            }
+        }
+    }, "uwb-restore").start()
+}
+
+private fun restoreOneDevice(usb: UsbManager, device: UsbDevice, memory: ModuleMemory, nowMs: Long) {
+    val serial = serialOf(device)
+    if (restoreAge(memory, serial, nowMs) != RestoreAge.FRESH) return
+    if (!usb.hasPermission(device)) return
+    val ends = endpoints(device) ?: return
+    val conn = usb.openDevice(device) ?: return
+    val claimed = ArrayList<UsbInterface>()
+    try {
+        for (i in 0 until device.interfaceCount) {
+            val iface = device.getInterface(i)
+            if (conn.claimInterface(iface, true)) claimed += iface
+        }
+        setLineCoding(conn, ends.control)
+        val port = UsbModulePort(conn, ends.inn, ends.out)
+        val openedAt = SystemClock.elapsedRealtime()
+        val session = ModuleSession(port, {})
+        session.halt = { session.restoreExpired() }
+        if (!session.handshake(openedAt)) return
+        val result = session.restore(memory.profile(serial), openedAt, RESTORE_LIMIT_MS)
+        if (result.ok) memory.setNeedsRestore(serial, false)
+    } catch (_: Throwable) {
+    } finally {
+        for (iface in claimed) {
+            try {
+                conn.releaseInterface(iface)
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            conn.close()
+        } catch (_: Throwable) {
         }
     }
 }

@@ -654,6 +654,8 @@ class RecordingActivity : Activity() {
             if (!isDestroyed) refresh()
         }
         hub.onAskOwnAddress = { if (!isDestroyed) askModuleAddress() }
+        val aged = moduleTakeAgedNotice(this)
+        if (aged != null) notice = aged
         if (moduleNeedsRestore(this)) notice = moduleNeedsRestoreMessage()
     }
 
@@ -919,6 +921,7 @@ class RecordingActivity : Activity() {
             choice.second,
             choice.first,
         )
+        if (recording) app.hub?.refreshModuleDevices(levelChanged = true)
         reloadLevels(id)
         refresh()
     }

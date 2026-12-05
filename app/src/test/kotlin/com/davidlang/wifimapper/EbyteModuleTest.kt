@@ -544,7 +544,7 @@ class EbyteModuleTest {
                 listOf("+OK\r\n"),
         )
         val session = ModuleSession(port, { got += it }, nowMs = { 0L })
-        assertTrue(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
+        assertTrue(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L, MapMemory()))
         assertEquals(
             readCommands() + listOf(
                 "AT+ROLE=1",
@@ -584,7 +584,7 @@ class EbyteModuleTest {
                 listOf("+ERROR 2\r\n", "+OK\r\n"),
         )
         val refusedSession = ModuleSession(refused, {}, nowMs = { 0L })
-        assertFalse(refusedSession.configure(listOf("0002", "0003"), 0L))
+        assertFalse(refusedSession.configure(listOf("0002", "0003"), 0L, MapMemory()))
         assertEquals("AT+EXIT", refused.sent.last())
         assertFalse(refused.sent.contains("AT+RESET"))
         assertFalse(refused.sent.any { it.startsWith("AT+INTV=") && it != "AT+INTV=?" })
@@ -600,7 +600,7 @@ class EbyteModuleTest {
                 listOf("+ERROR\r\n", "+OK\r\n"),
         )
         val errorSession = ModuleSession(errorPort, {}, nowMs = { 0L })
-        assertFalse(errorSession.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
+        assertFalse(errorSession.configure(listOf("ebyte:0002", "ebyte:0003"), 0L, MapMemory()))
         assertFalse(errorSession.lastRefused())
         assertEquals(false, errorSession.lastDetail()?.resetSent)
         assertEquals(
@@ -625,7 +625,7 @@ class EbyteModuleTest {
                 List(5) { "+OK\r\n" },
         )
         val session = ModuleSession(port, {}, nowMs = { port.now })
-        assertFalse(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
+        assertFalse(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L, MapMemory()))
         assertFalse(session.lastRefused())
         assertEquals(false, session.lastDetail()?.resetSent)
         assertEquals(
@@ -653,7 +653,7 @@ class EbyteModuleTest {
         )
         val session = ModuleSession(port, {}, nowMs = { port.now })
         session.halt = { cut }
-        assertFalse(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
+        assertFalse(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L, MapMemory()))
         val detail = session.lastDetail()
         assertEquals(false, detail?.ok)
         assertEquals(false, detail?.resetDone)
@@ -678,7 +678,7 @@ class EbyteModuleTest {
         val early = TimedPort(queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500))
         val earlySession = ModuleSession(early, {}, nowMs = { early.now })
         earlySession.halt = { true }
-        assertFalse(earlySession.configure(listOf("ebyte:0002"), 0L))
+        assertFalse(earlySession.configure(listOf("ebyte:0002"), 0L, MapMemory()))
         assertEquals(false, earlySession.lastDetail()?.resetSent)
         assertFalse(early.sent.contains("AT+RESET"))
 
@@ -689,7 +689,7 @@ class EbyteModuleTest {
         )
         val midSession = ModuleSession(mid, {}, nowMs = { mid.now })
         midSession.halt = { afterWrite }
-        assertFalse(midSession.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
+        assertFalse(midSession.configure(listOf("ebyte:0002", "ebyte:0003"), 0L, MapMemory()))
         assertEquals(false, midSession.lastDetail()?.resetSent)
         assertFalse(mid.sent.contains("AT+RESET"))
     }
@@ -707,18 +707,18 @@ class EbyteModuleTest {
         val devices = ModuleDevices()
         devices.setDevices(listOf("ebyte:0002", "ebyte:0003"))
         val session = ModuleSession(port, {}, nowMs = { port.now })
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, MapMemory())
         assertEquals("AT+RESET", port.sent[port.sent.lastIndex - 1])
         assertEquals("AT+EXIT", port.sent.last())
         val afterError = port.sent.size
         val failedAt = port.now
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, MapMemory())
         assertEquals(afterError, port.sent.size)
         port.now = failedAt + 4_999L
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, MapMemory())
         assertEquals(afterError, port.sent.size)
         port.now = failedAt + 5_000L
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, MapMemory())
         assertEquals(
             readCommands() + listOf(
                 "AT+SRCADDR=0001",
@@ -730,7 +730,7 @@ class EbyteModuleTest {
             port.sent.subList(afterError, port.sent.size),
         )
         val applied = port.sent.size
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, MapMemory())
         assertEquals(applied, port.sent.size)
     }
 
@@ -740,31 +740,31 @@ class EbyteModuleTest {
         val silentDevices = ModuleDevices()
         silentDevices.setDevices(listOf("ebyte:0002"))
         val silentSession = ModuleSession(silent, {}, nowMs = { silent.now })
-        silentDevices.applyDevices(silentSession, 0L, 1L)
+        silentDevices.applyDevices(silentSession, 0L, 1L, MapMemory())
         assertEquals(listOf("+++"), silent.sent)
         val silentFailed = silent.now
-        silentDevices.applyDevices(silentSession, 0L, 1L)
+        silentDevices.applyDevices(silentSession, 0L, 1L, MapMemory())
         silent.now = silentFailed + 4_999L
-        silentDevices.applyDevices(silentSession, 0L, 1L)
+        silentDevices.applyDevices(silentSession, 0L, 1L, MapMemory())
         assertEquals(listOf("+++"), silent.sent)
         silent.now = silentFailed + 5_000L
-        silentDevices.applyDevices(silentSession, 0L, 1L)
+        silentDevices.applyDevices(silentSession, 0L, 1L, MapMemory())
         assertEquals(listOf("+++", "+++"), silent.sent)
 
         val dropped = TimedPort(listOf("AT_MODE\r\n"))
         val droppedDevices = ModuleDevices()
         droppedDevices.setDevices(listOf("ebyte:0002"))
         val droppedSession = ModuleSession(dropped, {}, nowMs = { dropped.now })
-        droppedDevices.applyDevices(droppedSession, 0L, 1L)
+        droppedDevices.applyDevices(droppedSession, 0L, 1L, MapMemory())
         assertEquals(listOf("+++", "AT+VERSION", "AT+EXIT"), dropped.sent)
         assertFalse(droppedSession.lastRefused())
         val droppedFailed = dropped.now
-        droppedDevices.applyDevices(droppedSession, 0L, 1L)
+        droppedDevices.applyDevices(droppedSession, 0L, 1L, MapMemory())
         dropped.now = droppedFailed + 4_999L
-        droppedDevices.applyDevices(droppedSession, 0L, 1L)
+        droppedDevices.applyDevices(droppedSession, 0L, 1L, MapMemory())
         assertEquals(3, dropped.sent.size)
         dropped.now = droppedFailed + 5_000L
-        droppedDevices.applyDevices(droppedSession, 0L, 1L)
+        droppedDevices.applyDevices(droppedSession, 0L, 1L, MapMemory())
         assertEquals("+++", dropped.sent[3])
     }
 
@@ -774,19 +774,19 @@ class EbyteModuleTest {
         val devices = ModuleDevices()
         devices.setDevices(listOf("ebyte:0002"))
         val session = ModuleSession(port, {}, nowMs = { port.now })
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, MapMemory())
         assertEquals(listOf("+++"), port.sent)
         val failedAt = port.now
-        devices.applyDevices(session, 0L, 1L)
+        devices.applyDevices(session, 0L, 1L, MapMemory())
         assertEquals(1, port.sent.size)
-        devices.applyDevices(session, 0L, 2L)
+        devices.applyDevices(session, 0L, 2L, MapMemory())
         assertEquals(listOf("+++", "+++"), port.sent)
         val secondFailure = port.now
         assertTrue(secondFailure < failedAt + 5_000L)
-        devices.applyDevices(session, 0L, 2L)
+        devices.applyDevices(session, 0L, 2L, MapMemory())
         assertEquals(2, port.sent.size)
         devices.setDevices(listOf("ebyte:0003"))
-        devices.applyDevices(session, 0L, 2L)
+        devices.applyDevices(session, 0L, 2L, MapMemory())
         assertEquals(listOf("+++", "+++", "+++"), port.sent)
     }
 
@@ -1012,6 +1012,10 @@ class EbyteModuleTest {
             override fun needsRestore(serial: String) = false
             override fun setNeedsRestore(serial: String, needs: Boolean) = Unit
             override fun anyNeedsRestore() = false
+            override fun baseAtMs(serial: String): Long? = null
+            override fun noteBecameBase(serial: String, atMs: Long) = Unit
+            override fun clearRecord(serial: String) = Unit
+            override fun recordSerials(): List<String> = emptyList()
         }
         val port = ScriptPort(queryReplies(role = 0, slots = List(5) { "0001" }, rn = 5, intv = 80) + listOf("+OK\r\n"))
         val session = ModuleSession(port, {}, nowMs = { 0L })
@@ -1104,15 +1108,15 @@ class EbyteModuleTest {
         val devices = ModuleDevices()
         devices.setDevices(listOf("ebyte:0002"))
         val session = ModuleSession(port, {}, nowMs = { port.now })
-        assertTrue(devices.applyDevices(session, 0L, 1L))
+        assertTrue(devices.applyDevices(session, 0L, 1L, MapMemory()))
         val first = port.now
         port.now = first + 5_000L
-        assertTrue(devices.applyDevices(session, 0L, 1L))
+        assertTrue(devices.applyDevices(session, 0L, 1L, MapMemory()))
         port.now = port.now + 5_000L
-        assertTrue(devices.applyDevices(session, 0L, 1L))
+        assertTrue(devices.applyDevices(session, 0L, 1L, MapMemory()))
         val three = port.sent.size
         port.now = port.now + 5_000L
-        assertFalse(devices.applyDevices(session, 0L, 1L))
+        assertFalse(devices.applyDevices(session, 0L, 1L, MapMemory()))
         assertEquals(three, port.sent.size)
         assertEquals(3, port.sent.count { it == "+++" })
     }
@@ -1159,7 +1163,12 @@ class EbyteModuleTest {
 
     @Test
     fun homeVenueFileBuildsCandidatesFromItsOwnEbyteEntries() {
-        val text = repoFile("sandbox/venues/home-venue-20261204.json").readText()
+        val resource = checkNotNull(javaClass.getResource("/example-venue.json"))
+        assertFalse(resource.path.contains("sandbox"))
+        val text = resource.readText()
+        for (banned in listOf("5CDB259282", "5CDB258952", "5CDB258826", "0021", "0022", "0023")) {
+            assertFalse(text.contains(banned))
+        }
         val doc = VenueDoc.parse(text)
         val expected = ArrayList<String>()
         for (entry in doc.map.entries) {
@@ -1172,6 +1181,70 @@ class EbyteModuleTest {
         assertEquals(expected, usableAnchors(doc.map.entries))
         assertTrue(expected.isNotEmpty())
         assertTrue(expected.size <= 5)
+    }
+
+    @Test
+    fun heardSsidsFillAtMostFiveAndAVenueAnchorReplacesThem() {
+        fun obs(ssid: String?) = BssidObs("aa:aa:aa:aa:aa:01", -40, 2412, 1L, ssid = ssid)
+        val heard = listOf(
+            obs("uwb0001"),
+            obs("uwb00A1"),
+            obs("UWB00A1"),
+            obs("uwbFFFF"),
+            obs("uwbAA00"),
+            obs("uwb0000"),
+            obs("not-a-module"),
+            obs("uwb12"),
+            obs("uwb00B2"),
+            obs(null),
+            obs("uwb00C3"),
+            obs("uwb00D4"),
+            obs("uwb00E5"),
+            obs("uwb00F6"),
+        )
+        assertEquals(listOf("00A1", "00B2", "00C3", "00D4", "00E5"), heardModuleTargets(heard))
+        assertEquals(
+            listOf("00B2", "00C3"),
+            heardModuleTargets(listOf(obs("uwb00A1"), obs("uwb00B2"), obs("uwb00C3")), "00A1"),
+        )
+        val venue = listOf(place("a", "ebyte:00A1"), place("b", "ebyte:00B2"))
+        assertEquals(listOf("ebyte:00A1", "ebyte:00B2"), moduleDeviceList(venue, listOf(obs("uwb00C3"))))
+        assertEquals(listOf("ebyte:00C3"), moduleDeviceList(emptyList(), listOf(obs("uwb00C3"))))
+        assertEquals(emptyList<String>(), moduleDeviceList(emptyList(), listOf(obs("cafe"))))
+        assertEquals(emptyList<String>(), moduleDeviceList(listOf(place("x", "ebyte:0001")), listOf(obs("cafe"))))
+    }
+
+    @Test
+    fun aBaseRecordNewerThanFourHoursIsKeptAndAnOlderOneIsDropped() {
+        val memory = MapMemory()
+        val profile = RestoreProfile(ModuleRole.TAG, "00A1", "0001", 5, 80)
+        memory.saveProfile("usb-1", profile)
+        assertEquals(RestoreAge.ABSENT, restoreAge(memory, "usb-1", 10_000L))
+        rememberBecameBase(memory, "usb-1", ok = true, resetDone = false, nowMs = 1_000L)
+        assertEquals(RestoreAge.FRESH, restoreAge(memory, "usb-1", 1_000L + RESTORE_FRESH_MS - 1L))
+        assertEquals(RestoreAge.AGED, restoreAge(memory, "usb-1", 1_000L + RESTORE_FRESH_MS))
+        memory.saveProfile("usb-2", profile)
+        rememberBecameBase(memory, "usb-2", ok = false, resetDone = true, nowMs = 5_000L)
+        assertTrue(memory.needsRestore("usb-2"))
+        assertEquals(5_000L, memory.baseAtMs("usb-2"))
+        rememberBecameBase(memory, "", ok = true, resetDone = false, nowMs = 5_000L)
+        rememberBecameBase(memory, "usb-3", ok = false, resetDone = false, nowMs = 5_000L)
+        assertFalse(memory.needsRestore("usb-3"))
+        val dropped = dropAgedRecords(memory, 1_000L + RESTORE_FRESH_MS)
+        assertEquals(setOf("usb-1"), dropped.toSet())
+        assertNull(memory.profile("usb-1"))
+        assertFalse(memory.needsRestore("usb-1"))
+        assertEquals(profile, memory.profile("usb-2"))
+        memory.setNeedsRestore("usb-2", false)
+        assertNull(memory.baseAtMs("usb-2"))
+        assertEquals(profile, memory.profile("usb-2"))
+        assertEquals(RestoreAge.ABSENT, restoreAge(memory, "usb-2", 5_000L))
+        val flagged = MapMemory()
+        markUnackedReset(flagged, "usb-9", true, nowMs = 40L)
+        assertTrue(flagged.needsRestore("usb-9"))
+        assertEquals(40L, flagged.baseAtMs("usb-9"))
+        markUnackedReset(flagged, "usb-9", true, nowMs = 90L)
+        assertEquals(40L, flagged.baseAtMs("usb-9"))
     }
 
     @Test
@@ -1224,15 +1297,6 @@ class EbyteModuleTest {
 
     private fun place(id: String, uwb: String): VenueEntry {
         return VenueEntry(id = id, mapId = "L", x = 1.0, y = 2.0, sigmaH = 0.1, kind = "measured", uwb = uwb)
-    }
-
-    private fun repoFile(name: String): File {
-        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (true) {
-            val candidate = File(dir, name)
-            if (candidate.isFile) return candidate
-            dir = dir.parentFile ?: return File(name)
-        }
     }
 
     private fun anchoredRecorder(root: File): WalkRecorder {

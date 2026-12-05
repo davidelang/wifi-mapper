@@ -709,3 +709,9 @@
 - Approved plan: sandbox/plans/ebyte-walk-module-20261204-1416-plan.md
 - Work: a stop after AT+RESET is sent and before +OK is read stores the needs-restore flag and still runs the restore while the port is open. baseLive is not required.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Ebyte module review fixes
+
+- Approved plan: sandbox/plans/ebyte-module-review-fixes-20261204-1801-plan.md
+- Work: require the module memory argument and move the in-memory double to tests; store the tag profile, needs-restore flag, and time when the module becomes the base, and restore a record newer than four hours on process start and on port open; when a venue has no anchor, range the first five heard uwbXXXX modules and rebuild that list when the level changes; point the venue test at a classpath example.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

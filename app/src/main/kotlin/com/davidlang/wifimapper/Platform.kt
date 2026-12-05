@@ -846,6 +846,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var module: EbyteReader? = null
     private var moduleDevices: List<String> = emptyList()
     private var moduleSetId: String? = null
+    private var moduleNoneNoted = false
     var onModuleNotice: ((String) -> Unit)? = null
     var onAskOwnAddress: (() -> Unit)? = null
     private val ranging = RangingPump()
@@ -1255,6 +1256,40 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         module?.setDevices(moduleDevices, moduleSetId)
     }
 
+    /**
+     * Venue anchors for the current level, or heard `uwbXXXX` modules when the venue has none.
+     * A level change replaces a heard list when the new level has anchors.
+     */
+    fun refreshModuleDevices(levelChanged: Boolean = false) {
+        if (module == null) return
+        if (levelChanged) moduleNoneNoted = false
+        val level = recorder.levelId
+        val entries = if (level != null) recorder.venueForLevel(level).entries else emptyList()
+        val heard = recorder.newestScan()?.obs.orEmpty()
+        val devices = moduleDeviceList(entries, heard, savedOwnHex())
+        if (devices.isEmpty()) {
+            if (!moduleNoneNoted) {
+                moduleNoneNoted = true
+                onModuleNotice?.invoke(moduleNoneMessage())
+            }
+        } else {
+            moduleNoneNoted = false
+        }
+        if (devices == moduleDevices) return
+        setModuleDevices(devices)
+    }
+
+    /** The saved tag address, when this phone has one module profile. */
+    private fun savedOwnHex(): String? {
+        val memory = PrefsMemory(context)
+        val sources = LinkedHashSet<String>()
+        for (serial in memory.recordSerials()) {
+            val source = memory.profile(serial)?.source?.uppercase() ?: continue
+            if (source.length == 4) sources += source
+        }
+        return sources.singleOrNull()
+    }
+
     /** Store the typed own address and let the next configure write. */
     fun saveModuleAddress(hex: String) {
         module?.saveOwnAddress(hex)
@@ -1279,15 +1314,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             onAsk = { main.post { onAskOwnAddress?.invoke() } },
         )
         module = reader
-        if (moduleDevices.isEmpty()) {
-            val level = recorder.levelId
-            val entries = if (level != null) recorder.venueForLevel(level).entries else emptyList()
-            moduleDevices = usableAnchors(entries).map { "ebyte:$it" }
-        }
-        if (moduleDevices.isNotEmpty()) {
-            if (moduleSetId == null) moduleSetId = java.util.UUID.randomUUID().toString()
-            reader.setDevices(moduleDevices, moduleSetId)
-        }
+        refreshModuleDevices()
         reader.start()
     }
 
@@ -1296,6 +1323,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         module = null
         moduleDevices = emptyList()
         moduleSetId = null
+        moduleNoneNoted = false
         reader?.stop()
     }
 
@@ -1712,6 +1740,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             awaitBleWindow(gen)
             val seq = writeSeq { recorder.commitStaged() }
             if (seq == null) return
+            main.post { refreshModuleDevices() }
             if (waitRtt) ranging.alias(cycle, seq)
             synchronized(sleepLock) { sleepLock.notifyAll() }
             sleepMs(pauseMs, gen)
