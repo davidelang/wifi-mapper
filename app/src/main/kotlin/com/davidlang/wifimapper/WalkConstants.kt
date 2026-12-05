@@ -57,6 +57,10 @@ object WalkConstants {
     const val POSE_DISTANCE_M = 2.0
     const val POSE_ELAPSED_S = 5.0
     const val POSE_HEADING_DEG = 30.0
+    /** Store a heading when it has moved at least this far from the last stored sample. */
+    const val HEADING_RECORD_DEG = 5.0
+    /** Store a heading at least this often when it has not moved [HEADING_RECORD_DEG]. */
+    const val HEADING_RECORD_US = 1_000_000L
     const val SECTION_JUMP_M = 0.5
     const val STILL_ENTER_M = 0.3
     const val STILL_WINDOW_S = 1.0

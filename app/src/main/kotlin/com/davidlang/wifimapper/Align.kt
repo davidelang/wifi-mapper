@@ -557,7 +557,7 @@ fun baseFrameKey(lines: List<RecordedLine>, levelId: String): String? = baseStre
 
 /**
  * Steps and GPS are already north. An ARCore generation is north-anchored when this
- * source has an anchor line for that generation with a finite heading.
+ * source has a north_align line for that generation with a finite heading.
  */
 fun stretchNorthAnchored(
     lines: List<RecordedLine>,
@@ -571,12 +571,12 @@ fun stretchNorthAnchored(
     return lines.any { line ->
         sourceRunOf(line) == sourceRun &&
             line.level == levelId &&
-            line.anchor?.generation == generation &&
-            line.anchor.heading?.isFinite() == true
+            line.northAlignment?.generation == generation &&
+            line.northAlignment.heading?.isFinite() == true
     }
 }
 
-/** Compass yaw drawing already applies: minus the anchor heading, plus a finite declination. Null when this stretch is not north-anchored. */
+/** Compass yaw drawing already applies: minus the north alignment heading, plus a finite declination. Null when this stretch is not north-anchored. */
 fun anchorYawRadians(
     lines: List<RecordedLine>,
     sourceRun: String,
@@ -589,9 +589,9 @@ fun anchorYawRadians(
     val heading = lines.firstOrNull { line ->
         sourceRunOf(line) == sourceRun &&
             line.level == levelId &&
-            line.anchor?.generation == generation &&
-            line.anchor.heading?.isFinite() == true
-    }?.anchor?.heading ?: return null
+            line.northAlignment?.generation == generation &&
+            line.northAlignment.heading?.isFinite() == true
+    }?.northAlignment?.heading ?: return null
     return magneticYawPlusDeclination(-heading, finiteDeclinationDeg(lines, sourceRun, levelId))
 }
 

@@ -489,7 +489,7 @@ class LevelMapActivity : Activity() {
             null
         }
         otherMap.visibility = if (compare == CompareMode.BESIDE) View.VISIBLE else View.GONE
-        map.compassHeading = lines.lastOrNull { it.level == level && it.anchor?.heading != null }?.anchor?.heading
+        map.compassHeading = lines.lastOrNull { it.level == level && it.northAlignment?.heading != null }?.northAlignment?.heading
         map.show(
             shown,
             thresholds,

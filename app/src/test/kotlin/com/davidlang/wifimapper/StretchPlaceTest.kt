@@ -24,7 +24,7 @@ class StretchPlaceTest {
     @Test
     fun oneGpsFixPlacesTheEarlierPartOfAnArcoreStretch() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0),
             pose(3, 1, 1.0, -2.0, east = 10.0, north = 20.0, accuracy = 3.0),
         )
@@ -79,7 +79,7 @@ class StretchPlaceTest {
         val fix = pose(3, 1, 1.0, -2.0, east = 10.0, north = 20.0, accuracy = 3.0, type = "gps")
         val gps = fix.location!!.gps!!.copy(source = "differential")
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0),
             fix.copy(location = fix.location!!.copy(gps = gps)),
         )
@@ -110,12 +110,12 @@ class StretchPlaceTest {
         assertEquals(wantSteps.scale, gotSteps.scale, 1e-6)
         assertTrue(gotSteps.seqs.containsAll(listOf(2, 4)))
         val onAr = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0, utc = 2_000_000L, mono = 2_000_000L),
             pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 3.0, utc = 4_000_000L, mono = 4_000_000L),
         )
         val splitAr = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, utc = 2_000_000L, mono = 2_000_000L),
             stepsOnly(3, 1.0, 0.0, 2_000_000L),
             gpsOnly(4, 0.0, 0.0, 3.0, 2_000_000L),
@@ -190,7 +190,7 @@ class StretchPlaceTest {
             val clock = 10_000L + i * 1_000L
             listOf(phone(2 + i * 2, clock), diffAt(3 + i * 2, clock, 4.0, 1.0, utc = clock + 10))
         }
-        val base = listOf(anchor(1, 1, 0.0)) + paired
+        val base = listOf(northAlignLine(1, 1, 0.0)) + paired
         val placed = solve(base).single().placement
         assertEquals(3, placed.fixCount)
         assertEquals(4.0, placed.tx, 1e-6)
@@ -213,7 +213,7 @@ class StretchPlaceTest {
     @Test
     fun wildScaleStaysUndrawn() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0),
             pose(3, 1, 4.0, 0.0, east = 8.0, north = 0.0, accuracy = 1.0),
         )
@@ -234,7 +234,7 @@ class StretchPlaceTest {
     @Test
     fun twoConstraintsInsideTheResidualLimitStaySolid() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0, utc = 1_000L, mono = 1_000L),
             pose(3, 1, 4.0, 0.0, east = 4.0, north = 0.0, accuracy = 1.0, utc = 2_000L, mono = 2_000L),
         )
@@ -248,7 +248,7 @@ class StretchPlaceTest {
     @Test
     fun aResidualPastTheWeakLimitDropsTheWorstConstraint() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0, utc = 1_000L, mono = 1_000L),
             pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 1.0, utc = 2_000L, mono = 2_000L),
             pose(4, 1, 5.0, 0.0, east = 80.0, north = 0.0, accuracy = 1.0, utc = 3_000L, mono = 3_000L),
@@ -271,7 +271,7 @@ class StretchPlaceTest {
     fun aBundledConstraintPastTheWeakLimitIsLeftOutOfTheDrawnFit() {
         val bundled = (4..9).toList()
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0, utc = 1_000L, mono = 1_000L),
             pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 1.0, utc = 2_000L, mono = 2_000L),
         ) + bundled.map { seq ->
@@ -299,7 +299,7 @@ class StretchPlaceTest {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
         val radius = 6_378_137.0
         fun at(clock: Long, x: Double, east: Double, accuracy: Double) {
             val lat = 37.0
@@ -397,7 +397,7 @@ class StretchPlaceTest {
                 if (declination == null) return row
                 return row.copy(location = row.location!!.copy(declinationDeg = declination))
             }
-            return listOf(anchor(1, 1, 0.0), at(2, 0.0, 0.0, 0.0), at(3, 10.0, east, north))
+            return listOf(northAlignLine(1, 1, 0.0), at(2, 0.0, 0.0, 0.0), at(3, 10.0, east, north))
         }
         val magnetic = solve(rows(null)).single().placement
         val turned = solve(rows(9.5)).single().placement
@@ -417,7 +417,7 @@ class StretchPlaceTest {
         fun rows(declination: Double?): List<RecordedLine> {
             val row = pose(2, 1, 1.0, 0.0)
             val located = if (declination == null) row else row.copy(location = row.location!!.copy(declinationDeg = declination))
-            return listOf(anchor(1, 1, 0.0), located)
+            return listOf(northAlignLine(1, 1, 0.0), located)
         }
         val accepted = StretchPlacement(1, "ar:1", GRADE_SOLID, 0.0, 0.0, 1.0)
         fun drawn(declination: Double?): Placed {
@@ -457,7 +457,7 @@ class StretchPlaceTest {
         val key = StretchRef("r", "L", "ar:1")
         val id = "r\u001fL\u001far:1"
         try {
-            book.note(listOf(anchor(1, 1, 0.0), pose(2, 1, 1.0, 0.0)))
+            book.note(listOf(northAlignLine(1, 1, 0.0), pose(2, 1, 1.0, 0.0)))
             val capped = StretchPlacement(
                 version = 1,
                 frame = "ar:1",
@@ -522,7 +522,7 @@ class StretchPlaceTest {
     @Test
     fun compassIsRejectedWhenTwoOtherDirectionsAgree() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             atMeters(pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0), 0.0, 0.0),
             atMeters(pose(3, 1, 0.0, -10.0, east = 10.0, north = 0.0, accuracy = 3.0), 10.0, 0.0),
             pose(4, 1, 1.0, 0.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01"),
@@ -549,7 +549,7 @@ class StretchPlaceTest {
     @Test
     fun undecidedConflictKeepsTheLowerGradeAndOmitsYaw() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0),
             pose(3, 1, 0.0, -10.0, east = 10.0, north = 0.0, accuracy = 3.0),
         )
@@ -558,7 +558,7 @@ class StretchPlaceTest {
         assertNull(placement.yawRad)
         assertNull(placement.compassRejected)
         assertNull(placement.rejectReason)
-        val badAnchor = line(1, "anchor", anchor = NorthAnchor(1, 0.0, "magnetic", "magnetic", null, fieldUt = 10.0))
+        val badAnchor = line(1, "north_align", northAlignment = NorthAlignment(1, 0.0, "magnetic", "magnetic", null, fieldUt = 10.0))
         val badField = solve(listOf(badAnchor, pose(2, 1, 0.0, 0.0, east = 1.0, north = 2.0, accuracy = 3.0)))
             .single().placement
         assertNull(badField.compassRejected)
@@ -569,7 +569,7 @@ class StretchPlaceTest {
     @Test
     fun threeFixesOnOneLineDoNotRejectTheCompass() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             gpsAlong(2, 0.0),
             gpsAlong(3, 10.0),
             gpsAlong(4, 20.0),
@@ -583,7 +583,7 @@ class StretchPlaceTest {
     @Test
     fun oneStrongPairStillRejectsTheCompass() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             gpsAlong(2, 0.0, accuracy = 3.0),
             gpsAlong(3, 20.0, accuracy = 3.0),
         )
@@ -595,10 +595,10 @@ class StretchPlaceTest {
     @Test
     fun aStretchWithNoFieldIsNotPenalizedByAnotherStretch() {
         val lines = listOf(
-            line(1, "anchor", anchor = NorthAnchor(1, 0.0, "magnetic", "start", null, fieldUt = 5.0)),
+            line(1, "north_align", northAlignment = NorthAlignment(1, 0.0, "magnetic", "start", null, fieldUt = 5.0)),
             gpsAlong(2, 0.0, accuracy = 3.0),
             gpsAlong(3, 10.0, accuracy = 3.0),
-            anchor(4, 2, 0.0),
+            northAlignLine(4, 2, 0.0),
             gpsAlong(5, 0.0, generation = 2, accuracy = 3.0),
             gpsAlong(6, 10.0, generation = 2, accuracy = 3.0),
         )
@@ -624,9 +624,9 @@ class StretchPlaceTest {
         recorder.noteHeading(0.0)
         recorder.noteHeading(0.02)
         recorder.noteFieldUt(40.0)
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
-        val anchorText = recorder.recordedLines().first { it.type == "anchor" }.text()
-        val stored = RecordedLine.parse(anchorText).anchor!!
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
+        val anchorText = recorder.recordedLines().first { it.type == "north_align" }.text()
+        val stored = RecordedLine.parse(anchorText).northAlignment!!
         assertEquals(40.0, stored.fieldUt!!, 0.0)
         assertTrue(stored.fieldSpreadRad != null && stored.fieldSpreadRad!! > 0.0)
         assertTrue(anchorText.contains("\"field_ut\""))
@@ -648,10 +648,10 @@ class StretchPlaceTest {
             ),
         )
         recorder.joinPlacement()
-        val still = recorder.recordedLines().first { it.type == "anchor" }
+        val still = recorder.recordedLines().first { it.type == "north_align" }
         assertEquals(anchorText, still.text())
-        assertEquals(40.0, still.anchor!!.fieldUt!!, 0.0)
-        assertEquals(stored.fieldSpreadRad!!, still.anchor!!.fieldSpreadRad!!, 0.0)
+        assertEquals(40.0, still.northAlignment!!.fieldUt!!, 0.0)
+        assertEquals(stored.fieldSpreadRad!!, still.northAlignment!!.fieldSpreadRad!!, 0.0)
         val after = recorder.liveWalk().drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
         assertEquals(placed.grade, after.grade)
         assertEquals(placed.yawRad, after.yawRad)
@@ -670,7 +670,7 @@ class StretchPlaceTest {
     @Test
     fun surveyedBssidIsAConstraintOnlyThroughAGpsTie() {
         val mark = pose(2, 1, 1.0, -2.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01")
-        val lines = listOf(anchor(1, 1, 0.0), mark)
+        val lines = listOf(northAlignLine(1, 1, 0.0), mark)
         val untied = solve(lines, VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, false)), emptyList()))
             .single().placement
         assertEquals(GRADE_STRONG, untied.grade)
@@ -700,7 +700,7 @@ class StretchPlaceTest {
             0.0,
         )
         val tied = solve(
-            listOf(anchor(1, 1, 0.0), tiedMark, tiedFix),
+            listOf(northAlignLine(1, 1, 0.0), tiedMark, tiedFix),
             VenueMap(
                 emptyList(),
                 listOf(radio("aa:aa:aa:aa:aa:01", 8.0, 9.0, 1.0, false)),
@@ -733,7 +733,7 @@ class StretchPlaceTest {
             nfcUid = "04:a1:2b:3c",
             markLabel = "some-tag",
         )
-        val linesNfc = listOf(anchor(1, 1, 0.0), markNfc)
+        val linesNfc = listOf(northAlignLine(1, 1, 0.0), markNfc)
         val venueNfc = VenueMap.empty().copy(anchors = listOf(nfcAnchor))
         val solvedNfc = solve(linesNfc, venueNfc).single().placement
         assertEquals(GRADE_STRONG, solvedNfc.grade)
@@ -758,7 +758,7 @@ class StretchPlaceTest {
             markSource = "qr",
             markLabel = "room-qr-99",
         )
-        val linesQr = listOf(anchor(1, 1, 0.0), markQr)
+        val linesQr = listOf(northAlignLine(1, 1, 0.0), markQr)
         val venueQr = VenueMap.empty().copy(anchors = listOf(qrAnchor))
         val solvedQr = solve(linesQr, venueQr).single().placement
         assertEquals(GRADE_STRONG, solvedQr.grade)
@@ -780,7 +780,7 @@ class StretchPlaceTest {
     @Test
     fun aStopAveragesFixesAndKeepsTheRawSamples() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 1.0, 2.0, east = 0.0, north = 0.0, accuracy = 4.0, utc = 1_000L, mono = 1_000L, raw = 5L),
             pose(3, 1, 1.1, 2.0, east = 1.0, north = 0.0, accuracy = 6.0, utc = 2_500L, mono = 2_000L, raw = 5L),
         )
@@ -844,7 +844,7 @@ class StretchPlaceTest {
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
         recorder.noteFieldUt(40.0)
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
         recorder.addPosition(
             Clocks(3, 3),
             LocationSnapshot(
@@ -893,7 +893,7 @@ class StretchPlaceTest {
     @Test
     fun rttDoesNotChangeAGrade() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 4.0, north = 5.0, accuracy = 3.0),
         )
         val alone = solve(lines).single().placement
@@ -911,7 +911,7 @@ class StretchPlaceTest {
     @Test
     fun scanDoesNotChangeAGrade() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 4.0, north = 5.0, accuracy = 3.0),
         )
         val alone = solve(lines).single().placement
@@ -933,7 +933,7 @@ class StretchPlaceTest {
         val b = "bb:bb:bb:bb:bb:02"
         val c = "cc:cc:cc:cc:cc:03"
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 2.0),
             pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 2.0),
             rttAt(10, 1, 0.0, 0.0, a, 15.0),
@@ -967,7 +967,7 @@ class StretchPlaceTest {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
         val lat = 37.0
         val lon = -122.0
         val radius = 6_378_137.0
@@ -1010,7 +1010,7 @@ class StretchPlaceTest {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1_000L))
-        recorder.addAnchor(Clocks(2, 1_000L), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 1_000L), 1, 0.0, null)
         val lat = 37.0
         val lon = -122.0
         val radius = 6_378_137.0
@@ -1071,7 +1071,7 @@ class StretchPlaceTest {
     @Test
     fun aSurveyAtZeroOrOnAnotherLevelIsRejected() {
         val mark = pose(2, 1, 1.0, 2.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01")
-        val lines = listOf(anchor(1, 1, 0.0), mark)
+        val lines = listOf(northAlignLine(1, 1, 0.0), mark)
         val zero = solve(
             lines,
             VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 0.0, 0.0, 1.0, false)), emptyList()),
@@ -1104,7 +1104,7 @@ class StretchPlaceTest {
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
         val heading = PI / 2.0
-        recorder.addAnchor(Clocks(2, 2), 1, heading, 0.1)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, heading, 0.1)
         recorder.addPosition(
             Clocks(3, 3),
             LocationSnapshot(
@@ -1122,10 +1122,10 @@ class StretchPlaceTest {
         )
         recorder.joinPlacement()
         val rows = recorder.recordedLines()
-        val anchor = rows.first { it.type == "anchor" }
-        assertEquals("start", anchor.anchor!!.source)
-        assertEquals(heading, anchor.anchor!!.heading!!, 0.0)
-        assertEquals(0.1, anchor.anchor!!.headingAccuracyRad!!, 0.0)
+        val anchor = rows.first { it.type == "north_align" }
+        assertEquals("start", anchor.northAlignment!!.source)
+        assertEquals(heading, anchor.northAlignment!!.heading!!, 0.0)
+        assertEquals(0.1, anchor.northAlignment!!.headingAccuracyRad!!, 0.0)
         assertEquals(2L, anchor.clocks.utcMs)
         val first = rows.first { it.type == "position" }
         val placement = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
@@ -1152,11 +1152,11 @@ class StretchPlaceTest {
         assertEquals(-3.0, later.y, 1e-6)
         assertTrue(drawLevel(rows, level, MapQuery(ShowMode.NONE)).samples.isEmpty())
         assertTrue(rows.all { it.toJson().getInt("v") == 1 })
-        recorder.addAnchor(Clocks(5, 5), 2, 0.3, null)
-        val second = recorder.recordedLines().last { it.type == "anchor" }
-        assertEquals(2, second.anchor!!.generation)
-        assertEquals("magnetic", second.anchor!!.source)
-        assertEquals(0.3, second.anchor!!.heading!!, 0.0)
+        recorder.addNorthAlignment(Clocks(5, 5), 2, 0.3, null)
+        val second = recorder.recordedLines().last { it.type == "north_align" }
+        assertEquals(2, second.northAlignment!!.generation)
+        assertEquals("magnetic", second.northAlignment!!.source)
+        assertEquals(0.3, second.northAlignment!!.heading!!, 0.0)
         } finally {
             root.deleteRecursively()
         }
@@ -1169,7 +1169,7 @@ class StretchPlaceTest {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
         recorder.addPosition(
             Clocks(3, 3),
             LocationSnapshot(
@@ -1223,7 +1223,7 @@ class StretchPlaceTest {
         assertEquals(1.0, placement.scale, 0.0)
         assertNull(placement.bridge)
         assertTrue(placement.seqs.isEmpty())
-        assertTrue(lines.none { it.type == "anchor" })
+        assertTrue(lines.none { it.type == "north_align" })
         val attached = attach(lines)
         val drawn = drawPlace(lines[0], placementIndexOf(attached))!!
         assertFalse(drawn.dashed)
@@ -1235,9 +1235,9 @@ class StretchPlaceTest {
     @Test
     fun aLaterUnlinkedStretchStaysUnplaced() {
         val lines = listOf(
-            anchor(1, 1, 0.2),
+            northAlignLine(1, 1, 0.2),
             pose(2, 1, 0.0, 0.0),
-            anchor(3, 2, 0.2),
+            northAlignLine(3, 2, 0.2),
             pose(4, 2, 3.0, 4.0, drift = 12.0, stepsAt = 1.0 to 1.0),
         )
         val solved = solve(lines)
@@ -1276,7 +1276,7 @@ class StretchPlaceTest {
         val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
         val radius = 6_378_137.0
         val time = 10_000L
         fun at(clock: Long, east: Double, accuracy: Double, differential: Boolean) {
@@ -1418,7 +1418,7 @@ class StretchPlaceTest {
         }
         val callerDone = CountDownLatch(1)
         val caller = Thread {
-            recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+            recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
             recorder.addPosition(
                 Clocks(3, 3),
                 LocationSnapshot(
@@ -1468,7 +1468,7 @@ class StretchPlaceTest {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
         recorder.addPosition(
             Clocks(3, 3),
             LocationSnapshot(
@@ -1479,7 +1479,7 @@ class StretchPlaceTest {
         recorder.joinPlacement()
         val run = recorder.openRunId!!
         val before = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
-        recorder.addAnchor(Clocks(4, 4), 2, 0.2, null)
+        recorder.addNorthAlignment(Clocks(4, 4), 2, 0.2, null)
         recorder.addPosition(
             Clocks(5, 5),
             LocationSnapshot(
@@ -1559,7 +1559,7 @@ class StretchPlaceTest {
         recorder.venueForLevel = { venue }
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
         val pose = ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
         recorder.addPosition(Clocks(3, 3), LocationSnapshot(arcore = ArFix("TRACKING", 1, pose), heading = 0.0))
         recorder.addMark(Clocks(4, 4), null, LocationSnapshot(arcore = ArFix("TRACKING", 1, pose), heading = 0.0), "aa:aa:aa:aa:aa:01")
         recorder.addPosition(Clocks(5, 5), LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0), heading = 0.0))
@@ -1570,7 +1570,7 @@ class StretchPlaceTest {
         assertEquals(GRADE_STRONG, before.grade)
         assertEquals(GRADE_WEAK, stepsBefore.grade)
         assertTrue(hypot(before.tx - 150.0, before.ty) < 1.0)
-        recorder.addAnchor(Clocks(6, 6), 2, 0.0, null)
+        recorder.addNorthAlignment(Clocks(6, 6), 2, 0.0, null)
         recorder.addPosition(
             Clocks(7, 7),
             LocationSnapshot(
@@ -1630,7 +1630,7 @@ class StretchPlaceTest {
         }
         recorder.addPosition(Clocks(2, 2), LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 0.0, 0.0), heading = 0.0))
         val pose = ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
-        recorder.addAnchor(Clocks(3, 3), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(3, 3), 1, 0.0, null)
         recorder.addPosition(Clocks(4, 4), LocationSnapshot(arcore = ArFix("TRACKING", 1, pose), heading = 0.0))
         recorder.addMark(Clocks(5, 5), null, LocationSnapshot(arcore = ArFix("TRACKING", 1, pose), heading = 0.0), "aa:aa:aa:aa:aa:01")
         recorder.joinPlacement()
@@ -1646,7 +1646,7 @@ class StretchPlaceTest {
             accuracyM = 5.0,
             timeMs = clock,
         )
-        recorder.addAnchor(Clocks(6, 6), 2, 0.0, null)
+        recorder.addNorthAlignment(Clocks(6, 6), 2, 0.0, null)
         recorder.addPosition(
             Clocks(7, 7),
             LocationSnapshot(
@@ -1719,7 +1719,7 @@ class StretchPlaceTest {
     @Test
     fun repeatedGpsTimeIsOneFixOnThePoseAtThatTime() {
         val time = 10_000L
-        val lines = listOf(anchor(1, 1, 0.0)) + (0 until 4).map { step ->
+        val lines = listOf(northAlignLine(1, 1, 0.0)) + (0 until 4).map { step ->
             val clock = time + step * 500L
             withGpsTime(
                 pose(
@@ -1757,7 +1757,7 @@ class StretchPlaceTest {
         )
         val gps = differential.location!!.gps!!.copy(source = "differential")
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             android,
             differential.copy(location = differential.location!!.copy(gps = gps)),
         )
@@ -1774,7 +1774,7 @@ class StretchPlaceTest {
     @Test
     fun aFixWithNoTimeIsNotMerged() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             withGpsTime(pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 5.0, utc = 1_000L, mono = 1_000L), null),
             withGpsTime(pose(3, 1, 1.0, 0.0, east = 1.0, north = 0.0, accuracy = 5.0, utc = 2_000L, mono = 2_000L), null),
         )
@@ -1790,11 +1790,11 @@ class StretchPlaceTest {
             pose(2 + i, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 8.0, utc = clock, mono = clock)
         }
         val near = pose(7, 1, 1.0, 0.0, east = 3.0, north = 0.0, accuracy = 8.0, utc = 20_000L, mono = 20_000L)
-        val close = solve(listOf(anchor(1, 1, 0.0)) + still + near).single().placement
+        val close = solve(listOf(northAlignLine(1, 1, 0.0)) + still + near).single().placement
         assertEquals(5, close.fixCount)
         assertEquals(1, close.movingCount)
         val far = pose(7, 1, 25.0, 0.0, east = 25.0, north = 0.0, accuracy = 8.0, utc = 20_000L, mono = 20_000L)
-        val apart = solve(listOf(anchor(1, 1, 0.0)) + still + far).single().placement
+        val apart = solve(listOf(northAlignLine(1, 1, 0.0)) + still + far).single().placement
         assertEquals(GRADE_SOLID, apart.grade)
         assertEquals(5, apart.fixCount)
     }
@@ -1817,7 +1817,7 @@ class StretchPlaceTest {
         assertEquals(GRADE_SOLID, placed.grade)
         assertTrue(drawPlace(two[0], placementIndexOf(attach(two))) != null)
         val opening = listOf(
-            line(1, "anchor", anchor = NorthAnchor(1, 0.0, "magnetic", "start", null)),
+            line(1, "north_align", northAlignment = NorthAlignment(1, 0.0, "magnetic", "start", null)),
             pose(2, 1, 1.0, 2.0),
         )
         val weak = solve(opening).single().placement
@@ -1832,7 +1832,7 @@ class StretchPlaceTest {
     fun aTiedVenueUsesLatLonAndAFarRadioStoresTheVenueDistance() {
         val mark = atMeters(pose(2, 1, 0.0, 0.0, type = "mark", bssid = "aa:aa:aa:aa:aa:01"), 0.0, 0.0)
         val fix = atMeters(pose(3, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 3.0), 0.0, 0.0)
-        val lines = listOf(anchor(1, 1, 0.0), mark, fix)
+        val lines = listOf(northAlignLine(1, 1, 0.0), mark, fix)
         val tie = VenueGps(1L, 37.0, -122.0, 3.0, 1000.0, 2000.0)
         val same = solve(
             lines,
@@ -1893,7 +1893,7 @@ class StretchPlaceTest {
         val parsed = RecordedLine.parse(old.text()).placement!!
         assertNull(parsed.into)
         assertFalse(placementChanged(parsed, parsed.copy(into = INTO_WALK)))
-        val fresh = solve(listOf(anchor(1, 1, 0.0), pose(2, 1, 0.0, 0.0))).single().placement
+        val fresh = solve(listOf(northAlignLine(1, 1, 0.0), pose(2, 1, 0.0, 0.0))).single().placement
         assertEquals(INTO_WALK, fresh.into)
         assertTrue(line(9, "placement", placement = fresh.copy(version = 1)).text().contains("\"into\":\"$INTO_WALK\""))
     }
@@ -1992,7 +1992,7 @@ class StretchPlaceTest {
         val b = "bb:bb:bb:bb:bb:02"
         val c = "cc:cc:cc:cc:cc:03"
         val strong = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 2.0),
             pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 2.0),
             rttAt(10, 1, 0.0, 0.0, a, 15.0),
@@ -2123,7 +2123,7 @@ class StretchPlaceTest {
         fun placed(field: Double, settings: PlaceSettings = PlaceSettings()): StretchPlacement {
             return solve(
                 listOf(
-                    line(1, "anchor", anchor = NorthAnchor(1, 0.0, "magnetic", "magnetic", null, fieldUt = field)),
+                    line(1, "north_align", northAlignment = NorthAlignment(1, 0.0, "magnetic", "magnetic", null, fieldUt = field)),
                     gpsAlong(2, 0.0, accuracy = 3.0),
                     gpsAlong(3, 11.0, accuracy = 3.0),
                 ),
@@ -2151,7 +2151,7 @@ class StretchPlaceTest {
     @Test
     fun anAzimuthPastTheOffAxisLimitIsNotUsed() {
         val strong = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 2.0),
             pose(3, 1, 10.0, 0.0, east = 10.0, north = 0.0, accuracy = 2.0),
             uwbAt(10, 1, 0.0, 0.0, 15.0, null, null),
@@ -2186,7 +2186,7 @@ class StretchPlaceTest {
 
     @Test
     fun aHundredFixesAlongNinetyNineMetersAreSolidAndRejectTheCompass() {
-        val lines = listOf(anchor(1, 1, 0.0)) + (0 until 100).map { i ->
+        val lines = listOf(northAlignLine(1, 1, 0.0)) + (0 until 100).map { i ->
             gpsAlong(2 + i, i.toDouble(), accuracy = 3.0)
         }
         val placement = solve(lines).single().placement
@@ -2211,7 +2211,7 @@ class StretchPlaceTest {
             val clock = 10_000L + i * 1_000L
             pose(2 + i, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 5.0, utc = clock, mono = clock)
         }
-        val placement = solve(listOf(anchor(1, 1, 0.0)) + still).single().placement
+        val placement = solve(listOf(northAlignLine(1, 1, 0.0)) + still).single().placement
         assertEquals(120, placement.fixCount)
     }
 
@@ -2261,27 +2261,27 @@ class StretchPlaceTest {
         val early = pose(2, 1, 0.0, 0.0, utc = 1_000L, mono = 0L)
         val late = pose(3, 1, 10.0, 0.0, east = 5.0, north = 0.0, accuracy = 3.0, utc = 2_000L, mono = 1_000_000L)
         val gps = late.location!!.gps!!.copy(elapsedRealtimeMs = 500L)
-        val inside = solve(listOf(anchor(1, 1, 0.0), early, late.copy(location = late.location!!.copy(gps = gps)))).single().placement
+        val inside = solve(listOf(northAlignLine(1, 1, 0.0), early, late.copy(location = late.location!!.copy(gps = gps)))).single().placement
         assertEquals(0.0, inside.tx, 0.05)
         val wide = late.copy(
             clocks = Clocks(2_000L, 3_000_000L),
             location = late.location!!.copy(gps = gps),
         )
-        val outside = solve(listOf(anchor(1, 1, 0.0), early, wide)).single().placement
+        val outside = solve(listOf(northAlignLine(1, 1, 0.0), early, wide)).single().placement
         assertEquals(-5.0, outside.tx, 0.05)
         val bare = pose(4, 1, 8.0, 0.0, east = 1.0, north = 0.0, accuracy = 3.0, utc = 9_000L, mono = 9_000L)
         val other = pose(5, 1, 0.0, 0.0, utc = 1_000L, mono = 1_000L)
         val snapped = withGpsTime(bare, 1_000L)
-        val nearest = solve(listOf(anchor(1, 1, 0.0), other, snapped)).single().placement
+        val nearest = solve(listOf(northAlignLine(1, 1, 0.0), other, snapped)).single().placement
         assertEquals(1.0, nearest.tx, 0.05)
     }
 
     @Test
     fun aLaterLevelsFirstStretchIsWeakAndDashed() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0),
-            line(3, "anchor", level = "A", anchor = NorthAnchor(1, 0.0, "magnetic", "magnetic", null)),
+            line(3, "north_align", level = "A", northAlignment = NorthAlignment(1, 0.0, "magnetic", "magnetic", null)),
             pose(4, 1, 1.0, 2.0).copy(level = "A"),
         )
         val solved = solve(lines)
@@ -2298,7 +2298,7 @@ class StretchPlaceTest {
     @Test
     fun aStopStoresVerticalAccuracyFromTheStillFixes() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 4.0, utc = 1_000L, mono = 1_000L, raw = 5L).let { row ->
                 val gps = row.location!!.gps!!.copy(verticalAccuracyM = 2.0, altitudeM = 10.0)
                 row.copy(location = row.location!!.copy(gps = gps))
@@ -2364,7 +2364,7 @@ class StretchPlaceTest {
     @Test
     fun aRunLineFreezesGpsResidualRms() {
         val wide = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0),
             pose(3, 1, 10.0, 0.0, east = 10.0, north = 3.5, accuracy = 1.0),
         )
@@ -2502,11 +2502,11 @@ class StretchPlaceTest {
             beaconPosition = "2,0,L",
         )
         val scan = line(2, "scan").copy(bssids = listOf(beacon))
-        val lines = listOf(anchor(1, 1, 0.0), scan, mark, fix)
+        val lines = listOf(northAlignLine(1, 1, 0.0), scan, mark, fix)
         val venue = VenueMap(emptyList(), emptyList(), tie)
         val anchored = solve(lines, venue).single { it.placement.frame == "ar:1" }.placement
         val radioSame = solve(
-            listOf(anchor(1, 1, 0.0), mark, fix),
+            listOf(northAlignLine(1, 1, 0.0), mark, fix),
             VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 2.0, 0.0, 0.5, false)), tie),
         ).single { it.placement.frame == "ar:1" }.placement
         assertEquals(radioSame.tx, anchored.tx, 1e-6)
@@ -2518,14 +2518,14 @@ class StretchPlaceTest {
         assertTrue(anchored.rejected.none { it.reason == REJECT_FAR_FROM_WALK })
 
         val heavier = solve(
-            listOf(anchor(1, 1, 0.0), mark, fix),
+            listOf(northAlignLine(1, 1, 0.0), mark, fix),
             VenueMap(emptyList(), listOf(radio("aa:aa:aa:aa:aa:01", 2.0, 0.0, 5.0, false)), tie),
         ).single { it.placement.frame == "ar:1" }.placement
         assertEquals(1.8, heavier.tx, 1e-3)
         assertTrue(abs(heavier.tx - anchored.tx) > 0.05)
 
         val farScan = scan.copy(bssids = listOf(beacon.copy(beaconX = 200.0, beaconY = 0.0, beaconPosition = "200,0,L")))
-        val far = solve(listOf(anchor(1, 1, 0.0), farScan, mark, fix), venue)
+        val far = solve(listOf(northAlignLine(1, 1, 0.0), farScan, mark, fix), venue)
             .single { it.placement.frame == "ar:1" }.placement
         assertFalse(far.seqs.contains(3))
         val farReject = far.rejected.single { it.seq == 3 }
@@ -2533,7 +2533,7 @@ class StretchPlaceTest {
         assertEquals(200.0, farReject.residualM, 1.0)
 
         val rejected = scan.copy(bssids = listOf(beacon.copy(beaconPositionReason = BEACON_REASON_OUT_OF_BOUNDS)))
-        val dropped = solve(listOf(anchor(1, 1, 0.0), rejected, mark, fix), venue)
+        val dropped = solve(listOf(northAlignLine(1, 1, 0.0), rejected, mark, fix), venue)
             .single { it.placement.frame == "ar:1" }.placement
         assertFalse(dropped.seqs.contains(3))
         assertTrue(dropped.rejected.none { it.reason == REJECT_FAR_FROM_WALK })
@@ -2588,7 +2588,7 @@ class StretchPlaceTest {
             PlaceSettings(gpsResidualRms = 9.0, stepDriftM = 4.0),
         )
         assertEquals(1.25, fromRun.gpsResidualRms, 0.0)
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
         recorder.addPosition(
             Clocks(3, 3),
             LocationSnapshot(
@@ -2655,7 +2655,7 @@ class StretchPlaceTest {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
         val level = recorder.createLevel(null)
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
         val radius = 6_378_137.0
         val lat = 37.0
         fun place(east: Double, utc: Long, mono: Long, timeMs: Long?, elapsed: Long?) {
@@ -2725,7 +2725,7 @@ class StretchPlaceTest {
         recorder.start(level, RunInfo(stepDriftM = 10.0, moveNoticeM = 2.0), Clocks(1, 1))
         val linesBefore = recorder.liveWalk().lines
         val beforeCount = linesBefore.size
-        recorder.addAnchor(Clocks(2, 2), 1, 0.0, null)
+        recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
         val pose = { east: Double ->
             ArFix("TRACKING", 1, ArPose(east, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
         }
@@ -2841,7 +2841,7 @@ class StretchPlaceTest {
 
     private fun bridgeLines(drift: Double): List<RecordedLine> {
         return listOf(
-            anchor(1, 2, 0.0),
+            northAlignLine(1, 2, 0.0),
             line(
                 2,
                 "position",
@@ -2873,8 +2873,8 @@ class StretchPlaceTest {
         )
     }
 
-    private fun anchor(seq: Int, generation: Int, heading: Double): RecordedLine {
-        return line(seq, "anchor", anchor = NorthAnchor(generation, heading, "magnetic", "magnetic", null))
+    private fun northAlignLine(seq: Int, generation: Int, heading: Double): RecordedLine {
+        return line(seq, "north_align", northAlignment = NorthAlignment(generation, heading, "magnetic", "magnetic", null))
     }
 
     private fun pose(
@@ -2940,7 +2940,7 @@ class StretchPlaceTest {
         level: String = "L",
         run: String = "r",
         location: LocationSnapshot? = null,
-        anchor: NorthAnchor? = null,
+        northAlignment: NorthAlignment? = null,
         markLabel: String? = null,
         markBssid: String? = null,
         placement: StretchPlacement? = null,
@@ -2955,7 +2955,7 @@ class StretchPlaceTest {
             level = level,
             clocks = Clocks(utc, mono),
             location = location,
-            anchor = anchor,
+            northAlignment = northAlignment,
             markLabel = markLabel,
             markBssid = markBssid,
             placement = placement,
@@ -2965,7 +2965,7 @@ class StretchPlaceTest {
     @Test
     fun syntheticCameraClockwiseTurnPlacesClockwiseEastwardTurn() {
         val lines = listOf(
-            anchor(1, 1, 0.0),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0),
             pose(3, 1, 0.0, -10.0),
             pose(4, 1, 10.0, -10.0),
@@ -2995,7 +2995,7 @@ class StretchPlaceTest {
             val initialRun = checkNotNull(recorder.openRunId)
             assertNull(recorder.segmentRunId)
             assertEquals(initialRun, recorder.activeRunId)
-            recorder.addAnchor(Clocks(2, 2_000L), 1, 0.0, null)
+            recorder.addNorthAlignment(Clocks(2, 2_000L), 1, 0.0, null)
             recorder.addPosition(
                 Clocks(3, 3_000L),
                 LocationSnapshot(
@@ -3025,7 +3025,7 @@ class StretchPlaceTest {
             assertNotEquals(initialRun, segRun)
             assertEquals(segRun, recorder.activeRunId)
 
-            recorder.addAnchor(Clocks(5, 5_000L), 2, 0.0, null)
+            recorder.addNorthAlignment(Clocks(5, 5_000L), 2, 0.0, null)
             recorder.addPosition(
                 Clocks(6, 6_000L),
                 LocationSnapshot(

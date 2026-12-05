@@ -723,13 +723,13 @@ internal fun positionTickRecord(snap: LocationSnapshot): LocationSnapshot? {
 
 /**
  * Segment notes for one ARCore update.
- * A generation that is tracking is current before the anchor of that update, so the anchor and
- * the pose written with it share that id. Tracking loss writes the anchor first, then clears.
+ * A generation that is tracking is current before the north alignment of that update, so the
+ * alignment and the pose written with it share that id. Tracking loss writes the alignment first, then clears.
  */
 internal data class ArSegmentNotes(
-    val beforeAnchor: Int?,
-    val finishAnchor: Boolean,
-    val afterAnchor: Int?,
+    val beforeNorthAlignment: Int?,
+    val finishNorthAlignment: Boolean,
+    val afterNorthAlignment: Int?,
 )
 
 internal fun arSegmentNotes(previous: ArFix?, next: ArFix?): ArSegmentNotes {
@@ -738,9 +738,9 @@ internal fun arSegmentNotes(previous: ArFix?, next: ArFix?): ArSegmentNotes {
     val sameGeneration = next != null && previous?.generation == next.generation
     val breaking = !tracking || !sameGeneration
     return ArSegmentNotes(
-        beforeAnchor = if (breaking && tracking) generation else null,
-        finishAnchor = breaking,
-        afterAnchor = if (tracking) generation else null,
+        beforeNorthAlignment = if (breaking && tracking) generation else null,
+        finishNorthAlignment = breaking,
+        afterNorthAlignment = if (tracking) generation else null,
     )
 }
 
@@ -832,9 +832,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val sameGeneration = fix != null && previous?.generation == fix.generation
             val tracking = fix != null && fix.tracking == "TRACKING"
             val notes = arSegmentNotes(previous, fix)
-            if (notes.beforeAnchor != null) recorder.noteLiveSegment(notes.beforeAnchor)
-            if (notes.finishAnchor) finishAnchorEarly()
-            recorder.noteLiveSegment(notes.afterAnchor)
+            if (notes.beforeNorthAlignment != null) recorder.noteLiveSegment(notes.beforeNorthAlignment)
+            if (notes.finishNorthAlignment) finishNorthAlignmentEarly()
+            recorder.noteLiveSegment(notes.afterNorthAlignment)
             if (fix != null && tracking && (previous?.tracking != "TRACKING" || !sameGeneration)) {
                 beginAnchor(fix.generation)
             }
@@ -1188,7 +1188,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     fun stop() {
         walkPaused = false
-        finishAnchorEarly()
+        finishNorthAlignmentEarly()
         scanPhase = ScanPhase.IDLE
         pauseEndsAt = 0L
         pauseTotalMs = 0L
@@ -1280,12 +1280,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         moduleDevices = devices.toList()
         if (moduleSetId == null && moduleDevices.isNotEmpty()) moduleSetId = java.util.UUID.randomUUID().toString()
         module?.setDevices(moduleDevices, moduleSetId)
-        recorder.noteEbyteRotation(
-            moduleDevices.size,
-            OPERATING_RN,
-            EBYTE_SET_DWELL_NS,
-            OPERATING_INTV_MS * 1_000_000L,
-        )
     }
 
     /**
@@ -1453,7 +1447,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         writeAnchor(fix.generation, mean)
     }
 
-    private fun finishAnchorEarly() {
+    private fun finishNorthAlignmentEarly() {
         val generation: Int
         val mean: Double?
         synchronized(anchorLock) {
@@ -1468,7 +1462,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (!running || !heading.isFinite()) return
         var wrote = false
         val ok = guardSensor {
-            wrote = recorder.addAnchor(clocks(), generation, heading, lastHeadingAccuracy) != null
+            wrote = recorder.addNorthAlignment(clocks(), generation, heading, lastHeadingAccuracy) != null
         }
         if (!ok || !wrote) return
         onLine?.let { main.post(it) }

@@ -731,3 +731,9 @@
 
 - Review fix for sandbox/plans/uwb-segment-record-20261204-1653-plan.md: a stored pose no longer puts a generation back after tracking is lost, the anchor and its pose share the generation current for that call, and a multi-set Ebyte pass uses one second per set.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Expire ranges by the loop, and rename the north record
+
+- Approved plan: sandbox/plans/uwb-offer-lifetime-20261204-2135-plan.md
+- Work: an Ebyte range stays until the sorted loop passes that address, a Wi-Fi or phone-UWB range stays until the next scan or ranging round leaves it out, stored headings wait for five degrees or one second, and the magnetic-north record is north_align.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

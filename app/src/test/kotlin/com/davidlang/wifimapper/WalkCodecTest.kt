@@ -1082,22 +1082,22 @@ class WalkCodecTest {
         val origin = h.recorder.noteSteps(100L, heading)!!
         assertEquals(0.0, origin.x, 0.0)
         assertEquals(0.0, origin.y, 0.0)
-        assertNotNull(h.recorder.addAnchor(clocks(), 3, 1.2, 0.05))
-        assertNull(h.recorder.addAnchor(clocks(), 3, 9.0, 0.9))
+        assertNotNull(h.recorder.addNorthAlignment(clocks(), 3, 1.2, 0.05))
+        assertNull(h.recorder.addNorthAlignment(clocks(), 3, 9.0, 0.9))
         val stepped = h.recorder.noteSteps(101L, heading)!!
         assertEquals(0.0, stepped.x, 0.0)
         assertEquals(WalkConstants.STEP_LENGTH_M, stepped.y, 1e-9)
-        assertNotNull(h.recorder.addAnchor(clocks(), 4, heading, null))
-        val anchors = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.filter { it.type == "anchor" }
-        assertEquals(listOf(3, 4), anchors.map { it.anchor!!.generation })
-        assertEquals(1.2, anchors[0].anchor!!.heading!!, 0.0)
-        assertEquals("magnetic", anchors[0].anchor!!.headingFrame)
-        assertEquals("start", anchors[0].anchor!!.source)
-        assertEquals("magnetic", anchors[1].anchor!!.source)
-        assertEquals(0.05, anchors[0].anchor!!.headingAccuracyRad!!, 0.0)
+        assertNotNull(h.recorder.addNorthAlignment(clocks(), 4, heading, null))
+        val anchors = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.filter { it.type == "north_align" }
+        assertEquals(listOf(3, 4), anchors.map { it.northAlignment!!.generation })
+        assertEquals(1.2, anchors[0].northAlignment!!.heading!!, 0.0)
+        assertEquals("magnetic", anchors[0].northAlignment!!.headingFrame)
+        assertEquals("start", anchors[0].northAlignment!!.source)
+        assertEquals("magnetic", anchors[1].northAlignment!!.source)
+        assertEquals(0.05, anchors[0].northAlignment!!.headingAccuracyRad!!, 0.0)
         assertNull(anchors[0].location)
-        assertEquals(heading, anchors[1].anchor!!.heading!!, 0.0)
-        assertNull(anchors[1].anchor!!.headingAccuracyRad)
+        assertEquals(heading, anchors[1].northAlignment!!.heading!!, 0.0)
+        assertNull(anchors[1].northAlignment!!.headingAccuracyRad)
         h.recorder.noteSteps(105L, heading)
         h.recorder.addPosition(clocks(), LocationSnapshot(steps = StepSample(105L, heading, 0.75, stepped.x, stepped.y)))
         val within = h.recorder.latestPosition()!!.location!!
@@ -2132,7 +2132,7 @@ class WalkCodecTest {
                 "lldp",
                 "ble",
                 "ble_state",
-                "anchor",
+                "north_align",
                 "placement",
                 "uwb",
                 "uwb_range",
@@ -2205,7 +2205,7 @@ class WalkCodecTest {
         h.recorder.noteHeading(0.25)
         h.recorder.noteHeading(0.27)
         h.recorder.addHeading(clocks(), 0.25, 0.01)
-        h.recorder.addAnchor(clocks(), 7, 0.25, 0.01)
+        h.recorder.addNorthAlignment(clocks(), 7, 0.25, 0.01)
         h.recorder.addScan(
             clocks(),
             listOf(BssidObs("aa:bb:cc:dd:ee:06", -70, 2412, 1L)),

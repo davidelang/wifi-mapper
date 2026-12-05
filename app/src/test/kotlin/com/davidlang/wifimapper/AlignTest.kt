@@ -997,12 +997,12 @@ class AlignTest {
         assertEquals(1.0, rotated.scale, 1e-6)
         val yaw = Math.PI / 2.0
         val anchoredRef = listOf(
-            northAnchor(3, 1, yaw, "base"),
+            northAlignment(3, 1, yaw, "base"),
             camera(1, 0.0, 0.0, "door").copy(run = "base"),
             camera(2, 0.0, 10.0, "window").copy(run = "base"),
         )
         val anchoredMov = listOf(
-            northAnchor(3, 1, yaw, "move"),
+            northAlignment(3, 1, yaw, "move"),
             arMark(1, "door", "move", -1.0, 2.0, heading = 0.7, bearing = 33.0),
             arMark(2, "window", "move", -1.0, 22.0, heading = 0.8, bearing = 34.0),
         )
@@ -1115,15 +1115,15 @@ class AlignTest {
         assertFalse(floorPinWrites("walk-a", FloorPicture.OWN, "file", "ar:1", stepsKey, lines, "L"))
     }
 
-    private fun northAnchor(seq: Int, generation: Int, heading: Double?, run: String): RecordedLine {
+    private fun northAlignment(seq: Int, generation: Int, heading: Double?, run: String): RecordedLine {
         return RecordedLine(
             seq = seq,
-            type = "anchor",
+            type = "north_align",
             device = "d",
             run = run,
             level = "L",
             clocks = Clocks(seq.toLong(), seq.toLong()),
-            anchor = NorthAnchor(generation, heading, "magnetic", "magnetic", null),
+            northAlignment = NorthAlignment(generation, heading, "magnetic", "magnetic", null),
         )
     }
 

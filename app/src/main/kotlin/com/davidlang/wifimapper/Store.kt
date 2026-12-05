@@ -114,7 +114,7 @@ data class LiveWalk(
     val drawn: Map<StretchRef, StretchPlacement>,
 )
 
-/** Recent compass headings kept so an anchor can store the spread at that moment. */
+/** Recent compass headings kept so a north alignment can store the spread at that moment. */
 private const val FIELD_HEADING_CAP = 32
 
 class WalkRecorder(
@@ -166,7 +166,7 @@ class WalkRecorder(
     private val placementErrors = HashSet<String>()
     /** Fired after a pass publishes. The caller is not the recorder lock. */
     @Volatile var onPlaced: (() -> Unit)? = null
-    private var anchoredGeneration: Int? = null
+    private var northAlignmentGeneration: Int? = null
     var openRunId: String? = null
         private set
     var levelId: String? = null
@@ -200,7 +200,7 @@ class WalkRecorder(
     private val markLines = ArrayList<RecordedLine>()
     private val pauseBle = ArrayList<RecordedLine>()
     private var pendingStop: StopFold? = null
-    private val anchorByGeneration = HashMap<Int, NorthAnchor>()
+    private val northAlignmentByGeneration = HashMap<Int, NorthAlignment>()
     private val stopRun = ArrayList<RecordedLine>()
     private val sinceMove = ArrayList<HeldDiff>()
     private val uwbExpected = HashSet<String>()
@@ -325,7 +325,7 @@ class WalkRecorder(
         gpsOrigins.clear()
         originNoted.clear()
         originToWrite = null
-        anchoredGeneration = null
+        northAlignmentGeneration = null
         fieldUt = null
         fieldHeadings.clear()
         pendingShift = null
@@ -360,7 +360,7 @@ class WalkRecorder(
         trail.clear()
         markLines.clear()
         pauseBle.clear()
-        anchorByGeneration.clear()
+        northAlignmentByGeneration.clear()
         clearAnchorSources()
         resetSegment()
         stopRun.clear()
@@ -448,7 +448,7 @@ class WalkRecorder(
         }
         steps.reset()
         drift.clear()
-        anchoredGeneration = null
+        northAlignmentGeneration = null
         trail.clear()
         clearAnchorSources()
         resetSegment()
@@ -728,19 +728,19 @@ class WalkRecorder(
         return append("gps", clocks, location = pose.copy(gps = fix, gnss = null))
     }
 
-    /** One magnetic north anchor for this ARCore generation. A repeat generation writes nothing. */
+    /** One magnetic north alignment for this ARCore generation. A repeat generation writes nothing. */
     @Synchronized
-    fun addAnchor(clocks: Clocks, generation: Int, heading: Double?, headingAccuracyRad: Double?): Int? {
+    fun addNorthAlignment(clocks: Clocks, generation: Int, heading: Double?, headingAccuracyRad: Double?): Int? {
         check(session != null) { "no open run" }
-        if (anchoredGeneration == generation) return null
-        val source = if (anchoredGeneration == null) "start" else "magnetic"
-        anchoredGeneration = generation
+        if (northAlignmentGeneration == generation) return null
+        val source = if (northAlignmentGeneration == null) "start" else "magnetic"
+        northAlignmentGeneration = generation
         val field = fieldUt?.takeIf { it.isFinite() }
         val spread = fieldSpreadNow(heading)
         return append(
-            "anchor",
+            "north_align",
             clocks,
-            anchor = NorthAnchor(generation, heading, "magnetic", source, headingAccuracyRad, field, spread),
+            northAlignment = NorthAlignment(generation, heading, "magnetic", source, headingAccuracyRad, field, spread),
         )
     }
 
@@ -749,6 +749,12 @@ class WalkRecorder(
     fun addHeading(clocks: Clocks, heading: Double, headingAccuracyRad: Double?): Int {
         check(session != null) { "no open run" }
         if (!heading.isFinite()) return 0
+        val previous = storedHeading
+        val elapsedUs = if (storedHeadingUs < 0L) Long.MAX_VALUE else clocks.monoUs - storedHeadingUs
+        val moved = previous == null || headingChangeRad(previous, heading) >= headingRecordRad()
+        if (!moved && elapsedUs < WalkConstants.HEADING_RECORD_US) return 0
+        storedHeading = heading
+        storedHeadingUs = clocks.monoUs
         return append(
             "heading",
             clocks,
@@ -862,26 +868,29 @@ class WalkRecorder(
     fun addUwb(clocks: Clocks, sighting: UwbSighting): Int {
         check(session != null) { "no open run" }
         if (staged != null && uwbAccept) uwbSeen += sighting.address
+        if (sighting.address.isNotEmpty()) uwbSighted += sighting.address
         val written = append("uwb", clocks, uwbResult = sighting)
         offerAnchorPose(null, listOf(sighting), null, clocks.monoUs * 1_000L)
         return written
     }
 
     /**
-     * Peers ranging in this round. The pass is the time from one round of this set to the next.
-     * The age limit itself is applied by [offerAnchorPose] and the position tick.
+     * Peers ranging in this round. Closing the previous round drops each peer that had no sighting.
+     * A peer that sighted stays. The offer itself is written by [offerAnchorPose].
      */
     @Synchronized
     fun armUwbProbes(addresses: Set<String>, nowNs: Long) {
         check(session != null) { "no open run" }
         if (addresses.isNotEmpty()) {
-            if (addresses == uwbRoundPeers && uwbRoundStartNs >= 0L && nowNs > uwbRoundStartNs) {
-                uwbPassNs = nowNs - uwbRoundStartNs
-            } else if (addresses != uwbRoundPeers) {
-                uwbPassNs = 0L
+            val hadRound = uwbRoundPeers.isNotEmpty()
+            if (hadRound) {
+                for (peer in uwbRoundPeers) {
+                    if (peer !in uwbSighted) uwbRoundDrop += peer
+                }
             }
             uwbRoundPeers = addresses.toSet()
-            uwbRoundStartNs = nowNs
+            uwbSighted.clear()
+            if (hadRound) offerAnchorPose(null, emptyList(), null, nowNs)
         }
         uwbExpected.clear()
         uwbExpected.addAll(addresses)
@@ -912,24 +921,12 @@ class WalkRecorder(
     fun flushUwb(): Int = if (staged == null) 0 else commitStaged()
 
     /**
-     * The 500 ms position tick. Each source leaves once its age reaches that source's pass plus one extra pass.
-     * What remains is offered, including an empty pack. A null source list keeps that source.
+     * The 500 ms position tick. It re-offers what remains and removes nothing.
+     * A null source list keeps that source. An empty pack still replaces the native offer.
      */
     @Synchronized
     fun expireLiveRanges(nowNs: Long) {
         offerAnchorPose(null, null, null, nowNs)
-    }
-
-    /**
-     * Targets the Ebyte module is ranging, how many share a set, how long a set is held, and the
-     * module's ranging period. One set uses the period. More than one set uses sets times the dwell.
-     */
-    @Synchronized
-    fun noteEbyteRotation(targets: Int, perSet: Int, dwellNs: Long, periodNs: Long) {
-        ebyteTargets = targets
-        ebytePerSet = perSet
-        ebyteDwellNs = dwellNs
-        ebytePeriodNs = periodNs
     }
 
     /** One Ebyte module line. Written as it arrives, during a scan or between scans. */
@@ -1209,7 +1206,7 @@ class WalkRecorder(
         if (ut.isFinite() && ut >= 0.0) fieldUt = ut
     }
 
-    /** One compass heading. The anchor stores the spread of the recent headings. */
+    /** One compass heading. The north alignment stores the spread of the recent headings. */
     fun noteHeading(heading: Double) {
         if (!heading.isFinite()) return
         synchronized(this) {
@@ -1279,7 +1276,7 @@ class WalkRecorder(
             trail.clear()
             markLines.clear()
             pauseBle.clear()
-            anchorByGeneration.clear()
+            northAlignmentByGeneration.clear()
             clearAnchorSources()
             resetSegment()
             stopRun.clear()
@@ -1358,7 +1355,7 @@ class WalkRecorder(
         bleError: Int? = null,
         levelOverride: String? = null,
         bleAllow: List<String>? = null,
-        anchor: NorthAnchor? = null,
+        northAlignment: NorthAlignment? = null,
         placement: StretchPlacement? = null,
         scanAgeMs: Long? = null,
         proposedBssid: String? = null,
@@ -1399,7 +1396,7 @@ class WalkRecorder(
         val level = levelOverride ?: checkNotNull(levelId)
         val run = checkNotNull(openRunId)
         val venueStamp = if (type == "level") venueLive else null
-        val stamped = if (type == "anchor" || type == "placement" || type == "gnss" || type == "rtcm" || type == "heading") {
+        val stamped = if (type == "north_align" || type == "placement" || type == "gnss" || type == "rtcm" || type == "heading") {
             location
         } else {
             stamp(stampAs ?: type, location)
@@ -1461,7 +1458,7 @@ class WalkRecorder(
             bleAllow = bleAllow,
             unplaced = unplaced,
             sourceRun = if (type == "placement") sourceRun else segmentRunId,
-            anchor = anchor,
+            northAlignment = northAlignment,
             placement = placement,
             scanAgeMs = scanAgeMs,
             proposedBssid = proposedBssid,
@@ -1530,7 +1527,7 @@ class WalkRecorder(
             marksBySeq[seq] = OpenMark(level, stamped, markBssid)
             markLines += graded
         }
-        if (type == "anchor" && anchor != null) anchorByGeneration[anchor.generation] = anchor
+        if (type == "north_align" && northAlignment != null) northAlignmentByGeneration[northAlignment.generation] = northAlignment
         if (type == "ble" && graded.bleAds.orEmpty().any { it.duringPause == true }) pauseBle += graded
         appendedSinceLog += 1
         val extras = LinkedHashMap<String, Any>()
@@ -1544,7 +1541,7 @@ class WalkRecorder(
             originToWrite = null
             writeLevel(clocks)
         }
-        if (type in setOf("position", "mark", "anchor", "scan", "gps", "gnss", "uwb")) {
+        if (type in setOf("position", "mark", "north_align", "scan", "gps", "gnss", "uwb")) {
             val placedLine = if (type == "scan") {
                 val slim = retainedForMap(graded)
                 if (graded.scanSeq != null) slim.copy(seq = graded.scanSeq) else slim
@@ -1865,7 +1862,7 @@ class WalkRecorder(
         if (frame == "steps" || frame == "gps") return 0.0
         if (!frame.startsWith("ar:")) return 0.0
         val generation = frame.removePrefix("ar:").toIntOrNull() ?: return 0.0
-        val anchor = anchorByGeneration[generation] ?: return 0.0
+        val anchor = northAlignmentByGeneration[generation] ?: return 0.0
         if (levelId != level || activeRunId != run) return 0.0
         val heading = anchor.heading
         return if (heading == null) 0.0 else -heading
@@ -1939,35 +1936,29 @@ class WalkRecorder(
     internal var lastAnchorOffer: DoubleArray = DoubleArray(0)
         private set
 
-    /** Time of the previous Wi-Fi scan commit, and the measured gap to the one before that. */
-    private var wifiCommitNs = -1L
-    private var wifiPassNs = 0L
-
-    /** Current phone-UWB peers, when this round started, and the gap from the previous round. */
+    /** Phone-UWB peers in the open round, which of them sighted, and peers the close should drop. */
     private var uwbRoundPeers: Set<String> = emptySet()
-    private var uwbRoundStartNs = -1L
-    private var uwbPassNs = 0L
+    private val uwbSighted = HashSet<String>()
+    private val uwbRoundDrop = ArrayList<String>()
 
-    /** Ebyte rotation. The age limit is computed in [offerAnchorPose], not stored here. */
-    private var ebyteTargets = 0
-    private var ebytePerSet = 5
-    private var ebyteDwellNs = 0L
-    private var ebytePeriodNs = 0L
+    /** Previous Ebyte address the sorted loop has reported. Elapsed time does not move it. */
+    private var ebyteCursor: String? = null
+
+    /** Last heading [addHeading] stored, and its monotonic time in microseconds. */
+    private var storedHeading: Double? = null
+    private var storedHeadingUs: Long = -1L
 
     /** ARCore generation that is tracking. Copied onto records at append. Not rewritten later. */
     private var currentSegmentId: Int? = null
 
     private fun resetSegment() {
         currentSegmentId = null
-        wifiCommitNs = -1L
-        wifiPassNs = 0L
         uwbRoundPeers = emptySet()
-        uwbRoundStartNs = -1L
-        uwbPassNs = 0L
-        ebyteTargets = 0
-        ebytePerSet = 5
-        ebyteDwellNs = 0L
-        ebytePeriodNs = 0L
+        uwbSighted.clear()
+        uwbRoundDrop.clear()
+        ebyteCursor = null
+        storedHeading = null
+        storedHeadingUs = -1L
     }
 
     /**
@@ -1990,18 +1981,38 @@ class WalkRecorder(
         com.davidlang.walkformat.Engine.offerAnchorPose(lastAnchorOffer)
     }
 
-    private fun MutableMap<String, LiveRange>.dropOlderThan(nowNs: Long, limitNs: Long) {
-        if (limitNs <= 0L) return
-        val dead = ArrayList<String>()
-        for ((key, range) in this) {
-            if (nowNs - range.atNs >= limitNs) dead.add(key)
+    /**
+     * Current Ebyte slots, ordered by address. [address] overwrites its slot after this returns.
+     * Targets strictly between the previous report and this one are removed, wrapping at the ends.
+     * The same address again is a full loop, so every other slot is removed.
+     */
+    private fun passEbyte(address: String) {
+        val cursor = ebyteCursor
+        if (cursor != null) {
+            if (cursor == address) {
+                val others = anchorEbyte.keys.filter { it != address }
+                for (key in others) anchorEbyte.remove(key)
+            } else {
+                val ring = (anchorEbyte.keys + cursor + address).filter { it.isNotEmpty() }.distinct().sorted()
+                val from = ring.indexOf(cursor)
+                val to = ring.indexOf(address)
+                if (from >= 0 && to >= 0) {
+                    var i = from + 1
+                    if (i == ring.size) i = 0
+                    while (i != to) {
+                        anchorEbyte.remove(ring[i])
+                        i += 1
+                        if (i == ring.size) i = 0
+                    }
+                }
+            }
         }
-        for (key in dead) remove(key)
+        ebyteCursor = address
     }
 
     /**
-     * A null list keeps that source. A newer range for the same target replaces the previous one.
-     * A range leaves once its age reaches that source's pass plus one extra pass.
+     * A null list keeps that source. A scan replaces the Wi-Fi slots. A phone-UWB list updates those
+     * peers, and a closed round drops peers that did not sight. An Ebyte report advances the sorted loop.
      * The packed array stays four doubles per range. An empty pack still replaces the native offer.
      */
     private fun offerAnchorPose(
@@ -2013,31 +2024,32 @@ class WalkRecorder(
         val level = levelId
         val venue = if (level != null) venueForLevel(level) else null
         if (wifi != null) {
-            if (wifiCommitNs >= 0L && nowNs > wifiCommitNs) wifiPassNs = nowNs - wifiCommitNs
-            wifiCommitNs = nowNs
-        }
-        if (wifi != null && venue != null) {
-            for (obs in wifi) {
-                val key = obs.bssid.lowercase()
-                val radio = rangedRadio(venue, obs.bssid)
-                val rtt = obs.rtt
-                val distance = rtt?.distanceM
-                val range = when {
-                    radio == null -> null
-                    distance != null && distance > 0.0 -> LiveRange(radio.x, radio.y, distance, rtt.distanceStddevM ?: 1.0, nowNs)
-                    obs.rssi < 0 -> {
-                        val d = Math.pow(10.0, (-40.0 - obs.rssi) / 20.0)
-                        LiveRange(radio.x, radio.y, d, maxOf(d, 5.0), nowNs)
+            anchorWifi.clear()
+            if (venue != null) {
+                for (obs in wifi) {
+                    val key = obs.bssid.lowercase()
+                    val radio = rangedRadio(venue, obs.bssid)
+                    val rtt = obs.rtt
+                    val distance = rtt?.distanceM
+                    val range = when {
+                        radio == null -> null
+                        distance != null && distance > 0.0 -> LiveRange(radio.x, radio.y, distance, rtt.distanceStddevM ?: 1.0, nowNs)
+                        obs.rssi < 0 -> {
+                            val d = Math.pow(10.0, (-40.0 - obs.rssi) / 20.0)
+                            LiveRange(radio.x, radio.y, d, maxOf(d, 5.0), nowNs)
+                        }
+                        else -> null
                     }
-                    else -> null
-                }
-                if (range != null && range.x.isFinite() && range.y.isFinite() && range.range > 0.0) {
-                    val err = if (range.sigma.isFinite() && range.sigma > 0.0) range.sigma else range.range
-                    anchorWifi[key] = range.copy(sigma = err)
-                } else {
-                    anchorWifi.remove(key)
+                    if (range != null && range.x.isFinite() && range.y.isFinite() && range.range > 0.0) {
+                        val err = if (range.sigma.isFinite() && range.sigma > 0.0) range.sigma else range.range
+                        anchorWifi[key] = range.copy(sigma = err)
+                    }
                 }
             }
+        }
+        if (uwbRoundDrop.isNotEmpty()) {
+            for (key in uwbRoundDrop) anchorUwb.remove(key)
+            uwbRoundDrop.clear()
         }
         if (uwb != null && venue != null) {
             for (sight in uwb) {
@@ -2054,6 +2066,7 @@ class WalkRecorder(
         if (module != null && venue != null) {
             for (row in module) {
                 val key = row.address.orEmpty()
+                if (key.isNotEmpty()) passEbyte(key)
                 val distance = row.distanceM
                 val at = if (distance != null) rangedUwb(venue, row.address) else null
                 if (distance != null && distance > 0.0 && at != null && at.first.isFinite() && at.second.isFinite()) {
@@ -2063,10 +2076,6 @@ class WalkRecorder(
                 }
             }
         }
-        val ebytePass = ebytePassNs(ebyteTargets, ebytePerSet, ebyteDwellNs, ebytePeriodNs)
-        anchorWifi.dropOlderThan(nowNs, offerLimitNs(wifiPassNs))
-        anchorUwb.dropOlderThan(nowNs, offerLimitNs(uwbPassNs))
-        anchorEbyte.dropOlderThan(nowNs, offerLimitNs(ebytePass))
         val packed = ArrayList<Double>((anchorWifi.size + anchorUwb.size + anchorEbyte.size) * 4)
         fun push(range: LiveRange) {
             packed.add(range.x)
@@ -2087,29 +2096,23 @@ private val SEGMENT_TYPES = setOf(
     "position",
     "breadcrumb",
     "gps",
-    "anchor",
+    "north_align",
     "uwb",
     "uwb_range",
     "heading",
 )
 
-/** One pass plus one extra pass. Zero keeps the range until a pass is known. */
-private fun offerLimitNs(passNs: Long): Long {
-    if (passNs <= 0L || passNs > Long.MAX_VALUE / 2) return 0L
-    return passNs * 2
+/** Smallest turn from [from] to [to], in radians. */
+private fun headingChangeRad(from: Double, to: Double): Double {
+    var delta = to - from
+    val turn = Math.PI * 2.0
+    delta %= turn
+    if (delta > Math.PI) delta -= turn
+    if (delta < -Math.PI) delta += turn
+    return Math.abs(delta)
 }
 
-/**
- * Time to range every Ebyte target once. One set uses the module period.
- * More than one set is the set count times the dwell of a set.
- */
-internal fun ebytePassNs(targets: Int, perSet: Int, dwellNs: Long, periodNs: Long): Long {
-    if (targets <= 0 || perSet <= 0) return 0L
-    val sets = (targets + perSet - 1) / perSet
-    if (sets <= 1) return if (periodNs > 0L) periodNs else 0L
-    if (dwellNs <= 0L || sets.toLong() > Long.MAX_VALUE / dwellNs) return 0L
-    return sets.toLong() * dwellNs
-}
+private fun headingRecordRad(): Double = Math.toRadians(WalkConstants.HEADING_RECORD_DEG)
 
 private fun mergeRtt(prev: RttFix?, next: RttFix): RttFix {
     val attempts = (prev?.attempts ?: 0) + (next.attempts ?: 1)

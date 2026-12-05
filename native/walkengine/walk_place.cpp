@@ -141,7 +141,7 @@ struct Gps {
     string source;
 };
 
-struct Anchor {
+struct NorthAlignment {
     bool ok = false;
     int generation = 0;
     D heading, accuracy, field, spread;
@@ -166,7 +166,7 @@ struct Line {
     string mark_label, mark_bssid, mark_source, nfc_uid;
     bool has_mark_label = false, has_mark_bssid = false, has_mark_source = false, has_nfc_uid = false;
     bool unplaced = false;
-    Anchor anchor;
+    NorthAlignment north_align;
     D declination;
 };
 
@@ -464,13 +464,13 @@ static Line line_from_val(const Val *m, const char *type_override) {
         line.rtt_bssid = gets(m, "bssid", &ok);
         line.has_rtt_bssid = ok;
     }
-    if (line.type == "anchor") {
-        line.anchor.ok = true;
-        line.anchor.generation = (int)geti(m, "generation", &hk);
-        line.anchor.heading = getd(m, "heading");
-        line.anchor.accuracy = getd(m, "heading_accuracy_rad");
-        line.anchor.field = getd(m, "field_ut");
-        line.anchor.spread = getd(m, "field_spread_rad");
+    if (line.type == "north_align") {
+        line.north_align.ok = true;
+        line.north_align.generation = (int)geti(m, "generation", &hk);
+        line.north_align.heading = getd(m, "heading");
+        line.north_align.accuracy = getd(m, "heading_accuracy_rad");
+        line.north_align.field = getd(m, "field_ut");
+        line.north_align.spread = getd(m, "field_spread_rad");
     }
     return line;
 }
@@ -683,9 +683,9 @@ static D compass_yaw(const vector<Line> &lines, const Ref &key) {
         return D::no();
     }
     for (const Line &line : lines) {
-        if (line.level == key.level && source_run(line) == key.run && line.anchor.ok && line.anchor.generation == gen &&
-            line.anchor.heading.ok) {
-            double yaw = -line.anchor.heading.v;
+        if (line.level == key.level && source_run(line) == key.run && line.north_align.ok && line.north_align.generation == gen &&
+            line.north_align.heading.ok) {
+            double yaw = -line.north_align.heading.v;
             D dec = declination_deg(lines, key);
             if (dec.ok) yaw = wrap_pi(yaw + dec.v * PI / 180.0);
             return D::yes(yaw);
@@ -694,7 +694,7 @@ static D compass_yaw(const vector<Line> &lines, const Ref &key) {
     return D::no();
 }
 
-static const Line *anchor_line(const vector<Line> &lines, const Ref &key) {
+static const Line *north_align_line(const vector<Line> &lines, const Ref &key) {
     if (key.frame.rfind("ar:", 0) != 0) return NULL;
     int gen = 0;
     try {
@@ -703,27 +703,27 @@ static const Line *anchor_line(const vector<Line> &lines, const Ref &key) {
         return NULL;
     }
     for (const Line &line : lines) {
-        if (line.type == "anchor" && line.level == key.level && source_run(line) == key.run && line.anchor.ok &&
-            line.anchor.generation == gen) {
+        if (line.type == "north_align" && line.level == key.level && source_run(line) == key.run && line.north_align.ok &&
+            line.north_align.generation == gen) {
             return &line;
         }
     }
     return NULL;
 }
 
-static D anchor_field(const vector<Line> &lines, const Ref &key) {
-    const Line *line = anchor_line(lines, key);
-    if (line == NULL || !line->anchor.field.ok || !is_finite(line->anchor.field.v)) return D::no();
-    return line->anchor.field;
+static D north_align_field(const vector<Line> &lines, const Ref &key) {
+    const Line *line = north_align_line(lines, key);
+    if (line == NULL || !line->north_align.field.ok || !is_finite(line->north_align.field.v)) return D::no();
+    return line->north_align.field;
 }
 
-static D anchor_spread(const vector<Line> &lines, const Ref &key, D member) {
-    const Line *line = anchor_line(lines, key);
-    if (line != NULL && line->anchor.spread.ok && is_finite(line->anchor.spread.v)) return line->anchor.spread;
+static D north_align_spread(const vector<Line> &lines, const Ref &key, D member) {
+    const Line *line = north_align_line(lines, key);
+    if (line != NULL && line->north_align.spread.ok && is_finite(line->north_align.spread.v)) return line->north_align.spread;
     return member;
 }
 
-static D anchor_accuracy(const vector<Line> &lines, const Ref &key) {
+static D north_align_accuracy(const vector<Line> &lines, const Ref &key) {
     if (key.frame.rfind("ar:", 0) != 0) return D::no();
     int gen = 0;
     try {
@@ -732,8 +732,8 @@ static D anchor_accuracy(const vector<Line> &lines, const Ref &key) {
         return D::no();
     }
     for (const Line &line : lines) {
-        if (line.level == key.level && source_run(line) == key.run && line.anchor.ok && line.anchor.generation == gen) {
-            return line.anchor.accuracy;
+        if (line.level == key.level && source_run(line) == key.run && line.north_align.ok && line.north_align.generation == gen) {
+            return line.north_align.accuracy;
         }
     }
     return D::no();

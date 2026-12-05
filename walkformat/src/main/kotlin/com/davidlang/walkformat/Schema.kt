@@ -575,7 +575,7 @@ private val LEVEL = listOf(
     f("map_id", "bytes", "text"),
 )
 
-private val ANCHOR = listOf(
+private val NORTH_ALIGN = listOf(
     f("generation", "i32", "count"),
     f("heading", "f64", "rad"),
     f("heading_frame", "bytes", "text"),
@@ -688,7 +688,7 @@ object Schema {
 sealed class WalkKind(val wire: String, val code: Int) {
     data object Run : WalkKind("run", 1)
     data object Level : WalkKind("level", 2)
-    data object Anchor : WalkKind("anchor", 3)
+    data object NorthAlignment : WalkKind("north_align", 3)
     data object Rtcm : WalkKind("rtcm", 4)
     data object Scan : WalkKind("scan", 5)
     data object ScanAttempt : WalkKind("scan_attempt", 6)
@@ -706,7 +706,7 @@ sealed class WalkKind(val wire: String, val code: Int) {
     fun schemaFields(): List<Field> = when (this) {
         Run -> ID + RUN_BODY + RUN_RADIO
         Level -> ID + LEVEL
-        Anchor -> ID + ANCHOR
+        NorthAlignment -> ID + NORTH_ALIGN
         Rtcm -> ID + RTCM
         Scan -> ID + SCAN
         ScanAttempt -> ID + ATTEMPT
@@ -724,7 +724,7 @@ sealed class WalkKind(val wire: String, val code: Int) {
 }
 
 fun walkKinds(): List<WalkKind> = listOf(
-    WalkKind.Run, WalkKind.Level, WalkKind.Anchor, WalkKind.Rtcm, WalkKind.Scan, WalkKind.ScanAttempt,
+    WalkKind.Run, WalkKind.Level, WalkKind.NorthAlignment, WalkKind.Rtcm, WalkKind.Scan, WalkKind.ScanAttempt,
     WalkKind.Association, WalkKind.UwbState, WalkKind.Mark, WalkKind.Lldp, WalkKind.Ble, WalkKind.BleState,
     WalkKind.Placement, WalkKind.PlacementSave, WalkKind.PlacementError, WalkKind.RttAttempt,
 )
@@ -732,7 +732,7 @@ fun walkKinds(): List<WalkKind> = listOf(
 fun encodeWalkKind(kind: WalkKind): List<Field> = when (kind) {
     WalkKind.Run -> kind.schemaFields()
     WalkKind.Level -> kind.schemaFields()
-    WalkKind.Anchor -> kind.schemaFields()
+    WalkKind.NorthAlignment -> kind.schemaFields()
     WalkKind.Rtcm -> kind.schemaFields()
     WalkKind.Scan -> kind.schemaFields()
     WalkKind.ScanAttempt -> kind.schemaFields()

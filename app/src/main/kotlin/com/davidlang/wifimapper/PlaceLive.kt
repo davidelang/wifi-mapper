@@ -285,7 +285,7 @@ internal class PlaceBook {
 
     /** Minus the stored magnetic offset. A finite declination is added in [fitYaw], not here. */
     private fun noteCompass(line: RecordedLine) {
-        val anchor = line.anchor ?: return
+        val anchor = line.northAlignment ?: return
         val heading = anchor.heading ?: return
         compass[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = -heading
     }
@@ -411,7 +411,7 @@ private fun firstMonoAtLeast(list: List<PoseStamp>, target: Long): Int {
     return ans
 }
 
-private val NON_MEMBER = setOf("rtt", "uwb", "uwb_range", "uwb_module", "ble", "scan", "placement", "placement_save", "placement_error")
+private val NON_MEMBER = setOf("rtt", "uwb", "uwb_range", "uwb_module", "ble", "scan", "placement", "placement_save", "placement_error", "heading")
 private val FAST_TYPES = setOf("position", "gps", "rtt", "ble", "scan")
 
 private data class FitPoint(

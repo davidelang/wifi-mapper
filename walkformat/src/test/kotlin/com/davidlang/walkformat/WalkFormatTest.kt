@@ -151,7 +151,7 @@ class WalkFormatTest {
         val dir = scratch("snap")
         try {
             val writer = WalkWriter(File(dir, "a.wm"), Schema.official(65536))
-            writer.append("anchor", identity("anchor", 1))
+            writer.append("north_align", identity("north_align", 1))
             val first = writer.readMaps()
             writer.append("uwb_state", identity("uwb_state", 2).also { it["uwb_ranging"] = true })
             val second = writer.readMaps()

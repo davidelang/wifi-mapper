@@ -312,7 +312,7 @@ data class ArFix(
  * Magnetic north offset of one ARCore generation: phone-top heading minus that axis's yaw in the session.
  * Consumers subtract it. Declination is not baked in. It does not rotate poses by itself.
  */
-data class NorthAnchor(
+data class NorthAlignment(
     val generation: Int,
     val heading: Double?,
     val headingFrame: String,
@@ -465,7 +465,7 @@ data class RecordedLine(
     val bleError: Int? = null,
     val bleAllow: List<String>? = null,
     val unplaced: Boolean? = null,
-    val anchor: NorthAnchor? = null,
+    val northAlignment: NorthAlignment? = null,
     val placement: StretchPlacement? = null,
     val scanAgeMs: Long? = null,
     val proposedBssid: String? = null,
@@ -605,7 +605,7 @@ data class RecordedLine(
             o.putValue("map_id", mapId)
         }
         if (unplaced == true) o.put("unplaced", true)
-        if (type == "anchor" && anchor != null) anchor.write(o)
+        if (type == "north_align" && northAlignment != null) northAlignment.write(o)
         if (type == "placement" && placement != null) placement.write(o)
         if (type == "placement_save" && placeSave != null) placeSave.writeOnto(o)
         o.putValue("scan_age_ms", scanAgeMs)
@@ -672,7 +672,7 @@ data class RecordedLine(
                 bssids = bssids,
                 location = LocationSnapshot.parse(
                     o,
-                    type != "anchor" && type != "run" && type != "placement" && type != "placement_save",
+                    type != "north_align" && type != "run" && type != "placement" && type != "placement_save",
                 ),
                 association = if (o.has("association")) Association.parse(o.getJSONObject("association")) else null,
                 cached = if (o.optBoolOrNull("cached") == true) true else null,
@@ -708,7 +708,7 @@ data class RecordedLine(
                 bleError = if (type == "ble_state") o.optIntOrNull("error") else null,
                 bleAllow = if (type == "level" && o.has("ble_allow")) readStrings(o.getJSONArray("ble_allow")) else null,
                 unplaced = if (o.optBoolOrNull("unplaced") == true) true else null,
-                anchor = if (type == "anchor") NorthAnchor.parse(o) else null,
+                northAlignment = if (type == "north_align") NorthAlignment.parse(o) else null,
                 placement = if (type == "placement") StretchPlacement.parse(o) else null,
                 scanAgeMs = o.optLongOrNull("scan_age_ms"),
                 proposedBssid = o.optStringOrNull("proposed_bssid"),
@@ -1306,7 +1306,7 @@ private fun ArFix.Companion.parse(o: JSONObject): ArFix {
     )
 }
 
-private fun NorthAnchor.write(o: JSONObject) {
+private fun NorthAlignment.write(o: JSONObject) {
     o.put("generation", generation)
     o.putValue("heading", heading)
     o.put("heading_frame", headingFrame)
@@ -1429,7 +1429,7 @@ private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
     )
 }
 
-private fun NorthAnchor.Companion.parse(o: JSONObject) = NorthAnchor(
+private fun NorthAlignment.Companion.parse(o: JSONObject) = NorthAlignment(
     generation = o.getInt("generation"),
     heading = o.optDoubleOrNull("heading"),
     headingFrame = o.optString("heading_frame", "magnetic"),

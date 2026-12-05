@@ -164,7 +164,7 @@ internal fun openingRefs(lines: List<RecordedLine>): Set<StretchRef> {
     var bestSeq: Int? = null
     var best: StretchRef? = null
     for (line in lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "uwb_module" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "uwb_module" || line.type == "ble" || line.type == "scan" || line.type == "placement" || line.type == "heading") continue
         val placed = placeSample(line) ?: continue
         if (bestSeq != null && line.seq >= bestSeq) continue
         bestSeq = line.seq
@@ -227,7 +227,7 @@ fun placementIndexFrom(lines: List<RecordedLine>, solved: Map<StretchRef, Stretc
 internal fun compassYawForDraw(lines: List<RecordedLine>): Map<StretchRef, Double> {
     val yaw = HashMap<StretchRef, Double>()
     for (line in lines) {
-        val anchor = line.anchor ?: continue
+        val anchor = line.northAlignment ?: continue
         val heading = anchor.heading ?: continue
         val run = sourceRunOf(line)
         val key = StretchRef(run, line.level, "ar:" + anchor.generation)

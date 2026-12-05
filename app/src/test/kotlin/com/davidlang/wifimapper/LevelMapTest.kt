@@ -1774,7 +1774,7 @@ class LevelMapTest {
     fun northAnchoredSsidAnchorsUseTheDrawnNorthFrame() {
         val query = MapQuery(ShowMode.STRONGEST)
         val heading = Math.PI / 2.0
-        val anchors = listOf(northAnchor(20, 1, heading), northAnchor(21, 2, heading))
+        val anchors = listOf(northAlignment(20, 1, heading), northAlignment(21, 2, heading))
         val moving = anchors +
             heardAr(1, 0.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby", 1) +
             heardAr(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby", 1) +
@@ -1832,7 +1832,7 @@ class LevelMapTest {
     fun venueScreenPointUsesTheRawPoseTheMapDraws() {
         val heading = Math.PI / 2.0
         val scan = heardAr(1, 0.0, 10.0, "aa:aa:aa:aa:aa:01", "lobby", 1).first()
-        val lines = listOf(northAnchor(9, 1, heading), scan)
+        val lines = listOf(northAlignment(9, 1, heading), scan)
         val venue = posedScreenPoint(
             scan,
             lines,
@@ -2004,12 +2004,12 @@ class LevelMapTest {
         assertEquals(1, parsed.entries.size)
     }
 
-    private fun northAnchor(seq: Int, generation: Int, heading: Double): RecordedLine {
+    private fun northAlignment(seq: Int, generation: Int, heading: Double): RecordedLine {
         return line(seq).copy(
-            type = "anchor",
+            type = "north_align",
             bssids = null,
             location = null,
-            anchor = NorthAnchor(generation, heading, "magnetic", "magnetic", null),
+            northAlignment = NorthAlignment(generation, heading, "magnetic", "magnetic", null),
         )
     }
 
