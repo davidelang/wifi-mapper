@@ -683,8 +683,8 @@ static Place opening_placement(const Ref &key, const Line &first, const vector<L
         ty = -turned.second;
     }
     vector<int> seqs;
-    const Line *anchor = anchor_line(lines, key);
-    if (anchor != NULL) seqs.push_back(anchor->seq);
+    const Line *north = north_align_line(lines, key);
+    if (north != NULL) seqs.push_back(north->seq);
     seqs.push_back(first.seq);
     return base_place(key, GRADE_WEAK, tx, ty, 1, uniq_sorted(seqs), D::no(), field, spread, NULL);
 }
@@ -919,7 +919,7 @@ static vector<Constraint> absolute_constraints(const Ref &key, const vector<Line
 
 static Place fit_constraints(const Ref &key, const vector<Line> &members, const vector<Line> &lines, const Settings &settings, D field, D spread, const vector<Constraint> &constraints, const string &into, bool opening) {
     D compass = compass_yaw(lines, key);
-    double compass_q = compass_quality(field, anchor_spread(lines, key, spread), anchor_accuracy(lines, key), settings.field_min, settings.field_max);
+    double compass_q = compass_quality(field, north_align_spread(lines, key, spread), north_align_accuracy(lines, key), settings.field_min, settings.field_max);
     std::function<Place(const vector<Constraint> &, const vector<Reject> &, bool)> closed_fit;
     closed_fit = [&](const vector<Constraint> &rows, const vector<Reject> &rejected, bool allow_exclude) -> Place {
         D drift = D::no();
@@ -1033,7 +1033,7 @@ Place solve_one(const Ref &key, const vector<Line> &members, const vector<Line> 
         if (line.heading.ok) headings.push_back(line.heading.v);
     }
     D spread = heading_spread(headings);
-    D field = anchor_field(lines, key);
+    D field = north_align_field(lines, key);
     vector<Constraint> absolute = absolute_constraints(key, members, lines, venue, settings, venues);
     vector<int> used;
     for (const Constraint &row : absolute) used.insert(used.end(), row.seqs.begin(), row.seqs.end());
