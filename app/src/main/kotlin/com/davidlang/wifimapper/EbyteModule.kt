@@ -717,6 +717,18 @@ internal fun moduleTakeAgedNotice(context: Context): String? {
     return moduleRestoreAgedMessage()
 }
 
+/**
+ * Walk start shows a dropped restore record. Another serial that still needs
+ * restore does not replace that drop; both stay on the notice.
+ */
+internal fun openingModuleNotice(aged: String?, anyNeedsRestore: Boolean): String? {
+    val lines = ArrayList<String>(2)
+    if (!aged.isNullOrEmpty()) lines += aged
+    if (anyNeedsRestore) lines += moduleNeedsRestoreMessage()
+    if (lines.isEmpty()) return null
+    return lines.joinToString("\n")
+}
+
 internal enum class RestoreAge { FRESH, AGED, ABSENT }
 
 /**
@@ -1368,6 +1380,23 @@ internal fun markUnackedReset(
 }
 
 /**
+ * Stop result for one serial. Failure sets the needs-restore flag.
+ * A successful restore has already cleared the time, so a failure with no time
+ * stores this failure's time. The next start can apply that fresh record.
+ * Success clears the flag and the time. An existing time is left as it is.
+ */
+internal fun noteStopRecord(
+    memory: ModuleMemory,
+    serial: String,
+    ok: Boolean,
+    nowMs: Long,
+) {
+    if (serial.isEmpty()) return
+    if (!ok && memory.baseAtMs(serial) == null) memory.noteBecameBase(serial, nowMs)
+    else memory.setNeedsRestore(serial, !ok)
+}
+
+/**
  * USB serial reader for the Ebyte module. Owns the port on its own thread.
  * The Wi-Fi scan thread does not call this. Slot fills and interval writes run here.
  */
@@ -1687,7 +1716,7 @@ internal class EbyteReader(
             if (notedStop) return
             notedStop = true
             val needs = !ok
-            if (activeSerial.isNotEmpty()) memory.setNeedsRestore(activeSerial, needs)
+            noteStopRecord(memory, activeSerial, ok, System.currentTimeMillis())
             onNote(
                 ModuleNote(
                     phase = "stop",

@@ -654,9 +654,8 @@ class RecordingActivity : Activity() {
             if (!isDestroyed) refresh()
         }
         hub.onAskOwnAddress = { if (!isDestroyed) askModuleAddress() }
-        val aged = moduleTakeAgedNotice(this)
-        if (aged != null) notice = aged
-        if (moduleNeedsRestore(this)) notice = moduleNeedsRestoreMessage()
+        val pending = openingModuleNotice(moduleTakeAgedNotice(this), moduleNeedsRestore(this))
+        if (pending != null) notice = pending
     }
 
     private fun askModuleAddress() {

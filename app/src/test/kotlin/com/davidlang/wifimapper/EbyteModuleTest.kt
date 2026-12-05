@@ -1248,6 +1248,45 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun anAgedDropStaysWhenAnotherSerialStillNeedsRestore() {
+        val aged = moduleRestoreAgedMessage()
+        val needs = moduleNeedsRestoreMessage()
+        assertEquals("$aged\n$needs", openingModuleNotice(aged, true))
+        assertEquals(aged, openingModuleNotice(aged, false))
+        assertEquals(needs, openingModuleNotice(null, true))
+        assertNull(openingModuleNotice(null, false))
+        assertEquals(needs, openingModuleNotice("", true))
+    }
+
+    @Test
+    fun aFailedStopAfterAClearedRestoreStoresAFreshTime() {
+        val memory = MapMemory()
+        val profile = RestoreProfile(ModuleRole.TAG, "00A1", "0001", 5, 80)
+        memory.saveProfile("usb-1", profile)
+        rememberBecameBase(memory, "usb-1", ok = true, resetDone = false, nowMs = 1_000L)
+        memory.setNeedsRestore("usb-1", false)
+        assertNull(memory.baseAtMs("usb-1"))
+        assertEquals(profile, memory.profile("usb-1"))
+        val flagOnly = MapMemory()
+        flagOnly.saveProfile("usb-1", profile)
+        flagOnly.setNeedsRestore("usb-1", true)
+        assertEquals(RestoreAge.ABSENT, restoreAge(flagOnly, "usb-1", 8_000L))
+        noteStopRecord(memory, "usb-1", ok = false, nowMs = 8_000L)
+        assertTrue(memory.needsRestore("usb-1"))
+        assertEquals(8_000L, memory.baseAtMs("usb-1"))
+        assertEquals(RestoreAge.FRESH, restoreAge(memory, "usb-1", 8_000L))
+        noteStopRecord(memory, "usb-1", ok = false, nowMs = 9_000L)
+        assertEquals(8_000L, memory.baseAtMs("usb-1"))
+        noteStopRecord(memory, "", ok = false, nowMs = 9_000L)
+        assertEquals(8_000L, memory.baseAtMs("usb-1"))
+        noteStopRecord(memory, "usb-1", ok = true, nowMs = 9_500L)
+        assertFalse(memory.needsRestore("usb-1"))
+        assertNull(memory.baseAtMs("usb-1"))
+        assertEquals(profile, memory.profile("usb-1"))
+        assertEquals(RestoreAge.ABSENT, restoreAge(memory, "usb-1", 9_500L))
+    }
+
+    @Test
     fun placeholderTokensAreNotAnchorCandidates() {
         val entries = listOf(
             place("a", "ebyte:0001"),

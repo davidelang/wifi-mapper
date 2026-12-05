@@ -715,3 +715,8 @@
 - Approved plan: sandbox/plans/ebyte-module-review-fixes-20261204-1801-plan.md
 - Work: require the module memory argument and move the in-memory double to tests; store the tag profile, needs-restore flag, and time when the module becomes the base, and restore a record newer than four hours on process start and on port open; when a venue has no anchor, range the first five heard uwbXXXX modules and rebuild that list when the level changes; point the venue test at a classpath example.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Aged module notice and restore time
+
+- Review fix for sandbox/plans/ebyte-module-review-fixes-20261204-1801-plan.md: walk start keeps the aged-record notice when another serial still needs restore, and a failed stop after a cleared restore stores the time so the next start can apply that record.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
