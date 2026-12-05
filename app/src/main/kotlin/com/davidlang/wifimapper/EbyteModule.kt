@@ -225,15 +225,25 @@ internal fun deviceHex(token: String): String? {
 }
 
 /**
- * Five destination slots. Fewer than five devices are repeated, in the order given.
- * An empty slot is not produced. No devices, or more than five, is not a write.
+ * Unique device addresses, sorted by address.
+ * The input order does not change which addresses are kept or the order they come out.
  */
-internal fun filledSlots(devices: List<String>): List<String>? {
+internal fun addressesInOrder(devices: Iterable<String>): List<String> {
     val unique = ArrayList<String>()
     for (device in devices) {
         val hex = deviceHex(device) ?: continue
         if (hex !in unique) unique += hex
     }
+    unique.sort()
+    return unique
+}
+
+/**
+ * Five destination slots. The unique addresses are sorted by address, then repeated.
+ * An empty slot is not produced. No devices, or more than five, is not a write.
+ */
+internal fun filledSlots(devices: List<String>): List<String>? {
+    val unique = addressesInOrder(devices)
     if (unique.isEmpty() || unique.size > 5) return null
     return List(5) { unique[it % unique.size] }
 }
@@ -349,7 +359,7 @@ internal fun slotPlan(current: StoredModule, devices: List<String>): SlotPlan {
  */
 internal fun plansInOrder(modules: List<Pair<StoredModule, List<String>>>): List<SlotPlan> {
     val jobs = modules.map { (current, devices) ->
-        ModuleJob(current.role, tagBelowFloor(current), slotPlan(current, devices))
+        ModuleJob(current.role, tagBelowFloor(current), slotPlan(current, addressesInOrder(devices)))
     }
     val ordered = orderJobs(jobs)
     val out = ArrayList<SlotPlan>()
@@ -419,6 +429,7 @@ internal fun heardModuleTargets(obs: List<BssidObs>, ownHex: String? = null): Li
 /**
  * Venue anchors when the level has any. Otherwise the heard `uwbXXXX` modules.
  * An empty venue list is not a reason to stop: the heard list may still configure.
+ * Which addresses are chosen stays as it is. After that choice they are sorted by address.
  */
 internal fun moduleDeviceList(
     entries: Iterable<VenueEntry>,
@@ -426,8 +437,8 @@ internal fun moduleDeviceList(
     ownHex: String? = null,
 ): List<String> {
     val anchors = usableAnchors(entries, ownHex)
-    if (anchors.isNotEmpty()) return anchors.map { "ebyte:$it" }
-    return heardModuleTargets(heard, ownHex).map { "ebyte:$it" }
+    val chosen = if (anchors.isNotEmpty()) anchors else heardModuleTargets(heard, ownHex)
+    return addressesInOrder(chosen).map { "ebyte:$it" }
 }
 
 internal fun storedText(module: StoredModule): String {
@@ -480,10 +491,9 @@ internal fun walkPlan(current: StoredModule, devices: List<String>, excludeHex: 
     if (current.channel != EXPECTED_CHANNEL) return WalkPlan.Refuse(WalkRefuse.CHANNEL)
     val exclude = excludeHex?.uppercase()
     val anchors = ArrayList<String>()
-    for (device in devices) {
-        val hex = deviceHex(device) ?: continue
+    for (hex in addressesInOrder(devices)) {
         if (hex in BLOCKED_ANCHOR || hex == exclude) continue
-        if (hex !in anchors) anchors += hex
+        anchors += hex
     }
     if (anchors.isEmpty()) return WalkPlan.Refuse(WalkRefuse.NONE)
     if (anchors.size > 5) return WalkPlan.Refuse(WalkRefuse.TOO_MANY)

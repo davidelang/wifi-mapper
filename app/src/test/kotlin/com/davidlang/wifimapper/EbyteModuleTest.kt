@@ -557,6 +557,45 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun aReportInSlotOrderKeepsATargetTheModuleDidNotSkip() {
+        val root = TestTemp.create("ebyte-slot-order")
+        try {
+            val recorder = anchoredRecorder(root)
+            recorder.venueForLevel = { threeEbyte() }
+            val slots = checkNotNull(filledSlots(listOf("ebyte:0002", "ebyte:0001", "ebyte:0003")))
+            assertEquals(listOf("0001", "0002", "0003", "0001", "0002"), slots)
+            fun range(hex: String, cm: Int): ModuleRange {
+                val printed = hex.substring(2, 4) + hex.substring(0, 2)
+                return parseModuleLine("P0,$printed,${cm}cm,1dB")!!
+            }
+            val once = ArrayList<String>()
+            for (hex in slots) {
+                if (hex in once) break
+                once += hex
+            }
+            var n = 1L
+            for (hex in once) {
+                recorder.addModuleRange(Clocks(n, n * 1_000L), range(hex, hex.takeLast(1).toInt() * 100))
+                n += 1
+            }
+            assertEquals(12, recorder.lastAnchorOffer.size)
+            assertTrue(offerHas(recorder.lastAnchorOffer, 1.0, 0.0, 1.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 2.0, 0.0, 2.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 3.0, 0.0, 3.0))
+            val again = slots[once.size]
+            assertEquals(once[0], again)
+            recorder.addModuleRange(Clocks(n, n * 1_000L), range(again, 150))
+            assertEquals(12, recorder.lastAnchorOffer.size)
+            assertTrue(offerHas(recorder.lastAnchorOffer, 2.0, 0.0, 2.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 3.0, 0.0, 3.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 1.0, 0.0, 1.5))
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun aHeadingIsStoredOnFiveDegreesOrOnceASecond() {
         val root = TestTemp.create("heading-record")
         try {
@@ -605,6 +644,52 @@ class EbyteModuleTest {
         val dropped = filledSlots(listOf("ebyte:0002", "0000"))
         assertEquals(listOf("0002", "0002", "0002", "0002", "0002"), dropped)
         assertFalse(dropped!!.any { it.isEmpty() || it == "0000" })
+    }
+
+    @Test
+    fun theSameAddressesInAnyOrderFillOneSortedCycle() {
+        val cycle = listOf("0002", "0003", "0004", "0002", "0003")
+        assertEquals(cycle, filledSlots(listOf("ebyte:0004", "0002", "ebyte:0003")))
+        assertEquals(cycle, filledSlots(listOf("0003", "0004", "0002")))
+        assertEquals(
+            listOf("0002", "0005", "0002", "0005", "0002"),
+            filledSlots(listOf("0005", "ebyte:0002")),
+        )
+        val ready = StoredModule(ModuleRole.BASE, cycle, 5, 80, "0001")
+        val reversed = listOf("ebyte:0004", "0003", "ebyte:0002")
+        assertTrue(slotPlan(ready, reversed) is SlotPlan.Skip)
+        val skipped = walkPlan(ready, reversed, "0021") as WalkPlan.Skip
+        assertEquals(listOf("0002", "0003", "0004"), skipped.anchors)
+        val storedBackwards = StoredModule(
+            ModuleRole.BASE,
+            listOf("0004", "0003", "0002", "0004", "0003"),
+            5,
+            80,
+            "0001",
+        )
+        val rewrite = walkPlan(storedBackwards, listOf("0002", "0004", "0003"), "0021") as WalkPlan.Write
+        assertEquals(listOf("AT+DSTADDR=00020003000400020003"), rewrite.commands)
+        assertEquals(listOf("0002", "0003", "0004"), rewrite.anchors)
+        val plans = plansInOrder(listOf(storedBackwards to listOf("0004", "0002", "0003")))
+        assertEquals(listOf("AT+DSTADDR=00020003000400020003"), (plans.single() as SlotPlan.Write).commands)
+
+        fun obs(ssid: String) = BssidObs("aa:aa:aa:aa:aa:01", -40, 2412, 1L, ssid = ssid)
+        val scan = listOf(
+            obs("uwb00F0"),
+            obs("uwb00E0"),
+            obs("uwb00D0"),
+            obs("uwb00C0"),
+            obs("uwb00B0"),
+            obs("uwb0002"),
+        )
+        assertEquals(listOf("00F0", "00E0", "00D0", "00C0", "00B0"), heardModuleTargets(scan))
+        assertEquals(
+            listOf("ebyte:00B0", "ebyte:00C0", "ebyte:00D0", "ebyte:00E0", "ebyte:00F0"),
+            moduleDeviceList(emptyList(), scan),
+        )
+        val venue = listOf(place("b", "ebyte:00B2"), place("a", "ebyte:00A1"))
+        assertEquals(listOf("00B2", "00A1"), usableAnchors(venue))
+        assertEquals(listOf("ebyte:00A1", "ebyte:00B2"), moduleDeviceList(venue, scan))
     }
 
     @Test
