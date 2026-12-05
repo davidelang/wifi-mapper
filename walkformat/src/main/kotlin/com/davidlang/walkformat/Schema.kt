@@ -211,9 +211,11 @@ private val NAN = listOf(
     f("rssi", "i32", "dbm"),
 )
 
+private val SEGMENT_ID = f("segment_id", "i32", "count")
+
 private val POSE_TAIL = listOf(
     f("uncertainty_m", "f64", "m"),
-    f("segment_anchor", "i32", "count"),
+    SEGMENT_ID,
 )
 
 private val BREADCRUMB_BODY = listOf(
@@ -223,7 +225,14 @@ private val BREADCRUMB_BODY = listOf(
     f("heading_change_rad", "f64", "rad"),
     f("elapsed_ns", "bytes", "i64"),
     f("uncertainty_m", "f64", "m"),
-    f("segment_anchor", "i32", "count"),
+    SEGMENT_ID,
+)
+
+private val HEADING_SAMPLE = listOf(
+    f("heading", "f64", "rad"),
+    f("heading_frame", "bytes", "text"),
+    f("heading_accuracy_rad", "f64", "rad"),
+    SEGMENT_ID,
 )
 
 private val LOC = listOf(
@@ -574,6 +583,7 @@ private val ANCHOR = listOf(
     f("heading_accuracy_rad", "f64", "rad"),
     f("field_ut", "f64", "ut"),
     f("field_spread_rad", "f64", "rad"),
+    SEGMENT_ID,
 )
 
 private val RTCM = listOf(
@@ -746,21 +756,23 @@ sealed class TrackKind(val wire: String, val code: Int) {
     data object UwbRange : TrackKind("uwb_range", 5)
     data object UwbModule : TrackKind("uwb_module", 7)
     data object Breadcrumb : TrackKind("breadcrumb", 6)
+    data object Heading : TrackKind("heading", 8)
 
     fun schemaFields(): List<Field> = when (this) {
         Position -> ID + LOC + POSE_TAIL
-        Gps -> ID + LOC
+        Gps -> ID + LOC + listOf(SEGMENT_ID)
         Gnss -> ID + listOf(obj("gnss", GNSS))
-        Uwb -> ID + UWB
-        UwbRange -> ID + MODULE_RANGE
+        Uwb -> ID + UWB + listOf(SEGMENT_ID)
+        UwbRange -> ID + MODULE_RANGE + listOf(SEGMENT_ID)
         UwbModule -> ID + MODULE_NOTE
         Breadcrumb -> ID + BREADCRUMB_BODY
+        Heading -> ID + HEADING_SAMPLE
     }
 }
 
 fun trackKinds(): List<TrackKind> = listOf(
     TrackKind.Position, TrackKind.Gps, TrackKind.Gnss, TrackKind.Uwb, TrackKind.UwbRange, TrackKind.UwbModule,
-    TrackKind.Breadcrumb,
+    TrackKind.Breadcrumb, TrackKind.Heading,
 )
 
 fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
@@ -771,6 +783,7 @@ fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
     TrackKind.UwbRange -> kind.schemaFields()
     TrackKind.UwbModule -> kind.schemaFields()
     TrackKind.Breadcrumb -> kind.schemaFields()
+    TrackKind.Heading -> kind.schemaFields()
 }
 
 @Suppress("UNUSED_PARAMETER")

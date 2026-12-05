@@ -2137,6 +2137,7 @@ class WalkCodecTest {
                 "uwb",
                 "uwb_range",
                 "uwb_module",
+                "heading",
             ),
             lines.map { it.getString("type") }.toSet(),
         )
@@ -2203,6 +2204,7 @@ class WalkCodecTest {
         h.recorder.noteFieldUt(48.0)
         h.recorder.noteHeading(0.25)
         h.recorder.noteHeading(0.27)
+        h.recorder.addHeading(clocks(), 0.25, 0.01)
         h.recorder.addAnchor(clocks(), 7, 0.25, 0.01)
         h.recorder.addScan(
             clocks(),

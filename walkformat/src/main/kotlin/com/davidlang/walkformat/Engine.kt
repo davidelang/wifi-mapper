@@ -18,8 +18,6 @@ object Engine {
 
     @JvmStatic external fun open(path: String, header: String, reserve: Long): Long
     @JvmStatic external fun append(handle: Long, typeCode: Int, bag: java.nio.ByteBuffer, len: Int): Int
-    @JvmStatic external fun lastOffset(handle: Long): Long
-    @JvmStatic external fun fillSegment(handle: Long, offset: Long, anchorSeq: Int): Int
     @JvmStatic external fun note(handle: Long, type: String, bag: java.nio.ByteBuffer, len: Int)
     @JvmStatic external fun records(handle: Long): ByteArray?
     @JvmStatic external fun pending(handle: Long): Int

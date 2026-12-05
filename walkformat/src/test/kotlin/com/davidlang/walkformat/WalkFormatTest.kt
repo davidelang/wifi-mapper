@@ -76,6 +76,7 @@ class WalkFormatTest {
             val track = WalkWriter(trackFile, Schema.track(4096))
             val position = identity("position", 1)
             position["gps"] = mapOf("lat" to 1.5, "lon" to 2.5, "time_ms" to 9L)
+            position["segment_id"] = 4
             track.append("position", position)
             track.append("gps", identity("gps", 2))
             track.append("gnss", identity("gnss", 3).also { it["gnss"] = mapOf("time_nanos" to 4L) })
@@ -107,13 +108,19 @@ class WalkFormatTest {
                 it["heading_change_rad"] = 0.1
                 it["elapsed_ns"] = 5_000_000_000L
                 it["uncertainty_m"] = 0.25
-                it["segment_anchor"] = 0
+                it["segment_id"] = 4
+            })
+            track.append("heading", identity("heading", 8).also {
+                it["heading"] = 0.4
+                it["heading_frame"] = "magnetic"
+                it["heading_accuracy_rad"] = 0.01
+                it["segment_id"] = 4
             })
             track.sync()
             val tracked = track.readMaps()
             track.close()
             assertEquals(
-                listOf("position", "gps", "gnss", "uwb", "uwb_range", "uwb_module", "breadcrumb"),
+                listOf("position", "gps", "gnss", "uwb", "uwb_range", "uwb_module", "breadcrumb", "heading"),
                 tracked.map { it.type },
             )
             assertEquals(1.5, ((tracked[0].map["gps"] as Map<*, *>)["lat"]))
@@ -123,7 +130,10 @@ class WalkFormatTest {
             assertEquals("set-1", tracked[4].map["set_id"])
             assertEquals("start", tracked[5].map["phase"])
             assertEquals(1.25, tracked[6].map["dx_m"])
-            assertEquals(0, (tracked[6].map["segment_anchor"] as Number).toInt())
+            assertEquals(4, (tracked[0].map["segment_id"] as Number).toInt())
+            assertEquals(4, (tracked[6].map["segment_id"] as Number).toInt())
+            assertEquals(0.4, tracked[7].map["heading"])
+            assertEquals(4, (tracked[7].map["segment_id"] as Number).toInt())
             val torn = corruptLastRecord(file.readBytes())
             val damaged = File(dir, "torn.wm")
             damaged.writeBytes(torn)

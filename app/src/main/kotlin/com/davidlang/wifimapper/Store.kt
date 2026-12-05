@@ -288,7 +288,6 @@ class WalkRecorder(
         catalog.add(id, label)
         if (levelId != id) {
             clearAnchorSources()
-            resetSegment()
         }
         levelId = id
         if (venueStamp != null) {
@@ -609,7 +608,7 @@ class WalkRecorder(
             obs.copy(capabilities = null, chains = null, rnr = null, mbssid = null, vendor = null, ies = null)
         }))
         while (scanLog.size > 8) scanLog.removeFirst()
-        offerAnchorPose(held.bssids, null, held.clocks.monoUs * 1_000L)
+        offerAnchorPose(held.bssids, null, null, held.clocks.monoUs * 1_000L)
         return written
     }
 
@@ -730,6 +729,28 @@ class WalkRecorder(
         )
     }
 
+    /** One compass sample. The ARCore generation current at this write is copied on, and not filled in later. */
+    @Synchronized
+    fun addHeading(clocks: Clocks, heading: Double, headingAccuracyRad: Double?): Int {
+        check(session != null) { "no open run" }
+        if (!heading.isFinite()) return 0
+        return append(
+            "heading",
+            clocks,
+            location = LocationSnapshot(
+                heading = heading,
+                headingFrame = "magnetic",
+                headingAccuracyRad = headingAccuracyRad,
+            ),
+        )
+    }
+
+    /** The ARCore generation that is tracking now. Null when tracking is lost. */
+    @Synchronized
+    fun noteLiveSegment(generation: Int?) {
+        currentSegmentId = generation
+    }
+
     fun latestPosition(): RecordedLine? = synchronized(this) { trail.lastOrNull() }
 
     /** Hint for an unplaced stretch. It does not clear a lost-position screen. */
@@ -827,14 +848,26 @@ class WalkRecorder(
         check(session != null) { "no open run" }
         if (staged != null && uwbAccept) uwbSeen += sighting.address
         val written = append("uwb", clocks, uwbResult = sighting)
-        offerAnchorPose(null, listOf(sighting), clocks.monoUs * 1_000L)
+        offerAnchorPose(null, listOf(sighting), null, clocks.monoUs * 1_000L)
         return written
     }
 
-    /** Peers ranging in this cycle. Each one stays outstanding until a result or a failure. */
+    /**
+     * Peers ranging in this round. The pass is the time from one round of this set to the next.
+     * The age limit itself is applied by [offerAnchorPose] and the position tick.
+     */
     @Synchronized
-    fun armUwbProbes(addresses: Set<String>) {
+    fun armUwbProbes(addresses: Set<String>, nowNs: Long) {
         check(session != null) { "no open run" }
+        if (addresses.isNotEmpty()) {
+            if (addresses == uwbRoundPeers && uwbRoundStartNs >= 0L && nowNs > uwbRoundStartNs) {
+                uwbPassNs = nowNs - uwbRoundStartNs
+            } else if (addresses != uwbRoundPeers) {
+                uwbPassNs = 0L
+            }
+            uwbRoundPeers = addresses.toSet()
+            uwbRoundStartNs = nowNs
+        }
         uwbExpected.clear()
         uwbExpected.addAll(addresses)
     }
@@ -864,19 +897,33 @@ class WalkRecorder(
     fun flushUwb(): Int = if (staged == null) 0 else commitStaged()
 
     /**
-     * The 500 ms position tick. Ranges older than [WalkConstants.SOURCE_MAX_AGE_NS] leave the offer.
+     * The 500 ms position tick. Each source leaves once its age reaches that source's pass plus one extra pass.
      * What remains is offered, including an empty pack. A null source list keeps that source.
      */
     @Synchronized
     fun expireLiveRanges(nowNs: Long) {
-        offerAnchorPose(null, null, nowNs)
+        offerAnchorPose(null, null, null, nowNs)
+    }
+
+    /**
+     * Targets the Ebyte module is ranging, how many share a set, how long a set is held, and the
+     * module's ranging period. One set uses the period. More than one set uses sets times the dwell.
+     */
+    @Synchronized
+    fun noteEbyteRotation(targets: Int, perSet: Int, dwellNs: Long, periodNs: Long) {
+        ebyteTargets = targets
+        ebytePerSet = perSet
+        ebyteDwellNs = dwellNs
+        ebytePeriodNs = periodNs
     }
 
     /** One Ebyte module line. Written as it arrives, during a scan or between scans. */
     @Synchronized
     fun addModuleRange(clocks: Clocks, range: ModuleRange): Int {
         check(session != null) { "no open run" }
-        return append("uwb_range", clocks, moduleRange = range)
+        val written = append("uwb_range", clocks, moduleRange = range)
+        offerAnchorPose(null, null, listOf(range), clocks.monoUs * 1_000L)
+        return written
     }
 
     /** Start or stop of the attached Ebyte module. */
@@ -1336,7 +1383,7 @@ class WalkRecorder(
         val level = levelOverride ?: checkNotNull(levelId)
         val run = checkNotNull(openRunId)
         val venueStamp = if (type == "level") venueLive else null
-        val stamped = if (type == "anchor" || type == "placement" || type == "gnss" || type == "rtcm") {
+        val stamped = if (type == "anchor" || type == "placement" || type == "gnss" || type == "rtcm" || type == "heading") {
             location
         } else {
             stamp(stampAs ?: type, location)
@@ -1353,27 +1400,7 @@ class WalkRecorder(
             seq += 1
             seq
         }
-        if (type == "position" || type == "breadcrumb") {
-            val generation = stamped?.arcore?.generation
-            if (generation != null && generation != segmentGeneration) {
-                segmentGeneration = generation
-                segmentAnchored = false
-                segmentAnchorSeq = 0
-                segmentStartSeq = -1
-                segmentStartOffset = -1L
-                segmentOpenerStamped = false
-            }
-        }
-        val anchorStamp = if (type == "position" || type == "breadcrumb") {
-            when {
-                segmentAnchored && segmentAnchorSeq > 0 -> segmentAnchorSeq
-                !segmentAnchored && segmentStartSeq < 0 && !segmentOpenerStamped && pendingAnchorSeq > 0 ->
-                    pendingAnchorSeq
-                else -> 0
-            }
-        } else {
-            null
-        }
+        val segmentStamp = liveSegment(type, stamped)
         val line = RecordedLine(
             seq = lineSeq,
             type = type,
@@ -1458,7 +1485,7 @@ class WalkRecorder(
             stopSource = if (type == "scan") pendingStop?.source else null,
             stopSpanS = if (type == "scan") pendingStop?.spanS else null,
             breadcrumb = if (type == "breadcrumb") breadcrumb else null,
-            segmentAnchor = anchorStamp,
+            segmentId = segmentStamp,
             uncertaintyM = if (type == "position") uncertaintyM else null,
         )
         pendingStop = null
@@ -1495,19 +1522,6 @@ class WalkRecorder(
             attemptsWriter!!.append(type, graded.toWalkMap())
         } else {
             session.append(graded, extras)
-        }
-        if ((type == "position" || type == "breadcrumb") && !segmentAnchored && segmentStartSeq < 0) {
-            if (!segmentOpenerStamped && pendingAnchorSeq > 0) {
-                pendingAnchorSeq = 0
-                segmentOpenerStamped = true
-            } else {
-                segmentStartSeq = lineSeq
-                segmentStartOffset = session.trackRecordOffset()
-                segmentOpenerStamped = false
-            }
-        }
-        if (type == "gps" || type == "uwb" || type == "uwb_range" || type == "anchor") {
-            fillOpenSegment(lineSeq)
         }
         if (type == "lldp") noteLldp(graded)
         if (type != "level" && originToWrite == level && originNoted.add(level)) {
@@ -1902,77 +1916,87 @@ class WalkRecorder(
     /** One live range per phone-UWB address. Written only by [offerAnchorPose]. */
     private val anchorUwb = LinkedHashMap<String, LiveRange>()
 
+    /** One live range per Ebyte address. Written only by [offerAnchorPose]. */
+    private val anchorEbyte = LinkedHashMap<String, LiveRange>()
+
     /** The last array passed to the live anchor. A phone-UWB offer and a scan offer share it. */
     internal var lastAnchorOffer: DoubleArray = DoubleArray(0)
         private set
 
-    private var segmentGeneration: Int? = null
-    private var segmentAnchored = false
-    private var segmentAnchorSeq = 0
-    private var segmentStartSeq = -1
-    private var segmentStartOffset = -1L
+    /** Time of the previous Wi-Fi scan commit, and the measured gap to the one before that. */
+    private var wifiCommitNs = -1L
+    private var wifiPassNs = 0L
 
-    /** Seq of an anchor that found no open segment. The next opener carries it. A generation change keeps it. */
-    private var pendingAnchorSeq = 0
+    /** Current phone-UWB peers, when this round started, and the gap from the previous round. */
+    private var uwbRoundPeers: Set<String> = emptySet()
+    private var uwbRoundStartNs = -1L
+    private var uwbPassNs = 0L
 
-    /** The opener was stamped from [pendingAnchorSeq]. A later fill starts at the next record. */
-    private var segmentOpenerStamped = false
+    /** Ebyte rotation. The age limit is computed in [offerAnchorPose], not stored here. */
+    private var ebyteTargets = 0
+    private var ebytePerSet = 5
+    private var ebyteDwellNs = 0L
+    private var ebytePeriodNs = 0L
+
+    /** ARCore generation that is tracking. Copied onto records at append. Not rewritten later. */
+    private var currentSegmentId: Int? = null
 
     private fun resetSegment() {
-        segmentGeneration = null
-        segmentAnchored = false
-        segmentAnchorSeq = 0
-        segmentStartSeq = -1
-        segmentStartOffset = -1L
-        pendingAnchorSeq = 0
-        segmentOpenerStamped = false
+        currentSegmentId = null
+        wifiCommitNs = -1L
+        wifiPassNs = 0L
+        uwbRoundPeers = emptySet()
+        uwbRoundStartNs = -1L
+        uwbPassNs = 0L
+        ebyteTargets = 0
+        ebytePerSet = 5
+        ebyteDwellNs = 0L
+        ebytePeriodNs = 0L
     }
 
-    /**
-     * Fill the current unanchored segment in place. Later records of that segment carry the seq.
-     * When nothing is open, the next pose or breadcrumb that opens the segment carries this seq.
-     */
-    private fun fillOpenSegment(anchorSeq: Int) {
-        if (segmentAnchored || anchorSeq <= 0) return
-        val offset = segmentStartOffset
-        val open = session ?: return
-        if (offset < 0L) {
-            pendingAnchorSeq = anchorSeq
-            segmentOpenerStamped = false
-            return
+    /** A pose or breadcrumb with an ARCore fix updates which generation is current, then the id is copied. */
+    private fun liveSegment(type: String, location: LocationSnapshot?): Int? {
+        if (type == "position" || type == "breadcrumb") {
+            val ar = location?.arcore
+            if (ar != null) currentSegmentId = if (ar.tracking == "TRACKING") ar.generation else null
         }
-        open.fillTrack(offset, anchorSeq)
-        segmentAnchored = true
-        segmentAnchorSeq = anchorSeq
-        pendingAnchorSeq = 0
-        segmentOpenerStamped = false
-        segmentStartSeq = -1
-        segmentStartOffset = -1L
+        return if (type in SEGMENT_TYPES) currentSegmentId else null
     }
 
     private fun clearAnchorSources() {
         anchorWifi.clear()
         anchorUwb.clear()
+        anchorEbyte.clear()
         lastAnchorOffer = DoubleArray(0)
         com.davidlang.walkformat.Engine.offerAnchorPose(lastAnchorOffer)
     }
 
-    private fun MutableMap<String, LiveRange>.dropOlderThan(nowNs: Long) {
+    private fun MutableMap<String, LiveRange>.dropOlderThan(nowNs: Long, limitNs: Long) {
+        if (limitNs <= 0L) return
         val dead = ArrayList<String>()
         for ((key, range) in this) {
-            if (nowNs - range.atNs > WalkConstants.SOURCE_MAX_AGE_NS) dead.add(key)
+            if (nowNs - range.atNs >= limitNs) dead.add(key)
         }
         for (key in dead) remove(key)
     }
 
     /**
      * A null list keeps that source. A newer range for the same target replaces the previous one.
-     * A range older than [WalkConstants.SOURCE_MAX_AGE_NS] is left out of the pack.
+     * A range leaves once its age reaches that source's pass plus one extra pass.
      * The packed array stays four doubles per range. An empty pack still replaces the native offer.
      */
-    private fun offerAnchorPose(wifi: List<BssidObs>?, uwb: List<UwbSighting>?, nowNs: Long) {
+    private fun offerAnchorPose(
+        wifi: List<BssidObs>?,
+        uwb: List<UwbSighting>?,
+        module: List<ModuleRange>?,
+        nowNs: Long,
+    ) {
         val level = levelId
         val venue = if (level != null) venueForLevel(level) else null
+        if (wifi != null) {
+            if (wifiCommitNs >= 0L && nowNs > wifiCommitNs) wifiPassNs = nowNs - wifiCommitNs
+            wifiCommitNs = nowNs
+        }
         if (wifi != null && venue != null) {
             for (obs in wifi) {
                 val key = obs.bssid.lowercase()
@@ -2008,9 +2032,23 @@ class WalkRecorder(
                 }
             }
         }
-        anchorWifi.dropOlderThan(nowNs)
-        anchorUwb.dropOlderThan(nowNs)
-        val packed = ArrayList<Double>((anchorWifi.size + anchorUwb.size) * 4)
+        if (module != null && venue != null) {
+            for (row in module) {
+                val key = row.address.orEmpty()
+                val distance = row.distanceM
+                val at = if (distance != null) rangedUwb(venue, row.address) else null
+                if (distance != null && distance > 0.0 && at != null && at.first.isFinite() && at.second.isFinite()) {
+                    anchorEbyte[key] = LiveRange(at.first, at.second, distance, 0.3, nowNs)
+                } else if (key.isNotEmpty()) {
+                    anchorEbyte.remove(key)
+                }
+            }
+        }
+        val ebytePass = ebytePassNs(ebyteTargets, ebytePerSet, ebyteDwellNs, ebytePeriodNs)
+        anchorWifi.dropOlderThan(nowNs, offerLimitNs(wifiPassNs))
+        anchorUwb.dropOlderThan(nowNs, offerLimitNs(uwbPassNs))
+        anchorEbyte.dropOlderThan(nowNs, offerLimitNs(ebytePass))
+        val packed = ArrayList<Double>((anchorWifi.size + anchorUwb.size + anchorEbyte.size) * 4)
         fun push(range: LiveRange) {
             packed.add(range.x)
             packed.add(range.y)
@@ -2019,10 +2057,39 @@ class WalkRecorder(
         }
         for (range in anchorWifi.values) push(range)
         for (range in anchorUwb.values) push(range)
+        for (range in anchorEbyte.values) push(range)
         val raw = packed.toDoubleArray()
         lastAnchorOffer = raw
         com.davidlang.walkformat.Engine.offerAnchorPose(raw)
     }
+}
+
+private val SEGMENT_TYPES = setOf(
+    "position",
+    "breadcrumb",
+    "gps",
+    "anchor",
+    "uwb",
+    "uwb_range",
+    "heading",
+)
+
+/** One pass plus one extra pass. Zero keeps the range until a pass is known. */
+private fun offerLimitNs(passNs: Long): Long {
+    if (passNs <= 0L || passNs > Long.MAX_VALUE / 2) return 0L
+    return passNs * 2
+}
+
+/**
+ * Time to range every Ebyte target once. One set uses the module period.
+ * More than one set is the set count times the dwell of a set.
+ */
+internal fun ebytePassNs(targets: Int, perSet: Int, dwellNs: Long, periodNs: Long): Long {
+    if (targets <= 0 || perSet <= 0) return 0L
+    val sets = (targets + perSet - 1) / perSet
+    if (sets <= 1) return if (periodNs > 0L) periodNs else 0L
+    if (dwellNs <= 0L || sets.toLong() > Long.MAX_VALUE / dwellNs) return 0L
+    return sets.toLong() * dwellNs
 }
 
 private fun mergeRtt(prev: RttFix?, next: RttFix): RttFix {

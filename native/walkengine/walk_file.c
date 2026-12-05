@@ -109,7 +109,6 @@ struct Walk {
     uint64_t reserve;
     uint64_t mapped;
     uint64_t end;
-    uint64_t last_at;
     uint32_t generation;
     int active_slot;
     pthread_mutex_t lock;
@@ -753,7 +752,6 @@ int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len) 
         return WALK_FULL;
     }
     if ((uint64_t)w->scratch_frame.n > w->largest_record) w->largest_record = (uint64_t)w->scratch_frame.n;
-    w->last_at = w->end;
     rc = ensure_mapped(w, w->end + (uint64_t)w->scratch_frame.n, (uint64_t)w->scratch_frame.n);
     if (rc != WALK_OK) {
         val_free(val);
@@ -766,77 +764,6 @@ int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len) 
     note_rate(w, (uint64_t)w->scratch_frame.n);
     if (strcmp(type, "scan") == 0) note_live_scan(w, val);
     val_free(val);
-    pthread_mutex_unlock(&w->lock);
-    return WALK_OK;
-}
-
-uint64_t walk_last_offset(Walk *w) {
-    uint64_t at;
-    if (w == NULL) return 0;
-    pthread_mutex_lock(&w->lock);
-    at = w->last_at;
-    pthread_mutex_unlock(&w->lock);
-    return at;
-}
-
-int walk_fill_segment(Walk *w, uint64_t offset, int anchor_seq) {
-    uint64_t cursor;
-    if (w == NULL || anchor_seq <= 0) return WALK_ENCODE;
-    pthread_mutex_lock(&w->lock);
-    if (offset >= w->end) {
-        pthread_mutex_unlock(&w->lock);
-        return WALK_OK;
-    }
-    cursor = offset;
-    while (cursor + 10 <= w->end) {
-        int type = 0;
-        const uint8_t *payload = NULL;
-        int payload_len = 0;
-        uint32_t length = ru32((const uint8_t *)w->base + cursor);
-        uint64_t frame = 10ull + (uint64_t)length;
-        const Rec *rec;
-        Val *val = NULL;
-        Val *anchor;
-        Buf encoded;
-        uint32_t crc;
-        uint8_t *dest;
-        if (frame < 10 || cursor + frame > w->end) break;
-        if (walk_check_frame((const uint8_t *)w->base + cursor, (size_t)frame, &type, &payload, &payload_len) != 0) break;
-        rec = schema_code(w->schema, type);
-        if (rec == NULL || (strcmp(rec->name, "position") != 0 && strcmp(rec->name, "breadcrumb") != 0)) {
-            cursor += frame;
-            continue;
-        }
-        if (walk_decode_record(rec, payload, payload_len, &val) != 0 || val == NULL) {
-            val_free(val);
-            cursor += frame;
-            continue;
-        }
-        anchor = val_map_get(val, "segment_anchor");
-        if (anchor == NULL || (anchor->tag != BAG_I32 && anchor->tag != BAG_I64)) {
-            val_free(val);
-            cursor += frame;
-            continue;
-        }
-        anchor->i = anchor_seq;
-        buf_init(&encoded);
-        if (walk_encode_record(rec, val, &encoded) != 0 || encoded.n != payload_len) {
-            val_free(val);
-            buf_free(&encoded);
-            cursor += frame;
-            continue;
-        }
-        dest = (uint8_t *)w->base + cursor;
-        memcpy(dest + 6, encoded.p, (size_t)encoded.n);
-        crc = walk_crc32_2(dest + 4, 2, encoded.p, encoded.n);
-        dest[6 + encoded.n] = (uint8_t)crc;
-        dest[7 + encoded.n] = (uint8_t)(crc >> 8);
-        dest[8 + encoded.n] = (uint8_t)(crc >> 16);
-        dest[9 + encoded.n] = (uint8_t)(crc >> 24);
-        val_free(val);
-        buf_free(&encoded);
-        cursor += frame;
-    }
     pthread_mutex_unlock(&w->lock);
     return WALK_OK;
 }

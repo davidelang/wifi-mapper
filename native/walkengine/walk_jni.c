@@ -59,22 +59,6 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_append(JNIEnv *env, 
     return rc;
 }
 
-JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_lastOffset(JNIEnv *env, jclass cls, jlong handle) {
-    Walk *w = walk_handle_get((int)handle);
-    (void)env;
-    (void)cls;
-    if (w == NULL) return 0;
-    return (jlong)walk_last_offset(w);
-}
-
-JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_fillSegment(JNIEnv *env, jclass cls, jlong handle, jlong offset, jint anchorSeq) {
-    Walk *w = walk_handle_get((int)handle);
-    (void)env;
-    (void)cls;
-    if (w == NULL || offset < 0) return WALK_ENCODE;
-    return walk_fill_segment(w, (uint64_t)offset, (int)anchorSeq);
-}
-
 JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_note(JNIEnv *env, jclass cls, jlong handle, jstring type, jobject bag, jint len) {
     Walk *w = walk_handle_get((int)handle);
     const char *name;

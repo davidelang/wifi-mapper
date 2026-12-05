@@ -508,7 +508,7 @@ data class RecordedLine(
     val dropped: Int? = null,
     val mapId: String? = null,
     val breadcrumb: Breadcrumb? = null,
-    val segmentAnchor: Int? = null,
+    val segmentId: Int? = null,
     val uncertaintyM: Double? = null,
 ) {
     /** Field values for the native writer. This does not go through [toJson]. */
@@ -635,7 +635,7 @@ data class RecordedLine(
             o.putValue("gga", rtcmGga)
         }
         if (type == "breadcrumb" && breadcrumb != null) breadcrumb.write(o)
-        o.putValue("segment_anchor", segmentAnchor)
+        o.putValue("segment_id", segmentId)
         o.putValue("uncertainty_m", uncertaintyM)
         return jsonToMap(o)
     }
@@ -756,7 +756,7 @@ data class RecordedLine(
                 durationUs = if (type == "scan") o.optLongOrNull("duration_us") else null,
                 dropped = if (type == "scan") o.optIntOrNull("dropped") else null,
                 breadcrumb = if (type == "breadcrumb") Breadcrumb.parse(o) else null,
-                segmentAnchor = if (o.has("segment_anchor")) o.getInt("segment_anchor") else null,
+                segmentId = o.optIntOrNull("segment_id"),
                 uncertaintyM = o.optDoubleOrNull("uncertainty_m"),
             )
         }

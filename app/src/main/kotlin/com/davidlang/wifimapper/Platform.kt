@@ -807,13 +807,16 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             arElapsed = if (value != null) SystemClock.elapsedRealtimeNanos() else 0L
             val fix = value
             val sameGeneration = fix != null && previous?.generation == fix.generation
-            if (fix == null || fix.tracking != "TRACKING" || !sameGeneration) finishAnchorEarly()
-            if (fix != null && fix.tracking == "TRACKING" &&
-                (previous?.tracking != "TRACKING" || !sameGeneration)
-            ) {
+            val tracking = fix != null && fix.tracking == "TRACKING"
+            if (fix == null || !tracking || !sameGeneration) {
+                if (!tracking) recorder.noteLiveSegment(null)
+                finishAnchorEarly()
+            }
+            if (fix != null && tracking) recorder.noteLiveSegment(fix.generation)
+            if (fix != null && tracking && (previous?.tracking != "TRACKING" || !sameGeneration)) {
                 beginAnchor(fix.generation)
             }
-            if (fix != null && fix.tracking == "TRACKING") offerAnchorSample()
+            if (tracking) offerAnchorSample()
             if (fix != null && running) recordCamera(fix)
             if (previous?.tracking != fix?.tracking || previous?.generation != fix?.generation) {
                 writePositionNow()
@@ -912,6 +915,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     phoneTopUp = phoneTopUpComponent(r)
                     lastOrient = rotationVectorQuaternion(event.values)
                     recorder.noteHeading(heading)
+                    if (running) writeLine { recorder.addHeading(clocks(), heading, lastHeadingAccuracy) }
                     if (stepsOn) publishSteps()
                     offerAnchorSample()
                 }
@@ -1254,6 +1258,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         moduleDevices = devices.toList()
         if (moduleSetId == null && moduleDevices.isNotEmpty()) moduleSetId = java.util.UUID.randomUUID().toString()
         module?.setDevices(moduleDevices, moduleSetId)
+        recorder.noteEbyteRotation(moduleDevices.size, OPERATING_RN, 0L, OPERATING_INTV_MS * 1_000_000L)
     }
 
     /**
@@ -1733,7 +1738,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val rangeRows = labelled.filter { !skipRanging(it.obs.freqMhz, plan) }
             val waitRtt = if (rttHardware()) ranging.submit(cycle, rangeRows, snap) else false
             val uwbPeers = uwbRanger?.peerAddresses().orEmpty()
-            if (uwbPeers.isNotEmpty()) recorder.armUwbProbes(uwbPeers)
+            if (uwbPeers.isNotEmpty()) recorder.armUwbProbes(uwbPeers, SystemClock.elapsedRealtimeNanos())
             lastSubmittedSeq = cycle
             awaitProbes(gen, cycle, waitRtt, uwbPeers.isNotEmpty())
             uwbRanger?.noteRound(recorder.uwbHeard())

@@ -720,3 +720,9 @@
 
 - Review fix for sandbox/plans/ebyte-module-review-fixes-20261204-1801-plan.md: walk start keeps the aged-record notice when another serial still needs restore, and a failed stop after a cleared restore stores the time so the next start can apply that record.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Record a coordinate-system segment, and expire a range after one pass
+
+- Approved plan: sandbox/plans/uwb-segment-record-20261204-1653-plan.md
+- Work: a live range stays for one pass over that source's current targets plus one extra pass. An ARCore generation is the segment id copied onto pose, breadcrumb, anchor, and heading records written while it is current. An anchor outside a segment stores no segment id. The held anchor and the in-place fill go away.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
