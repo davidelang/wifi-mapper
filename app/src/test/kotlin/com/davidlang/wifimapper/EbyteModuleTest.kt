@@ -602,6 +602,7 @@ class EbyteModuleTest {
         val errorSession = ModuleSession(errorPort, {}, nowMs = { 0L })
         assertFalse(errorSession.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
         assertFalse(errorSession.lastRefused())
+        assertEquals(false, errorSession.lastDetail()?.resetSent)
         assertEquals(
             readCommands() + listOf(
                 "AT+ROLE=1",
@@ -626,6 +627,7 @@ class EbyteModuleTest {
         val session = ModuleSession(port, {}, nowMs = { port.now })
         assertFalse(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
         assertFalse(session.lastRefused())
+        assertEquals(false, session.lastDetail()?.resetSent)
         assertEquals(
             readCommands() + listOf(
                 "AT+ROLE=1",
@@ -638,6 +640,58 @@ class EbyteModuleTest {
             ),
             port.sent,
         )
+    }
+
+    @Test
+    fun aStopAfterResetIsSentAndBeforeOkNeedsRestore() {
+        var cut = false
+        val port = TimedPort(
+            queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500) +
+                List(5) { "+OK\r\n" } +
+                listOf("+OK\r\n"),
+            onWrite = { if (it.sent.lastOrNull() == "AT+RESET") cut = true },
+        )
+        val session = ModuleSession(port, {}, nowMs = { port.now })
+        session.halt = { cut }
+        assertFalse(session.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
+        val detail = session.lastDetail()
+        assertEquals(false, detail?.ok)
+        assertEquals(false, detail?.resetDone)
+        assertEquals(true, detail?.resetSent)
+        assertEquals("failed", detail?.label)
+        val resetAt = port.sent.indexOf("AT+RESET")
+        assertTrue(resetAt > 0)
+        assertEquals("AT+EXIT", port.sent[resetAt + 1])
+        assertEquals(1, port.sent.count { it == "+++" })
+        assertTrue(stopOwesRestore(baseLive = false, resetSent = true))
+        assertTrue(stopOwesRestore(baseLive = true, resetSent = false))
+        assertFalse(stopOwesRestore(baseLive = false, resetSent = false))
+        val memory = MapMemory()
+        markUnackedReset(memory, "usb-1", true)
+        assertTrue(memory.needsRestore("usb-1"))
+        val untouched = MapMemory()
+        markUnackedReset(untouched, "usb-1", false)
+        assertFalse(untouched.needsRestore("usb-1"))
+        markUnackedReset(untouched, "", true)
+        assertFalse(untouched.anyNeedsRestore())
+
+        val early = TimedPort(queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500))
+        val earlySession = ModuleSession(early, {}, nowMs = { early.now })
+        earlySession.halt = { true }
+        assertFalse(earlySession.configure(listOf("ebyte:0002"), 0L))
+        assertEquals(false, earlySession.lastDetail()?.resetSent)
+        assertFalse(early.sent.contains("AT+RESET"))
+
+        var afterWrite = false
+        val mid = TimedPort(
+            queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500) + List(5) { "+OK\r\n" },
+            onWrite = { if (it.sent.lastOrNull() == "AT+INTV=80") afterWrite = true },
+        )
+        val midSession = ModuleSession(mid, {}, nowMs = { mid.now })
+        midSession.halt = { afterWrite }
+        assertFalse(midSession.configure(listOf("ebyte:0002", "ebyte:0003"), 0L))
+        assertEquals(false, midSession.lastDetail()?.resetSent)
+        assertFalse(mid.sent.contains("AT+RESET"))
     }
 
     @Test
@@ -1284,12 +1338,16 @@ class EbyteModuleTest {
     }
 
     /** Empty reads advance the clock so a short script cannot hang `configure`. */
-    private class TimedPort(private val replies: List<String>) : ModulePort {
+    private class TimedPort(
+        private val replies: List<String>,
+        private val onWrite: (TimedPort) -> Unit = {},
+    ) : ModulePort {
         val sent = ArrayList<String>()
         var now = 0L
         private var at = 0
         override fun write(bytes: ByteArray) {
             sent += bytes.toString(LATIN)
+            onWrite(this)
         }
         override fun read(timeoutMs: Int): ByteArray {
             if (at >= replies.size) {

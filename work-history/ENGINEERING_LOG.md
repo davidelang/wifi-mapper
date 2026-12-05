@@ -703,3 +703,9 @@
 ## 2026-12-04 - Restore gives up at 15 seconds
 
 - Review fix for sandbox/plans/ebyte-walk-module-20261204-1416-plan.md: the restore checks its 15s limit during the read, the write, and the read-back, sends AT+EXIT when it gives up, and the reader does not close the port while that exchange is still running.
+
+## 2026-12-04 - Restore after a cut-off reset
+
+- Approved plan: sandbox/plans/ebyte-walk-module-20261204-1416-plan.md
+- Work: a stop after AT+RESET is sent and before +OK is read stores the needs-restore flag and still runs the restore while the port is open. baseLive is not required.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

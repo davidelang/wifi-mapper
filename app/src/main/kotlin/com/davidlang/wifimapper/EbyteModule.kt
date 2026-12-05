@@ -728,6 +728,8 @@ internal data class ConfigureResult(
     val label: String = "",
     val anchors: List<String> = emptyList(),
     val resetDone: Boolean = false,
+    /** `AT+RESET` was written and stop cut the wait before `+OK`. */
+    val resetSent: Boolean = false,
 )
 
 internal fun noticeFor(result: ConfigureResult): String? {
@@ -756,6 +758,8 @@ internal class ModuleSession(
     private var refused = false
     private var resetAtMs: Long? = null
     private var detail: ConfigureResult? = null
+    /** True after the latest `exchange` write. False when stop wins before that write. */
+    private var exchangeWrote = false
     var setId: String? = null
     var halt: () -> Boolean = { false }
 
@@ -797,6 +801,7 @@ internal class ModuleSession(
      * A refusal does not reset. After a reset the same fields are read back.
      * `AT+RESET` answered `+OK` leaves AT mode, so the read-back sends `+++` again.
      * No reply and `+ERROR` are followed by `AT+EXIT`.
+     * A stop after `AT+RESET` is written and before `+OK` is read sets resetSent.
      */
     fun configure(
         devices: List<String>,
@@ -880,9 +885,11 @@ internal class ModuleSession(
                 }
                 resetAtMs = nowMs()
                 val reset = exchange("AT+RESET", openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
+                val wroteReset = exchangeWrote
                 if (!okReply(reset)) {
+                    val cutOff = wroteReset && reset == null && halt()
                     leaveAt(openedAtMs)
-                    detail = failed("failed", current, plan.commands, profileSaved)
+                    detail = failed("failed", current, plan.commands, profileSaved).copy(resetSent = cutOff)
                     return false
                 }
                 val back = readBack(openedAtMs)
@@ -1064,8 +1071,10 @@ internal class ModuleSession(
     }
 
     private fun exchange(command: String, openedAtMs: Long, done: (String) -> Boolean): String? {
+        exchangeWrote = false
         if (abandon()) return null
         port.write(command.toByteArray(MODULE_CHARSET))
+        exchangeWrote = true
         val seen = StringBuilder()
         val deadline = minOf(nowMs() + 1_500L, giveUpAtMs)
         while (nowMs() < deadline) {
@@ -1208,6 +1217,18 @@ internal class ModuleDevices {
 }
 
 /**
+ * Stop restores when this open made the module a base, or when `AT+RESET` was written and
+ * `+OK` was not read. `baseLive` is not required for that second case. An unacknowledged
+ * reset stores the needs-restore flag before that restore runs; the restore result updates it.
+ */
+internal fun stopOwesRestore(baseLive: Boolean, resetSent: Boolean): Boolean =
+    baseLive || resetSent
+
+internal fun markUnackedReset(memory: ModuleMemory, serial: String, resetSent: Boolean) {
+    if (resetSent && serial.isNotEmpty()) memory.setNeedsRestore(serial, true)
+}
+
+/**
  * USB serial reader for the Ebyte module. Owns the port on its own thread.
  * The Wi-Fi scan thread does not call this. Slot fills and interval writes run here.
  */
@@ -1230,6 +1251,8 @@ internal class EbyteReader(
     private var anchorWatch: AnchorWatch? = null
     private var notedStop = false
     @Volatile private var baseLive = false
+    /** `AT+RESET` was written on this open and `+OK` was not read. */
+    @Volatile private var resetUnacked = false
     @Volatile private var restoring = false
     @Volatile private var stopped = false
     @Volatile private var connection: UsbDeviceConnection? = null
@@ -1287,7 +1310,7 @@ internal class EbyteReader(
         val worker = thread
         worker?.join(20_000L)
         val stillExchanging = worker != null && worker.isAlive
-        if (baseLive) noteStop(null, false)
+        if (stopOwesRestore(baseLive, resetUnacked)) noteStop(null, false)
         if (stillExchanging) return
         closePort()
         thread = null
@@ -1386,6 +1409,7 @@ internal class EbyteReader(
     }
 
     private fun openAndRead(device: UsbDevice): Boolean {
+        resetUnacked = false
         val manager = usb ?: return false
         val ends = endpoints(device) ?: return false
         val conn = manager.openDevice(device) ?: return false
@@ -1420,17 +1444,20 @@ internal class EbyteReader(
                 if (n <= 0) continue
                 session.accept(buf.copyOf(n), openedAt)
             }
-            if (stopped && connection != null && baseLive) {
-                restoring = true
-                val result = session.restore(memory.profile(activeSerial), openedAt, RESTORE_LIMIT_MS)
-                restoring = false
-                noteStop(result.readBack, result.ok)
+            if (stopped && stopOwesRestore(baseLive, resetUnacked)) {
+                markUnackedReset(memory, activeSerial, resetUnacked)
+                if (connection != null) {
+                    restoring = true
+                    val result = session.restore(memory.profile(activeSerial), openedAt, RESTORE_LIMIT_MS)
+                    restoring = false
+                    noteStop(result.readBack, result.ok)
+                }
             }
             return true
         } catch (_: Throwable) {
             return false
         } finally {
-            if (baseLive) noteStop(null, false)
+            if (stopOwesRestore(baseLive, resetUnacked)) noteStop(null, false)
             for (iface in claimed) {
                 try {
                     conn.releaseInterface(iface)
@@ -1462,6 +1489,7 @@ internal class EbyteReader(
         )
         noticeFor(result)?.let { onNotice(it) }
         if (result.askOwnAddress) onAsk()
+        resetUnacked = result.resetSent
         if (result.ok || result.resetDone) {
             baseLive = true
             if (result.ok) {
@@ -1488,6 +1516,7 @@ internal class EbyteReader(
             )
             if (needs) onNotice(moduleRestoreFailedMessage())
             baseLive = false
+            resetUnacked = false
         }
     }
 
