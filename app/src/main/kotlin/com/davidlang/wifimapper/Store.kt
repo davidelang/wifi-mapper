@@ -642,10 +642,25 @@ class WalkRecorder(
         return append("association", clocks, association = association)
     }
 
+    /**
+     * One pose. [adoptSegment] false copies the generation already current and does not replace it.
+     * A last-good pose stored after tracking has moved on uses that.
+     */
     @Synchronized
-    fun addPosition(clocks: Clocks, location: LocationSnapshot?, uncertaintyM: Double? = null): Int {
+    fun addPosition(
+        clocks: Clocks,
+        location: LocationSnapshot?,
+        uncertaintyM: Double? = null,
+        adoptSegment: Boolean = true,
+    ): Int {
         check(session != null) { "no open run" }
-        return append("position", clocks, location = location, uncertaintyM = uncertaintyM)
+        return append(
+            "position",
+            clocks,
+            location = location,
+            uncertaintyM = uncertaintyM,
+            adoptSegment = adoptSegment,
+        )
     }
 
     /** Net change since the previous record. Not an absolute pose. */
@@ -1378,6 +1393,7 @@ class WalkRecorder(
         nfcUid: String? = null,
         breadcrumb: Breadcrumb? = null,
         uncertaintyM: Double? = null,
+        adoptSegment: Boolean = true,
     ): Int {
         val session = checkNotNull(this.session)
         val level = levelOverride ?: checkNotNull(levelId)
@@ -1400,7 +1416,7 @@ class WalkRecorder(
             seq += 1
             seq
         }
-        val segmentStamp = liveSegment(type, stamped)
+        val segmentStamp = liveSegment(type, stamped, adoptSegment)
         val line = RecordedLine(
             seq = lineSeq,
             type = type,
@@ -1954,9 +1970,12 @@ class WalkRecorder(
         ebytePeriodNs = 0L
     }
 
-    /** A pose or breadcrumb with an ARCore fix updates which generation is current, then the id is copied. */
-    private fun liveSegment(type: String, location: LocationSnapshot?): Int? {
-        if (type == "position" || type == "breadcrumb") {
+    /**
+     * A live tracking pose updates which generation is current. A pose kept from an earlier fix does not.
+     * The id current at this write is what the record stores.
+     */
+    private fun liveSegment(type: String, location: LocationSnapshot?, adopt: Boolean = true): Int? {
+        if (adopt && (type == "position" || type == "breadcrumb")) {
             val ar = location?.arcore
             if (ar != null) currentSegmentId = if (ar.tracking == "TRACKING") ar.generation else null
         }

@@ -721,6 +721,29 @@ internal fun positionTickRecord(snap: LocationSnapshot): LocationSnapshot? {
     return stored
 }
 
+/**
+ * Segment notes for one ARCore update.
+ * A generation that is tracking is current before the anchor of that update, so the anchor and
+ * the pose written with it share that id. Tracking loss writes the anchor first, then clears.
+ */
+internal data class ArSegmentNotes(
+    val beforeAnchor: Int?,
+    val finishAnchor: Boolean,
+    val afterAnchor: Int?,
+)
+
+internal fun arSegmentNotes(previous: ArFix?, next: ArFix?): ArSegmentNotes {
+    val generation = next?.generation
+    val tracking = next != null && next.tracking == "TRACKING"
+    val sameGeneration = next != null && previous?.generation == next.generation
+    val breaking = !tracking || !sameGeneration
+    return ArSegmentNotes(
+        beforeAnchor = if (breaking && tracking) generation else null,
+        finishAnchor = breaking,
+        afterAnchor = if (tracking) generation else null,
+    )
+}
+
 class SourceHub(private val context: Context, private val recorder: WalkRecorder) {
     private val main = Handler(Looper.getMainLooper())
     private val callbacks: ExecutorService = Executors.newSingleThreadExecutor()
@@ -808,11 +831,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val fix = value
             val sameGeneration = fix != null && previous?.generation == fix.generation
             val tracking = fix != null && fix.tracking == "TRACKING"
-            if (fix == null || !tracking || !sameGeneration) {
-                if (!tracking) recorder.noteLiveSegment(null)
-                finishAnchorEarly()
-            }
-            if (fix != null && tracking) recorder.noteLiveSegment(fix.generation)
+            val notes = arSegmentNotes(previous, fix)
+            if (notes.beforeAnchor != null) recorder.noteLiveSegment(notes.beforeAnchor)
+            if (notes.finishAnchor) finishAnchorEarly()
+            recorder.noteLiveSegment(notes.afterAnchor)
             if (fix != null && tracking && (previous?.tracking != "TRACKING" || !sameGeneration)) {
                 beginAnchor(fix.generation)
             }
@@ -1258,7 +1280,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         moduleDevices = devices.toList()
         if (moduleSetId == null && moduleDevices.isNotEmpty()) moduleSetId = java.util.UUID.randomUUID().toString()
         module?.setDevices(moduleDevices, moduleSetId)
-        recorder.noteEbyteRotation(moduleDevices.size, OPERATING_RN, 0L, OPERATING_INTV_MS * 1_000_000L)
+        recorder.noteEbyteRotation(
+            moduleDevices.size,
+            OPERATING_RN,
+            EBYTE_SET_DWELL_NS,
+            OPERATING_INTV_MS * 1_000_000L,
+        )
     }
 
     /**
@@ -1506,9 +1533,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     /** The pose just set, with fresh steps when there are some, and without the GPS fix. */
-    private fun writeArPose(fix: ArFix, uncertaintyM: Double? = null) {
+    private fun writeArPose(fix: ArFix, uncertaintyM: Double? = null, adoptSegment: Boolean = true) {
         val around = trailSnapshot().copy(arcore = fix)
-        writeLine { recorder.addPosition(clocks(), arTrackSnapshot(fix, around), uncertaintyM) }
+        writeLine { recorder.addPosition(clocks(), arTrackSnapshot(fix, around), uncertaintyM, adoptSegment) }
     }
 
     private fun poseSample(fix: ArFix): PoseSample {
@@ -1564,7 +1591,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     )
                 }
             }
-            writeArPose(fix, write.uncertaintyM)
+            writeArPose(fix, write.uncertaintyM, adoptSegment = write.slot == PoseSlot.CURRENT)
         }
     }
 

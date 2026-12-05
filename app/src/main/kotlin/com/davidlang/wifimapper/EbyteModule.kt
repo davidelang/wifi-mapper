@@ -166,6 +166,9 @@ internal interface ModulePort {
 /** Operating point. RN 5 at 80 ms is above the proven RN 5 floor of 70 ms. */
 internal const val OPERATING_RN = 5
 internal const val OPERATING_INTV_MS = 80
+
+/** One Ebyte target set is held for one second. A longer rotation is this times the set count. */
+internal const val EBYTE_SET_DWELL_NS = 1_000_000_000L
 internal const val EXPECTED_VERSION = "7530-0-11"
 internal const val EXPECTED_CHANNEL = 9
 internal const val WALKER_SOURCE = "0001"

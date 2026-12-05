@@ -726,3 +726,8 @@
 - Approved plan: sandbox/plans/uwb-segment-record-20261204-1653-plan.md
 - Work: a live range stays for one pass over that source's current targets plus one extra pass. An ARCore generation is the segment id copied onto pose, breadcrumb, anchor, and heading records written while it is current. An anchor outside a segment stores no segment id. The held anchor and the in-place fill go away.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Segment id follows the live generation, and an Ebyte set has a dwell
+
+- Review fix for sandbox/plans/uwb-segment-record-20261204-1653-plan.md: a stored pose no longer puts a generation back after tracking is lost, the anchor and its pose share the generation current for that call, and a multi-set Ebyte pass uses one second per set.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

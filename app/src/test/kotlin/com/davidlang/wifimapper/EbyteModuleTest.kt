@@ -496,6 +496,91 @@ class EbyteModuleTest {
         }
     }
 
+    @Test
+    fun aGenerationChangeIsCurrentBeforeTheAnchorAndLossClearsAfterIt() {
+        val pose = ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+        val tracking = ArFix("TRACKING", 40, pose)
+        val next = ArFix("TRACKING", 41, pose)
+        val lost = ArFix("STOPPED", 40, pose)
+        val changed = arSegmentNotes(tracking, next)
+        assertEquals(41, changed.beforeAnchor)
+        assertTrue(changed.finishAnchor)
+        assertEquals(41, changed.afterAnchor)
+        val loss = arSegmentNotes(tracking, lost)
+        assertNull(loss.beforeAnchor)
+        assertTrue(loss.finishAnchor)
+        assertNull(loss.afterAnchor)
+        val held = arSegmentNotes(tracking, tracking)
+        assertNull(held.beforeAnchor)
+        assertFalse(held.finishAnchor)
+        assertEquals(40, held.afterAnchor)
+        val gone = arSegmentNotes(tracking, null)
+        assertNull(gone.beforeAnchor)
+        assertTrue(gone.finishAnchor)
+        assertNull(gone.afterAnchor)
+    }
+
+    @Test
+    fun aStoredPoseDoesNotRestoreASegmentAndTheNewSectionKeepsItsId() {
+        val root = TestTemp.create("segment-stored-pose")
+        try {
+            val pose = ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+            val tracking = LocationSnapshot(arcore = ArFix("TRACKING", 40, pose), goodSource = "arcore")
+            val crumb = Breadcrumb(0.4, 0.0, 0.0, 0.1, 100_000_000L, 0.0)
+            val fix = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 1_000L)
+            val recorder = anchoredRecorder(root)
+            recorder.noteLiveSegment(40)
+            val during = recorder.addAnchor(Clocks(1, 1_000L), 40, 0.2, 0.01)
+            assertNotNull(during)
+            assertEquals(40, recorder.recordedLines().last { it.type == "anchor" }.segmentId)
+            recorder.noteLiveSegment(41)
+            recorder.addBreadcrumb(Clocks(2, 2_000L), crumb)
+            assertEquals(41, recorder.recordedLines().last { it.type == "breadcrumb" }.segmentId)
+            recorder.addPosition(Clocks(3, 3_000L), tracking, adoptSegment = false)
+            assertEquals(41, recorder.recordedLines().last { it.type == "position" }.segmentId)
+            recorder.addHeading(Clocks(4, 4_000L), 0.2, 0.01)
+            assertEquals(41, recorder.recordedLines().last { it.type == "heading" }.segmentId)
+            val closing = recorder.addAnchor(Clocks(5, 5_000L), 41, 0.3, 0.02)
+            assertNotNull(closing)
+            assertEquals(41, recorder.recordedLines().last { it.type == "anchor" }.segmentId)
+            recorder.noteLiveSegment(null)
+            recorder.addPosition(Clocks(6, 6_000L), tracking, adoptSegment = false)
+            recorder.addGpsFix(Clocks(7, 7_000L), LocationSnapshot(gps = fix))
+            recorder.addHeading(Clocks(8, 8_000L), 0.4, 0.01)
+            recorder.addUwb(Clocks(9, 9_000L), UwbSighting(address = "peer-1", distanceM = 3.0))
+            recorder.addModuleRange(Clocks(10, 10_000L), parseModuleLine("P0,0200,400cm,1dB")!!)
+            recorder.addBreadcrumb(Clocks(11, 11_000L), crumb)
+            val orphan = recorder.addAnchor(Clocks(12, 12_000L), 42, 0.1, 0.01)
+            assertNotNull(orphan)
+            val lines = recorder.recordedLines()
+            val anchors = lines.filter { it.type == "anchor" }
+            assertEquals(40, anchors[0].segmentId)
+            assertEquals(41, anchors[1].segmentId)
+            assertNull(anchors[2].segmentId)
+            assertNull(lines.last { it.type == "position" }.segmentId)
+            assertNull(lines.last { it.type == "gps" }.segmentId)
+            assertNull(lines.last { it.type == "heading" }.segmentId)
+            assertNull(lines.last { it.type == "uwb" }.segmentId)
+            assertNull(lines.last { it.type == "uwb_range" }.segmentId)
+            assertNull(lines.last { it.type == "breadcrumb" }.segmentId)
+            assertEquals(41, lines.first { it.type == "breadcrumb" }.segmentId)
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun theModuleSetDwellIsOneSecondSoAFullRotationCanLeave() {
+        assertEquals(1_000_000_000L, EBYTE_SET_DWELL_NS)
+        val pass = ebytePassNs(16, OPERATING_RN, EBYTE_SET_DWELL_NS, OPERATING_INTV_MS * 1_000_000L)
+        assertEquals(4 * EBYTE_SET_DWELL_NS, pass)
+        assertTrue(pass > 0L)
+        assertEquals(
+            OPERATING_INTV_MS * 1_000_000L,
+            ebytePassNs(OPERATING_RN, OPERATING_RN, EBYTE_SET_DWELL_NS, OPERATING_INTV_MS * 1_000_000L),
+        )
+    }
 
     @Test
     fun oneToFourDevicesFillFiveSlotsAndFiveAreWrittenOnce() {
