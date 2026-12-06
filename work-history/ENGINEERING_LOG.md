@@ -749,3 +749,8 @@
 - Approved plan: sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md
 - Work: a saved serial opens on attach. A new module is the one Ebyte device plugged in during the 20 seconds after the instruction, and that serial is saved. Each open stage is recorded. Nothing waits for an unplug.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - Plug-in window ignores a late attach and a departed name
+
+- Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: an Ebyte attach after the 20s deadline does not join the window while permission is still waiting, and a detach drops that device name so one module that leaves and enumerates again is one arrival.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

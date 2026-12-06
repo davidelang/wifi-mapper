@@ -164,6 +164,50 @@ internal class PlugWindow {
     fun serial(): String? = if (arrived.size == 1) arrived.first() else null
 }
 
+/**
+ * Device names that attach during one plug-in window.
+ * [begin] opens the window. [arm] starts the clock. Until then an attach still counts.
+ * An attach at or after the deadline does not, so a wait for permission past the deadline
+ * cannot bring in another device. [detach] drops that name, so a module that leaves
+ * and enumerates again is one arrival.
+ */
+internal class PlugWatch {
+    private val arrivals = LinkedHashSet<String>()
+    private val present = HashSet<String>()
+    private var deadlineMs = 0L
+    private var watching = false
+
+    fun begin(alreadyPresent: Collection<String>) {
+        arrivals.clear()
+        present.clear()
+        present.addAll(alreadyPresent)
+        deadlineMs = 0L
+        watching = true
+    }
+
+    fun arm(deadlineMs: Long) {
+        this.deadlineMs = deadlineMs
+    }
+
+    fun end() {
+        watching = false
+        deadlineMs = 0L
+    }
+
+    fun attach(name: String, nowMs: Long) {
+        if (!watching || name in present) return
+        if (deadlineMs != 0L && nowMs >= deadlineMs) return
+        arrivals += name
+    }
+
+    fun detach(name: String) {
+        present.remove(name)
+        arrivals.remove(name)
+    }
+
+    fun names(): List<String> = arrivals.toList()
+}
+
 /** How long the plug-in instruction watches for one new Ebyte device. */
 internal const val PLUG_WINDOW_MS = 20_000L
 
@@ -1458,14 +1502,11 @@ internal class EbyteReader(
     private val skipUntilAttach = HashSet<String>()
     /** Permission finished without a grant. A later attach clears the name. */
     private val permissionDenied = HashSet<String>()
-    /** Ebyte device names that attached while the plug-in window was open. */
-    private val windowArrivals = LinkedHashSet<String>()
-    /** Ebyte device names already attached when the plug-in window opened. */
-    private val presentAtWindow = HashSet<String>()
+    /** Names that attach during the plug-in window. A late attach and a detach do not stay in it. */
+    private val plugWatch = PlugWatch()
     /** Detach generation for a device name, so a replug after the snapshot still counts. */
     private val detachEpoch = HashMap<String, Int>()
     private var usbEpoch = 0
-    private var watching = false
     private var asked: UsbDevice? = null
     private var permissionSettled = false
     private var plugNotice = false
@@ -1551,7 +1592,7 @@ internal class EbyteReader(
         synchronized(wake) {
             skipUntilAttach.remove(device.deviceName)
             permissionDenied.remove(device.deviceName)
-            if (watching && device.deviceName !in presentAtWindow) windowArrivals += device.deviceName
+            plugWatch.attach(device.deviceName, SystemClock.elapsedRealtime())
             offered = device
             wake.notifyAll()
         }
@@ -1564,7 +1605,7 @@ internal class EbyteReader(
             if (asked == device) asked = null
             skipUntilAttach.remove(device.deviceName)
             permissionDenied.remove(device.deviceName)
-            presentAtWindow.remove(device.deviceName)
+            plugWatch.detach(device.deviceName)
             usbEpoch += 1
             detachEpoch[device.deviceName] = usbEpoch
             wake.notifyAll()
@@ -1632,19 +1673,18 @@ internal class EbyteReader(
         val epoch = synchronized(wake) { usbEpoch }
         val present = attachedEbyte().map { it.deviceName }
         synchronized(wake) {
-            windowArrivals.clear()
-            presentAtWindow.clear()
+            val already = ArrayList<String>()
             for (name in present) {
                 val detachedAt = detachEpoch[name]
-                if (detachedAt == null || detachedAt <= epoch) presentAtWindow += name
+                if (detachedAt == null || detachedAt <= epoch) already += name
             }
-            watching = true
+            plugWatch.begin(already)
         }
         showPlug(retry)
         val action = try {
             collectPlug()
         } finally {
-            synchronized(wake) { watching = false }
+            synchronized(wake) { plugWatch.end() }
         }
         if (action == null || stopped) return false
         val serial = action.serial
@@ -1657,12 +1697,14 @@ internal class EbyteReader(
     /**
      * Watch for Ebyte attaches during the plug-in window.
      * A device already attached when the window opens is not an arrival.
+     * An attach at or after the deadline does not count, including while permission waits.
      * A saved serial opens as soon as it is read. One new serial is returned.
      * Two or more, or none, record a rejected decision and return null.
      */
     private fun collectPlug(): PlugOpen? {
         val noted = HashSet<String>()
         val deadline = SystemClock.elapsedRealtime() + PLUG_WINDOW_MS
+        synchronized(wake) { plugWatch.arm(deadline) }
         var pending: UsbDevice? = null
         var pendingSerial: String? = null
         while (!stopped) {
@@ -1840,7 +1882,7 @@ internal class EbyteReader(
         )
     }
 
-    private fun arrivals(): List<String> = synchronized(wake) { windowArrivals.toList() }
+    private fun arrivals(): List<String> = synchronized(wake) { plugWatch.names() }
 
     private fun skipped(name: String): Boolean = synchronized(wake) { name in skipUntilAttach }
 

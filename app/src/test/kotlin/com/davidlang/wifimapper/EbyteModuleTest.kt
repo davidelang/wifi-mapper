@@ -64,6 +64,37 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun aLateAttachDoesNotJoinAndAReplugStaysOneArrival() {
+        val late = PlugWatch()
+        late.begin(emptyList())
+        late.arm(20_000L)
+        late.attach("one", 5_000L)
+        late.attach("after", 20_000L)
+        late.attach("later", 50_000L)
+        assertEquals(listOf("one"), late.names())
+        val replug = PlugWatch()
+        replug.begin(emptyList())
+        replug.arm(20_000L)
+        replug.attach("bus-4", 1_000L)
+        replug.detach("bus-4")
+        replug.attach("bus-5", 2_000L)
+        assertEquals(listOf("bus-5"), replug.names())
+        val two = PlugWatch()
+        two.begin(emptyList())
+        two.arm(20_000L)
+        two.attach("a", 1_000L)
+        two.attach("b", 2_000L)
+        assertEquals(listOf("a", "b"), two.names())
+        val already = PlugWatch()
+        already.begin(listOf("bus-1"))
+        already.attach("bus-1", 1_000L)
+        assertTrue(already.names().isEmpty())
+        already.detach("bus-1")
+        already.attach("bus-1", 2_000L)
+        assertEquals(listOf("bus-1"), already.names())
+    }
+
+    @Test
     fun theHandshakeStillRuns() {
         val port = ScriptPort(listOf("AT_MODE", "VERSION:7530-0-11", "+OK"))
         val session = ModuleSession(port, {}, nowMs = { 0L })
