@@ -168,8 +168,9 @@ internal class PlugWindow {
  * Device names that attach during one plug-in window.
  * [begin] opens the window. [arm] starts the clock. Until then an attach still counts.
  * An attach at or after the deadline does not, so a wait for permission past the deadline
- * cannot bring in another device. [detach] drops that name, so a module that leaves
- * and enumerates again is one arrival.
+ * cannot bring in another device. [detach] drops a lone name, so one module that leaves
+ * and enumerates again is one arrival. Once two names have attached, a detach leaves
+ * every name in place, so the window still identifies nothing.
  */
 internal class PlugWatch {
     private val arrivals = LinkedHashSet<String>()
@@ -202,6 +203,7 @@ internal class PlugWatch {
 
     fun detach(name: String) {
         present.remove(name)
+        if (arrivals.size >= 2) return
         arrivals.remove(name)
     }
 

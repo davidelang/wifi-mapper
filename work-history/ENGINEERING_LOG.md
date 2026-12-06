@@ -754,3 +754,8 @@
 
 - Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: an Ebyte attach after the 20s deadline does not join the window while permission is still waiting, and a detach drops that device name so one module that leaves and enumerates again is one arrival.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - Two plug-in arrivals stay rejected after one unplugs
+
+- Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: once two Ebyte devices have attached in the window, a detach no longer drops that name, so the one that remains is not saved or opened. A lone detach still drops its name so one module that leaves and enumerates again is one arrival.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
