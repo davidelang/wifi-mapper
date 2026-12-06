@@ -1444,6 +1444,51 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun aHeardListStaysUntilTheLevelChangesOrTheVenueHasAnchors() {
+        fun obs(ssid: String?) = BssidObs("aa:aa:aa:aa:aa:01", -40, 2412, 1L, ssid = ssid)
+        val first = listOf(obs("uwb00C3"), obs("uwb00A1"), obs("uwb00B2"))
+        val filled = moduleDeviceList(emptyList(), first)
+        assertEquals(listOf("ebyte:00A1", "ebyte:00B2", "ebyte:00C3"), filled)
+
+        val reordered = listOf(obs("uwb00B2"), obs("uwb00C3"), obs("uwb00A1"))
+        assertEquals(filled, moduleDeviceList(emptyList(), reordered, current = filled))
+        assertEquals(filled, moduleDeviceList(emptyList(), listOf(obs("uwb00A1")), current = filled))
+        val withFreeSlot = listOf(obs("uwb00A1"), obs("uwb00B2"), obs("uwb00C3"), obs("uwb00D4"))
+        assertEquals(filled, moduleDeviceList(emptyList(), withFreeSlot, current = filled))
+        assertEquals(filled, moduleDeviceList(emptyList(), listOf(obs("cafe")), current = filled))
+        assertEquals(filled, moduleDeviceList(emptyList(), emptyList(), current = filled))
+
+        assertEquals(
+            listOf("ebyte:00D4"),
+            moduleDeviceList(emptyList(), listOf(obs("uwb00D4")), current = filled, levelChanged = true),
+        )
+        assertEquals(
+            emptyList<String>(),
+            moduleDeviceList(emptyList(), emptyList(), current = filled, levelChanged = true),
+        )
+        val kept = moduleDeviceList(
+            emptyList(),
+            listOf(obs("uwb00D4"), obs("uwb00A1")),
+            current = filled,
+            levelChanged = true,
+        )
+        assertEquals(listOf("ebyte:00A1", "ebyte:00D4"), kept)
+        assertEquals(kept, moduleDeviceList(emptyList(), listOf(obs("uwb00B2")), current = kept))
+
+        val anchors = listOf(place("a", "ebyte:0011"), place("b", "ebyte:0010"))
+        assertEquals(
+            listOf("ebyte:0010", "ebyte:0011"),
+            moduleDeviceList(anchors, listOf(obs("uwb00C3")), current = filled),
+        )
+        assertEquals(
+            listOf("ebyte:0010", "ebyte:0011"),
+            moduleDeviceList(anchors, first, current = filled, levelChanged = true),
+        )
+        assertEquals(emptyList<String>(), moduleDeviceList(emptyList(), emptyList()))
+        assertEquals(emptyList<String>(), moduleDeviceList(emptyList(), listOf(obs("not-a-module"))))
+    }
+
+    @Test
     fun aBaseRecordNewerThanFourHoursIsKeptAndAnOlderOneIsDropped() {
         val memory = MapMemory()
         val profile = RestoreProfile(ModuleRole.TAG, "00A1", "0001", 5, 80)

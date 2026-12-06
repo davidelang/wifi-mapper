@@ -775,3 +775,9 @@
 
 - Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: a saved serial is not opened while two Ebyte arrivals are still on the plug-in list, including after one of them detaches. The test no longer expects that open.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - A heard Ebyte list stays until the level changes
+
+- Keep the first heard module list on a walk with no venue anchors. Later scans do not reconfigure it. A level change, or a venue that has anchors, replaces it.
+- Plan: sandbox/plans/ebyte-heard-list-stable-20261204-1920-plan.md
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

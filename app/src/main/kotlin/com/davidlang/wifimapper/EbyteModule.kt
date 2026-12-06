@@ -518,17 +518,22 @@ internal fun heardModuleTargets(obs: List<BssidObs>, ownHex: String? = null): Li
 
 /**
  * Venue anchors when the level has any. Otherwise the heard `uwbXXXX` modules.
+ * A non-empty heard list stays until [levelChanged] or the venue has usable anchors.
+ * A kept list is returned as it is, so a later scan does not reorder, drop, add, or clear it.
  * An empty venue list is not a reason to stop: the heard list may still configure.
- * Which addresses are chosen stays as it is. After that choice they are sorted by address.
+ * Which addresses are chosen stays as it is. After a new choice they are sorted by address.
  */
 internal fun moduleDeviceList(
     entries: Iterable<VenueEntry>,
     heard: List<BssidObs>,
     ownHex: String? = null,
+    current: List<String> = emptyList(),
+    levelChanged: Boolean = false,
 ): List<String> {
     val anchors = usableAnchors(entries, ownHex)
-    val chosen = if (anchors.isNotEmpty()) anchors else heardModuleTargets(heard, ownHex)
-    return addressesInOrder(chosen).map { "ebyte:$it" }
+    if (anchors.isNotEmpty()) return addressesInOrder(anchors).map { "ebyte:$it" }
+    if (!levelChanged && current.isNotEmpty()) return current
+    return addressesInOrder(heardModuleTargets(heard, ownHex)).map { "ebyte:$it" }
 }
 
 internal fun storedText(module: StoredModule): String {

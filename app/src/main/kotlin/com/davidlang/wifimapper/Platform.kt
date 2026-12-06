@@ -1284,7 +1284,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     /**
      * Venue anchors for the current level, or heard `uwbXXXX` modules when the venue has none.
-     * A level change replaces a heard list when the new level has anchors.
+     * The first non-empty heard list stays until the level changes or the venue has anchors.
+     * A scan that leaves that list in place does not configure the module again.
+     * The none notice is for an empty list in use. A quiet scan does not clear a list already ranging.
      */
     fun refreshModuleDevices(levelChanged: Boolean = false) {
         if (module == null) return
@@ -1292,7 +1294,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val level = recorder.levelId
         val entries = if (level != null) recorder.venueForLevel(level).entries else emptyList()
         val heard = recorder.newestScan()?.obs.orEmpty()
-        val devices = moduleDeviceList(entries, heard, savedOwnHex())
+        val devices = moduleDeviceList(entries, heard, savedOwnHex(), moduleDevices, levelChanged)
         if (devices.isEmpty()) {
             if (!moduleNoneNoted) {
                 moduleNoneNoted = true
