@@ -124,38 +124,48 @@ internal fun parseModuleLine(text: String): ModuleRange? {
 }
 
 /**
- * A known USB serial opens on the first attach. An unknown serial waits for unplug and replug.
+ * Saved USB serials. A serial in this set opens on attach.
+ * A serial that is not saved is identified only by a plug-in window.
  * The handshake is not decided here. The opener still runs it.
  */
 internal class ModuleGate(known: Set<String> = emptySet()) {
     private val known = known.toMutableSet()
-    private var pending: String? = null
-    private var sawDetach = false
 
     fun knownSerials(): Set<String> = known.toSet()
 
-    fun onAttach(serial: String): Boolean {
-        if (serial.isEmpty()) return false
-        if (serial in known) {
-            pending = null
-            sawDetach = false
-            return true
-        }
-        if (pending == serial && sawDetach) {
-            known += serial
-            pending = null
-            sawDetach = false
-            return true
-        }
-        pending = serial
-        sawDetach = false
-        return false
-    }
+    fun isKnown(serial: String): Boolean = serial.isNotEmpty() && serial in known
 
-    fun onDetach(serial: String) {
-        if (pending == serial) sawDetach = true
+    fun remember(serial: String) {
+        if (serial.isNotEmpty()) known += serial
     }
 }
+
+/** How many new serials attached during one plug-in window. */
+internal enum class PlugDecision { ONE, MANY, NONE }
+
+/**
+ * Serials that attached during one plug-in window.
+ * One serial is that module. Two or more, or none, identify nothing.
+ */
+internal class PlugWindow {
+    private val arrived = LinkedHashSet<String>()
+
+    fun arrive(serial: String) {
+        if (serial.isEmpty()) return
+        arrived += serial
+    }
+
+    fun decision(): PlugDecision = when (arrived.size) {
+        0 -> PlugDecision.NONE
+        1 -> PlugDecision.ONE
+        else -> PlugDecision.MANY
+    }
+
+    fun serial(): String? = if (arrived.size == 1) arrived.first() else null
+}
+
+/** How long the plug-in instruction watches for one new Ebyte device. */
+internal const val PLUG_WINDOW_MS = 20_000L
 
 internal interface ModulePort {
     fun write(bytes: ByteArray)
@@ -481,6 +491,12 @@ internal fun moduleRestoreFailedMessage(): String =
 
 internal fun moduleAddressPrompt(): String =
     S("Type the module's own 4-digit address.")
+
+internal fun modulePlugMessage(): String =
+    S("Plug the module in.")
+
+internal fun moduleTryAgainMessage(): String =
+    S("That did not identify a module. Plug one module in and try again.")
 
 /**
  * Role 1, source 0001, five slots, responder count 5, and interval 80.
@@ -1438,24 +1454,33 @@ internal class EbyteReader(
     @Volatile private var connection: UsbDeviceConnection? = null
     private var thread: Thread? = null
     private var offered: UsbDevice? = null
-    private var permitted: UsbDevice? = null
+    /** Device names that failed to open. A later attach clears the name. */
+    private val skipUntilAttach = HashSet<String>()
+    /** Permission finished without a grant. A later attach clears the name. */
+    private val permissionDenied = HashSet<String>()
+    /** Ebyte device names that attached while the plug-in window was open. */
+    private val windowArrivals = LinkedHashSet<String>()
+    /** Ebyte device names already attached when the plug-in window opened. */
+    private val presentAtWindow = HashSet<String>()
+    /** Detach generation for a device name, so a replug after the snapshot still counts. */
+    private val detachEpoch = HashMap<String, Int>()
+    private var usbEpoch = 0
+    private var watching = false
+    private var asked: UsbDevice? = null
+    private var permissionSettled = false
+    private var plugNotice = false
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             val device = usbDevice(intent) ?: return
             when (intent.action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> offer(device)
-                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                    gate.onDetach(serialOf(device))
-                    if (offered == device) offered = null
-                    closePort()
-                    synchronized(wake) { wake.notifyAll() }
-                }
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> detach(device)
                 USB_PERMISSION -> {
-                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-                        permitted = device
+                    synchronized(wake) {
+                        permissionSettled = true
+                        wake.notifyAll()
                     }
-                    synchronized(wake) { wake.notifyAll() }
                 }
             }
         }
@@ -1516,77 +1541,321 @@ internal class EbyteReader(
     fun deliver(intent: Intent?) {
         val device = intent?.let { usbDevice(it) } ?: return
         when (intent.action) {
-            UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                gate.onDetach(serialOf(device))
-                closePort()
-            }
+            UsbManager.ACTION_USB_DEVICE_DETACHED -> detach(device)
             else -> offer(device)
         }
     }
 
     private fun offer(device: UsbDevice) {
         if (!isEbyte(device)) return
-        offered = device
-        synchronized(wake) { wake.notifyAll() }
-    }
-
-    private fun loop() {
-        while (!stopped) {
-            val device = waitDevice() ?: continue
-            if (!ensurePermission(device)) {
-                sleepQuiet(400L)
-                continue
-            }
-            val serial = serialOf(device)
-            if (serial.isEmpty() || !gate.onAttach(serial)) {
-                waitForChange()
-                continue
-            }
-            saveKnown()
-            if (!openAndRead(device)) sleepQuiet(400L)
+        synchronized(wake) {
+            skipUntilAttach.remove(device.deviceName)
+            permissionDenied.remove(device.deviceName)
+            if (watching && device.deviceName !in presentAtWindow) windowArrivals += device.deviceName
+            offered = device
+            wake.notifyAll()
         }
     }
 
-    private fun waitDevice(): UsbDevice? {
+    /** Detach closes the port. It does not identify a module. */
+    private fun detach(device: UsbDevice) {
         synchronized(wake) {
-            while (!stopped && offered == null) {
-                try {
-                    wake.wait(500L)
-                } catch (_: InterruptedException) {
-                    return null
+            if (offered == device) offered = null
+            if (asked == device) asked = null
+            skipUntilAttach.remove(device.deviceName)
+            permissionDenied.remove(device.deviceName)
+            presentAtWindow.remove(device.deviceName)
+            usbEpoch += 1
+            detachEpoch[device.deviceName] = usbEpoch
+            wake.notifyAll()
+        }
+        closePort()
+    }
+
+    private fun loop() {
+        var retry = false
+        while (!stopped) {
+            val known = permittedKnown()
+            if (known != null) {
+                val serial = serialOf(known)
+                note("attach", serial, "attached")
+                note("permission", serial, "granted")
+                note("serial", serial, if (serial.isEmpty()) "empty" else "read")
+                note("decision", serial, "saved")
+                saveKnown()
+                val opened = openNow(known)
+                retry = !opened
+                continue
+            }
+            if (awaitSavedPermission()) continue
+            val opened = runPlugWindow(retry)
+            if (stopped) return
+            retry = !opened
+        }
+    }
+
+    /** A permitted Ebyte device whose serial is already saved. No plug instruction. */
+    private fun permittedKnown(): UsbDevice? {
+        val manager = usb ?: return null
+        for (device in attachedEbyte()) {
+            if (skipped(device.deviceName)) continue
+            if (!manager.hasPermission(device)) continue
+            val serial = serialOf(device)
+            if (gate.isKnown(serial)) return device
+        }
+        return null
+    }
+
+    /**
+     * Ask once for an already-attached Ebyte device when a saved serial might be it.
+     * Returns true when this pass requested permission or a request is still waiting.
+     */
+    private fun awaitSavedPermission(): Boolean {
+        if (gate.knownSerials().isEmpty()) return false
+        val manager = usb ?: return false
+        val pendingAsk = synchronized(wake) { asked }
+        if (pendingAsk != null) {
+            ensurePermission(pendingAsk)
+            return true
+        }
+        for (device in attachedEbyte()) {
+            val name = device.deviceName
+            if (skipped(name) || denied(name)) continue
+            if (manager.hasPermission(device)) continue
+            ensurePermission(device)
+            return true
+        }
+        return false
+    }
+
+    private fun runPlugWindow(retry: Boolean): Boolean {
+        val epoch = synchronized(wake) { usbEpoch }
+        val present = attachedEbyte().map { it.deviceName }
+        synchronized(wake) {
+            windowArrivals.clear()
+            presentAtWindow.clear()
+            for (name in present) {
+                val detachedAt = detachEpoch[name]
+                if (detachedAt == null || detachedAt <= epoch) presentAtWindow += name
+            }
+            watching = true
+        }
+        showPlug(retry)
+        val action = try {
+            collectPlug()
+        } finally {
+            synchronized(wake) { watching = false }
+        }
+        if (action == null || stopped) return false
+        val serial = action.serial
+        if (action.identified) gate.remember(serial)
+        saveKnown()
+        note("decision", serial, if (action.identified) "identified" else "saved")
+        return openNow(action.device)
+    }
+
+    /**
+     * Watch for Ebyte attaches during the plug-in window.
+     * A device already attached when the window opens is not an arrival.
+     * A saved serial opens as soon as it is read. One new serial is returned.
+     * Two or more, or none, record a rejected decision and return null.
+     */
+    private fun collectPlug(): PlugOpen? {
+        val noted = HashSet<String>()
+        val deadline = SystemClock.elapsedRealtime() + PLUG_WINDOW_MS
+        var pending: UsbDevice? = null
+        var pendingSerial: String? = null
+        while (!stopped) {
+            val known = permittedKnown()
+            if (known != null && arrivals().none { it == known.deviceName }) {
+                val serial = serialOf(known)
+                if (serial.isNotEmpty()) {
+                    note("attach", serial, "attached")
+                    note("permission", serial, "granted")
+                    note("serial", serial, "read")
+                    return PlugOpen(known, serial, identified = false)
                 }
             }
-            return if (stopped) null else offered
+            val names = arrivals()
+            for (name in names) {
+                if (!noted.add(name)) continue
+                note("attach", null, "attached")
+            }
+            if (names.size >= 2) break
+            if (names.size == 1) {
+                val name = names.first()
+                val found = ebyteNamed(name)
+                if (found != null && pending?.deviceName != name) {
+                    pending = found
+                    val read = readSerial(found)
+                    if (read != null && gate.isKnown(read)) {
+                        return PlugOpen(found, read, identified = false)
+                    }
+                    pendingSerial = read
+                    if (arrivals().size >= 2) break
+                }
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            if (!waitUntil(deadline)) break
+        }
+        if (stopped) return null
+        val names = arrivals()
+        val window = PlugWindow()
+        val oneSerial = pendingSerial
+        when {
+            names.size >= 2 -> for (name in names) window.arrive(name)
+            names.size == 1 && !oneSerial.isNullOrEmpty() -> window.arrive(oneSerial)
+            names.size == 1 -> window.arrive(names.first())
+        }
+        if (window.decision() != PlugDecision.ONE) {
+            note("decision", null, "rejected")
+            return null
+        }
+        val serial = window.serial()
+        if (serial == null) {
+            note("decision", null, "rejected")
+            return null
+        }
+        val device = pending?.takeIf { serialOf(it) == serial }
+        if (device == null) {
+            note("decision", null, "rejected")
+            return null
+        }
+        return PlugOpen(device, serial, identified = true)
+    }
+
+    /**
+     * Permission and the serial for one device that attached during the window.
+     * Null when the serial cannot be read. A saved serial is still returned.
+     */
+    private fun readSerial(device: UsbDevice): String? {
+        val manager = usb ?: return null
+        val granted = if (manager.hasPermission(device)) {
+            true
+        } else {
+            ensurePermission(device)
+        }
+        val serial = if (granted) serialOf(device) else ""
+        note("permission", serial.ifEmpty { null }, if (granted) "granted" else "denied")
+        if (!granted) return null
+        note("serial", serial.ifEmpty { null }, if (serial.isEmpty()) "empty" else "read")
+        if (serial.isEmpty()) return null
+        return serial
+    }
+
+    private fun openNow(device: UsbDevice): Boolean {
+        synchronized(wake) { offered = device }
+        dismissPlug()
+        val ok = openAndRead(device)
+        if (!ok) failOpen(device)
+        return ok
+    }
+
+    private fun failOpen(device: UsbDevice) {
+        synchronized(wake) {
+            if (offered == device) offered = null
+            skipUntilAttach += device.deviceName
+            if (asked == device) asked = null
+            wake.notifyAll()
         }
     }
 
     private fun ensurePermission(device: UsbDevice): Boolean {
         val manager = usb ?: return false
-        if (manager.hasPermission(device)) return true
-        requestPermission(manager, device)
-        synchronized(wake) {
-            val deadline = SystemClock.elapsedRealtime() + 30_000L
-            while (!stopped && permitted != device && SystemClock.elapsedRealtime() < deadline) {
-                val remain = deadline - SystemClock.elapsedRealtime()
-                if (remain <= 0L) break
-                try {
-                    wake.wait(remain)
-                } catch (_: InterruptedException) {
-                    return false
+        if (skipped(device.deviceName)) return false
+        if (manager.hasPermission(device)) {
+            synchronized(wake) { if (asked == device) asked = null }
+            return true
+        }
+        val start = synchronized(wake) {
+            when {
+                asked == device -> false
+                asked != null -> return false
+                else -> {
+                    permissionSettled = false
+                    asked = device
+                    true
                 }
             }
         }
-        return !stopped && manager.hasPermission(device)
+        if (start) requestPermission(manager, device)
+        val deadline = SystemClock.elapsedRealtime() + 30_000L
+        while (!stopped && !manager.hasPermission(device)) {
+            val finished = synchronized(wake) {
+                val remain = deadline - SystemClock.elapsedRealtime()
+                if (permissionSettled || asked != device || remain <= 0L) {
+                    true
+                } else {
+                    try {
+                        wake.wait(remain)
+                    } catch (_: InterruptedException) {
+                        return false
+                    }
+                    false
+                }
+            }
+            if (finished) break
+        }
+        val granted = !stopped && manager.hasPermission(device)
+        synchronized(wake) {
+            val finished = granted || permissionSettled || SystemClock.elapsedRealtime() >= deadline
+            if (!granted && finished) permissionDenied += device.deviceName
+            if (asked == device && (granted || finished)) asked = null
+        }
+        return granted
     }
 
-    private fun waitForChange() {
+    private fun waitUntil(deadlineMs: Long): Boolean {
         synchronized(wake) {
+            val remain = deadlineMs - SystemClock.elapsedRealtime()
+            if (remain <= 0L || stopped) return false
             try {
-                wake.wait(1_000L)
+                wake.wait(remain)
             } catch (_: InterruptedException) {
+                return false
             }
         }
+        return !stopped
     }
+
+    private fun showPlug(retry: Boolean) {
+        onNotice(if (retry) moduleTryAgainMessage() else modulePlugMessage())
+        plugNotice = true
+    }
+
+    private fun dismissPlug() {
+        if (!plugNotice) return
+        plugNotice = false
+        onNotice("")
+    }
+
+    private fun note(phase: String, serial: String?, result: String?) {
+        onNote(
+            ModuleNote(
+                phase = phase,
+                serial = serial?.takeIf { it.isNotEmpty() },
+                result = result,
+                setId = setId,
+            ),
+        )
+    }
+
+    private fun arrivals(): List<String> = synchronized(wake) { windowArrivals.toList() }
+
+    private fun skipped(name: String): Boolean = synchronized(wake) { name in skipUntilAttach }
+
+    private fun denied(name: String): Boolean = synchronized(wake) { name in permissionDenied }
+
+    private fun attachedEbyte(): List<UsbDevice> {
+        return usb?.deviceList?.values?.filter { isEbyte(it) }.orEmpty()
+    }
+
+    private fun ebyteNamed(name: String): UsbDevice? {
+        val device = usb?.deviceList?.get(name) ?: return null
+        return if (isEbyte(device)) device else null
+    }
+
+    private data class PlugOpen(val device: UsbDevice, val serial: String, val identified: Boolean)
 
     private fun openAndRead(device: UsbDevice): Boolean {
         synchronized(ModulePortClaim.lock) { ModulePortClaim.held = true }
@@ -1600,9 +1869,27 @@ internal class EbyteReader(
 
     private fun openClaimed(device: UsbDevice): Boolean {
         resetUnacked = false
-        val manager = usb ?: return false
-        val ends = endpoints(device) ?: return false
-        val conn = manager.openDevice(device) ?: return false
+        val serial = serialOf(device).takeIf { it.isNotEmpty() }
+        val manager = usb
+        if (manager == null) {
+            note("claim", serial, "failed")
+            return false
+        }
+        val ends = endpoints(device)
+        if (ends == null) {
+            note("claim", serial, "failed")
+            return false
+        }
+        val conn = try {
+            manager.openDevice(device)
+        } catch (e: Throwable) {
+            note("exception", serial, exceptionText(e))
+            return false
+        }
+        if (conn == null) {
+            note("claim", serial, "failed")
+            return false
+        }
         connection = conn
         val claimed = ArrayList<UsbInterface>()
         try {
@@ -1610,14 +1897,18 @@ internal class EbyteReader(
                 val iface = device.getInterface(i)
                 if (conn.claimInterface(iface, true)) claimed += iface
             }
-            setLineCoding(conn, ends.control)
+            note("claim", serial, if (claimed.isEmpty()) "failed" else "claimed")
+            val coded = setLineCoding(conn, ends.control)
+            note("line", serial, if (coded) "set" else "failed")
             val port = UsbModulePort(conn, ends.inn, ends.out)
             val openedAt = SystemClock.elapsedRealtime()
             suppressRanges = true
             val session = ModuleSession(port, ::deliverRange)
             session.halt = { session.restoreExpired() || (stopped && !restoring) }
             session.setId = setId
-            if (!session.handshake(openedAt)) return false
+            val shook = session.handshake(openedAt)
+            note("handshake", serial, if (shook) "ok" else "failed")
+            if (!shook) return false
             activeSerial = serialOf(device)
             val nowWall = System.currentTimeMillis()
             val dropped = dropAgedRecords(memory, nowWall)
@@ -1675,7 +1966,8 @@ internal class EbyteReader(
                 }
             }
             return true
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            note("exception", serial, exceptionText(e))
             return false
         } finally {
             if (stopOwesRestore(baseLive, resetUnacked)) noteStop(null, false)
@@ -1773,11 +2065,11 @@ internal class EbyteReader(
             .orEmpty()
     }
 
-    private fun sleepQuiet(ms: Long) {
-        try {
-            Thread.sleep(ms)
-        } catch (_: InterruptedException) {
-        }
+    private fun exceptionText(e: Throwable): String {
+        val name = e.javaClass.simpleName.ifEmpty { "Throwable" }
+        val message = e.message?.trim().orEmpty().lineSequence().firstOrNull().orEmpty()
+        val text = if (message.isEmpty()) name else "$name: $message"
+        return if (text.length <= 200) text else text.take(200)
     }
 }
 
@@ -1910,15 +2202,16 @@ private fun endpoints(device: UsbDevice): UsbEnds? {
     return UsbEnds(control ?: face, inn ?: return null, out ?: return null)
 }
 
-private fun setLineCoding(conn: UsbDeviceConnection, iface: UsbInterface) {
+private fun setLineCoding(conn: UsbDeviceConnection, iface: UsbInterface): Boolean {
     val coding = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
     coding.putInt(921600)
     coding.put(0) // one stop bit
     coding.put(0) // no parity
     coding.put(8)
     val index = iface.id
-    conn.controlTransfer(0x21, 0x20, 0, index, coding.array(), 7, 1_000)
-    conn.controlTransfer(0x21, 0x22, 0x3, index, null, 0, 1_000)
+    val line = conn.controlTransfer(0x21, 0x20, 0, index, coding.array(), 7, 1_000)
+    val state = conn.controlTransfer(0x21, 0x22, 0x3, index, null, 0, 1_000)
+    return line >= 0 && state >= 0
 }
 
 private fun usbDevice(intent: Intent): UsbDevice? {

@@ -743,3 +743,9 @@
 - Approved plan: sandbox/plans/ebyte-slot-order-20261204-2316-plan.md
 - Work: sort the chosen Ebyte addresses by address before they are stored or written into the five slots, and repeat that cycle. The same addresses in another input order do not rewrite the module, and a report in that slot order does not drop a target the module did not skip.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - Identify an Ebyte module by plugging it in
+
+- Approved plan: sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md
+- Work: a saved serial opens on attach. A new module is the one Ebyte device plugged in during the 20 seconds after the instruction, and that serial is saved. Each open stage is recorded. Nothing waits for an unplug.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

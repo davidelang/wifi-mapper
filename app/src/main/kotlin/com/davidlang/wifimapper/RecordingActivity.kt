@@ -650,7 +650,7 @@ class RecordingActivity : Activity() {
 
     private fun wireModule(hub: SourceHub) {
         hub.onModuleNotice = { text ->
-            notice = text
+            notice = text.ifBlank { null }
             if (!isDestroyed) refresh()
         }
         hub.onAskOwnAddress = { if (!isDestroyed) askModuleAddress() }

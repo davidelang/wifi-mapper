@@ -48,15 +48,19 @@ class EbyteModuleTest {
     }
 
     @Test
-    fun aKnownSerialSkipsReplugAndAnUnknownSerialDoesNot() {
-        val gate = ModuleGate(setOf("ABC"))
-        assertTrue(gate.onAttach("ABC"))
-        assertFalse(gate.onAttach("NEW"))
-        assertFalse(gate.onAttach("NEW"))
-        gate.onDetach("NEW")
-        assertTrue(gate.onAttach("NEW"))
-        assertTrue(gate.knownSerials().contains("NEW"))
-        assertFalse(gate.onAttach(""))
+    fun aPlugWindowIdentifiesOneNewSerial() {
+        val one = PlugWindow()
+        one.arrive("NEW")
+        assertEquals(PlugDecision.ONE, one.decision())
+        assertEquals("NEW", one.serial())
+        val two = PlugWindow()
+        two.arrive("A")
+        two.arrive("B")
+        assertEquals(PlugDecision.MANY, two.decision())
+        assertNull(two.serial())
+        val none = PlugWindow()
+        assertEquals(PlugDecision.NONE, none.decision())
+        assertNull(none.serial())
     }
 
     @Test
