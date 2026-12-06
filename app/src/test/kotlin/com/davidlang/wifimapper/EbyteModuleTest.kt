@@ -99,6 +99,30 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun aSerialReadPastTheDeadlineStillReadsTheUnreadArrival() {
+        val watch = PlugWatch()
+        watch.begin(emptyList())
+        watch.arm(20_000L)
+        watch.attach("bus-4", 1_000L)
+        watch.detach("bus-4")
+        watch.attach("bus-5", 19_000L)
+        watch.attach("after", 20_000L)
+        assertEquals(listOf("bus-5"), watch.names())
+        assertEquals("bus-5", unreadArrival(watch.names(), "bus-4"))
+        val both = PlugWatch()
+        both.begin(emptyList())
+        both.arm(20_000L)
+        both.attach("bus-4", 1_000L)
+        both.attach("bus-5", 2_000L)
+        both.detach("bus-4")
+        assertEquals(listOf("bus-4", "bus-5"), both.names())
+        assertNull(unreadArrival(both.names(), "bus-4"))
+        assertNull(unreadArrival(listOf("bus-4"), "bus-4"))
+        assertNull(unreadArrival(emptyList(), "bus-4"))
+        assertEquals("bus-4", unreadArrival(listOf("bus-4"), null))
+    }
+
+    @Test
     fun theHandshakeStillRuns() {
         val port = ScriptPort(listOf("AT_MODE", "VERSION:7530-0-11", "+OK"))
         val session = ModuleSession(port, {}, nowMs = { 0L })

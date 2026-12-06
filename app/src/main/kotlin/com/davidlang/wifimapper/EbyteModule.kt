@@ -210,6 +210,20 @@ internal class PlugWatch {
     fun names(): List<String> = arrivals.toList()
 }
 
+/**
+ * The sole arrival whose serial has not been read yet.
+ * [justRead] is the device name the serial read just finished. That read may run
+ * past the plug-in deadline. A different sole name attached before the deadline,
+ * so it is still read. The name just read is not read again. Two names, or none,
+ * are not one device to read.
+ */
+internal fun unreadArrival(names: List<String>, justRead: String?): String? {
+    if (names.size != 1) return null
+    val name = names.first()
+    if (name == justRead) return null
+    return name
+}
+
 /** How long the plug-in instruction watches for one new Ebyte device. */
 internal const val PLUG_WINDOW_MS = 20_000L
 
@@ -1700,6 +1714,9 @@ internal class EbyteReader(
      * Watch for Ebyte attaches during the plug-in window.
      * A device already attached when the window opens is not an arrival.
      * An attach at or after the deadline does not count, including while permission waits.
+     * A serial read may run past the deadline. A name that attached before the deadline
+     * and has not been read yet is still read, including the one name left when the
+     * device just read was the only arrival and detached during that read.
      * A saved serial opens as soon as it is read. One new serial is returned.
      * Two or more, or none, record a rejected decision and return null.
      */
@@ -1726,17 +1743,19 @@ internal class EbyteReader(
                 note("attach", null, "attached")
             }
             if (names.size >= 2) break
-            if (names.size == 1) {
-                val name = names.first()
-                val found = ebyteNamed(name)
-                if (found != null && pending?.deviceName != name) {
+            val next = unreadArrival(names, pending?.deviceName)
+            if (next != null) {
+                val found = ebyteNamed(next)
+                if (found != null) {
                     pending = found
                     val read = readSerial(found)
                     if (read != null && gate.isKnown(read)) {
                         return PlugOpen(found, read, identified = false)
                     }
                     pendingSerial = read
-                    if (arrivals().size >= 2) break
+                    val after = arrivals()
+                    if (after.size >= 2) break
+                    if (unreadArrival(after, pending?.deviceName) != null) continue
                 }
             }
             if (SystemClock.elapsedRealtime() >= deadline) break

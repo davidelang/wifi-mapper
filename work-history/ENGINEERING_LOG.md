@@ -759,3 +759,9 @@
 
 - Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: once two Ebyte devices have attached in the window, a detach no longer drops that name, so the one that remains is not saved or opened. A lone detach still drops its name so one module that leaves and enumerates again is one arrival.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - Read a plug-in arrival after the serial read passes the window
+
+- Approved plan: sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md
+- Work: a device that attached before the 20s deadline is still read when the first serial read runs past the window. A lone detach during that read leaves the one remaining pre-deadline arrival to be read and saved.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
