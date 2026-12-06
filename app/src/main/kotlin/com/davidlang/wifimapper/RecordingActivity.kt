@@ -467,6 +467,7 @@ class RecordingActivity : Activity() {
         if (app.recorder.openRunId != null && arcoreOn.isChecked) ensureAr()
         val opening = savedInstanceState?.getString("page") ?: intent.getStringExtra(EXTRA_PAGE)
         if (!opening.isNullOrEmpty()) showNamedPage(opening)
+        showBuiltInUwb()
         refresh()
         if (savedInstanceState == null) takeShared(intent)
     }
@@ -650,7 +651,11 @@ class RecordingActivity : Activity() {
 
     private fun wireModule(hub: SourceHub) {
         hub.onModuleNotice = { text ->
-            notice = text.ifBlank { null }
+            if (text.isBlank()) {
+                if (notice != null && isPlugNotice(notice!!)) notice = null
+            } else {
+                notice = text
+            }
             if (!isDestroyed) refresh()
         }
         hub.onAskOwnAddress = { if (!isDestroyed) askModuleAddress() }
@@ -1095,8 +1100,20 @@ class RecordingActivity : Activity() {
         if (::bleOn.isInitialized) applyBleBox(levelId)
     }
 
+    private fun showBuiltInUwb() {
+        if (isDestroyed || !::arcoreOn.isInitialized) return
+        val input = readStartupCheckInput(
+            this,
+            cameraOn = arcoreOn.isChecked,
+            cameraUnset = !WalkSettings.arcoreStored(this),
+            bluetoothRecordOn = bluetoothRecordWanted(),
+        )
+        findViewById<TextView>(R.id.built_in_uwb)?.text = builtInUwbSentence(input.builtInUwb)
+    }
+
     private fun refreshStartupChecks() {
         if (isDestroyed || !checksReady) return
+        showBuiltInUwb()
         if (checksContinued || app.recorder.openRunId != null) {
             if (app.recorder.openRunId != null) checksContinued = true
             hideStartupChecks()
@@ -2431,6 +2448,7 @@ class RecordingActivity : Activity() {
         findViewById<TextView>(R.id.contention_floor_caption)?.text = S("Contention floor")
         findViewById<TextView>(R.id.contention_margin_caption)?.text = S("Contention margin")
         findViewById<Button>(R.id.open_dgps)?.text = S("DGPS/NTRIP")
+        showBuiltInUwb()
         findViewById<TextView>(R.id.startup_title)?.text = S("Some checks failed.")
         findViewById<Button>(R.id.startup_continue)?.text = S("Continue")
         findViewById<CheckBox>(R.id.contention_tint)?.text = S("Contention warning")

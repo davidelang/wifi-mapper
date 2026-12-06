@@ -135,6 +135,7 @@ class WalkCodecTest {
             bluetoothOn = true,
             batteryUnrestricted = false,
             arcoreInstalled = false,
+            builtInUwb = true,
         )
         val h = harness()
         try {
@@ -156,6 +157,7 @@ class WalkCodecTest {
         assertTrue(body.getBoolean("bluetooth_on"))
         assertFalse(body.getBoolean("battery_unrestricted"))
         assertFalse(body.getBoolean("arcore_installed"))
+        assertTrue(body.getBoolean("built_in_uwb"))
         val omitted = checks.copy(arcoreInstalled = null)
         val text = RecordedLine(
             seq = 1,
@@ -183,6 +185,7 @@ class WalkCodecTest {
             "bluetooth_on",
             "battery_unrestricted",
             "arcore_installed",
+            "built_in_uwb",
         )) {
             assertTrue(key, format.contains("`$key`"))
         }

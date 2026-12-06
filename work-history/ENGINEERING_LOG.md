@@ -792,3 +792,9 @@
 
 - Review fix for sandbox/plans/uwb-rejoin-20261205-2145-plan.md: endSession keeps the session closed while it joins the old ranging job and advertises a fresh hello, and only then marks the phase undecided so a scan cannot open a session on a stale advert and have that hello replace it.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-06 - Probe each plugged-in UWB module
+
+- Approved plan: sandbox/plans/ebyte-plug-probe-20261206-0300-plan.md
+- Work: probe and open each module that attaches during the plug window, leave an already-attached unknown device alone, and show built-in UWB on the recording screen without holding prepare.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

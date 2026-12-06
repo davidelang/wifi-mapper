@@ -32,6 +32,7 @@ data class StartupCheckInput(
     val ntripEnabled: Boolean = false,
     val hasMobileData: Boolean = false,
     val mobileDataAlwaysOn: Boolean = false,
+    val builtInUwb: Boolean = false,
 )
 
 enum class ArcoreAvailability {
@@ -71,6 +72,7 @@ data class StartupChecks(
     val bluetoothOn: Boolean,
     val batteryUnrestricted: Boolean,
     val arcoreInstalled: Boolean? = null,
+    val builtInUwb: Boolean = false,
 ) {
     fun writeInto(o: JSONObject) {
         val checks = JSONObject()
@@ -84,6 +86,7 @@ data class StartupChecks(
         checks.put("bluetooth_on", bluetoothOn)
         checks.put("battery_unrestricted", batteryUnrestricted)
         if (arcoreInstalled != null) checks.put("arcore_installed", arcoreInstalled)
+        checks.put("built_in_uwb", builtInUwb)
         o.put("checks", checks)
     }
 
@@ -99,6 +102,7 @@ data class StartupChecks(
             bluetoothOn = o.optBoolOrNull("bluetooth_on") ?: false,
             batteryUnrestricted = o.optBoolOrNull("battery_unrestricted") ?: false,
             arcoreInstalled = o.optBoolOrNull("arcore_installed"),
+            builtInUwb = o.optBoolOrNull("built_in_uwb") ?: false,
         )
     }
 }
@@ -145,6 +149,16 @@ fun startupRows(input: StartupCheckInput): List<StartupRowKind> {
     return rows
 }
 
+/** Built-in UWB is the phone feature. [rangingOn] does not change it. */
+@Suppress("UNUSED_PARAMETER")
+internal fun builtInUwbFlag(hasFeature: Boolean, rangingOn: Boolean): Boolean = hasFeature
+
+internal fun builtInUwbSentence(builtInUwb: Boolean): String = if (builtInUwb) {
+    S("This phone has built-in UWB.")
+} else {
+    S("This phone has no built-in UWB. Phone-to-phone ranging is unavailable.")
+}
+
 fun startupChecksOf(input: StartupCheckInput): StartupChecks = StartupChecks(
     locationPermission = input.fineLocationGranted,
     cameraPermission = input.cameraGranted,
@@ -163,6 +177,7 @@ fun startupChecksOf(input: StartupCheckInput): StartupChecks = StartupChecks(
         ArcoreAvailability.UNSUPPORTED,
         -> false
     },
+    builtInUwb = input.builtInUwb,
 )
 
 fun readArcoreAvailability(context: Context): ArcoreAvailability {
@@ -207,6 +222,10 @@ fun readStartupCheckInput(
         ntripEnabled = WalkSettings.ntrip(context).host.isNotBlank(),
         hasMobileData = phoneHasMobileData(context),
         mobileDataAlwaysOn = mobileDataAlwaysOn(context),
+        builtInUwb = builtInUwbFlag(
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_UWB),
+            WalkSettings.uwbRanging(context),
+        ),
     )
 }
 

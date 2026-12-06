@@ -98,6 +98,48 @@ class StartupChecksTest {
         assertFalse(startupRows(passing()).contains(StartupRowKind.MOBILE_DATA))
     }
 
+    @Test
+    fun missingBuiltInUwbDoesNotHoldThePrepareScreen() {
+        val missing = passing().copy(builtInUwb = false)
+        assertTrue(startupRows(missing).isEmpty())
+        assertFalse(startupScreenShown(startupRows(missing).size, runOpen = false, continued = false))
+        val present = passing().copy(builtInUwb = true)
+        assertTrue(startupRows(present).isEmpty())
+        assertFalse(startupScreenShown(startupRows(present).size, runOpen = false, continued = false))
+        assertFalse(builtInUwbFlag(hasFeature = false, rangingOn = true))
+        assertFalse(builtInUwbFlag(hasFeature = false, rangingOn = false))
+        assertTrue(builtInUwbFlag(hasFeature = true, rangingOn = true))
+        assertTrue(builtInUwbFlag(hasFeature = true, rangingOn = false))
+        assertEquals(S("This phone has built-in UWB."), builtInUwbSentence(true))
+        assertEquals(
+            S("This phone has no built-in UWB. Phone-to-phone ranging is unavailable."),
+            builtInUwbSentence(false),
+        )
+    }
+
+    @Test
+    fun builtInUwbRoundTripsBothValues() {
+        for (value in listOf(true, false)) {
+            val checks = StartupChecks(
+                locationPermission = true,
+                cameraPermission = true,
+                bluetoothPermission = true,
+                nearbyWifiPermission = true,
+                activityRecognition = true,
+                locationServices = true,
+                wifiOn = true,
+                bluetoothOn = true,
+                batteryUnrestricted = true,
+                builtInUwb = value,
+            )
+            val stored = org.json.JSONObject()
+            checks.writeInto(stored)
+            val parsed = StartupChecks.parse(stored.getJSONObject("checks"))
+            assertEquals(value, parsed.builtInUwb)
+            assertEquals(checks, parsed)
+        }
+    }
+
     private fun passing() = StartupCheckInput(
         sdk = 31,
         fineLocationGranted = true,

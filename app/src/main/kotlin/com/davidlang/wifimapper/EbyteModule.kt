@@ -124,8 +124,8 @@ internal fun parseModuleLine(text: String): ModuleRange? {
 }
 
 /**
- * Saved USB serials. A serial in this set opens on attach.
- * A serial that is not saved is identified only by a plug-in window.
+ * Saved USB serials. A permitted serial in this set opens with no plug instruction.
+ * Any other serial is identified only during a plug-in window.
  * The handshake is not decided here. The opener still runs it.
  */
 internal class ModuleGate(known: Set<String> = emptySet()) {
@@ -140,48 +140,35 @@ internal class ModuleGate(known: Set<String> = emptySet()) {
     }
 }
 
-/** How many new serials attached during one plug-in window. */
-internal enum class PlugDecision { ONE, MANY, NONE }
-
-/**
- * Serials that attached during one plug-in window.
- * One serial is that module. Two or more, or none, identify nothing.
- */
-internal class PlugWindow {
-    private val arrived = LinkedHashSet<String>()
-
-    fun arrive(serial: String) {
-        if (serial.isEmpty()) return
-        arrived += serial
-    }
-
-    fun decision(): PlugDecision = when (arrived.size) {
-        0 -> PlugDecision.NONE
-        1 -> PlugDecision.ONE
-        else -> PlugDecision.MANY
-    }
-
-    fun serial(): String? = if (arrived.size == 1) arrived.first() else null
-}
-
 /**
  * Device names that attach during one plug-in window.
- * [begin] opens the window. [arm] starts the clock. Until then an attach still counts.
- * An attach at or after the deadline does not, so a wait for permission past the deadline
- * cannot bring in another device. [detach] drops a lone name, so one module that leaves
- * and enumerates again is one arrival. Once two names have attached, a detach leaves
- * every name in place, so the window still identifies nothing.
+ * [begin] opens the window. Names in [alreadyPresent] are not arrivals.
+ * [arm] starts the clock. Until then an attach still counts.
+ * An attach at or after the deadline does not join the window in progress.
+ * [detach] drops that name, so one module that leaves and enumerates again is one arrival,
+ * and a second arrival is still probed after the first one leaves.
+ * [beginGap] records attaches while the reader is waiting between windows.
+ * The next [begin] treats those names as arrivals even though they are already present.
  */
 internal class PlugWatch {
     private val arrivals = LinkedHashSet<String>()
     private val present = HashSet<String>()
+    private val between = LinkedHashSet<String>()
     private var deadlineMs = 0L
     private var watching = false
+    private var gap = false
+
+    fun watching(): Boolean = watching
 
     fun begin(alreadyPresent: Collection<String>) {
         arrivals.clear()
         present.clear()
         present.addAll(alreadyPresent)
+        for (name in between) {
+            present.remove(name)
+            arrivals += name
+        }
+        between.clear()
         deadlineMs = 0L
         watching = true
     }
@@ -195,57 +182,64 @@ internal class PlugWatch {
         deadlineMs = 0L
     }
 
+    fun beginGap() {
+        gap = true
+    }
+
+    fun endGap() {
+        gap = false
+    }
+
     fun attach(name: String, nowMs: Long) {
-        if (!watching || name in present) return
-        if (deadlineMs != 0L && nowMs >= deadlineMs) return
-        arrivals += name
+        if (name.isEmpty()) return
+        if (watching) {
+            if (name in present) return
+            if (deadlineMs != 0L && nowMs >= deadlineMs) return
+            arrivals += name
+            return
+        }
+        if (gap) between += name
     }
 
     fun detach(name: String) {
         present.remove(name)
-        if (arrivals.size >= 2) return
         arrivals.remove(name)
+        between.remove(name)
     }
 
     fun names(): List<String> = arrivals.toList()
 }
 
 /**
- * The sole arrival whose serial has not been read yet.
- * [justRead] is the device name the serial read just finished. That read may run
- * past the plug-in deadline. A different sole name attached before the deadline,
- * so it is still read. The name just read is not read again. Two names, or none,
- * are not one device to read.
+ * The serial to open from one probe.
+ * A readable serial opens when the port is free. A later serial does not take that port.
+ * An empty read opens nothing.
  */
-internal fun unreadArrival(names: List<String>, justRead: String?): String? {
-    if (names.size != 1) return null
-    val name = names.first()
-    if (name == justRead) return null
-    return name
-}
-
-/**
- * A saved serial opens as soon as it is read.
- * It does not open while two or more arrivals are still on the list, including
- * after one of those names detaches and stays in the set.
- * It does not open when [justRead] detached during that read and exactly one
- * other name is still unread: that remaining device is read instead.
- * [known] is true when [read] is already in the saved set.
- */
-internal fun savedSerialToOpen(
-    read: String?,
-    known: Boolean,
-    names: List<String>,
-    justRead: String?,
-): String? {
-    if (read.isNullOrEmpty() || !known) return null
-    if (names.size >= 2) return null
-    if (unreadArrival(names, justRead) != null) return null
+internal fun serialToOpen(read: String?, portHeld: Boolean): String? {
+    if (read.isNullOrEmpty() || portHeld) return null
     return read
 }
 
-/** How long the plug-in instruction watches for one new Ebyte device. */
+/** Which plug sentence is showing. A failed open is not the try-again sentence. */
+internal enum class PlugPrompt { PLUG, TRY_AGAIN, OPEN_FAILED }
+
+internal fun plugPromptText(prompt: PlugPrompt): String = when (prompt) {
+    PlugPrompt.PLUG -> modulePlugMessage()
+    PlugPrompt.TRY_AGAIN -> moduleTryAgainMessage()
+    PlugPrompt.OPEN_FAILED -> moduleOpenFailedMessage()
+}
+
+/** Blank dismissal clears these sentences and leaves a restore or none-heard notice. */
+internal fun isPlugNotice(text: String): Boolean =
+    text == modulePlugMessage() ||
+        text == moduleTryAgainMessage() ||
+        text == moduleOpenFailedMessage()
+
+/** How long the plug-in instruction watches for a new Ebyte device. */
 internal const val PLUG_WINDOW_MS = 20_000L
+
+/** Pause after a window that read no module serial, before the next window. */
+internal const val PLUG_AGAIN_MS = 1_000L
 
 internal interface ModulePort {
     fun write(bytes: ByteArray)
@@ -582,6 +576,9 @@ internal fun modulePlugMessage(): String =
 
 internal fun moduleTryAgainMessage(): String =
     S("That did not identify a module. Plug one module in and try again.")
+
+internal fun moduleOpenFailedMessage(): String =
+    S("The module was identified and did not open.")
 
 /**
  * Role 1, source 0001, five slots, responder count 5, and interval 80.
@@ -1541,10 +1538,10 @@ internal class EbyteReader(
     private var offered: UsbDevice? = null
     /** Device names that failed to open. A later attach clears the name. */
     private val skipUntilAttach = HashSet<String>()
-    /** Permission finished without a grant. A later attach clears the name. */
-    private val permissionDenied = HashSet<String>()
     /** Names that attach during the plug-in window. A late attach and a detach do not stay in it. */
     private val plugWatch = PlugWatch()
+    /** Device names already probed in the window that is open. A detach clears the name. */
+    private val plugProbed = HashSet<String>()
     /** Detach generation for a device name, so a replug after the snapshot still counts. */
     private val detachEpoch = HashMap<String, Int>()
     private var usbEpoch = 0
@@ -1596,6 +1593,7 @@ internal class EbyteReader(
         }
         val worker = thread
         worker?.join(20_000L)
+        dismissPlug()
         val stillExchanging = worker != null && worker.isAlive
         if (stopOwesRestore(baseLive, resetUnacked)) noteStop(null, false)
         if (stillExchanging) return
@@ -1632,7 +1630,6 @@ internal class EbyteReader(
         if (!isEbyte(device)) return
         synchronized(wake) {
             skipUntilAttach.remove(device.deviceName)
-            permissionDenied.remove(device.deviceName)
             plugWatch.attach(device.deviceName, SystemClock.elapsedRealtime())
             offered = device
             wake.notifyAll()
@@ -1645,8 +1642,8 @@ internal class EbyteReader(
             if (offered == device) offered = null
             if (asked == device) asked = null
             skipUntilAttach.remove(device.deviceName)
-            permissionDenied.remove(device.deviceName)
             plugWatch.detach(device.deviceName)
+            plugProbed.remove(device.deviceName)
             usbEpoch += 1
             detachEpoch[device.deviceName] = usbEpoch
             wake.notifyAll()
@@ -1655,7 +1652,7 @@ internal class EbyteReader(
     }
 
     private fun loop() {
-        var retry = false
+        var prompt = PlugPrompt.PLUG
         while (!stopped) {
             val known = permittedKnown()
             if (known != null) {
@@ -1666,13 +1663,18 @@ internal class EbyteReader(
                 note("decision", serial, "saved")
                 saveKnown()
                 val opened = openNow(known)
-                retry = !opened
+                prompt = if (opened) PlugPrompt.PLUG else PlugPrompt.OPEN_FAILED
                 continue
             }
-            if (awaitSavedPermission()) continue
-            val opened = runPlugWindow(retry)
+            when (runPlugWindow(prompt)) {
+                WindowResult.OPENED -> prompt = PlugPrompt.PLUG
+                WindowResult.OPEN_FAILED -> prompt = PlugPrompt.OPEN_FAILED
+                WindowResult.NONE -> {
+                    prompt = PlugPrompt.TRY_AGAIN
+                    pauseBeforeNextPlug()
+                }
+            }
             if (stopped) return
-            retry = !opened
         }
     }
 
@@ -1688,32 +1690,13 @@ internal class EbyteReader(
         return null
     }
 
-    /**
-     * Ask once for an already-attached Ebyte device when a saved serial might be it.
-     * Returns true when this pass requested permission or a request is still waiting.
-     */
-    private fun awaitSavedPermission(): Boolean {
-        if (gate.knownSerials().isEmpty()) return false
-        val manager = usb ?: return false
-        val pendingAsk = synchronized(wake) { asked }
-        if (pendingAsk != null) {
-            ensurePermission(pendingAsk)
-            return true
-        }
-        for (device in attachedEbyte()) {
-            val name = device.deviceName
-            if (skipped(name) || denied(name)) continue
-            if (manager.hasPermission(device)) continue
-            ensurePermission(device)
-            return true
-        }
-        return false
-    }
+    private enum class WindowResult { OPENED, OPEN_FAILED, NONE }
 
-    private fun runPlugWindow(retry: Boolean): Boolean {
+    private fun runPlugWindow(prompt: PlugPrompt): WindowResult {
         val epoch = synchronized(wake) { usbEpoch }
         val present = attachedEbyte().map { it.deviceName }
         synchronized(wake) {
+            plugProbed.clear()
             val already = ArrayList<String>()
             for (name in present) {
                 val detachedAt = detachEpoch[name]
@@ -1721,103 +1704,82 @@ internal class EbyteReader(
             }
             plugWatch.begin(already)
         }
-        showPlug(retry)
-        val action = try {
-            collectPlug()
+        showPlug(prompt)
+        val action = collectPlug()
+        if (action == null || stopped) {
+            synchronized(wake) { plugWatch.end() }
+            if (!stopped) note("decision", null, "rejected")
+            return WindowResult.NONE
+        }
+        val ok = try {
+            openNow(action)
         } finally {
+            probeArrivals()
             synchronized(wake) { plugWatch.end() }
         }
-        if (action == null || stopped) return false
-        val serial = action.serial
-        if (action.identified) gate.remember(serial)
-        saveKnown()
-        note("decision", serial, if (action.identified) "identified" else "saved")
-        return openNow(action.device)
+        return if (ok) WindowResult.OPENED else WindowResult.OPEN_FAILED
     }
 
     /**
-     * Watch for Ebyte attaches during the plug-in window.
+     * Probe each Ebyte device that attaches during the window, as it attaches.
      * A device already attached when the window opens is not an arrival.
      * An attach at or after the deadline does not count, including while permission waits.
      * A serial read may run past the deadline. A name that attached before the deadline
-     * and has not been read yet is still read, including the one name left when the
-     * device just read was the only arrival and detached during that read, even when
-     * that serial is already saved.
-     * A saved serial opens as soon as it is read, unless two arrivals are still
-     * on the list or that unread name remains.
-     * One new serial is returned.
-     * Two or more, or none, record a rejected decision and return null.
+     * is still read.
+     * The first readable serial is opened without waiting for the window to end.
+     * A later readable serial is saved and does not take the port.
+     * No readable serial records a rejected decision and returns null.
      */
-    private fun collectPlug(): PlugOpen? {
-        val noted = HashSet<String>()
+    private fun collectPlug(): UsbDevice? {
         val deadline = SystemClock.elapsedRealtime() + PLUG_WINDOW_MS
         synchronized(wake) { plugWatch.arm(deadline) }
-        var pending: UsbDevice? = null
-        var pendingSerial: String? = null
+        var chosen: UsbDevice? = null
         while (!stopped) {
-            val known = permittedKnown()
-            val knownNames = arrivals()
-            if (known != null && knownNames.size < 2 && knownNames.none { it == known.deviceName }) {
-                val serial = serialOf(known)
-                if (serial.isNotEmpty()) {
-                    note("attach", serial, "attached")
-                    note("permission", serial, "granted")
-                    note("serial", serial, "read")
-                    return PlugOpen(known, serial, identified = false)
-                }
-            }
-            val names = arrivals()
-            for (name in names) {
-                if (!noted.add(name)) continue
-                note("attach", null, "attached")
-            }
-            if (names.size >= 2) break
-            val next = unreadArrival(names, pending?.deviceName)
-            if (next != null) {
-                val found = ebyteNamed(next)
-                if (found != null) {
-                    pending = found
-                    val read = readSerial(found)
-                    val after = arrivals()
-                    val saved = savedSerialToOpen(
-                        read,
-                        gate.isKnown(read.orEmpty()),
-                        after,
-                        found.deviceName,
-                    )
-                    if (saved != null) return PlugOpen(found, saved, identified = false)
-                    pendingSerial = read
-                    if (after.size >= 2) break
-                    if (unreadArrival(after, found.deviceName) != null) continue
-                }
-            }
-            if (SystemClock.elapsedRealtime() >= deadline) break
+            val found = probeArrivals()
+            if (chosen == null && found != null) chosen = found
+            val pending = unprobedArrival()
+            if (chosen != null && !pending) return chosen
+            if (SystemClock.elapsedRealtime() >= deadline && !pending) break
             if (!waitUntil(deadline)) break
         }
-        if (stopped) return null
-        val names = arrivals()
-        val window = PlugWindow()
-        val oneSerial = pendingSerial
-        when {
-            names.size >= 2 -> for (name in names) window.arrive(name)
-            names.size == 1 && !oneSerial.isNullOrEmpty() -> window.arrive(oneSerial)
-            names.size == 1 -> window.arrive(names.first())
+        return if (stopped) null else chosen
+    }
+
+    /** Permission and serial for each arrival not yet probed. Does not open a second port. */
+    private fun probeArrivals(): UsbDevice? {
+        if (!synchronized(wake) { plugWatch.watching() }) return null
+        var chosen: UsbDevice? = null
+        for (name in arrivals()) {
+            val fresh = synchronized(wake) { plugProbed.add(name) }
+            if (!fresh) continue
+            note("attach", null, "attached")
+            val found = ebyteNamed(name) ?: continue
+            val read = readSerial(found) ?: continue
+            val known = gate.isKnown(read)
+            gate.remember(read)
+            saveKnown()
+            note("decision", read, if (known) "saved" else "identified")
+            val open = serialToOpen(read, chosen != null || connection != null)
+            if (open != null) chosen = found
         }
-        if (window.decision() != PlugDecision.ONE) {
-            note("decision", null, "rejected")
-            return null
+        return chosen
+    }
+
+    private fun unprobedArrival(): Boolean = synchronized(wake) {
+        plugWatch.names().any { it !in plugProbed }
+    }
+
+    /** After a window that identified nothing, wait before the next plug window. */
+    private fun pauseBeforeNextPlug() {
+        val deadline = SystemClock.elapsedRealtime() + PLUG_AGAIN_MS
+        synchronized(wake) { plugWatch.beginGap() }
+        try {
+            while (!stopped && SystemClock.elapsedRealtime() < deadline) {
+                if (!waitUntil(deadline)) return
+            }
+        } finally {
+            synchronized(wake) { plugWatch.endGap() }
         }
-        val serial = window.serial()
-        if (serial == null) {
-            note("decision", null, "rejected")
-            return null
-        }
-        val device = pending?.takeIf { serialOf(it) == serial }
-        if (device == null) {
-            note("decision", null, "rejected")
-            return null
-        }
-        return PlugOpen(device, serial, identified = true)
     }
 
     /**
@@ -1895,7 +1857,6 @@ internal class EbyteReader(
         val granted = !stopped && manager.hasPermission(device)
         synchronized(wake) {
             val finished = granted || permissionSettled || SystemClock.elapsedRealtime() >= deadline
-            if (!granted && finished) permissionDenied += device.deviceName
             if (asked == device && (granted || finished)) asked = null
         }
         return granted
@@ -1914,8 +1875,8 @@ internal class EbyteReader(
         return !stopped
     }
 
-    private fun showPlug(retry: Boolean) {
-        onNotice(if (retry) moduleTryAgainMessage() else modulePlugMessage())
+    private fun showPlug(prompt: PlugPrompt) {
+        onNotice(plugPromptText(prompt))
         plugNotice = true
     }
 
@@ -1940,8 +1901,6 @@ internal class EbyteReader(
 
     private fun skipped(name: String): Boolean = synchronized(wake) { name in skipUntilAttach }
 
-    private fun denied(name: String): Boolean = synchronized(wake) { name in permissionDenied }
-
     private fun attachedEbyte(): List<UsbDevice> {
         return usb?.deviceList?.values?.filter { isEbyte(it) }.orEmpty()
     }
@@ -1950,8 +1909,6 @@ internal class EbyteReader(
         val device = usb?.deviceList?.get(name) ?: return null
         return if (isEbyte(device)) device else null
     }
-
-    private data class PlugOpen(val device: UsbDevice, val serial: String, val identified: Boolean)
 
     private fun openAndRead(device: UsbDevice): Boolean {
         synchronized(ModulePortClaim.lock) { ModulePortClaim.held = true }
@@ -2040,6 +1997,7 @@ internal class EbyteReader(
             val openId = ++openSerial
             val buf = ByteArray(512)
             while (!stopped && offered == device && connection != null) {
+                probeArrivals()
                 session.setId = setId
                 if (moduleDevices.applyDevices(session, openedAt, openId, memory, activeSerial)) {
                     val result = session.lastDetail()

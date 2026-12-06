@@ -308,6 +308,7 @@ private val CHECKS = listOf(
     f("bluetooth_on", "u8", "bool"),
     f("battery_unrestricted", "u8", "bool"),
     f("arcore_installed", "u8", "bool"),
+    f("built_in_uwb", "u8", "bool"),
 )
 
 private val RTT = listOf(
