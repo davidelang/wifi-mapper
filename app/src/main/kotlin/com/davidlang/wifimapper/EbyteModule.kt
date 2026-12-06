@@ -220,6 +220,21 @@ internal fun serialToOpen(read: String?, portHeld: Boolean): String? {
     return read
 }
 
+/**
+ * Next step in the plug window.
+ * An arrival already waiting is probed, including after the deadline and while another serial is readable.
+ * A readable serial opens once nothing is waiting, without sleeping out the window.
+ * The deadline ends the window only when nothing is waiting to be probed.
+ */
+internal enum class PlugPace { PROBE, OPEN, WAIT, END }
+
+internal fun plugPace(readable: Boolean, waiting: Boolean, deadlinePassed: Boolean): PlugPace = when {
+    waiting -> PlugPace.PROBE
+    readable -> PlugPace.OPEN
+    deadlinePassed -> PlugPace.END
+    else -> PlugPace.WAIT
+}
+
 /** Which plug sentence is showing. A failed open is not the try-again sentence. */
 internal enum class PlugPrompt { PLUG, TRY_AGAIN, OPEN_FAILED }
 
@@ -1725,10 +1740,11 @@ internal class EbyteReader(
      * A device already attached when the window opens is not an arrival.
      * An attach at or after the deadline does not count, including while permission waits.
      * A serial read may run past the deadline. A name that attached before the deadline
-     * is still read.
+     * is still read, including one that arrived during that read.
+     * An arrival already waiting is probed on the next pass. The window is not slept out first.
      * The first readable serial is opened without waiting for the window to end.
      * A later readable serial is saved and does not take the port.
-     * No readable serial records a rejected decision and returns null.
+     * No readable serial returns null.
      */
     private fun collectPlug(): UsbDevice? {
         val deadline = SystemClock.elapsedRealtime() + PLUG_WINDOW_MS
@@ -1737,10 +1753,13 @@ internal class EbyteReader(
         while (!stopped) {
             val found = probeArrivals()
             if (chosen == null && found != null) chosen = found
-            val pending = unprobedArrival()
-            if (chosen != null && !pending) return chosen
-            if (SystemClock.elapsedRealtime() >= deadline && !pending) break
-            if (!waitUntil(deadline)) break
+            if (stopped) break
+            when (plugPace(chosen != null, unprobedArrival(), SystemClock.elapsedRealtime() >= deadline)) {
+                PlugPace.OPEN -> return chosen
+                PlugPace.PROBE -> continue
+                PlugPace.END -> break
+                PlugPace.WAIT -> if (!awaitArrival(deadline)) break
+            }
         }
         return if (stopped) null else chosen
     }
@@ -1767,6 +1786,25 @@ internal class EbyteReader(
 
     private fun unprobedArrival(): Boolean = synchronized(wake) {
         plugWatch.names().any { it !in plugProbed }
+    }
+
+    /**
+     * True when the loop should probe again.
+     * An arrival already recorded returns at once, so a notify from that attach
+     * does not leave the window sleeping until the deadline.
+     */
+    private fun awaitArrival(deadlineMs: Long): Boolean {
+        synchronized(wake) {
+            if (unprobedArrival()) return true
+            val remain = deadlineMs - SystemClock.elapsedRealtime()
+            if (remain <= 0L || stopped) return false
+            try {
+                wake.wait(remain)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        return !stopped
     }
 
     /** After a window that identified nothing, wait before the next plug window. */

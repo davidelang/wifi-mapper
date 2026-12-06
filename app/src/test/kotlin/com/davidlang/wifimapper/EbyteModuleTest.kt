@@ -111,6 +111,18 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun anArrivalAlreadyWaitingIsProbedEvenAfterTheDeadline() {
+        assertEquals(PlugPace.PROBE, plugPace(readable = false, waiting = true, deadlinePassed = false))
+        assertEquals(PlugPace.PROBE, plugPace(readable = true, waiting = true, deadlinePassed = false))
+        assertEquals(PlugPace.PROBE, plugPace(readable = false, waiting = true, deadlinePassed = true))
+        assertEquals(PlugPace.PROBE, plugPace(readable = true, waiting = true, deadlinePassed = true))
+        assertEquals(PlugPace.OPEN, plugPace(readable = true, waiting = false, deadlinePassed = false))
+        assertEquals(PlugPace.OPEN, plugPace(readable = true, waiting = false, deadlinePassed = true))
+        assertEquals(PlugPace.WAIT, plugPace(readable = false, waiting = false, deadlinePassed = false))
+        assertEquals(PlugPace.END, plugPace(readable = false, waiting = false, deadlinePassed = true))
+    }
+
+    @Test
     fun theHandshakeStillRuns() {
         val port = ScriptPort(listOf("AT_MODE", "VERSION:7530-0-11", "+OK"))
         val session = ModuleSession(port, {}, nowMs = { 0L })

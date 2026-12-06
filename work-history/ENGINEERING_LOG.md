@@ -798,3 +798,8 @@
 - Approved plan: sandbox/plans/ebyte-plug-probe-20261206-0300-plan.md
 - Work: probe and open each module that attaches during the plug window, leave an already-attached unknown device alone, and show built-in UWB on the recording screen without holding prepare.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-06 - Probe an arrival that lands during a serial read
+
+- Review fix for sandbox/plans/ebyte-plug-probe-20261206-0300-plan.md: an Ebyte device that attaches while another serial is being read is probed on the next pass. The plug window no longer sleeps until the deadline, and a failed first read no longer ends the window with that second device still unprobed.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
