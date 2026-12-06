@@ -87,7 +87,14 @@ class StartupChecksTest {
         assertTrue(startupRows(passing()).isEmpty())
         assertEquals(listOf(StartupRowKind.GNSS_FULL), startupRows(passing().copy(sdk = 28)))
         assertFalse(startupRows(passing().copy(sdk = 31)).contains(StartupRowKind.GNSS_FULL))
-        assertTrue(startupRows(passing().copy(ntripEnabled = true)).contains(StartupRowKind.MOBILE_DATA))
+    }
+
+    @Test
+    fun mobileDataRowNeedsAPhoneWithMobileDataAndTheSettingOff() {
+        val show = passing().copy(ntripEnabled = true, hasMobileData = true, mobileDataAlwaysOn = false)
+        assertTrue(startupRows(show).contains(StartupRowKind.MOBILE_DATA))
+        assertFalse(startupRows(show.copy(hasMobileData = false)).contains(StartupRowKind.MOBILE_DATA))
+        assertFalse(startupRows(show.copy(mobileDataAlwaysOn = true)).contains(StartupRowKind.MOBILE_DATA))
         assertFalse(startupRows(passing()).contains(StartupRowKind.MOBILE_DATA))
     }
 

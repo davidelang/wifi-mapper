@@ -781,3 +781,9 @@
 - Keep the first heard module list on a walk with no venue anchors. Later scans do not reconfigure it. A level change, or a venue that has anchors, replaces it.
 - Plan: sandbox/plans/ebyte-heard-list-stable-20261204-1920-plan.md
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - uwb rejoin
+
+- Plan: sandbox/plans/uwb-rejoin-20261205-2145-plan.md
+- Phone UWB clears the session and advertises a fresh hello when ranging ends or 15 seconds pass with no distance
+- The mobile-data startup row appears only when NTRIP is set, the phone has mobile data, and mobile_data_always_on is off

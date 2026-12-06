@@ -5,6 +5,7 @@ import android.bluetooth.le.AdvertiseCallback
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.ScanCallback
@@ -23,12 +24,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.CancellationException
 
 /**
  * Azimuth and elevation support from a client scope.
@@ -76,16 +79,20 @@ class UwbRanger(
     private val tie = random.nextInt(256)
     @Volatile private var stopped = false
     private val advertiseLock = Any()
+    private val sessionLock = Any()
     private var advertised: ByteArray? = null
     private var waiting: ByteArray? = null
     private var failedAdvertise: ByteArray? = null
     private var advertiseFailures = 0
     private var advertiseEpoch = 0
     private var activeCallback: AdvertiseCallback? = null
-    private var phase = UNDECIDED
-    private var sessionId = 0
+    @Volatile private var phase = UNDECIDED
+    @Volatile private var sessionId = 0
     private var sessionKey = ByteArray(8)
     private var rangingJob: Job? = null
+    private var noRangeJob: Job? = null
+    private var sessionGen = 0
+    @Volatile private var lastDistanceMs = 0L
     private class UwbPeer(var misses: Int, var lastAdvertMs: Long)
     private val peers = LinkedHashMap<String, UwbPeer>()
 
@@ -212,56 +219,84 @@ class UwbRanger(
     }
 
     private suspend fun becomeController() {
-        if (phase != UNDECIDED || stopped) return
-        phase = CONTROLLER
+        synchronized(sessionLock) {
+            if (phase != UNDECIDED || stopped) return
+            phase = CONTROLLER
+        }
         val manager = UwbManager.createInstance(context)
         val session = manager.controllerSessionScope()
-        sessionId = random.nextInt(Int.MAX_VALUE - 1) + 1
-        random.nextBytes(sessionKey)
+        val sid = random.nextInt(Int.MAX_VALUE - 1) + 1
+        val key = ByteArray(8)
+        random.nextBytes(key)
         val channel = session.uwbComplexChannel
-        refreshAdvertise(controllerPayload(session.localAddress.address, channel.channel, channel.preambleIndex))
-        // Ranging starts when a controlee advertises its address.
-        controllerSession = session
-        controllerChannel = channel
+        val payload = synchronized(sessionLock) {
+            if (stopped || phase != CONTROLLER) return
+            sessionId = sid
+            sessionKey = key
+            controllerSession = session
+            controllerChannel = channel
+            controllerPayload(session.localAddress.address, channel.channel, channel.preambleIndex)
+        }
+        refreshAdvertise(payload)
     }
 
     private var controllerSession: androidx.core.uwb.UwbControllerSessionScope? = null
+    private var controleeSession: androidx.core.uwb.UwbControleeSessionScope? = null
     private var controllerChannel: UwbComplexChannel? = null
 
     private suspend fun addPeer(address: ByteArray) {
         val hex = androidx.core.uwb.UwbAddress(address).toString()
-        val added = synchronized(peers) {
-            val existing = peers[hex]
-            if (existing == null) {
-                peers[hex] = UwbPeer(0, SystemClock.elapsedRealtime())
-                true
-            } else {
-                existing.lastAdvertMs = SystemClock.elapsedRealtime()
-                false
+        var session: androidx.core.uwb.UwbControllerSessionScope? = null
+        var channel: UwbComplexChannel? = null
+        var start = false
+        var extra = false
+        synchronized(sessionLock) {
+            val live = controllerSession
+            val liveChannel = controllerChannel
+            if (live == null || liveChannel == null) return@synchronized
+            session = live
+            channel = liveChannel
+            val added = synchronized(peers) {
+                val existing = peers[hex]
+                if (existing == null) {
+                    peers[hex] = UwbPeer(0, SystemClock.elapsedRealtime())
+                    true
+                } else {
+                    existing.lastAdvertMs = SystemClock.elapsedRealtime()
+                    false
+                }
             }
+            start = added && rangingJob == null
+            extra = added && rangingJob != null
         }
-        if (!added) return
-        val session = controllerSession ?: return
-        val channel = controllerChannel ?: return
-        if (rangingJob == null) {
-            startRanging(session, listOf(address), channel, controller = true)
-        } else {
+        val liveSession = session ?: return
+        val liveChannel = channel ?: return
+        if (start) {
+            startRanging(liveSession, listOf(address), liveChannel, controller = true)
+        } else if (extra) {
             try {
-                session.addControlee(androidx.core.uwb.UwbAddress(address))
+                liveSession.addControlee(androidx.core.uwb.UwbAddress(address))
             } catch (_: Throwable) {
             }
         }
     }
 
     private suspend fun becomeControlee(parsed: Oob) {
-        if (phase != UNDECIDED || stopped) return
-        phase = CONTROLEE
-        sessionId = parsed.sessionId
-        sessionKey = parsed.key
+        synchronized(sessionLock) {
+            if (phase != UNDECIDED || stopped) return
+            phase = CONTROLEE
+            sessionId = parsed.sessionId
+            sessionKey = parsed.key
+        }
         val manager = UwbManager.createInstance(context)
         val session = manager.controleeSessionScope()
-        refreshAdvertise(controleePayload(session.localAddress.address))
         val channel = UwbComplexChannel(parsed.channel, parsed.preamble)
+        val payload = synchronized(sessionLock) {
+            if (stopped || phase != CONTROLEE) return
+            controleeSession = session
+            controleePayload(session.localAddress.address)
+        }
+        refreshAdvertise(payload)
         startRanging(session, listOf(parsed.address), channel, controller = false)
     }
 
@@ -281,13 +316,32 @@ class UwbRanger(
             peers.map { UwbDevice.createForAddress(it) },
             RangingParameters.RANGING_UPDATE_RATE_AUTOMATIC,
         )
+        val gen = synchronized(sessionLock) {
+            if (stopped) return@synchronized null
+            if (controller) {
+                if (phase != CONTROLLER) return@synchronized null
+                controllerSession = session as androidx.core.uwb.UwbControllerSessionScope
+            } else {
+                if (phase != CONTROLEE) return@synchronized null
+                controleeSession = session as androidx.core.uwb.UwbControleeSessionScope
+            }
+            sessionGen += 1
+            sessionGen
+        } ?: return
+        val role = if (controller) "controller" else "controlee"
+        Log.i(
+            "WifiMapper",
+            "uwb open role=$role channel=${channel.channel} preamble=${channel.preambleIndex} session=$sessionId",
+        )
         onState(true)
-        rangingJob = scope.launch {
+        lastDistanceMs = SystemClock.elapsedRealtime()
+        val job = scope.launch {
             try {
                 session.prepareSession(params).collect { result ->
                     when (result) {
                         is RangingResult.RangingResultPosition -> {
                             val position = result.position
+                            if (position.distance != null) lastDistanceMs = SystemClock.elapsedRealtime()
                             val address = result.device.address.toString()
                             onResult(
                                 UwbSighting(
@@ -308,10 +362,91 @@ class UwbRanger(
                         is RangingResult.RangingResultInitialized -> Unit
                     }
                 }
-            } catch (_: Throwable) {
-                if (!stopped) onState(false)
+                endSession(gen, "flow ended")
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                endSession(gen, t.javaClass.simpleName)
             }
         }
+        synchronized(sessionLock) {
+            if (stopped || sessionGen != gen) {
+                job.cancel()
+                return
+            }
+            rangingJob = job
+        }
+        watchNoRange(gen)
+    }
+
+    /** Fifteen seconds from the last distance, then the same re-pair as a closed flow. */
+    private fun watchNoRange(gen: Int) {
+        val job = scope.launch {
+            while (true) {
+                val mark = lastDistanceMs
+                val wait = UWB_NO_RANGE_MS - (SystemClock.elapsedRealtime() - mark)
+                if (wait > 0L) delay(wait)
+                if (uwbNoRange(lastDistanceMs, SystemClock.elapsedRealtime())) {
+                    endSession(gen, "no range")
+                    return@launch
+                }
+            }
+        }
+        val drop = synchronized(sessionLock) {
+            if (stopped || sessionGen != gen) {
+                true
+            } else {
+                val previous = noRangeJob
+                noRangeJob = job
+                previous?.cancel()
+                false
+            }
+        }
+        if (drop) job.cancel()
+    }
+
+    /**
+     * Clears the one session and advertises a fresh hello so [onPeer] can negotiate again.
+     * Advertising keeps running; scanning was never stopped.
+     */
+    private suspend fun endSession(gen: Int, reason: String) {
+        var job: Job? = null
+        var watch: Job? = null
+        var cleared = false
+        synchronized(sessionLock) {
+            if (stopped || sessionGen != gen) return@synchronized
+            sessionGen += 1
+            phase = UNDECIDED
+            controllerSession = null
+            controleeSession = null
+            controllerChannel = null
+            sessionId = 0
+            sessionKey = ByteArray(8)
+            job = rangingJob
+            rangingJob = null
+            watch = noRangeJob
+            noRangeJob = null
+            synchronized(peers) { peers.clear() }
+            cleared = true
+        }
+        if (!cleared) return
+        val ranging = job
+        val waiting = watch
+        Log.i("WifiMapper", "uwb close reason=$reason")
+        onState(false)
+        val current = kotlin.coroutines.coroutineContext[Job]
+        if (waiting != null && waiting != current) waiting.cancel()
+        if (ranging != null && ranging != current) {
+            ranging.cancel()
+            try {
+                ranging.join()
+            } catch (_: CancellationException) {
+                if (stopped) return
+            }
+        }
+        if (stopped) return
+        Log.i("WifiMapper", "uwb re-pair")
+        refreshAdvertise(hello())
     }
 
     private fun rankLower(peerHash: ByteArray, peerTie: Int): Boolean {
