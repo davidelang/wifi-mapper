@@ -803,3 +803,10 @@
 
 - Review fix for sandbox/plans/ebyte-plug-probe-20261206-0300-plan.md: an Ebyte device that attaches while another serial is being read is probed on the next pass. The plug window no longer sleeps until the deadline, and a failed first read no longer ends the window with that second device still unprobed.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-06 - Pace a failed phone-UWB re-pair
+
+- Plan: sandbox/plans/uwb-rejoin-pace-20261206-0302-plan.md
+- An error close waits 15 seconds before pairing starts again. A flow end or a no-range close still advertises hello and pairs at once.
+- A throw while opening the session, or while advertising, leaves the phase undecided instead of closed or half-open.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

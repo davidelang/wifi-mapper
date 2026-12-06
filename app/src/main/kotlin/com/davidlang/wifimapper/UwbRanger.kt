@@ -93,6 +93,8 @@ class UwbRanger(
     private var noRangeJob: Job? = null
     private var sessionGen = 0
     @Volatile private var lastDistanceMs = 0L
+    /** Error close, or a throw while opening. Zero lets [onPeer] open a session at once. */
+    @Volatile private var errorCloseMs = 0L
     private class UwbPeer(var misses: Int, var lastAdvertMs: Long)
     private val peers = LinkedHashMap<String, UwbPeer>()
 
@@ -211,32 +213,47 @@ class UwbRanger(
                 if (peers.containsKey(hex)) touchAdvert(hex, SystemClock.elapsedRealtime())
             }
         }
+        val held = errorCloseHeld(SystemClock.elapsedRealtime())
         when (parsed.role) {
-            ROLE_CONTROLLER -> if (phase == UNDECIDED) becomeControlee(parsed)
+            ROLE_CONTROLLER -> if (phase == UNDECIDED && !held) becomeControlee(parsed)
             ROLE_CONTROLEE -> if (phase == CONTROLLER && parsed.sessionId == sessionId) addPeer(parsed.address)
-            ROLE_HELLO -> if (phase == UNDECIDED && !rankLower(parsed.hash, parsed.tie)) becomeController()
+            ROLE_HELLO -> if (phase == UNDECIDED && !held && !rankLower(parsed.hash, parsed.tie)) becomeController()
         }
+    }
+
+    /** True until [UWB_NO_RANGE_MS] has passed since [errorCloseMs]. A zero mark does not hold. */
+    private fun errorCloseHeld(nowMs: Long): Boolean {
+        val mark = errorCloseMs
+        return mark != 0L && nowMs - mark < UWB_NO_RANGE_MS
     }
 
     private suspend fun becomeController() {
         synchronized(sessionLock) {
-            if (phase != UNDECIDED || stopped) return
+            if (phase != UNDECIDED || stopped || errorCloseHeld(SystemClock.elapsedRealtime())) return
             phase = CONTROLLER
         }
-        val manager = UwbManager.createInstance(context)
-        val session = manager.controllerSessionScope()
-        val sid = random.nextInt(Int.MAX_VALUE - 1) + 1
-        val key = ByteArray(8)
-        random.nextBytes(key)
-        val channel = session.uwbComplexChannel
-        val payload = synchronized(sessionLock) {
-            if (stopped || phase != CONTROLLER) return
-            sessionId = sid
-            sessionKey = key
-            controllerSession = session
-            controllerChannel = channel
-            controllerPayload(session.localAddress.address, channel.channel, channel.preambleIndex)
-        }
+        val payload = try {
+            val session = UwbManager.createInstance(context).controllerSessionScope()
+            val sid = random.nextInt(Int.MAX_VALUE - 1) + 1
+            val key = ByteArray(8)
+            random.nextBytes(key)
+            val channel = session.uwbComplexChannel
+            synchronized(sessionLock) {
+                if (stopped || phase != CONTROLLER) {
+                    null
+                } else {
+                    sessionId = sid
+                    sessionKey = key
+                    controllerSession = session
+                    controllerChannel = channel
+                    controllerPayload(session.localAddress.address, channel.channel, channel.preambleIndex)
+                }
+            }
+        } catch (t: Throwable) {
+            failOpen(t.javaClass.simpleName)
+            if (t is CancellationException) throw t
+            return
+        } ?: return
         refreshAdvertise(payload)
     }
 
@@ -283,21 +300,59 @@ class UwbRanger(
 
     private suspend fun becomeControlee(parsed: Oob) {
         synchronized(sessionLock) {
-            if (phase != UNDECIDED || stopped) return
+            if (phase != UNDECIDED || stopped || errorCloseHeld(SystemClock.elapsedRealtime())) return
             phase = CONTROLEE
             sessionId = parsed.sessionId
             sessionKey = parsed.key
         }
-        val manager = UwbManager.createInstance(context)
-        val session = manager.controleeSessionScope()
-        val channel = UwbComplexChannel(parsed.channel, parsed.preamble)
-        val payload = synchronized(sessionLock) {
-            if (stopped || phase != CONTROLEE) return
-            controleeSession = session
-            controleePayload(session.localAddress.address)
+        val session: androidx.core.uwb.UwbControleeSessionScope
+        val channel: UwbComplexChannel
+        val payload: ByteArray
+        try {
+            val opened = UwbManager.createInstance(context).controleeSessionScope()
+            val openedChannel = UwbComplexChannel(parsed.channel, parsed.preamble)
+            val openedPayload = synchronized(sessionLock) {
+                if (stopped || phase != CONTROLEE) {
+                    null
+                } else {
+                    controleeSession = opened
+                    controleePayload(opened.localAddress.address)
+                }
+            }
+            if (openedPayload == null) return
+            session = opened
+            channel = openedChannel
+            payload = openedPayload
+        } catch (t: Throwable) {
+            failOpen(t.javaClass.simpleName)
+            if (t is CancellationException) throw t
+            return
         }
         refreshAdvertise(payload)
         startRanging(session, listOf(parsed.address), channel, controller = false)
+    }
+
+    /**
+     * Creating the platform session threw. Drop the half-open role, advertise hello,
+     * and hold [onPeer] for [UWB_NO_RANGE_MS]. A stopped ranger only clears the phase.
+     */
+    private fun failOpen(reason: String) {
+        val recover = synchronized(sessionLock) {
+            val opening = phase == CONTROLLER || phase == CONTROLEE
+            if (!opening) return@synchronized false
+            controllerSession = null
+            controleeSession = null
+            controllerChannel = null
+            sessionId = 0
+            sessionKey = ByteArray(8)
+            if (!stopped) errorCloseMs = SystemClock.elapsedRealtime()
+            phase = UNDECIDED
+            !stopped
+        }
+        if (!recover) return
+        Log.i("WifiMapper", "uwb close reason=$reason")
+        Log.i("WifiMapper", "uwb re-pair")
+        refreshAdvertise(hello())
     }
 
     private fun startRanging(
@@ -407,11 +462,12 @@ class UwbRanger(
 
     /**
      * Clears the one session, joins the old ranging job, and advertises a fresh hello.
-     * [phase] stays [CLOSING] until that hello is advertised, then becomes [UNDECIDED]
-     * so [onPeer] can negotiate again. Opening the phase sooner lets a scan start a
-     * session on the peer's stale advert while the old job is still closing, and this
-     * hello then replaces that session's advert. Advertising keeps running; scanning
-     * was never stopped.
+     * [phase] stays [CLOSING] until that hello is advertised, then becomes [UNDECIDED].
+     * "flow ended" and "no range" let [onPeer] open a session at once. Any other reason
+     * writes [errorCloseMs] so [onPeer] waits [UWB_NO_RANGE_MS]. Opening the phase sooner
+     * lets a scan start a session on the peer's stale advert while the old job is still
+     * closing, and this hello then replaces that session's advert. Advertising keeps
+     * running; scanning was never stopped.
      */
     private suspend fun endSession(gen: Int, reason: String) {
         var job: Job? = null
@@ -431,6 +487,9 @@ class UwbRanger(
             watch = noRangeJob
             noRangeJob = null
             synchronized(peers) { peers.clear() }
+            if (reason != "flow ended" && reason != "no range") {
+                errorCloseMs = SystemClock.elapsedRealtime()
+            }
             cleared = true
         }
         if (!cleared) return
@@ -450,9 +509,12 @@ class UwbRanger(
         }
         if (stopped) return
         Log.i("WifiMapper", "uwb re-pair")
-        refreshAdvertise(hello())
-        synchronized(sessionLock) {
-            if (!stopped && phase == CLOSING) phase = UNDECIDED
+        try {
+            refreshAdvertise(hello())
+        } finally {
+            synchronized(sessionLock) {
+                if (!stopped && phase == CLOSING) phase = UNDECIDED
+            }
         }
     }
 
@@ -522,19 +584,19 @@ class UwbRanger(
             } catch (_: Throwable) {
             }
         }
-        val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-            .setConnectable(false)
-            .build()
-        // Flags are 3 bytes. 16-bit service data is 2 + 2 + 20. Together that is 27, inside the 31-byte legacy packet.
-        val data = AdvertiseData.Builder()
-            .addServiceData(serviceData, payload)
-            .setIncludeDeviceName(false)
-            .build()
         try {
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                .setConnectable(false)
+                .build()
+            // Flags are 3 bytes. 16-bit service data is 2 + 2 + 20. Together that is 27, inside the 31-byte legacy packet.
+            val data = AdvertiseData.Builder()
+                .addServiceData(serviceData, payload)
+                .setIncludeDeviceName(false)
+                .build()
             target.startAdvertising(settings, data, null, callback)
-        } catch (_: SecurityException) {
+        } catch (_: Throwable) {
             synchronized(advertiseLock) {
                 if (advertiseEpoch == epoch) waiting = null
             }
