@@ -765,3 +765,8 @@
 - Approved plan: sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md
 - Work: a device that attached before the 20s deadline is still read when the first serial read runs past the window. A lone detach during that read leaves the one remaining pre-deadline arrival to be read and saved.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - A saved serial does not skip the unread plug-in arrival
+
+- Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: when the device just read detaches during that read and exactly one other Ebyte attached before the deadline, that remaining device is read and saved even if the serial just read was already saved.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

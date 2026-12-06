@@ -224,6 +224,23 @@ internal fun unreadArrival(names: List<String>, justRead: String?): String? {
     return name
 }
 
+/**
+ * A saved serial opens as soon as it is read.
+ * It does not open when [justRead] detached during that read and exactly one
+ * other name is still unread: that remaining device is read instead.
+ * [known] is true when [read] is already in the saved set.
+ */
+internal fun savedSerialToOpen(
+    read: String?,
+    known: Boolean,
+    names: List<String>,
+    justRead: String?,
+): String? {
+    if (read.isNullOrEmpty() || !known) return null
+    if (unreadArrival(names, justRead) != null) return null
+    return read
+}
+
 /** How long the plug-in instruction watches for one new Ebyte device. */
 internal const val PLUG_WINDOW_MS = 20_000L
 
@@ -1716,8 +1733,10 @@ internal class EbyteReader(
      * An attach at or after the deadline does not count, including while permission waits.
      * A serial read may run past the deadline. A name that attached before the deadline
      * and has not been read yet is still read, including the one name left when the
-     * device just read was the only arrival and detached during that read.
-     * A saved serial opens as soon as it is read. One new serial is returned.
+     * device just read was the only arrival and detached during that read, even when
+     * that serial is already saved.
+     * A saved serial opens as soon as it is read, unless that unread name remains.
+     * One new serial is returned.
      * Two or more, or none, record a rejected decision and return null.
      */
     private fun collectPlug(): PlugOpen? {
@@ -1749,13 +1768,17 @@ internal class EbyteReader(
                 if (found != null) {
                     pending = found
                     val read = readSerial(found)
-                    if (read != null && gate.isKnown(read)) {
-                        return PlugOpen(found, read, identified = false)
-                    }
-                    pendingSerial = read
                     val after = arrivals()
+                    val saved = savedSerialToOpen(
+                        read,
+                        gate.isKnown(read.orEmpty()),
+                        after,
+                        found.deviceName,
+                    )
+                    if (saved != null) return PlugOpen(found, saved, identified = false)
+                    pendingSerial = read
                     if (after.size >= 2) break
-                    if (unreadArrival(after, pending?.deviceName) != null) continue
+                    if (unreadArrival(after, found.deviceName) != null) continue
                 }
             }
             if (SystemClock.elapsedRealtime() >= deadline) break
