@@ -787,3 +787,8 @@
 - Plan: sandbox/plans/uwb-rejoin-20261205-2145-plan.md
 - Phone UWB clears the session and advertises a fresh hello when ranging ends or 15 seconds pass with no distance
 - The mobile-data startup row appears only when NTRIP is set, the phone has mobile data, and mobile_data_always_on is off
+
+## 2026-12-05 - UWB re-pair advertises hello before the next session
+
+- Review fix for sandbox/plans/uwb-rejoin-20261205-2145-plan.md: endSession keeps the session closed while it joins the old ranging job and advertises a fresh hello, and only then marks the phase undecided so a scan cannot open a session on a stale advert and have that hello replace it.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

@@ -406,8 +406,12 @@ class UwbRanger(
     }
 
     /**
-     * Clears the one session and advertises a fresh hello so [onPeer] can negotiate again.
-     * Advertising keeps running; scanning was never stopped.
+     * Clears the one session, joins the old ranging job, and advertises a fresh hello.
+     * [phase] stays [CLOSING] until that hello is advertised, then becomes [UNDECIDED]
+     * so [onPeer] can negotiate again. Opening the phase sooner lets a scan start a
+     * session on the peer's stale advert while the old job is still closing, and this
+     * hello then replaces that session's advert. Advertising keeps running; scanning
+     * was never stopped.
      */
     private suspend fun endSession(gen: Int, reason: String) {
         var job: Job? = null
@@ -416,7 +420,7 @@ class UwbRanger(
         synchronized(sessionLock) {
             if (stopped || sessionGen != gen) return@synchronized
             sessionGen += 1
-            phase = UNDECIDED
+            phase = CLOSING
             controllerSession = null
             controleeSession = null
             controllerChannel = null
@@ -447,6 +451,9 @@ class UwbRanger(
         if (stopped) return
         Log.i("WifiMapper", "uwb re-pair")
         refreshAdvertise(hello())
+        synchronized(sessionLock) {
+            if (!stopped && phase == CLOSING) phase = UNDECIDED
+        }
     }
 
     private fun rankLower(peerHash: ByteArray, peerTie: Int): Boolean {
@@ -628,6 +635,8 @@ class UwbRanger(
         private const val UNDECIDED = 0
         private const val CONTROLLER = 1
         private const val CONTROLEE = 2
+        /** Session is cleared. [onPeer] and [startRanging] must not open another until hello is out. */
+        private const val CLOSING = 3
         private const val ROLE_HELLO = 0
         private const val ROLE_CONTROLLER = 1
         private const val ROLE_CONTROLEE = 2
