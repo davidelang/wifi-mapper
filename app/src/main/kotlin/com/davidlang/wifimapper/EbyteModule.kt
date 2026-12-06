@@ -226,6 +226,8 @@ internal fun unreadArrival(names: List<String>, justRead: String?): String? {
 
 /**
  * A saved serial opens as soon as it is read.
+ * It does not open while two or more arrivals are still on the list, including
+ * after one of those names detaches and stays in the set.
  * It does not open when [justRead] detached during that read and exactly one
  * other name is still unread: that remaining device is read instead.
  * [known] is true when [read] is already in the saved set.
@@ -237,6 +239,7 @@ internal fun savedSerialToOpen(
     justRead: String?,
 ): String? {
     if (read.isNullOrEmpty() || !known) return null
+    if (names.size >= 2) return null
     if (unreadArrival(names, justRead) != null) return null
     return read
 }
@@ -1735,7 +1738,8 @@ internal class EbyteReader(
      * and has not been read yet is still read, including the one name left when the
      * device just read was the only arrival and detached during that read, even when
      * that serial is already saved.
-     * A saved serial opens as soon as it is read, unless that unread name remains.
+     * A saved serial opens as soon as it is read, unless two arrivals are still
+     * on the list or that unread name remains.
      * One new serial is returned.
      * Two or more, or none, record a rejected decision and return null.
      */
@@ -1747,7 +1751,8 @@ internal class EbyteReader(
         var pendingSerial: String? = null
         while (!stopped) {
             val known = permittedKnown()
-            if (known != null && arrivals().none { it == known.deviceName }) {
+            val knownNames = arrivals()
+            if (known != null && knownNames.size < 2 && knownNames.none { it == known.deviceName }) {
                 val serial = serialOf(known)
                 if (serial.isNotEmpty()) {
                     note("attach", serial, "attached")

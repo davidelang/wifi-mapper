@@ -770,3 +770,8 @@
 
 - Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: when the device just read detaches during that read and exactly one other Ebyte attached before the deadline, that remaining device is read and saved even if the serial just read was already saved.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - A saved serial stays closed while two arrivals remain
+
+- Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: a saved serial is not opened while two Ebyte arrivals are still on the plug-in list, including after one of them detaches. The test no longer expects that open.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
