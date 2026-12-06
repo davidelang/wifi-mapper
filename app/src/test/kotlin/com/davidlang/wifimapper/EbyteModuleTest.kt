@@ -108,6 +108,8 @@ class EbyteModuleTest {
         assertFalse(isPlugNotice(moduleRestoreFailedMessage()))
         assertFalse(isPlugNotice(moduleNoneMessage()))
         assertTrue(PLUG_AGAIN_MS >= 1_000L)
+        assertFalse(attachAssignsOffered(moduleOpen = true))
+        assertTrue(attachAssignsOffered(moduleOpen = false))
     }
 
     @Test

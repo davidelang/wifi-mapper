@@ -221,6 +221,12 @@ internal fun serialToOpen(read: String?, portHeld: Boolean): String? {
 }
 
 /**
+ * An attach assigns the device the open read loop is bound to only while no module is open.
+ * The loop stays on the open device, so this attach does not close that port.
+ */
+internal fun attachAssignsOffered(moduleOpen: Boolean): Boolean = !moduleOpen
+
+/**
  * Next step in the plug window.
  * An arrival already waiting is probed, including after the deadline and while another serial is readable.
  * A readable serial opens once nothing is waiting, without sleeping out the window.
@@ -1551,6 +1557,8 @@ internal class EbyteReader(
     @Volatile private var connection: UsbDeviceConnection? = null
     private var thread: Thread? = null
     private var offered: UsbDevice? = null
+    /** True from the moment a module is opened until that open returns. An attach must not replace [offered]. */
+    private var moduleOpen = false
     /** Device names that failed to open. A later attach clears the name. */
     private val skipUntilAttach = HashSet<String>()
     /** Names that attach during the plug-in window. A late attach and a detach do not stay in it. */
@@ -1646,7 +1654,7 @@ internal class EbyteReader(
         synchronized(wake) {
             skipUntilAttach.remove(device.deviceName)
             plugWatch.attach(device.deviceName, SystemClock.elapsedRealtime())
-            offered = device
+            if (attachAssignsOffered(moduleOpen || connection != null)) offered = device
             wake.notifyAll()
         }
     }
@@ -1693,8 +1701,9 @@ internal class EbyteReader(
         }
     }
 
-    /** A permitted Ebyte device whose serial is already saved. No plug instruction. */
+    /** A permitted Ebyte device whose serial is already saved. No plug instruction. A held port stays with the module that is open. */
     private fun permittedKnown(): UsbDevice? {
+        if (connection != null) return null
         val manager = usb ?: return null
         for (device in attachedEbyte()) {
             if (skipped(device.deviceName)) continue
@@ -1840,11 +1849,18 @@ internal class EbyteReader(
     }
 
     private fun openNow(device: UsbDevice): Boolean {
-        synchronized(wake) { offered = device }
-        dismissPlug()
-        val ok = openAndRead(device)
-        if (!ok) failOpen(device)
-        return ok
+        synchronized(wake) {
+            offered = device
+            moduleOpen = true
+        }
+        try {
+            dismissPlug()
+            val ok = openAndRead(device)
+            if (!ok) failOpen(device)
+            return ok
+        } finally {
+            synchronized(wake) { moduleOpen = false }
+        }
     }
 
     private fun failOpen(device: UsbDevice) {

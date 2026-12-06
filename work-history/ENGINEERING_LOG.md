@@ -810,3 +810,8 @@
 - An error close waits 15 seconds before pairing starts again. A flow end or a no-range close still advertises hello and pairs at once.
 - A throw while opening the session, or while advertising, leaves the phase undecided instead of closed or half-open.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-06 - An attach does not replace an open module
+
+- Review fix for sandbox/plans/ebyte-plug-probe-20261206-0300-plan.md: an attach while a module is open does not assign offered. The open read loop stays on that device, so closePort does not run and permittedKnown does not open the second module while the port is held. The second serial is still probed and saved.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
