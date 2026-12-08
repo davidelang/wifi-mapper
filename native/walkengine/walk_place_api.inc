@@ -391,6 +391,7 @@ static void apply_scan_fill(Line &scan, const Line &fill) {
         scan.east = fill.east;
         scan.north = fill.north;
         scan.good_source = fill.good_source;
+        if (!fill.good_source.empty()) scan.unplaced = false;
     }
     if (fill.compass_heading.ok) scan.compass_heading = fill.compass_heading;
     if (fill.compass_uncertainty.ok) scan.compass_uncertainty = fill.compass_uncertainty;
@@ -499,6 +500,60 @@ static int solve_prepared(const vector<Line> &lines, const std::map<string, Venu
     return bag_out(bag, out, out_len);
 }
 
+static std::unordered_map<string, std::map<int, Line>> g_scan_fills;
+
+/* Latest scan_fill for one seq. Applied on the next live solve, under g_mu. */
+extern "C" void walk_place_apply_fill(void *walk, const uint8_t *bag, int bag_len) {
+    if (walk == NULL || bag == NULL || bag_len < 0) return;
+    Val *val = NULL;
+    int used = 0;
+    if (bag_parse(bag, bag_len, &val, &used) != 0 || val == NULL) return;
+    Line line = line_from_val(val, "scan_fill");
+    val_free(val);
+    std::lock_guard<std::mutex> lock(g_mu);
+    auto it = g_walk_path.find(walk);
+    if (it == g_walk_path.end()) return;
+    g_scan_fills[it->second][line.seq] = std::move(line);
+}
+
+/* Copy queued fills onto the scan in g_lines, and onto a side row already consumed. Caller holds g_mu. */
+static vector<Line> apply_pending_scan_fills(const string &path) {
+    vector<Line> revived;
+    auto pending = g_scan_fills.find(path);
+    if (pending == g_scan_fills.end()) return revived;
+    auto lines_it = g_lines.find(path);
+    if (lines_it == g_lines.end()) return revived;
+    size_t consumed = 0;
+    auto mark = g_live_at.find(path);
+    if (mark != g_live_at.end()) consumed = mark->second;
+    if (consumed > lines_it->second.size()) consumed = lines_it->second.size();
+    LiveKeep *live = nullptr;
+    auto kept = g_keep.find(path);
+    if (kept != g_keep.end()) live = &kept->second;
+    std::map<int, Line> left;
+    for (const auto &item : pending->second) {
+        bool matched = false;
+        for (size_t i = 0; i < lines_it->second.size(); i++) {
+            Line &scan = lines_it->second[i];
+            if (scan.type != "scan" || scan.seq != item.first) continue;
+            apply_scan_fill(scan, item.second);
+            matched = true;
+            if (i < consumed) {
+                if (live != nullptr) {
+                    for (Line &aside : live->side) {
+                        if (aside.type == "scan" && aside.seq == item.first) apply_scan_fill(aside, item.second);
+                    }
+                }
+                revived.push_back(scan);
+            }
+        }
+        if (!matched) left[item.first] = item.second;
+    }
+    if (left.empty()) g_scan_fills.erase(pending);
+    else pending->second.swap(left);
+    return revived;
+}
+
 extern "C" void walk_place_bind(void *walk, const char *path) {
     if (walk == NULL || path == NULL) return;
     std::lock_guard<std::mutex> lock(g_mu);
@@ -523,6 +578,7 @@ extern "C" void walk_place_unbind(void *walk) {
         g_lines.erase(key);
         g_keep.erase(key);
         g_live_at.erase(key);
+        g_scan_fills.erase(key);
         anchor_index_clear_live();
     }
 }
@@ -629,9 +685,11 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
     vector<Line> incoming = lines_of_list(getm(root, "lines"), NULL);
     bool open = false;
     vector<Line> delta;
+    vector<Line> revived;
     {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_open.count(key)) {
+            revived = apply_pending_scan_fills(key);
             auto &src = g_lines[key];
             size_t at = 0;
             auto mark = g_live_at.find(key);
@@ -667,6 +725,7 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
         for (const Line &line : delta) {
             if (fresh_seqs.count(line.seq)) fresh.push_back(line);
         }
+        fresh.insert(fresh.end(), revived.begin(), revived.end());
         Touched touched = solve_touched(live.side, venues_of(root), settings_of(root), fresh_seqs, places_of(root, "closed"), places_of(root, "drawn"), &live.groups, &fresh, &live.opening);
         Val *bag = vmap();
         Val *closed = vlist();

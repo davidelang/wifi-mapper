@@ -12,6 +12,7 @@ extern "C" {
 void walk_place_bind(void *walk, const char *path);
 void walk_place_unbind(void *walk);
 void walk_place_note(void *walk, const char *type, const uint8_t *bag, int bag_len);
+void walk_place_apply_fill(void *walk, const uint8_t *bag, int bag_len);
 
 /* One bag in, one bag out. 0 on success. Caller frees *out. */
 int walk_place_solve(const uint8_t *bag, int bag_len, uint8_t **out, int *out_len);

@@ -827,3 +827,8 @@
 - Approved plan: sandbox/plans/scan-file-reopen-20261207-2112-plan.md
 - Work: open an old walk from the placement stored in the .wm and point the compass at the drawn map's north. Write gps, position, and phone-UWB sightings into the .wm with reserved slots a torn fill cannot drop. Run the other sensors during the Wi-Fi scan and its RTT, and start the pause when that RTT ends.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - review-1 scan window location and compass yaw
+
+- An RTT fill now places the scan it closes and puts that window's compass on the live solve.
+- The review needle follows the open drawing, and the recording needle stays a slash until that drawing is north-up.

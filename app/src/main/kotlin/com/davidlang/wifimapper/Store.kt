@@ -878,11 +878,32 @@ class WalkRecorder(
     @Synchronized
     fun finishScanWindow(location: LocationSnapshot?, heading: Double?, uncertainty: Double?, reports: List<ModuleReport>): Int {
         val window = scanWindow ?: return 0
-        window.location = location
+        window.location = stopMean(stamp("scan", location))
         window.compassHeading = heading
         window.compassUncertainty = uncertainty
         window.reports = reports
         fillScan(window)
+        val placed = window.location?.goodSource != null
+        val haveHeading = heading != null && heading.isFinite()
+        val run = openRunId
+        val level = levelId
+        if ((placed || haveHeading) && run != null && level != null) {
+            schedulePlacement(
+                RecordedLine(
+                    seq = window.fileSeq,
+                    type = "scan",
+                    device = deviceId,
+                    run = run,
+                    level = level,
+                    clocks = window.clocks,
+                    bssids = window.bssids.toList(),
+                    location = window.location,
+                    compassHeadingRad = window.compassHeading,
+                    compassUncertaintyRad = window.compassUncertainty,
+                    unplaced = if (placed) null else true,
+                ),
+            )
+        }
         return window.fileSeq
     }
 

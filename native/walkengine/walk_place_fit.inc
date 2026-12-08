@@ -229,12 +229,15 @@ static vector<Reading> direction_readings(vector<Constraint> rows) {
     return out;
 }
 
-static D measured_compass(const vector<Line> &members, double *sigma_out) {
+static D measured_compass(const vector<Line> &lines, const Ref &key, double *sigma_out) {
     double x = 0;
     double y = 0;
     double wsum = 0;
-    for (const Line &line : members) {
-        if (line.type != "scan" || !line.compass_heading.ok || !line.compass_uncertainty.ok) continue;
+    for (const Line &line : lines) {
+        if (line.type != "scan" || line.level != key.level || source_run(line) != key.run) continue;
+        auto placed = place_sample(line);
+        if (!placed || placed->key != key.frame) continue;
+        if (!line.compass_heading.ok || !line.compass_uncertainty.ok) continue;
         if (!(line.compass_uncertainty.v > 0)) continue;
         double sigma = std::max(line.compass_uncertainty.v, 1e-3);
         double w = 1.0 / (sigma * sigma);
@@ -918,7 +921,7 @@ static Place fit_constraints(const Ref &key, const vector<Line> &members, const 
         const vector<Constraint> &kept = dropped_pair.first;
         vector<Reject> dropped = dropped_pair.second;
         double measured_sigma = 0;
-        D measured = measured_compass(members, &measured_sigma);
+        D measured = measured_compass(lines, key, &measured_sigma);
         D compass_now = measured.ok ? measured : compass;
         double compass_sigma = measured.ok ? measured_sigma : 1.0 / std::max(compass_q, 0.25);
         if (compass_sigma < 1e-3) compass_sigma = 1e-3;

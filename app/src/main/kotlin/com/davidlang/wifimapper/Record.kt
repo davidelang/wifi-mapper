@@ -532,9 +532,11 @@ data class RecordedLine(
             val extra = fill.bssids?.firstOrNull { it.bssid.equals(obs.bssid, ignoreCase = true) && it.rtt != null }
             if (extra?.rtt != null) obs.copy(rtt = extra.rtt) else obs
         }
+        val nextLocation = fill.location ?: location
         return copy(
             bssids = merged ?: bssids,
-            location = fill.location ?: location,
+            location = nextLocation,
+            unplaced = if (nextLocation?.goodSource != null) null else unplaced,
             compassHeadingRad = fill.compassHeadingRad ?: compassHeadingRad,
             compassUncertaintyRad = fill.compassUncertaintyRad ?: compassUncertaintyRad,
             moduleReports = fill.moduleReports ?: moduleReports,

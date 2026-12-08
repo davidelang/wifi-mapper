@@ -326,6 +326,41 @@ private fun openedFromWalk(
     return OpenedWalk(placementIndexFrom(indexLines, map), map)
 }
 
+/**
+ * Yaw of the recording picture. A placed stretch and a GPS fix are already north-up, so the needle uses 0.
+ * An unplaced raw step drawing has no direction yet, so the needle stays the slash.
+ */
+internal fun recordingCompassYaw(lines: List<RecordedLine>, level: String, index: PlacementIndex?): Double? {
+    for (line in lines) {
+        if (line.level != level || line.unplaced == true) continue
+        val raw = placeSample(line) ?: continue
+        if (raw.key == "gps") return 0.0
+        val placement = index?.get(line, raw.key) ?: continue
+        if (placement.grade != GRADE_UNPLACED) return 0.0
+    }
+    return null
+}
+
+/**
+ * Yaw of the open drawing. The venue picture wins. Otherwise the base stretch's fit is the picture's north.
+ * A fit on another stretch moves that stretch into the base frame and does not turn the picture.
+ */
+internal fun openDrawingYaw(
+    knowsNorth: Boolean,
+    venueYaw: Double?,
+    baseRun: String?,
+    baseFrame: String?,
+    fits: Map<FrameFit, Similarity>,
+): Double? {
+    if (!knowsNorth) return null
+    if (venueYaw != null) return if (venueYaw.isFinite()) venueYaw else null
+    if (baseRun != null && baseFrame != null) {
+        val fit = fits[FrameFit(baseRun, baseFrame)]
+        if (fit != null) return fit.radians
+    }
+    return 0.0
+}
+
 /** True when this level has a north: steps, GPS, a north alignment, or a placement yaw. */
 internal fun levelKnowsNorth(lines: List<RecordedLine>, level: String): Boolean {
     for (line in lines) {

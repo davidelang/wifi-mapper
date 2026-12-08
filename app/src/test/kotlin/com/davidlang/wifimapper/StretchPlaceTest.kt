@@ -3059,6 +3059,47 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun openMapNeedleUsesTheOpenDrawingNotTheSelectedFit() {
+        val base = FrameFit("open", "steps")
+        val other = FrameFit("other", "steps")
+        val fits = mapOf(base to Similarity(radians = 0.3), other to Similarity(radians = 1.2))
+        assertEquals(0.3, openDrawingYaw(true, null, "open", "steps", fits)!!, 1e-9)
+        assertEquals(0.0, openDrawingYaw(true, null, "open", "gps", mapOf(other to Similarity(radians = 1.2)))!!, 1e-9)
+        assertNull(openDrawingYaw(false, 0.5, "open", "steps", fits))
+        assertEquals(0.5, openDrawingYaw(true, 0.5, "open", "steps", fits)!!, 1e-9)
+        assertNull(openDrawingYaw(true, Double.NaN, "open", "steps", fits))
+    }
+
+    @Test
+    fun recordingNeedleSlashesUnplacedRawSteps() {
+        val steps = line(
+            1,
+            "scan",
+            location = LocationSnapshot(
+                steps = StepSample(1L, 0.0, 0.75, 2.0, 3.0),
+                goodSource = "steps",
+            ),
+        )
+        assertNull(recordingCompassYaw(listOf(steps), "L", null))
+        val gps = line(
+            2,
+            "position",
+            location = LocationSnapshot(gpsEastM = 1.0, gpsNorthM = 2.0, goodSource = "gps"),
+        )
+        assertEquals(0.0, recordingCompassYaw(listOf(gps), "L", null)!!, 0.0)
+        val placed = PlacementIndex(
+            mapOf(StretchRef("r", "L", "steps") to StretchPlacement(1, "steps", GRADE_STRONG, 1.0, 2.0, 1.0, yawRad = 0.2)),
+            emptyMap(),
+        )
+        assertEquals(0.0, recordingCompassYaw(listOf(steps), "L", placed)!!, 0.0)
+        val lost = PlacementIndex(
+            mapOf(StretchRef("r", "L", "steps") to StretchPlacement(1, "steps", GRADE_UNPLACED, 1.0, 2.0, 1.0)),
+            emptyMap(),
+        )
+        assertNull(recordingCompassYaw(listOf(steps), "L", lost))
+    }
+
+    @Test
     fun openDrawsAStoredPlacementAndSolvesWhenGpsAndPositionAreInTheWalk() {
         val root = File("build/open-from-wm")
         root.deleteRecursively()

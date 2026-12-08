@@ -1420,13 +1420,16 @@ class LevelMapActivity : Activity() {
 
     /** Yaw of the picture on the review map. Null when that level has no north. */
     private fun reviewNorthYaw(level: String): Double? {
-        if (!levelKnowsNorth(lines, level)) return null
-        val venueSim = venueSimByLevel[level]
         val venue = venueByLevel[level]
-        if (venueSim != null && venue != null && venue.hasPlaces()) return venueSim.radians
-        if (selectedStretch != null) return similarity.radians
-        val fits = fitsOnLevel(openFits, level)
-        return fits.values.firstOrNull { it.isApplied() }?.radians ?: 0.0
+        val venueYaw = if (venue != null && venue.hasPlaces()) venueSimByLevel[level]?.radians else null
+        val base = baseStretch(lines, level)
+        return openDrawingYaw(
+            levelKnowsNorth(lines, level),
+            venueYaw,
+            base?.sourceRun,
+            base?.frameKey,
+            fitsOnLevel(openFits, level),
+        )
     }
 
     /** Yaw of the beside picture. Its points are already in the north frame, then under the fits. */

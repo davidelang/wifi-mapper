@@ -24,6 +24,10 @@
 typedef struct MapPose MapPose;
 typedef struct PoseChunk PoseChunk;
 static void note_live_scan(Walk *w, const Val *val);
+static void refresh_live_scan(Walk *w, const Val *val);
+
+/* The file reader does not link the solver. The engine library does, and that definition wins. */
+extern void walk_place_apply_fill(void *walk, const uint8_t *bag, int bag_len) __attribute__((weak));
 
 enum { WALK_HANDLES = 64, POSE_SLOTS = 32, CHUNK_CAP = 64 * 1024 * 1024, RATE_WINDOW_MS = 60000 };
 
@@ -514,6 +518,37 @@ static void note_live_scan(Walk *w, const Val *val) {
     free(scratch.poses);
 }
 
+/* Replace the published pose for this seq. A placeable fill overwrites; it does not add a second row. */
+static void refresh_live_scan(Walk *w, const Val *val) {
+    double x = 0;
+    double y = 0;
+    char frame[32];
+    int seq;
+    int hits = 0;
+    int left;
+    PoseChunk *chunk;
+    frame[0] = 0;
+    if (!pose_xy(val, &x, &y, frame, (int)sizeof(frame))) return;
+    seq = vint(val_map_get(val, "seq"), 0);
+    left = w->nposes_pub;
+    chunk = w->live_head;
+    while (left > 0 && chunk != NULL) {
+        int take = left < POSE_SLOTS ? left : POSE_SLOTS;
+        int i;
+        for (i = 0; i < take; i++) {
+            if (chunk->row[i].seq != seq) continue;
+            chunk->row[i].x = x;
+            chunk->row[i].y = y;
+            copy_cap(chunk->row[i].frame, (int)sizeof(chunk->row[i].frame), frame);
+            chunk->row[i].unplaced = 0;
+            hits++;
+        }
+        left -= take;
+        chunk = chunk->next;
+    }
+    if (hits == 0) note_live_scan(w, val);
+}
+
 static int put_zstr(Buf *b, const char *s) {
     int n = s == NULL ? 0 : (int)strlen(s);
     if (n > 65535) n = 65535;
@@ -736,10 +771,8 @@ int walk_fill_slot(Walk *w, int kind, uint32_t link, const uint8_t *payload, int
         Val *filled = NULL;
         int used = 0;
         if (bag_parse(payload, payload_len, &filled, &used) == 0 && filled != NULL) {
-            if (val_map_get(filled, "gps_east_m") != NULL || val_map_get(filled, "steps") != NULL ||
-                val_map_get(filled, "arcore") != NULL || val_map_get(filled, "gps") != NULL) {
-                note_live_scan(w, filled);
-            }
+            refresh_live_scan(w, filled);
+            if (walk_place_apply_fill != NULL) walk_place_apply_fill(w, payload, payload_len);
         }
         val_free(filled);
     }

@@ -822,6 +822,37 @@ class WalkCodecTest {
     }
 
     @Test
+    fun closedWindowPlacesTheScanThatWasCommittedEmpty() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:11", -55, 11L)), null)
+            h.recorder.commitStaged()
+            h.recorder.joinPlacement()
+            val committed = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.first { it.type == "scan" }
+            assertEquals(true, committed.unplaced)
+            assertNull(committed.location)
+            val snap = LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 3.0, 4.0))
+            h.recorder.finishScanWindow(snap, 0.4, 0.15, emptyList())
+            h.recorder.joinPlacement()
+            val merged = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.first { it.type == "scan" }
+            assertNull(merged.unplaced)
+            assertEquals("steps", merged.location!!.goodSource)
+            assertEquals(3.0, merged.location!!.steps!!.x, 0.0)
+            assertEquals(0.4, merged.compassHeadingRad!!, 1e-9)
+            assertEquals(0.15, merged.compassUncertaintyRad!!, 1e-9)
+            assertEquals(1, drawLevel(listOf(merged), level, MapQuery()).samples.size)
+            val live = h.recorder.drawSnapshot().first { it.seq == merged.seq }
+            assertNull(live.unplaced)
+            assertEquals(3.0, live.location!!.steps!!.x, 0.0)
+            h.recorder.close()
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun finishRttKeepsThePublishedScanOnTheLiveSummary() {
         val h = harness()
         try {

@@ -81,6 +81,7 @@ internal class PlaceBook {
         if (ranges) return false
         if (batch.isEmpty()) return true
         for (line in batch) {
+            if (line.type == "scan" && (line.compassHeadingRad != null || line.location?.goodSource != null)) return false
             if (line.type !in FAST_TYPES) return false
             val venue = venues[line.level] ?: VenueMap.empty()
             if (venue.gps.isNotEmpty() || venue.radios.isNotEmpty()) return false
