@@ -47,6 +47,13 @@
                     android:layout_height="wrap_content"
                     android:textColor="#1E293B"
                     android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/module_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#1E293B"
+                    android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
 

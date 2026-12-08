@@ -40,6 +40,8 @@ import java.util.concurrent.Executors
 class RecordingActivity : Activity() {
     private lateinit var app: WifiMapperApp
     private lateinit var status: TextView
+    private lateinit var moduleStatus: TextView
+    private var moduleLine: String? = null
     private lateinit var scanClock: TextView
     private lateinit var recordingRoot: View
     private lateinit var startStop: Button
@@ -181,6 +183,8 @@ class RecordingActivity : Activity() {
                     .show()
             }
         }
+        moduleStatus = findViewById(R.id.module_status)
+        moduleStatus.setOnClickListener { onModuleLineClick() }
         if (intent?.action == RecordingService.ACTION_EXIT) {
             requestExit()
         }
@@ -665,16 +669,31 @@ class RecordingActivity : Activity() {
 
     private fun wireModule(hub: SourceHub) {
         hub.onModuleNotice = { text ->
-            if (text.isBlank()) {
-                if (notice != null && isPlugNotice(notice!!)) notice = null
-            } else {
-                notice = text
-            }
-            if (!isDestroyed) refresh()
+            moduleLine = text
+            if (!isDestroyed) paintModuleLine()
         }
         hub.onAskOwnAddress = { if (!isDestroyed) askModuleAddress() }
-        val pending = openingModuleNotice(moduleTakeAgedNotice(this), moduleNeedsRestore(this))
-        if (pending != null) notice = pending
+        val live = hub.moduleLine()
+        if (live.isNotBlank()) {
+            moduleLine = live
+            paintModuleLine()
+        }
+    }
+
+    /** The module line is not the status line. Map and GPS notes do not write it. */
+    private fun paintModuleLine() {
+        if (!::moduleStatus.isInitialized) return
+        moduleStatus.text = moduleLine.orEmpty()
+    }
+
+    private fun onModuleLineClick() {
+        val before = moduleLine.orEmpty()
+        if (before.isBlank()) return
+        if (app.hub?.dismissModuleFailure() == true) return
+        AlertDialog.Builder(this)
+            .setMessage(before)
+            .setPositiveButton(S("OK"), null)
+            .show()
     }
 
     private fun askModuleAddress() {

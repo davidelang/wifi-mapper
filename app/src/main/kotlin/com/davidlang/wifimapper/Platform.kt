@@ -1308,9 +1308,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (devices.isEmpty()) {
             if (!moduleNoneNoted) {
                 moduleNoneNoted = true
-                onModuleNotice?.invoke(moduleNoneMessage())
+                module?.showNoDevices()
             }
         } else {
+            if (moduleNoneNoted) module?.clearNoDevices()
             moduleNoneNoted = false
         }
         if (devices == moduleDevices) return
@@ -1332,6 +1333,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     fun saveModuleAddress(hex: String) {
         module?.saveOwnAddress(hex)
     }
+
+    /** The module line the reader last published. Blank before the reader starts. */
+    fun moduleLine(): String = module?.currentLine().orEmpty()
+
+    /** Drops a module-line failure. Needs-restore stays until a read-back shows it restored. */
+    fun dismissModuleFailure(): Boolean = module?.dismissFailure() == true
 
     /** Ebyte serial port. The wifi-scan thread does not start this and does not read the port. */
     private fun startModule() {

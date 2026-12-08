@@ -1534,7 +1534,7 @@ class EbyteModuleTest {
     }
 
     @Test
-    fun aFailedStopAfterAClearedRestoreStoresAFreshTime() {
+    fun aMissedReadBackLeavesNeedsRestoreAndADisagreeingOneSetsIt() {
         val memory = MapMemory()
         val profile = RestoreProfile(ModuleRole.TAG, "00A1", "0001", 5, 80)
         memory.saveProfile("usb-1", profile)
@@ -1546,15 +1546,18 @@ class EbyteModuleTest {
         flagOnly.saveProfile("usb-1", profile)
         flagOnly.setNeedsRestore("usb-1", true)
         assertEquals(RestoreAge.ABSENT, restoreAge(flagOnly, "usb-1", 8_000L))
-        noteStopRecord(memory, "usb-1", ok = false, nowMs = 8_000L)
+        noteStopRecord(memory, "usb-1", StopRestore.MISSED, nowMs = 8_000L)
+        assertFalse(memory.needsRestore("usb-1"))
+        assertNull(memory.baseAtMs("usb-1"))
+        noteStopRecord(memory, "usb-1", StopRestore.DISAGREE, nowMs = 8_000L)
         assertTrue(memory.needsRestore("usb-1"))
         assertEquals(8_000L, memory.baseAtMs("usb-1"))
         assertEquals(RestoreAge.FRESH, restoreAge(memory, "usb-1", 8_000L))
-        noteStopRecord(memory, "usb-1", ok = false, nowMs = 9_000L)
+        noteStopRecord(memory, "usb-1", StopRestore.DISAGREE, nowMs = 9_000L)
         assertEquals(8_000L, memory.baseAtMs("usb-1"))
-        noteStopRecord(memory, "", ok = false, nowMs = 9_000L)
+        noteStopRecord(memory, "", StopRestore.DISAGREE, nowMs = 9_000L)
         assertEquals(8_000L, memory.baseAtMs("usb-1"))
-        noteStopRecord(memory, "usb-1", ok = true, nowMs = 9_500L)
+        noteStopRecord(memory, "usb-1", StopRestore.RESTORED, nowMs = 9_500L)
         assertFalse(memory.needsRestore("usb-1"))
         assertNull(memory.baseAtMs("usb-1"))
         assertEquals(profile, memory.profile("usb-1"))
@@ -1590,6 +1593,7 @@ class EbyteModuleTest {
                 fieldsRead = "role=0 source=0021",
                 fieldsWritten = "AT+ROLE=1",
                 readBack = "role=1 source=0001",
+                readBackReason = READ_BACK_DIFFER,
                 result = "written",
                 profileSaved = true,
                 setId = "set-1",
@@ -1607,6 +1611,132 @@ class EbyteModuleTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun theModuleLineStaysWhenAMapNoteWouldHaveReplacedTheStatusLine() {
+        assertFalse(skipAlreadyAttached(savedPermittedPresent = true, otherEbytePresent = true))
+        assertTrue(skipAlreadyAttached(savedPermittedPresent = false, otherEbytePresent = true))
+        assertFalse(skipAlreadyAttached(savedPermittedPresent = false, otherEbytePresent = false))
+        val line = ModuleLineState()
+        line.setNeedsRestore(true)
+        line.waiting(PlugPrompt.PLUG, unknownAlready = false)
+        assertEquals(moduleNeedsRestoreMessage() + "\n" + modulePlugMessage(), line.text())
+        line.waiting(PlugPrompt.TRY_AGAIN, unknownAlready = false)
+        assertEquals(moduleNeedsRestoreMessage() + "\n" + moduleTryAgainMessage(), line.text())
+        line.waiting(PlugPrompt.OPEN_FAILED, unknownAlready = false)
+        assertEquals(moduleNeedsRestoreMessage() + "\n" + moduleOpenFailedMessage(), line.text())
+        line.fail(moduleHandshakeFailedMessage())
+        line.waiting(PlugPrompt.PLUG, unknownAlready = false)
+        val held = line.text()
+        assertEquals(
+            moduleNeedsRestoreMessage() + "\n" + moduleHandshakeFailedMessage() + "\n" + modulePlugMessage(),
+            held,
+        )
+        assertEquals(held, line.text())
+        assertTrue(line.dismiss())
+        assertEquals(moduleNeedsRestoreMessage() + "\n" + modulePlugMessage(), line.text())
+        assertFalse(line.dismiss())
+        line.opened()
+        assertEquals(moduleNeedsRestoreMessage() + "\n" + moduleOpenedText(), line.text())
+        line.fail(moduleMismatchMessage())
+        assertTrue(line.text().contains(moduleMismatchMessage()))
+        assertTrue(line.text().contains(moduleOpenedText()))
+        line.ranging(listOf("0022", "ebyte:0023"))
+        assertEquals(
+            moduleNeedsRestoreMessage() + "\n" + moduleRangingText(listOf("0022", "ebyte:0023")),
+            line.text(),
+        )
+        assertTrue(line.text().contains("uwb0022"))
+        assertTrue(line.text().contains("uwb0023"))
+        assertFalse(line.text().contains(moduleMismatchMessage()))
+        line.fail(moduleNoAnchorMessage())
+        assertTrue(line.text().contains(moduleNoAnchorMessage()))
+        line.anchorHeard()
+        assertFalse(line.text().contains(moduleNoAnchorMessage()))
+        line.waiting(PlugPrompt.PLUG, unknownAlready = true)
+        assertEquals(moduleNeedsRestoreMessage() + "\n" + moduleSkippedMessage(), line.text())
+        line.setNeedsRestore(false)
+        assertEquals(moduleSkippedMessage(), line.text())
+        line.fail(moduleVersionMessage("7530-0-10"))
+        line.fail(moduleChannelMessage(5))
+        line.fail(moduleFloorMessage())
+        line.fail(moduleTooManyMessage())
+        line.fail(moduleNoneMessage())
+        line.fail(moduleOwnAddressMessage())
+        assertTrue(line.text().contains(moduleOwnAddressMessage()))
+        line.ranging(listOf("0022"))
+        assertEquals(moduleRangingText(listOf("0022")), line.text())
+        line.waiting(PlugPrompt.OPEN_FAILED, unknownAlready = false)
+        assertTrue(line.dismiss())
+        assertEquals(modulePlugMessage(), line.text())
+    }
+
+    @Test
+    fun aMissedReadBackIsNotAMismatchAndADifferingOneKeepsTheText() {
+        val profile = RestoreProfile(ModuleRole.TAG, "0021", "0001", 5, 80)
+        val missedPort = TimedPort(emptyList())
+        val missedSession = ModuleSession(missedPort, {}, nowMs = { missedPort.now })
+        val missedResult = missedSession.restore(profile, 0L, RESTORE_LIMIT_MS)
+        assertFalse(missedResult.ok)
+        assertNull(missedResult.readBack)
+        assertEquals(READ_BACK_NO_AT_MODE, missedResult.readBackReason)
+        assertEquals("restore-failed", missedResult.label)
+        val (missedText, missedReason) = readBackFields(missedResult)
+        assertNull(missedText)
+        assertEquals(READ_BACK_NO_AT_MODE, missedReason)
+        assertNotEquals("mismatch", missedResult.label)
+
+        val quiet = queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500)
+        val noReplyPort = TimedPort(quiet + List(5) { "+OK\r\n" } + listOf("+OK\r\n", "AT_MODE\r\n"))
+        val noReply = ModuleSession(noReplyPort, {}, nowMs = { noReplyPort.now })
+        val noReplyResult = noReply.configure(listOf("ebyte:0002"), 0L, MapMemory())
+        assertFalse(noReplyResult)
+        val noReplyDetail = noReply.lastDetail()!!
+        assertNull(noReplyDetail.readBack)
+        assertEquals(READ_BACK_NO_REPLY, noReplyDetail.readBackReason)
+        assertEquals("failed", noReplyDetail.label)
+        assertNull(noticeFor(noReplyDetail))
+
+        var cut = false
+        val haltedPort = TimedPort(
+            quiet + List(5) { "+OK\r\n" } + listOf("+OK\r\n"),
+            onWrite = { if (it.sent.count { sent -> sent == "+++" } >= 2) cut = true },
+        )
+        val halted = ModuleSession(haltedPort, {}, nowMs = { haltedPort.now })
+        halted.halt = { cut }
+        assertFalse(halted.configure(listOf("ebyte:0002"), 0L, MapMemory()))
+        val haltedDetail = halted.lastDetail()!!
+        assertNull(haltedDetail.readBack)
+        assertEquals(READ_BACK_HALTED, haltedDetail.readBackReason)
+        assertEquals("failed", haltedDetail.label)
+        assertNull(noticeFor(haltedDetail))
+
+        val differPort = ScriptPort(
+            quiet + List(5) { "+OK\r\n" } + listOf("+OK\r\n") +
+                queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500) +
+                listOf("+OK\r\n"),
+        )
+        val differ = ModuleSession(differPort, {}, nowMs = { 0L })
+        assertFalse(differ.configure(listOf("ebyte:0002"), 0L, MapMemory()))
+        val differDetail = differ.lastDetail()!!
+        assertNotNull(differDetail.readBack)
+        assertEquals(READ_BACK_DIFFER, differDetail.readBackReason)
+        assertEquals("mismatch", differDetail.label)
+        assertEquals(moduleMismatchMessage(), noticeFor(differDetail))
+        val (differText, differReason) = readBackFields(differDetail)
+        assertNotNull(differText)
+        assertTrue(differText!!.contains("role=0"))
+        assertEquals(READ_BACK_DIFFER, differReason)
+
+        val memory = MapMemory()
+        applyRestoreRead(memory, "usb-1", readBack = null, ok = false, nowMs = 1_000L)
+        assertFalse(memory.needsRestore("usb-1"))
+        val wrong = StoredModule(ModuleRole.BASE, List(5) { "0002" }, 5, 80, "0001")
+        applyRestoreRead(memory, "usb-1", wrong, ok = false, nowMs = 2_000L)
+        assertTrue(memory.needsRestore("usb-1"))
+        applyRestoreRead(memory, "usb-1", wrong, ok = true, nowMs = 3_000L)
+        assertFalse(memory.needsRestore("usb-1"))
     }
 
     private fun place(id: String, uwb: String): VenueEntry {

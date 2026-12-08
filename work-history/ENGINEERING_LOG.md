@@ -867,3 +867,9 @@
 - A private walk whose read throws, and a recorded walk already indexed under another name, stay unmigrated until the bytes are in the granted folder.
 - Live placement, open, and re-solve read that mapped document. When the shared-storage path is not readable they use the descriptor the file open already has, and a failed path open does not keep the previous placements.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Show module status and record a failed read-back
+
+- Approved plan: sandbox/plans/module-status-20261207-2324-plan.md
+- Work: give the Ebyte module its own line under built-in UWB, driven by reader state, and store the read-back or why it failed. Warn only when a read-back shows the settings are wrong. A missed read-back does not set needs_restore.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

@@ -250,11 +250,156 @@ internal fun plugPromptText(prompt: PlugPrompt): String = when (prompt) {
     PlugPrompt.OPEN_FAILED -> moduleOpenFailedMessage()
 }
 
-/** Blank dismissal clears these sentences and leaves a restore or none-heard notice. */
+/** These sentences are the plug prompts. A map or GPS note is not one of them. */
 internal fun isPlugNotice(text: String): Boolean =
     text == modulePlugMessage() ||
         text == moduleTryAgainMessage() ||
         text == moduleOpenFailedMessage()
+
+/** A saved permitted module is opened at once. Any other already-attached Ebyte is skipped. */
+internal fun skipAlreadyAttached(savedPermittedPresent: Boolean, otherEbytePresent: Boolean): Boolean =
+    !savedPermittedPresent && otherEbytePresent
+
+internal enum class ModulePhase { WAITING, OPENED, RANGING }
+
+/** How a stop or a startup restore treats the needs-restore flag. */
+internal enum class StopRestore { RESTORED, DISAGREE, MISSED }
+
+internal const val READ_BACK_NO_AT_MODE = "no-at-mode"
+internal const val READ_BACK_NO_REPLY = "no-reply"
+internal const val READ_BACK_HALTED = "halted"
+internal const val READ_BACK_DIFFER = "differ"
+
+/**
+ * The module line under built-in UWB. Map, GPS, and scan notes are not inputs.
+ * A failure stays until the condition clears or [dismiss] removes it.
+ * Needs-restore stays until a later read-back shows the module restored.
+ */
+internal class ModuleLineState {
+    private val lock = Any()
+    private var generation = 0
+    private var phase = ModulePhase.WAITING
+    private var prompt = PlugPrompt.PLUG
+    private var targets: List<String> = emptyList()
+    private var failure: String? = null
+    private var skipped = false
+    private var needsRestore = false
+
+    fun text(): String = synchronized(lock) { composed() }
+
+    fun snapshot(): Pair<Int, String> = synchronized(lock) { generation to composed() }
+
+    fun waiting(prompt: PlugPrompt, unknownAlready: Boolean) = synchronized(lock) {
+        phase = ModulePhase.WAITING
+        this.prompt = prompt
+        targets = emptyList()
+        skipped = unknownAlready && prompt != PlugPrompt.OPEN_FAILED
+        if (prompt == PlugPrompt.OPEN_FAILED) failure = null
+        generation += 1
+    }
+
+    fun opened() = synchronized(lock) {
+        phase = ModulePhase.OPENED
+        skipped = false
+        targets = emptyList()
+        clearSentence(moduleOpenFailedMessage())
+        clearSentence(moduleHandshakeFailedMessage())
+        generation += 1
+    }
+
+    /** Configure matched. A no-anchor sentence is set after this, when the wait expires. */
+    fun ranging(targets: List<String>) = synchronized(lock) {
+        phase = ModulePhase.RANGING
+        this.targets = targets.toList()
+        skipped = false
+        failure = null
+        generation += 1
+    }
+
+    fun fail(text: String) = synchronized(lock) {
+        failure = text
+        generation += 1
+    }
+
+    fun addFailure(text: String) = synchronized(lock) {
+        when {
+            failure.isNullOrEmpty() -> failure = text
+            failure == text || failure!!.split("\n").contains(text) -> return@synchronized
+            else -> failure = failure + "\n" + text
+        }
+        generation += 1
+    }
+
+    fun clearFailure(sentence: String) = synchronized(lock) {
+        val before = failure ?: return@synchronized
+        clearSentence(sentence)
+        if (failure != before) generation += 1
+    }
+
+    fun anchorHeard() = synchronized(lock) {
+        val before = failure ?: return@synchronized
+        if (!before.split("\n").contains(moduleNoAnchorMessage())) return@synchronized
+        clearSentence(moduleNoAnchorMessage())
+        generation += 1
+    }
+
+    fun isSkipped(): Boolean = synchronized(lock) { skipped }
+
+    /** Removes a failure sentence. Needs-restore is not a failure sentence. */
+    fun dismiss(): Boolean = synchronized(lock) {
+        if (failure != null) {
+            failure = null
+            generation += 1
+            return@synchronized true
+        }
+        if (phase == ModulePhase.WAITING && prompt == PlugPrompt.OPEN_FAILED) {
+            prompt = PlugPrompt.PLUG
+            generation += 1
+            return@synchronized true
+        }
+        false
+    }
+
+    fun setNeedsRestore(on: Boolean) = synchronized(lock) {
+        if (needsRestore == on) return@synchronized
+        needsRestore = on
+        generation += 1
+    }
+
+    fun hasFailure(sentence: String): Boolean = synchronized(lock) {
+        failure?.split("\n")?.contains(sentence) == true
+    }
+
+    private fun clearSentence(sentence: String) {
+        val current = failure ?: return
+        if (current == sentence) {
+            failure = null
+            return
+        }
+        val parts = current.split("\n").filter { it != sentence && it.isNotBlank() }
+        failure = parts.joinToString("\n").ifBlank { null }
+    }
+
+    private fun composed(): String {
+        val lines = ArrayList<String>(4)
+        if (needsRestore) lines += moduleNeedsRestoreMessage()
+        val phaseLine = when {
+            skipped && phase == ModulePhase.WAITING -> moduleSkippedMessage()
+            phase == ModulePhase.RANGING -> moduleRangingText(targets)
+            phase == ModulePhase.OPENED -> moduleOpenedText()
+            else -> plugPromptText(prompt)
+        }
+        if (!failure.isNullOrEmpty()) {
+            for (part in failure!!.split("\n")) {
+                if (part.isNotBlank() && part != phaseLine && part != moduleNeedsRestoreMessage() && part !in lines) {
+                    lines += part
+                }
+            }
+        }
+        if (phaseLine.isNotBlank() && phaseLine !in lines) lines += phaseLine
+        return lines.joinToString("\n")
+    }
+}
 
 /** How long the plug-in instruction watches for a new Ebyte device. */
 internal const val PLUG_WINDOW_MS = 20_000L
@@ -618,6 +763,23 @@ internal fun moduleTryAgainMessage(): String =
 internal fun moduleOpenFailedMessage(): String =
     S("The module was identified and did not open.")
 
+internal fun moduleOpenedText(): String = S("Module open.")
+
+internal fun moduleTargetName(token: String): String {
+    val hex = token.substringAfter(':').trim().uppercase()
+    return "uwb$hex"
+}
+
+internal fun moduleRangingText(targets: List<String>): String {
+    val names = targets.joinToString(", ") { moduleTargetName(it) }
+    return S("Ranging %1\$s.", names)
+}
+
+internal fun moduleHandshakeFailedMessage(): String = S("The handshake failed.")
+
+internal fun moduleSkippedMessage(): String =
+    S("An unknown module is already plugged in. Unplug it and plug it in again.")
+
 /**
  * Role 1, source 0001, five slots, responder count 5, and interval 80.
  * Only fields that differ are written. Nothing to write is [WalkPlan.Skip], which does not reset.
@@ -955,6 +1117,8 @@ internal class AnchorWatch(addresses: Collection<String>, private val deadlineMs
         if (hex in want) heard = true
     }
 
+    fun hasHeard(): Boolean = heard
+
     fun due(nowMs: Long): String? {
         if (heard || told || nowMs < deadlineMs) return null
         told = true
@@ -970,6 +1134,7 @@ data class ModuleNote(
     val fieldsRead: String? = null,
     val fieldsWritten: String? = null,
     val readBack: String? = null,
+    val readBackReason: String? = null,
     val result: String? = null,
     val profileSaved: Boolean? = null,
     val needsRestore: Boolean? = null,
@@ -982,6 +1147,7 @@ data class ModuleNote(
         o.putValue("fields_read", fieldsRead)
         o.putValue("fields_written", fieldsWritten)
         o.putValue("read_back", readBack)
+        o.putValue("read_back_reason", readBackReason)
         o.putValue("result", result)
         if (profileSaved != null) o.put("profile_saved", profileSaved)
         if (needsRestore != null) o.put("needs_restore", needsRestore)
@@ -997,6 +1163,7 @@ data class ModuleNote(
                 fieldsRead = o.optStringOrNull("fields_read"),
                 fieldsWritten = o.optStringOrNull("fields_written"),
                 readBack = o.optStringOrNull("read_back"),
+                readBackReason = o.optStringOrNull("read_back_reason"),
                 result = o.optStringOrNull("result"),
                 profileSaved = o.optBoolOrNull("profile_saved"),
                 needsRestore = o.optBoolOrNull("needs_restore"),
@@ -1013,6 +1180,8 @@ internal data class ConfigureResult(
     val read: StoredModule? = null,
     val written: List<String> = emptyList(),
     val readBack: StoredModule? = null,
+    /** Why [readBack] is missing, or [READ_BACK_DIFFER] when the settings differ. */
+    val readBackReason: String? = null,
     val profileSaved: Boolean = false,
     val askOwnAddress: Boolean = false,
     val label: String = "",
@@ -1035,6 +1204,37 @@ internal fun noticeFor(result: ConfigureResult): String? {
 }
 
 /**
+ * The read-back text when one happened, and the reason when it did not or the settings differ.
+ * A matching read-back has text and no reason. A miss has a reason and no text.
+ */
+internal fun readBackFields(result: ConfigureResult): Pair<String?, String?> {
+    val text = result.readBack?.let { storedText(it) }
+    val reason = when {
+        text != null && result.readBackReason == READ_BACK_DIFFER -> READ_BACK_DIFFER
+        text != null -> null
+        else -> result.readBackReason
+    }
+    return text to reason
+}
+
+/** A null read-back does not set the flag. A read-back that is not the restore target does. */
+internal fun applyRestoreRead(
+    memory: ModuleMemory,
+    serial: String,
+    readBack: StoredModule?,
+    ok: Boolean,
+    nowMs: Long,
+) {
+    if (serial.isEmpty()) return
+    if (ok) {
+        memory.setNeedsRestore(serial, false)
+        return
+    }
+    if (readBack == null) return
+    noteStopRecord(memory, serial, StopRestore.DISAGREE, nowMs)
+}
+
+/**
  * Handshake and line split for one open port. Range lines are delivered as they complete.
  * This object does not run on the Wi-Fi scan thread.
  */
@@ -1050,6 +1250,12 @@ internal class ModuleSession(
     private var detail: ConfigureResult? = null
     /** True after the latest `exchange` write. False when stop wins before that write. */
     private var exchangeWrote = false
+    /** Why the latest read-back attempt produced no settings. Cleared at each attempt. */
+    private var readGap: String? = null
+
+    private fun markGap(reason: String) {
+        if (readGap == null) readGap = reason
+    }
     var setId: String? = null
     var halt: () -> Boolean = { false }
 
@@ -1101,6 +1307,7 @@ internal class ModuleSession(
     ): Boolean {
         refused = false
         detail = null
+        readGap = null
         if (!enterAt(openedAtMs)) {
             detail = failed("failed")
             return false
@@ -1178,14 +1385,23 @@ internal class ModuleSession(
                 val wroteReset = exchangeWrote
                 if (!okReply(reset)) {
                     val cutOff = wroteReset && reset == null && halt()
+                    if (halt() || restoreExpired()) markGap(READ_BACK_HALTED) else markGap(READ_BACK_NO_REPLY)
                     leaveAt(openedAtMs)
                     detail = failed("failed", current, plan.commands, profileSaved).copy(resetSent = cutOff)
                     return false
                 }
                 val back = readBack(openedAtMs)
                 val expected = walkTarget(current, plan.anchors)
-                if (back == null || expected == null || !sameStored(back, expected)) {
-                    detail = failed("mismatch", current, plan.commands, profileSaved, back).copy(resetDone = true)
+                val differ = back != null && expected != null && !sameStored(back, expected)
+                if (back == null || expected == null || differ) {
+                    detail = failed(
+                        if (differ) "mismatch" else "failed",
+                        current,
+                        plan.commands,
+                        profileSaved,
+                        back,
+                        if (differ) READ_BACK_DIFFER else readGap,
+                    ).copy(resetDone = true)
                     return false
                 }
                 detail = ConfigureResult(
@@ -1210,10 +1426,17 @@ internal class ModuleSession(
      */
     fun restore(profile: RestoreProfile?, openedAtMs: Long, limitMs: Long): ConfigureResult {
         giveUpAtMs = nowMs() + limitMs
+        readGap = null
         try {
-            if (profile == null || restoreExpired() || !enterAt(openedAtMs)) return failed("restore-failed")
+            if (profile == null) return failed("restore-failed")
+            if (restoreExpired()) {
+                markGap(READ_BACK_HALTED)
+                return failed("restore-failed")
+            }
+            if (!enterAt(openedAtMs)) return failed("restore-failed")
             val current = readStored(openedAtMs)
             if (current == null || restoreExpired()) {
+                if (current != null) markGap(READ_BACK_HALTED)
                 leaveAt(openedAtMs)
                 return failed("restore-failed", current)
             }
@@ -1234,6 +1457,7 @@ internal class ModuleSession(
                 }
                 is WalkPlan.Write -> {
                     if (restoreExpired()) {
+                        markGap(READ_BACK_HALTED)
                         leaveAt(openedAtMs)
                         return failed("restore-failed", current, plan.commands)
                     }
@@ -1241,19 +1465,28 @@ internal class ModuleSession(
                         return failed("restore-failed", current, plan.commands)
                     }
                     if (restoreExpired()) {
+                        markGap(READ_BACK_HALTED)
                         leaveAt(openedAtMs)
                         return failed("restore-failed", current, plan.commands)
                     }
                     resetAtMs = nowMs()
                     val reset = exchange("AT+RESET", openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
                     if (!okReply(reset)) {
+                        if (abandon() || restoreExpired()) markGap(READ_BACK_HALTED) else markGap(READ_BACK_NO_REPLY)
                         leaveAt(openedAtMs)
                         return failed("restore-failed", current, plan.commands)
                     }
                     val back = readBack(openedAtMs)
                     val expected = restoreTarget(current, profile)
-                    if (back == null || !sameStored(back, expected)) {
-                        return failed("restore-failed", current, plan.commands, readBack = back)
+                    val differ = back != null && !sameStored(back, expected)
+                    if (back == null || differ) {
+                        return failed(
+                            "restore-failed",
+                            current,
+                            plan.commands,
+                            readBack = back,
+                            reason = if (differ) READ_BACK_DIFFER else readGap,
+                        )
                     }
                     return ConfigureResult(
                         ok = true,
@@ -1271,10 +1504,15 @@ internal class ModuleSession(
     }
 
     private fun readBack(openedAtMs: Long): StoredModule? {
-        if (abandon()) return null
+        readGap = null
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return null
+        }
         if (!enterAt(openedAtMs)) return null
         if (abandon()) {
             leaveAt(openedAtMs)
+            markGap(READ_BACK_HALTED)
             return null
         }
         val back = readStored(openedAtMs)
@@ -1285,11 +1523,13 @@ internal class ModuleSession(
     private fun writeAll(commands: List<String>, openedAtMs: Long): Boolean {
         for (cmd in commands) {
             if (abandon()) {
+                markGap(READ_BACK_HALTED)
                 leaveAt(openedAtMs)
                 return false
             }
             val reply = exchange(cmd, openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
             if (!okReply(reply)) {
+                if (abandon() || restoreExpired()) markGap(READ_BACK_HALTED) else markGap(READ_BACK_NO_REPLY)
                 leaveAt(openedAtMs)
                 return false
             }
@@ -1303,6 +1543,7 @@ internal class ModuleSession(
         written: List<String> = emptyList(),
         profileSaved: Boolean = false,
         readBack: StoredModule? = null,
+        reason: String? = readGap,
     ): ConfigureResult {
         return ConfigureResult(
             ok = false,
@@ -1310,53 +1551,115 @@ internal class ModuleSession(
             read = read,
             written = written,
             readBack = readBack,
+            readBackReason = reason,
             profileSaved = profileSaved,
             label = label,
         )
     }
 
     private fun enterAt(openedAtMs: Long): Boolean {
-        if (abandon()) return false
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return false
+        }
         port.write("+++".toByteArray(MODULE_CHARSET))
         val entered = pumpUntil("AT_MODE", openedAtMs)
-        if (!entered && restoreExpired()) leaveAt(openedAtMs)
+        if (!entered) {
+            if (abandon() || restoreExpired()) markGap(READ_BACK_HALTED) else markGap(READ_BACK_NO_AT_MODE)
+            if (restoreExpired()) leaveAt(openedAtMs)
+        }
         return entered
     }
 
     private fun readStored(openedAtMs: Long): StoredModule? {
-        if (abandon()) return null
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return null
+        }
         val versionText = query("AT+VERSION", openedAtMs) { VERSION_REPLY.containsMatchIn(it) } ?: return null
-        val version = VERSION_REPLY.find(versionText)?.groupValues?.get(1) ?: return null
-        if (abandon()) return null
+        val version = VERSION_REPLY.find(versionText)?.groupValues?.get(1) ?: run {
+            markGap(READ_BACK_NO_REPLY)
+            return null
+        }
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return null
+        }
         val roleText = query("AT+ROLE=?", openedAtMs) { ROLE_REPLY.containsMatchIn(it) } ?: return null
         val role = when (ROLE_REPLY.find(roleText)?.groupValues?.get(1)?.toIntOrNull()) {
             0 -> ModuleRole.TAG
             1 -> ModuleRole.BASE
-            else -> return null
+            else -> {
+                markGap(READ_BACK_NO_REPLY)
+                return null
+            }
         }
-        if (abandon()) return null
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return null
+        }
         val srcText = query("AT+SRCADDR=?", openedAtMs) { SRC_REPLY.containsMatchIn(it) } ?: return null
-        val source = SRC_REPLY.find(srcText)?.groupValues?.get(1)?.uppercase() ?: return null
-        if (abandon()) return null
+        val source = SRC_REPLY.find(srcText)?.groupValues?.get(1)?.uppercase() ?: run {
+            markGap(READ_BACK_NO_REPLY)
+            return null
+        }
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return null
+        }
         val dstText = query("AT+DSTADDR=?", openedAtMs) { parseSlots(it) != null } ?: return null
-        val slots = parseSlots(dstText) ?: return null
-        if (abandon()) return null
+        val slots = parseSlots(dstText) ?: run {
+            markGap(READ_BACK_NO_REPLY)
+            return null
+        }
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return null
+        }
         val rnText = query("AT+RESPONDER_NUM=?", openedAtMs) { RN_REPLY.containsMatchIn(it) } ?: return null
-        val rn = RN_REPLY.find(rnText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        if (abandon()) return null
+        val rn = RN_REPLY.find(rnText)?.groupValues?.get(1)?.toIntOrNull() ?: run {
+            markGap(READ_BACK_NO_REPLY)
+            return null
+        }
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return null
+        }
         val chText = query("AT+CH=?", openedAtMs) { CH_REPLY.containsMatchIn(it) } ?: return null
-        val channel = CH_REPLY.find(chText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        if (abandon()) return null
+        val channel = CH_REPLY.find(chText)?.groupValues?.get(1)?.toIntOrNull() ?: run {
+            markGap(READ_BACK_NO_REPLY)
+            return null
+        }
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return null
+        }
         val intvText = query("AT+INTV=?", openedAtMs) { INTV_REPLY.containsMatchIn(it) } ?: return null
-        val intv = INTV_REPLY.find(intvText)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        if (abandon()) return null
+        val intv = INTV_REPLY.find(intvText)?.groupValues?.get(1)?.toIntOrNull() ?: run {
+            markGap(READ_BACK_NO_REPLY)
+            return null
+        }
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return null
+        }
         return StoredModule(role, slots, rn, intv, source, channel, version)
     }
 
     private fun query(command: String, openedAtMs: Long, ready: (String) -> Boolean): String? {
-        if (abandon()) return null
-        val text = exchange(command, openedAtMs) { ready(it) || it.contains("+ERROR") } ?: return null
-        if (text.contains("+ERROR") || !ready(text)) return null
+        if (abandon()) {
+            markGap(READ_BACK_HALTED)
+            return null
+        }
+        val text = exchange(command, openedAtMs) { ready(it) || it.contains("+ERROR") }
+        if (text == null) {
+            if (abandon() || restoreExpired()) markGap(READ_BACK_HALTED) else markGap(READ_BACK_NO_REPLY)
+            return null
+        }
+        if (text.contains("+ERROR") || !ready(text)) {
+            markGap(READ_BACK_NO_REPLY)
+            return null
+        }
         return text
     }
 
@@ -1526,20 +1829,26 @@ internal fun markUnackedReset(
 }
 
 /**
- * Stop result for one serial. Failure sets the needs-restore flag.
- * A successful restore has already cleared the time, so a failure with no time
- * stores this failure's time. The next start can apply that fresh record.
- * Success clears the flag and the time. An existing time is left as it is.
+ * Stop result for one serial.
+ * [StopRestore.RESTORED] clears the flag and the time.
+ * [StopRestore.DISAGREE] sets the flag. A serial with no time stores this failure's time.
+ * [StopRestore.MISSED] leaves the flag and the time unchanged.
  */
 internal fun noteStopRecord(
     memory: ModuleMemory,
     serial: String,
-    ok: Boolean,
+    outcome: StopRestore,
     nowMs: Long,
 ) {
     if (serial.isEmpty()) return
-    if (!ok && memory.baseAtMs(serial) == null) memory.noteBecameBase(serial, nowMs)
-    else memory.setNeedsRestore(serial, !ok)
+    when (outcome) {
+        StopRestore.RESTORED -> memory.setNeedsRestore(serial, false)
+        StopRestore.MISSED -> Unit
+        StopRestore.DISAGREE -> {
+            if (memory.baseAtMs(serial) == null) memory.noteBecameBase(serial, nowMs)
+            else memory.setNeedsRestore(serial, true)
+        }
+    }
 }
 
 /**
@@ -1594,6 +1903,53 @@ internal class EbyteReader(
     private var asked: UsbDevice? = null
     private var permissionSettled = false
     private var plugNotice = false
+    private val line = ModuleLineState()
+    private val publishLock = Any()
+    private var publishedGen = -1
+
+    fun currentLine(): String = line.text()
+
+    /** Drops a failure sentence. Needs-restore stays until a read-back shows it restored. */
+    fun dismissFailure(): Boolean {
+        if (!line.dismiss()) return false
+        publishLine()
+        return true
+    }
+
+    fun showNoDevices() {
+        line.addFailure(moduleNoneMessage())
+        publishLine()
+    }
+
+    fun clearNoDevices() {
+        line.clearFailure(moduleNoneMessage())
+        publishLine()
+    }
+
+    private fun publishLine() {
+        val (gen, text) = line.snapshot()
+        val send = synchronized(publishLock) {
+            if (gen <= publishedGen) {
+                false
+            } else {
+                publishedGen = gen
+                true
+            }
+        }
+        if (send) onNotice(text)
+    }
+
+    /**
+     * An Ebyte device that was already attached and that this walk has not opened.
+     * It is not probed, and no permission dialog is requested.
+     * A device that already failed to open is not described as unknown.
+     */
+    private fun unknownAlreadyPresent(): Boolean {
+        val saved = permittedKnown() != null
+        val tried = synchronized(wake) { skipUntilAttach.toSet() }
+        val untouched = attachedEbyte().any { it.deviceName !in tried }
+        return skipAlreadyAttached(saved, untouched)
+    }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -1626,6 +1982,11 @@ internal class EbyteReader(
             context.registerReceiver(receiver, filter)
         }
         for (device in usb?.deviceList?.values.orEmpty()) offer(device)
+        val aged = moduleTakeAgedNotice(context)
+        if (aged != null) line.addFailure(aged)
+        line.setNeedsRestore(memory.anyNeedsRestore())
+        if (permittedKnown() == null) line.waiting(PlugPrompt.PLUG, unknownAlreadyPresent())
+        publishLine()
         val worker = Thread({ loop() }, "uwb-module")
         thread = worker
         worker.start()
@@ -1642,7 +2003,7 @@ internal class EbyteReader(
         worker?.join(20_000L)
         dismissPlug()
         val stillExchanging = worker != null && worker.isAlive
-        if (stopOwesRestore(baseLive, resetUnacked)) noteStop(null, false)
+        if (stopOwesRestore(baseLive, resetUnacked)) noteStop(null, false, READ_BACK_HALTED)
         if (stillExchanging) return
         closePort()
         thread = null
@@ -1685,7 +2046,8 @@ internal class EbyteReader(
 
     /** Detach closes the port. It does not identify a module. */
     private fun detach(device: UsbDevice) {
-        synchronized(wake) {
+        val closedOpen = synchronized(wake) {
+            val wasOpen = offered == device && (moduleOpen || connection != null)
             if (offered == device) offered = null
             if (asked == device) asked = null
             skipUntilAttach.remove(device.deviceName)
@@ -1694,8 +2056,17 @@ internal class EbyteReader(
             usbEpoch += 1
             detachEpoch[device.deviceName] = usbEpoch
             wake.notifyAll()
+            wasOpen
         }
         closePort()
+        if (closedOpen) {
+            line.clearFailure(moduleNoAnchorMessage())
+            line.waiting(PlugPrompt.PLUG, unknownAlreadyPresent())
+            publishLine()
+        } else if (line.isSkipped() && !unknownAlreadyPresent()) {
+            line.waiting(PlugPrompt.PLUG, false)
+            publishLine()
+        }
     }
 
     private fun loop() {
@@ -1710,12 +2081,18 @@ internal class EbyteReader(
                 note("decision", serial, "saved")
                 saveKnown()
                 val opened = openNow(known)
-                prompt = if (opened) PlugPrompt.PLUG else PlugPrompt.OPEN_FAILED
+                prompt = when {
+                    opened -> PlugPrompt.PLUG
+                    line.hasFailure(moduleHandshakeFailedMessage()) -> PlugPrompt.PLUG
+                    else -> PlugPrompt.OPEN_FAILED
+                }
                 continue
             }
             when (runPlugWindow(prompt)) {
                 WindowResult.OPENED -> prompt = PlugPrompt.PLUG
-                WindowResult.OPEN_FAILED -> prompt = PlugPrompt.OPEN_FAILED
+                WindowResult.OPEN_FAILED -> {
+                    if (!line.hasFailure(moduleHandshakeFailedMessage())) prompt = PlugPrompt.OPEN_FAILED
+                }
                 WindowResult.NONE -> {
                     prompt = PlugPrompt.TRY_AGAIN
                     pauseBeforeNextPlug()
@@ -1951,7 +2328,18 @@ internal class EbyteReader(
         try {
             dismissPlug()
             val ok = openAndRead(device)
-            if (!ok) failOpen(device)
+            if (!ok) {
+                failOpen(device)
+                if (line.hasFailure(moduleHandshakeFailedMessage())) {
+                    line.waiting(PlugPrompt.PLUG, unknownAlreadyPresent())
+                } else {
+                    line.waiting(PlugPrompt.OPEN_FAILED, false)
+                }
+            } else {
+                line.clearFailure(moduleNoAnchorMessage())
+                line.waiting(PlugPrompt.PLUG, unknownAlreadyPresent())
+            }
+            publishLine()
             return ok
         } finally {
             synchronized(wake) { moduleOpen = false }
@@ -2032,14 +2420,13 @@ internal class EbyteReader(
     }
 
     private fun showPlug(prompt: PlugPrompt) {
-        onNotice(plugPromptText(prompt))
         plugNotice = true
+        line.waiting(prompt, unknownAlreadyPresent())
+        publishLine()
     }
 
     private fun dismissPlug() {
-        if (!plugNotice) return
         plugNotice = false
-        onNotice("")
     }
 
     private fun note(phase: String, serial: String?, result: String?) {
@@ -2117,39 +2504,46 @@ internal class EbyteReader(
             session.setId = setId
             val shook = session.handshake(openedAt)
             note("handshake", serial, if (shook) "ok" else "failed")
-            if (!shook) return false
+            if (!shook) {
+                line.fail(moduleHandshakeFailedMessage())
+                publishLine()
+                return false
+            }
             activeSerial = serialOf(device)
+            line.opened()
+            publishLine()
             val nowWall = System.currentTimeMillis()
             val dropped = dropAgedRecords(memory, nowWall)
             if (dropped.isNotEmpty()) {
-                onNotice(moduleRestoreAgedMessage())
+                line.addFailure(moduleRestoreAgedMessage())
+                publishLine()
                 if (activeSerial in dropped) {
                     onNote(ModuleNote(phase = "restore", serial = activeSerial, result = "aged"))
                 }
             }
-            var restoreFailed = false
             if (restoreAge(memory, activeSerial, nowWall) == RestoreAge.FRESH) {
                 restoring = true
                 try {
                     val result = session.restore(memory.profile(activeSerial), openedAt, RESTORE_LIMIT_MS)
-                    if (result.ok) memory.setNeedsRestore(activeSerial, false)
-                    else restoreFailed = true
+                    applyRestoreRead(memory, activeSerial, result.readBack, result.ok, System.currentTimeMillis())
+                    line.setNeedsRestore(memory.anyNeedsRestore())
+                    val (text, reason) = readBackFields(result)
                     onNote(
                         ModuleNote(
                             phase = "restore",
                             serial = activeSerial,
-                            readBack = result.readBack?.let { storedText(it) },
+                            readBack = text,
+                            readBackReason = reason,
                             result = if (result.ok) "restored" else "restore-failed",
                             needsRestore = memory.needsRestore(activeSerial),
                         ),
                     )
+                    publishLine()
                 } finally {
                     restoring = false
                 }
             }
             suppressRanges = false
-            if (restoreFailed) onNotice(moduleRestoreFailedMessage())
-            else if (memory.needsRestore(activeSerial)) onNotice(moduleNeedsRestoreMessage())
             val openId = ++openSerial
             val buf = ByteArray(512)
             val probe = Thread({ probeWhileOpen(device) }, "uwb-probe")
@@ -2162,7 +2556,10 @@ internal class EbyteReader(
                         if (result != null) handleConfigure(result)
                     }
                     val due = anchorWatch?.due(SystemClock.elapsedRealtime())
-                    if (due != null) onNotice(due)
+                    if (due != null) {
+                        line.fail(due)
+                        publishLine()
+                    }
                     if (stopped || offered != device || connection == null) break
                     val n = conn.bulkTransfer(ends.inn, buf, buf.size, 200)
                     if (n <= 0) continue
@@ -2181,7 +2578,7 @@ internal class EbyteReader(
                     restoring = true
                     val result = session.restore(memory.profile(activeSerial), openedAt, RESTORE_LIMIT_MS)
                     restoring = false
-                    noteStop(result.readBack, result.ok)
+                    noteStop(result.readBack, result.ok, result.readBackReason)
                 }
             }
             return true
@@ -2189,7 +2586,7 @@ internal class EbyteReader(
             note("exception", serial, exceptionText(e))
             return false
         } finally {
-            if (stopOwesRestore(baseLive, resetUnacked)) noteStop(null, false)
+            if (stopOwesRestore(baseLive, resetUnacked)) noteStop(null, false, READ_BACK_HALTED)
             for (iface in claimed) {
                 try {
                     conn.releaseInterface(iface)
@@ -2202,11 +2599,17 @@ internal class EbyteReader(
 
     private fun deliverRange(range: ModuleRange) {
         if (suppressRanges) return
-        anchorWatch?.onRange(range.address)
+        val watch = anchorWatch
+        if (watch != null) {
+            watch.onRange(range.address)
+            if (watch.hasHeard()) line.anchorHeard()
+        }
+        publishLine()
         onRange(range)
     }
 
     private fun handleConfigure(result: ConfigureResult) {
+        val (text, reason) = readBackFields(result)
         onNote(
             ModuleNote(
                 phase = "start",
@@ -2214,41 +2617,65 @@ internal class EbyteReader(
                 version = result.read?.version,
                 fieldsRead = result.read?.let { storedText(it) },
                 fieldsWritten = if (result.written.isEmpty()) "none" else result.written.joinToString(" "),
-                readBack = result.readBack?.let { storedText(it) },
+                readBack = text,
+                readBackReason = reason,
                 result = result.label,
                 profileSaved = result.profileSaved,
                 setId = setId,
             ),
         )
-        noticeFor(result)?.let { onNotice(it) }
         if (result.askOwnAddress) onAsk()
         resetUnacked = result.resetSent
-        if (result.ok || result.resetDone) {
-            baseLive = true
-            rememberBecameBase(memory, activeSerial, result.ok, result.resetDone, System.currentTimeMillis())
-            if (result.ok) {
-                anchorWatch = AnchorWatch(result.anchors, SystemClock.elapsedRealtime() + ANCHOR_WAIT_MS)
+        if (result.ok || result.resetDone) baseLive = true
+        val observed = result.readBack ?: if (result.ok) result.read else null
+        if (observed != null) {
+            val profile = memory.profile(activeSerial)
+            val restored = profile != null && sameStored(observed, restoreTarget(observed, profile))
+            if (restored) {
+                memory.setNeedsRestore(activeSerial, false)
+                line.setNeedsRestore(memory.anyNeedsRestore())
+            } else if (result.ok || result.resetDone) {
+                rememberBecameBase(memory, activeSerial, result.ok, result.resetDone, System.currentTimeMillis())
+                if (!result.ok && result.readBack != null) line.setNeedsRestore(true)
             }
         }
+        if (result.ok) {
+            line.ranging(result.anchors)
+            anchorWatch = AnchorWatch(result.anchors, SystemClock.elapsedRealtime() + ANCHOR_WAIT_MS)
+        } else {
+            noticeFor(result)?.let { line.fail(it) }
+        }
+        publishLine()
     }
 
-    private fun noteStop(readBack: StoredModule?, ok: Boolean) {
+    private fun noteStop(readBack: StoredModule?, ok: Boolean, reason: String?) {
         synchronized(noteLock) {
             if (notedStop) return
             notedStop = true
-            val needs = !ok
-            noteStopRecord(memory, activeSerial, ok, System.currentTimeMillis())
+            val outcome = when {
+                ok -> StopRestore.RESTORED
+                readBack != null -> StopRestore.DISAGREE
+                else -> StopRestore.MISSED
+            }
+            noteStopRecord(memory, activeSerial, outcome, System.currentTimeMillis())
+            val needs = if (activeSerial.isEmpty()) outcome == StopRestore.DISAGREE else memory.needsRestore(activeSerial)
             onNote(
                 ModuleNote(
                     phase = "stop",
-                    serial = activeSerial,
+                    serial = activeSerial.takeIf { it.isNotEmpty() },
                     readBack = readBack?.let { storedText(it) },
+                    readBackReason = when {
+                        ok -> null
+                        readBack != null -> READ_BACK_DIFFER
+                        else -> reason
+                    },
                     result = if (ok) "restored" else "restore-failed",
                     needsRestore = needs,
                     setId = setId,
                 ),
             )
-            if (needs) onNotice(moduleRestoreFailedMessage())
+            line.setNeedsRestore(memory.anyNeedsRestore())
+            publishLine()
             baseLive = false
             resetUnacked = false
         }
@@ -2344,7 +2771,7 @@ private fun restoreOneDevice(usb: UsbManager, device: UsbDevice, memory: ModuleM
         session.halt = { session.restoreExpired() }
         if (!session.handshake(openedAt)) return
         val result = session.restore(memory.profile(serial), openedAt, RESTORE_LIMIT_MS)
-        if (result.ok) memory.setNeedsRestore(serial, false)
+        applyRestoreRead(memory, serial, result.readBack, result.ok, System.currentTimeMillis())
     } catch (_: Throwable) {
     } finally {
         for (iface in claimed) {

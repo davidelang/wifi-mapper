@@ -163,6 +163,7 @@ private val MODULE_NOTE = listOf(
     f("fields_read", "bytes", "text"),
     f("fields_written", "bytes", "text"),
     f("read_back", "bytes", "text"),
+    f("read_back_reason", "bytes", "text"),
     f("result", "bytes", "text"),
     f("profile_saved", "u8", "bool"),
     f("needs_restore", "u8", "bool"),
