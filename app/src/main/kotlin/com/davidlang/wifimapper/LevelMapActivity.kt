@@ -1418,13 +1418,14 @@ class LevelMapActivity : Activity() {
         )
     }
 
-    /** Yaw of the picture on the review map. Null when that level has no north. */
+    /** Yaw of the picture on the review map. Null when that drawing has no direction. */
     private fun reviewNorthYaw(level: String): Double? {
         val venue = venueByLevel[level]
         val venueYaw = if (venue != null && venue.hasPlaces()) venueSimByLevel[level]?.radians else null
         val base = baseStretch(lines, level)
-        return openDrawingYaw(
-            levelKnowsNorth(lines, level),
+        return reviewDrawingYaw(
+            lines,
+            level,
             venueYaw,
             base?.sourceRun,
             base?.frameKey,
@@ -1435,9 +1436,11 @@ class LevelMapActivity : Activity() {
     /** Yaw of the beside picture. Its points are already in the north frame, then under the fits. */
     private fun besideNorthYaw(): Double? {
         val level = movingLevelId() ?: return null
-        if (!levelKnowsNorth(movingLines, level)) return null
         val fits = fitsOnLevel(liveMovingFits(), level)
-        return fits.values.firstOrNull { it.isApplied() }?.radians ?: 0.0
+        return besideDrawingYaw(
+            levelKnowsNorth(movingLines, level),
+            fits.values.firstOrNull { it.isApplied() }?.radians,
+        )
     }
 
     private fun displayedSimilarity(): Similarity {

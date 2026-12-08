@@ -853,6 +853,125 @@ class WalkCodecTest {
     }
 
     @Test
+    fun aScanLargerThanTheOldSlotStillStoresRttAndTheClosedLocation() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            val body = "ab".repeat(20_000)
+            val obs = ap("aa:aa:aa:aa:aa:21", -40, 21L).copy(
+                ies = listOf(VendorIe(0, body)),
+                vendor = listOf(VendorIe(221, "cd".repeat(4_000))),
+            )
+            h.recorder.stageScan(clocks(), listOf(obs), null)
+            h.recorder.commitStaged()
+            val committed = h.recorder.recordedLines().first { it.type == "scan" }
+            val full = com.davidlang.walkformat.Bags.packMap(committed.toWalkMap()).size
+            assertTrue(full > 16_384)
+            h.recorder.noteRtt(
+                clocks(),
+                "aa:aa:aa:aa:aa:21",
+                RttFix(
+                    status = "success",
+                    distanceM = 4.5,
+                    distanceStddevM = 0.2,
+                    attempts = 1,
+                    successes = 1,
+                    mc = true,
+                ),
+                null,
+            )
+            val snap = LocationSnapshot(steps = StepSample(1L, 0.0, 0.75, 3.0, 4.0), goodSource = "steps")
+            h.recorder.finishScanWindow(snap, 0.4, 0.15, listOf(ModuleReport("ebyte:0002", 1.25)))
+            assertFalse(h.recorder.walkFull)
+            assertNotNull(h.recorder.openRunId)
+            val merged = h.recorder.recordedLines().first { it.type == "scan" }
+            val hit = merged.bssids!!.single()
+            assertEquals(body, hit.ies!!.single().hex)
+            assertEquals("cd".repeat(4_000), hit.vendor!!.single().hex)
+            assertEquals(4.5, hit.rtt!!.distanceM!!, 0.0)
+            assertEquals("steps", merged.location!!.goodSource)
+            assertEquals(3.0, merged.location!!.steps!!.x, 0.0)
+            assertEquals(0.4, merged.compassHeadingRad!!, 1e-9)
+            assertEquals("ebyte:0002", merged.moduleReports!!.single().address)
+            h.recorder.close()
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reservedScanSlotHoldsAFullRttFill() {
+        val rtt = RttFix(
+            status = "not_available",
+            distanceM = 12.5,
+            distanceStddevM = 0.4,
+            attempts = 3,
+            successes = 2,
+            mc = true,
+            az = true,
+            latitude = 37.0,
+            longitude = -122.0,
+            altitudeM = 10.0,
+            viaBssid = "aa:bb:cc:dd:ee:ff",
+        )
+        val obs = BssidObs(
+            bssid = "aa:bb:cc:dd:ee:ff",
+            rssi = -40,
+            freqMhz = 5180,
+            heardUs = 99L,
+            ssid = "lobby-name-that-stays-off-the-fill",
+            capabilities = "[ESS][WPA2]",
+            ies = listOf(VendorIe(0, "ab".repeat(8_000))),
+            rtt = rtt,
+        ).forScanFill()
+        assertNull(obs.ies)
+        assertNull(obs.ssid)
+        assertEquals("not_available", obs.rtt!!.status)
+        val count = 48
+        val sats = List(80) { i ->
+            GnssSat(
+                svid = i,
+                signalDbhz = 30.0,
+                pseudorangeM = 2.1e7,
+                pseudorangeRateMps = 0.0,
+                receivedSvTimeNs = 1L,
+                receivedSvTimeUncertaintyNs = 2L,
+                state = 0,
+                timeOffsetNs = 0.0,
+                used = true,
+                adrM = 1.0,
+                adrUncertaintyM = 0.1,
+                carrierHz = 1.5e9,
+            )
+        }
+        val line = RecordedLine(
+            seq = 7,
+            type = "scan_fill",
+            device = "device-1",
+            run = "run-1",
+            level = "level-1",
+            clocks = Clocks(1L, 2L),
+            bssids = List(count) { obs },
+            location = LocationSnapshot(
+                steps = StepSample(1L, 0.0, 0.75, 1.0, 2.0),
+                goodSource = "steps",
+                gnss = GnssFix(
+                    timeNanos = 5L,
+                    fullBiasNanos = 9L,
+                    biasNanos = 0.1,
+                    byConstellation = linkedMapOf("gps" to sats),
+                ),
+            ),
+            compassHeadingRad = 0.4,
+            compassUncertaintyRad = 0.15,
+            moduleReports = List(12) { ModuleReport("ebyte:%04x".format(it), 1.5) },
+        )
+        val packed = com.davidlang.walkformat.Bags.packMap(line.toWalkMap()).size
+        assertTrue("packed $packed cap ${WalkSlots.scanCap(count)}", packed <= WalkSlots.scanCap(count))
+    }
+
+    @Test
     fun finishRttKeepsThePublishedScanOnTheLiveSummary() {
         val h = harness()
         try {

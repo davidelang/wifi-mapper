@@ -3100,6 +3100,46 @@ class StretchPlaceTest {
     }
 
     @Test
+    fun reviewNeedleSlashesUnplacedSteps() {
+        val steps = line(
+            1,
+            "scan",
+            location = LocationSnapshot(
+                steps = StepSample(1L, 0.0, 0.75, 2.0, 3.0),
+                goodSource = "steps",
+            ),
+        )
+        assertFalse(levelKnowsNorth(listOf(steps), "L"))
+        assertNull(reviewDrawingYaw(listOf(steps), "L", null, "r", "steps", emptyMap()))
+        assertNull(besideDrawingYaw(false, null))
+        val fits = mapOf(FrameFit("r", "steps") to Similarity(radians = 0.3))
+        assertEquals(0.3, reviewDrawingYaw(listOf(steps), "L", null, "r", "steps", fits)!!, 1e-9)
+        assertEquals(0.3, besideDrawingYaw(false, 0.3)!!, 1e-9)
+        val gps = line(
+            2,
+            "position",
+            location = LocationSnapshot(gpsEastM = 1.0, gpsNorthM = 2.0, goodSource = "gps"),
+        )
+        assertTrue(levelKnowsNorth(listOf(gps), "L"))
+        assertEquals(0.0, reviewDrawingYaw(listOf(gps), "L", null, "r", "gps", emptyMap())!!, 0.0)
+        assertEquals(0.0, besideDrawingYaw(true, null)!!, 0.0)
+        val placed = line(
+            3,
+            "placement",
+            placement = StretchPlacement(1, "steps", GRADE_STRONG, 1.0, 2.0, 1.0),
+        )
+        assertTrue(levelKnowsNorth(listOf(steps, placed), "L"))
+        assertEquals(0.0, reviewDrawingYaw(listOf(steps, placed), "L", null, "r", "steps", emptyMap())!!, 0.0)
+        val lost = line(
+            4,
+            "placement",
+            placement = StretchPlacement(1, "steps", GRADE_UNPLACED, 1.0, 2.0, 1.0),
+        )
+        assertFalse(levelKnowsNorth(listOf(steps, lost), "L"))
+        assertNull(besideDrawingYaw(false, Double.NaN))
+    }
+
+    @Test
     fun openDrawsAStoredPlacementAndSolvesWhenGpsAndPositionAreInTheWalk() {
         val root = File("build/open-from-wm")
         root.deleteRecursively()

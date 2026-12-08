@@ -234,6 +234,15 @@ data class BssidObs(
     val outOfPlan: Boolean? = null,
     val punctBitmap: Int? = null,
 ) {
+    /** Beacon bodies stay on the scan line. The reserved fill carries the RTT. */
+    fun forScanFill(): BssidObs = BssidObs(
+        bssid = bssid,
+        rssi = rssi,
+        freqMhz = freqMhz,
+        heardUs = heardUs,
+        rtt = rtt,
+    )
+
     companion object
 }
 

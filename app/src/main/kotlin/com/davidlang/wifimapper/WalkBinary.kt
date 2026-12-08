@@ -16,8 +16,18 @@ private val TRACK_TYPES = setOf(
 internal object WalkSlots {
     const val SCAN = 1
     const val PLACE = 2
-    const val SCAN_CAP = 16384
+    /** Closed location, compass, and module report. Beacon bodies are not in the fill. */
+    const val SCAN_FIXED = 32768
+    /** One BSSID plus a full RTT object, with margin. */
+    const val SCAN_PER_BSSID = 512
     const val PLACE_CAP = 4096
+    const val SCAN_MAX = 1024 * 1024
+
+    fun scanCap(bssidCount: Int): Int {
+        val count = if (bssidCount < 0) 0 else bssidCount
+        val need = SCAN_FIXED.toLong() + count.toLong() * SCAN_PER_BSSID.toLong()
+        return if (need > SCAN_MAX) SCAN_MAX else need.toInt()
+    }
 }
 
 /** Official `.wm` plus the sibling track. Pending frames stay off disk until [sync]. */

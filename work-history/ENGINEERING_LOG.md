@@ -832,3 +832,8 @@
 
 - An RTT fill now places the scan it closes and puts that window's compass on the live solve.
 - The review needle follows the open drawing, and the recording needle stays a slash until that drawing is north-up.
+
+## 2026-12-08 - review-2 scan slot and review needle
+
+- Review fix for sandbox/plans/scan-file-reopen-20261207-2112-plan.md: the scan slot stores the RTT and the closed window, and information elements stay on the scan line, so a scan the writer already stored does not end the walk. An unplaced step drawing on the review map draws the slash.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

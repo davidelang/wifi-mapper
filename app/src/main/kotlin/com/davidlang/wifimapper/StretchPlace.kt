@@ -361,16 +361,42 @@ internal fun openDrawingYaw(
     return 0.0
 }
 
-/** True when this level has a north: steps, GPS, a north alignment, or a placement yaw. */
+/**
+ * Yaw of the review picture. A fit on the base stretch is that picture's north.
+ * An unplaced step drawing has no direction, so the needle stays the slash.
+ */
+internal fun reviewDrawingYaw(
+    lines: List<RecordedLine>,
+    level: String,
+    venueYaw: Double?,
+    baseRun: String?,
+    baseFrame: String?,
+    fits: Map<FrameFit, Similarity>,
+): Double? {
+    val turned = baseRun != null && baseFrame != null && fits.containsKey(FrameFit(baseRun, baseFrame))
+    return openDrawingYaw(levelKnowsNorth(lines, level) || turned, venueYaw, baseRun, baseFrame, fits)
+}
+
+/** Yaw of the beside picture. An applied fit turns it. Otherwise it is north-up, or the slash. */
+internal fun besideDrawingYaw(knowsNorth: Boolean, fitYaw: Double?): Double? {
+    if (fitYaw != null && fitYaw.isFinite()) return fitYaw
+    if (!knowsNorth) return null
+    return 0.0
+}
+
+/** True when this level's drawing has a north. A step sample by itself does not. */
 internal fun levelKnowsNorth(lines: List<RecordedLine>, level: String): Boolean {
     for (line in lines) {
         if (line.level != level) continue
         val aligned = line.northAlignment?.heading
         if (aligned != null && aligned.isFinite()) return true
-        val yaw = line.placement?.yawRad
-        if (yaw != null && yaw.isFinite()) return true
+        val placement = line.placement
+        if (placement != null) {
+            val yaw = placement.yawRad
+            if (yaw != null && yaw.isFinite()) return true
+            if (placement.grade != GRADE_UNPLACED) return true
+        }
         val loc = line.location ?: continue
-        if (loc.steps != null) return true
         if (loc.gpsEastM != null && loc.gpsNorthM != null) return true
     }
     return false

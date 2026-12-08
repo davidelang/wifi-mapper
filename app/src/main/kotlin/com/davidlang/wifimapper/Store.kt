@@ -621,7 +621,7 @@ class WalkRecorder(
             held.dropped,
         )
         scanWindow = window
-        session?.reserveSlot(WalkSlots.SCAN, written, WalkSlots.SCAN_CAP)
+        session?.reserveSlot(WalkSlots.SCAN, written, WalkSlots.scanCap(held.bssids.size))
         val elapsed = try {
             SystemClock.elapsedRealtime()
         } catch (_: Throwable) {
@@ -947,7 +947,7 @@ class WalkRecorder(
             run = openRunId ?: return,
             level = levelId ?: return,
             clocks = window.clocks,
-            bssids = window.bssids.toList(),
+            bssids = window.bssids.map { it.forScanFill() },
             location = window.location,
             association = window.association,
             cached = window.cached,
