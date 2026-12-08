@@ -60,7 +60,7 @@ enum class StartupRowKind {
     MOBILE_DATA,
 }
 
-/** Run-line `checks`. A null [arcoreInstalled] omits that key. */
+/** Run-line `checks`. A null [arcoreInstalled] or [builtInUwb] omits that key. */
 data class StartupChecks(
     val locationPermission: Boolean,
     val cameraPermission: Boolean,
@@ -72,7 +72,7 @@ data class StartupChecks(
     val bluetoothOn: Boolean,
     val batteryUnrestricted: Boolean,
     val arcoreInstalled: Boolean? = null,
-    val builtInUwb: Boolean = false,
+    val builtInUwb: Boolean? = null,
 ) {
     fun writeInto(o: JSONObject) {
         val checks = JSONObject()
@@ -86,7 +86,7 @@ data class StartupChecks(
         checks.put("bluetooth_on", bluetoothOn)
         checks.put("battery_unrestricted", batteryUnrestricted)
         if (arcoreInstalled != null) checks.put("arcore_installed", arcoreInstalled)
-        checks.put("built_in_uwb", builtInUwb)
+        if (builtInUwb != null) checks.put("built_in_uwb", builtInUwb)
         o.put("checks", checks)
     }
 
@@ -102,7 +102,7 @@ data class StartupChecks(
             bluetoothOn = o.optBoolOrNull("bluetooth_on") ?: false,
             batteryUnrestricted = o.optBoolOrNull("battery_unrestricted") ?: false,
             arcoreInstalled = o.optBoolOrNull("arcore_installed"),
-            builtInUwb = o.optBoolOrNull("built_in_uwb") ?: false,
+            builtInUwb = o.optBoolOrNull("built_in_uwb"),
         )
     }
 }
@@ -148,10 +148,6 @@ fun startupRows(input: StartupCheckInput): List<StartupRowKind> {
     }
     return rows
 }
-
-/** Built-in UWB is the phone feature. [rangingOn] does not change it. */
-@Suppress("UNUSED_PARAMETER")
-internal fun builtInUwbFlag(hasFeature: Boolean, rangingOn: Boolean): Boolean = hasFeature
 
 internal fun builtInUwbSentence(builtInUwb: Boolean): String = if (builtInUwb) {
     S("This phone has built-in UWB.")
@@ -222,10 +218,7 @@ fun readStartupCheckInput(
         ntripEnabled = WalkSettings.ntrip(context).host.isNotBlank(),
         hasMobileData = phoneHasMobileData(context),
         mobileDataAlwaysOn = mobileDataAlwaysOn(context),
-        builtInUwb = builtInUwbFlag(
-            context.packageManager.hasSystemFeature(PackageManager.FEATURE_UWB),
-            WalkSettings.uwbRanging(context),
-        ),
+        builtInUwb = context.packageManager.hasSystemFeature(PackageManager.FEATURE_UWB),
     )
 }
 

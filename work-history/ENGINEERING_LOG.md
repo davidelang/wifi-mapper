@@ -815,3 +815,9 @@
 
 - Review fix for sandbox/plans/ebyte-plug-probe-20261206-0300-plan.md: an attach while a module is open does not assign offered. The open read loop stays on that device, so closePort does not run and permittedKnown does not open the second module while the port is held. The second serial is still probed and saved.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-07 - Probe a second module off the walk thread
+
+- Approved plan: sandbox/plans/ebyte-second-probe-20261207-2112-plan.md
+- Work: a second module that attaches during a walk is probed on its own thread, so the open module keeps ranging while the USB permission dialog is up. If the first module later unplugs, that second serial stays saved and is not opened for the rest of that walk. An old walk with no built-in UWB key stays unknown. A serial read does not start after the reader has stopped.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

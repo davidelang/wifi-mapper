@@ -158,7 +158,7 @@ class WalkCodecTest {
         assertFalse(body.getBoolean("battery_unrestricted"))
         assertFalse(body.getBoolean("arcore_installed"))
         assertTrue(body.getBoolean("built_in_uwb"))
-        val omitted = checks.copy(arcoreInstalled = null)
+        val omitted = checks.copy(arcoreInstalled = null, builtInUwb = null)
         val text = RecordedLine(
             seq = 1,
             type = "run",
@@ -170,7 +170,9 @@ class WalkCodecTest {
         ).text()
         val json = JSONObject(text)
         assertFalse(json.getJSONObject("checks").has("arcore_installed"))
+        assertFalse(json.getJSONObject("checks").has("built_in_uwb"))
         assertNull(RecordedLine.parse(text).runInfo!!.checks!!.arcoreInstalled)
+        assertNull(RecordedLine.parse(text).runInfo!!.checks!!.builtInUwb)
         assertEquals(omitted, RecordedLine.parse(text).runInfo!!.checks)
         val format = fileFormatDoc().readText()
         for (key in listOf(

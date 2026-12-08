@@ -1565,6 +1565,12 @@ internal class EbyteReader(
     private val plugWatch = PlugWatch()
     /** Device names already probed in the window that is open. A detach clears the name. */
     private val plugProbed = HashSet<String>()
+    /**
+     * Serials probed while a module was open.
+     * [permittedKnown] and a later probe in this walk do not open them.
+     * [start] clears them, so the next walk may open a saved permitted serial.
+     */
+    private val ineligibleSerials = HashSet<String>()
     /** Detach generation for a device name, so a replug after the snapshot still counts. */
     private val detachEpoch = HashMap<String, Int>()
     private var usbEpoch = 0
@@ -1591,6 +1597,7 @@ internal class EbyteReader(
     fun start() {
         if (thread != null) return
         stopped = false
+        synchronized(wake) { ineligibleSerials.clear() }
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -1701,7 +1708,11 @@ internal class EbyteReader(
         }
     }
 
-    /** A permitted Ebyte device whose serial is already saved. No plug instruction. A held port stays with the module that is open. */
+    /**
+     * A permitted Ebyte device whose serial is already saved. No plug instruction.
+     * A held port stays with the module that is open.
+     * A serial probed while a module was open stays closed for the rest of this walk.
+     */
     private fun permittedKnown(): UsbDevice? {
         if (connection != null) return null
         val manager = usb ?: return null
@@ -1709,6 +1720,7 @@ internal class EbyteReader(
             if (skipped(device.deviceName)) continue
             if (!manager.hasPermission(device)) continue
             val serial = serialOf(device)
+            if (ineligible(serial)) continue
             if (gate.isKnown(serial)) return device
         }
         return null
@@ -1773,24 +1785,88 @@ internal class EbyteReader(
         return if (stopped) null else chosen
     }
 
-    /** Permission and serial for each arrival not yet probed. Does not open a second port. */
+    /**
+     * Permission and serial for each arrival not yet probed. Does not open a second port.
+     * After the reader has stopped, this does not read a serial and does not request permission.
+     * A serial read while a module is open is saved and stays ineligible until the next walk.
+     */
     private fun probeArrivals(): UsbDevice? {
+        if (stopped) return null
         if (!synchronized(wake) { plugWatch.watching() }) return null
         var chosen: UsbDevice? = null
         for (name in arrivals()) {
+            if (stopped) return chosen
             val fresh = synchronized(wake) { plugProbed.add(name) }
             if (!fresh) continue
+            if (stopped) return chosen
             note("attach", null, "attached")
             val found = ebyteNamed(name) ?: continue
+            if (stopped) return chosen
+            val moduleWasOpen = synchronized(wake) { moduleOpen || connection != null }
             val read = readSerial(found) ?: continue
             val known = gate.isKnown(read)
             gate.remember(read)
             saveKnown()
+            if (moduleWasOpen) markIneligible(read)
             note("decision", read, if (known) "saved" else "identified")
-            val open = serialToOpen(read, chosen != null || connection != null)
+            val open = serialToOpen(
+                read,
+                chosen != null || connection != null || ineligible(read),
+            )
             if (open != null) chosen = found
         }
         return chosen
+    }
+
+    /**
+     * Probes arrivals on this thread while [device] is the open module.
+     * It reads the open module and does not assign [offered].
+     * The open read loop keeps transferring, applying devices, checking anchors,
+     * and accepting ranges while this probe waits on a USB permission dialog.
+     */
+    private fun probeWhileOpen(device: UsbDevice) {
+        while (openHeld(device)) {
+            val pause = try {
+                probeArrivals()
+                false
+            } catch (_: InterruptedException) {
+                return
+            } catch (_: Throwable) {
+                true
+            }
+            if (!waitProbe(device, pause)) return
+        }
+    }
+
+    private fun openHeld(device: UsbDevice): Boolean = synchronized(wake) {
+        !stopped && offered == device && connection != null
+    }
+
+    /** False when this open has ended. A failed probe waits so it cannot spin. */
+    private fun waitProbe(device: UsbDevice, pause: Boolean): Boolean {
+        synchronized(wake) {
+            if (stopped || offered != device || connection == null) return false
+            val pending = !pause &&
+                plugWatch.watching() &&
+                plugWatch.names().any { it !in plugProbed }
+            if (!pending) {
+                try {
+                    wake.wait(200)
+                } catch (_: InterruptedException) {
+                    return false
+                }
+            }
+        }
+        return openHeld(device)
+    }
+
+    private fun markIneligible(serial: String) {
+        if (serial.isEmpty()) return
+        synchronized(wake) { ineligibleSerials += serial }
+    }
+
+    private fun ineligible(serial: String): Boolean = synchronized(wake) {
+        serial in ineligibleSerials
     }
 
     private fun unprobedArrival(): Boolean = synchronized(wake) {
@@ -1834,12 +1910,14 @@ internal class EbyteReader(
      * Null when the serial cannot be read. A saved serial is still returned.
      */
     private fun readSerial(device: UsbDevice): String? {
+        if (stopped) return null
         val manager = usb ?: return null
         val granted = if (manager.hasPermission(device)) {
             true
         } else {
             ensurePermission(device)
         }
+        if (stopped) return null
         val serial = if (granted) serialOf(device) else ""
         note("permission", serial.ifEmpty { null }, if (granted) "granted" else "denied")
         if (!granted) return null
@@ -1874,6 +1952,7 @@ internal class EbyteReader(
 
     private fun ensurePermission(device: UsbDevice): Boolean {
         val manager = usb ?: return false
+        if (stopped) return false
         if (skipped(device.deviceName)) return false
         if (manager.hasPermission(device)) {
             synchronized(wake) { if (asked == device) asked = null }
@@ -1890,7 +1969,13 @@ internal class EbyteReader(
                 }
             }
         }
-        if (start) requestPermission(manager, device)
+        if (start) {
+            if (stopped) {
+                synchronized(wake) { if (asked == device) asked = null }
+                return false
+            }
+            requestPermission(manager, device)
+        }
         val deadline = SystemClock.elapsedRealtime() + 30_000L
         while (!stopped && !manager.hasPermission(device)) {
             val finished = synchronized(wake) {
@@ -2050,19 +2135,28 @@ internal class EbyteReader(
             else if (memory.needsRestore(activeSerial)) onNotice(moduleNeedsRestoreMessage())
             val openId = ++openSerial
             val buf = ByteArray(512)
-            while (!stopped && offered == device && connection != null) {
-                probeArrivals()
-                session.setId = setId
-                if (moduleDevices.applyDevices(session, openedAt, openId, memory, activeSerial)) {
-                    val result = session.lastDetail()
-                    if (result != null) handleConfigure(result)
+            val probe = Thread({ probeWhileOpen(device) }, "uwb-probe")
+            probe.start()
+            try {
+                while (!stopped && offered == device && connection != null) {
+                    session.setId = setId
+                    if (moduleDevices.applyDevices(session, openedAt, openId, memory, activeSerial)) {
+                        val result = session.lastDetail()
+                        if (result != null) handleConfigure(result)
+                    }
+                    val due = anchorWatch?.due(SystemClock.elapsedRealtime())
+                    if (due != null) onNotice(due)
+                    if (stopped || offered != device || connection == null) break
+                    val n = conn.bulkTransfer(ends.inn, buf, buf.size, 200)
+                    if (n <= 0) continue
+                    session.accept(buf.copyOf(n), openedAt)
                 }
-                val due = anchorWatch?.due(SystemClock.elapsedRealtime())
-                if (due != null) onNotice(due)
-                if (stopped || offered != device || connection == null) break
-                val n = conn.bulkTransfer(ends.inn, buf, buf.size, 200)
-                if (n <= 0) continue
-                session.accept(buf.copyOf(n), openedAt)
+            } finally {
+                synchronized(wake) { wake.notifyAll() }
+                try {
+                    probe.join()
+                } catch (_: InterruptedException) {
+                }
             }
             if (stopped && stopOwesRestore(baseLive, resetUnacked)) {
                 markUnackedReset(memory, activeSerial, resetUnacked)

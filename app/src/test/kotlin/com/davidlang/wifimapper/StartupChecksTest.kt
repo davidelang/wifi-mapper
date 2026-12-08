@@ -106,10 +106,6 @@ class StartupChecksTest {
         val present = passing().copy(builtInUwb = true)
         assertTrue(startupRows(present).isEmpty())
         assertFalse(startupScreenShown(startupRows(present).size, runOpen = false, continued = false))
-        assertFalse(builtInUwbFlag(hasFeature = false, rangingOn = true))
-        assertFalse(builtInUwbFlag(hasFeature = false, rangingOn = false))
-        assertTrue(builtInUwbFlag(hasFeature = true, rangingOn = true))
-        assertTrue(builtInUwbFlag(hasFeature = true, rangingOn = false))
         assertEquals(S("This phone has built-in UWB."), builtInUwbSentence(true))
         assertEquals(
             S("This phone has no built-in UWB. Phone-to-phone ranging is unavailable."),
@@ -136,8 +132,32 @@ class StartupChecksTest {
             checks.writeInto(stored)
             val parsed = StartupChecks.parse(stored.getJSONObject("checks"))
             assertEquals(value, parsed.builtInUwb)
+            assertEquals(value, stored.getJSONObject("checks").getBoolean("built_in_uwb"))
             assertEquals(checks, parsed)
         }
+    }
+
+    @Test
+    fun absentBuiltInUwbStaysUnknown() {
+        val checks = StartupChecks(
+            locationPermission = false,
+            cameraPermission = false,
+            bluetoothPermission = false,
+            nearbyWifiPermission = false,
+            activityRecognition = false,
+            locationServices = false,
+            wifiOn = false,
+            bluetoothOn = false,
+            batteryUnrestricted = false,
+        )
+        val stored = org.json.JSONObject()
+        checks.writeInto(stored)
+        val body = stored.getJSONObject("checks")
+        assertFalse(body.has("built_in_uwb"))
+        val parsed = StartupChecks.parse(body)
+        assertNull(parsed.builtInUwb)
+        assertEquals(checks, parsed)
+        assertNull(StartupChecks.parse(org.json.JSONObject()).builtInUwb)
     }
 
     private fun passing() = StartupCheckInput(
