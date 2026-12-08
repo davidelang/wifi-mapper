@@ -21,7 +21,7 @@ data class VenueObservation(
 /**
  * One device position in the venue file.
  * [kind] is surveyed, measured, estimated, or planned. Planned is not an anchor.
- * [members] is the other BSSIDs of one Multiple BSSID beacon, or empty.
+ * [members] is the other firm BSSIDs of this radio, or empty.
  */
 data class VenueEntry(
     val id: String,
@@ -152,10 +152,50 @@ internal fun applySticky(entry: VenueEntry, incoming: VenueEntry, mergeM: Double
     )
 }
 
+private fun firmMacs(entry: VenueEntry): Set<String> {
+    val bssid = realMac(entry.bssid) ?: return emptySet()
+    val out = HashSet<String>()
+    out += bssid
+    for (member in entry.members) realMac(member)?.let { out += it }
+    return out
+}
+
+/**
+ * The entry that already holds this radio takes the incoming firm members.
+ * Two entries that only share one BSSID are left as they are.
+ * After the update, [venueMatchKey] matches the incoming key.
+ */
+private fun alignFirmEntries(entries: List<VenueEntry>, incoming: VenueEntry): List<VenueEntry>? {
+    val want = firmMacs(incoming)
+    if (want.isEmpty()) return null
+    val groups = LinkedHashMap<Set<String>, MutableList<Int>>()
+    entries.forEachIndexed { index, entry ->
+        val set = firmMacs(entry)
+        if (set.isEmpty() || !want.containsAll(set)) return@forEachIndexed
+        groups.getOrPut(set) { ArrayList() }.add(index)
+    }
+    if (groups.isEmpty()) return null
+    val maxima = groups.keys.filter { set ->
+        groups.keys.none { other -> other.size > set.size && other.containsAll(set) }
+    }
+    if (maxima.size != 1) return null
+    val indexes = groups.getValue(maxima[0]).toSet()
+    val key = venueMatchKey(incoming)
+    if (indexes.all { venueMatchKey(entries[it]) == key }) return null
+    val bssid = realMac(incoming.bssid) ?: return null
+    return entries.mapIndexed { index, entry ->
+        if (index in indexes) entry.copy(bssid = bssid, members = incoming.members) else entry
+    }
+}
+
 /** A real position replaces one planned record. A planned row does not sit beside that real position. */
 fun foldVenueEntry(entries: List<VenueEntry>, incoming: VenueEntry, mergeM: Double): VenueFold {
     val key = venueMatchKey(incoming)
     val same = entries.filter { venueMatchKey(it) == key }
+    if (same.isEmpty()) {
+        val aligned = alignFirmEntries(entries, incoming)
+        if (aligned != null) return foldVenueEntry(aligned, incoming, mergeM)
+    }
     if (incoming.kind == "planned" && same.any { it.kind != "planned" }) {
         return VenueFold(entries, sameKindDuplicate(entries))
     }

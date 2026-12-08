@@ -127,8 +127,10 @@ fun spectraOverlap(a: BssidObs, b: BssidObs): Boolean {
 }
 
 /**
- * BSSIDs on one mbssid list, and rows with the same non-empty mld, are one radio.
- * A sequential MAC pattern is not a link. The file is not given a group id.
+ * Firm members are one radio: an mbssid list, a shared non-empty mld, and an rnr
+ * neighbor whose colocated bit is set when that BSSID was heard.
+ * same_ssid and ess_colocated are not links. A sequential MAC pattern is not a link.
+ * The file is not given a group id.
  */
 fun highlightContention(
     drawing: LevelDrawing,
@@ -138,6 +140,7 @@ fun highlightContention(
     ssidFocus: String?,
     hiddenSsids: Set<String>,
     hiddenBssids: Set<String>,
+    ssids: Set<String>? = null,
 ): LevelDrawing {
     val radios = radioIndex(lines)
     val scans = HashMap<SourceSeq, RecordedLine>()
@@ -154,6 +157,7 @@ fun highlightContention(
             ssidFocus,
             hiddenSsids,
             hiddenBssids,
+            ssids,
         ) ?: return@map sample
         val mark = if (hit.close) CONTEND_MARGIN else CONTEND_FLOOR
         sample.copy(colorName = mark, contenders = hit.radios)
@@ -169,6 +173,7 @@ fun contentionOf(
     ssidFocus: String? = null,
     hiddenSsids: Set<String> = emptySet(),
     hiddenBssids: Set<String> = emptySet(),
+    ssids: Set<String>? = null,
 ): ContentionHit? {
     return contentionUsing(
         radioIndex(lines),
@@ -178,6 +183,7 @@ fun contentionOf(
         ssidFocus,
         hiddenSsids,
         hiddenBssids,
+        ssids,
     )
 }
 
@@ -189,6 +195,7 @@ internal fun contentionForObservations(
     ssidFocus: String?,
     hiddenSsids: Set<String>,
     hiddenBssids: Set<String>,
+    ssids: Set<String>? = null,
 ): ContentionHit? {
     return contentionUsing(
         radios,
@@ -198,6 +205,7 @@ internal fun contentionForObservations(
         ssidFocus,
         hiddenSsids,
         hiddenBssids,
+        ssids,
     )
 }
 
@@ -209,8 +217,12 @@ private fun contentionUsing(
     ssidFocus: String?,
     hiddenSsids: Set<String>,
     hiddenBssids: Set<String>,
+    ssids: Set<String>? = null,
 ): ContentionHit? {
-    val focus = ssidFocus?.takeIf { it.isNotEmpty() } ?: return null
+    val focus = when {
+        ssids != null -> ssids.takeIf { it.isNotEmpty() }
+        else -> ssidFocus?.takeIf { it.isNotEmpty() }?.let { setOf(it) }
+    } ?: return null
     data class Presence(
         val key: String,
         val bssid: String,
@@ -244,7 +256,8 @@ private fun contentionUsing(
             val right = present[j]
             if (left.key == right.key) continue
             if (left.rssi < floorDbm || right.rssi < floorDbm) continue
-            if (left.ssid != focus || right.ssid != focus) continue
+            val name = left.ssid
+            if (name.isNullOrEmpty() || name !in focus || name != right.ssid) continue
             if (!pairOverlaps(left.obs, left.spans, right.obs, right.spans)) continue
             pairs += PairHit(i, j)
         }
@@ -1062,10 +1075,12 @@ internal fun radioIndex(lines: List<RecordedLine>): RadioGroups {
         if (left < right) parent[right] = left else parent[left] = right
     }
     val byMld = HashMap<String, MutableList<String>>()
+    val heard = HashSet<String>()
     for (line in lines) {
         for (obs in line.bssids.orEmpty()) {
             val mac = realMac(obs.bssid) ?: continue
             add(mac)
+            heard += mac
             for (profile in obs.mbssid.orEmpty()) {
                 val other = realMac(profile.bssid) ?: continue
                 add(other)
@@ -1077,11 +1092,23 @@ internal fun radioIndex(lines: List<RecordedLine>): RadioGroups {
         if (line.type == "mark") {
             val mac = realMac(line.markBssid) ?: continue
             add(mac)
+            heard += mac
         }
     }
     for (macs in byMld.values) {
         if (macs.isEmpty()) continue
         for (i in 1 until macs.size) union(macs[0], macs[i])
+    }
+    for (line in lines) {
+        for (obs in line.bssids.orEmpty()) {
+            val mac = realMac(obs.bssid) ?: continue
+            for (neighbor in obs.rnr.orEmpty()) {
+                if (neighbor.colocated != true) continue
+                val other = realMac(neighbor.bssid) ?: continue
+                if (other !in heard) continue
+                union(mac, other)
+            }
+        }
     }
     val members = HashMap<String, MutableSet<String>>()
     for (mac in parent.keys) {

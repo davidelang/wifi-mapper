@@ -122,11 +122,13 @@ class WalkUiTest {
         assertEquals(pack(-30), coverageColor(-30))
         assertEquals(pack(-30), coverageColor(-10))
         assertEquals("green", rssiColor(-40))
-        val all = WalkFilter(mode = ShowMode.SSID, ssid = " ").toMapQuery(emptySet(), emptySet(), null)
+        val all = WalkFilter().toMapQuery(emptySet(), emptySet(), null)
         assertEquals(ShowMode.ALL, all.mode)
-        val named = WalkFilter(mode = ShowMode.SSID, ssid = "lobby").toMapQuery(emptySet(), emptySet(), null)
-        assertEquals(ShowMode.SSID, named.mode)
-        assertEquals("lobby", named.ssid)
+        assertTrue(all.ssids.isEmpty())
+        val named = WalkFilter(ssids = setOf("lobby"), bands = setOf("5")).toMapQuery(emptySet(), emptySet(), null)
+        assertEquals(ShowMode.ALL, named.mode)
+        assertEquals(setOf("lobby"), named.ssids)
+        assertEquals(setOf("5"), named.bands)
     }
 
     @Test

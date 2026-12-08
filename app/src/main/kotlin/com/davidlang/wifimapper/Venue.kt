@@ -824,7 +824,8 @@ object VenueFiles {
 /**
  * Radios heard on a marked SSID in [picture]. Positions are the picture's drawn x/y.
  * Two surveyed pins farther apart than [PIN_AGREE_M] omit that radio.
- * Nothing is written into [lines].
+ * [query] does not drop a radio. It still bounds GPS fixes and NFC or QR marks.
+ * Firm members come from [radioIndex]. Nothing is written into [lines].
  */
 fun buildVenue(
     lines: List<RecordedLine>,
@@ -843,47 +844,21 @@ fun buildVenue(
         val name = ssid.trim()
         if (name.isNotEmpty()) marked += name
     }
-    val parent = HashMap<String, String>()
-    fun find(mac: String): String {
-        var at = mac
-        while (parent[at] != at) {
-            val next = parent.getValue(at)
-            parent[at] = parent.getValue(next)
-            at = next
-        }
-        return at
-    }
-    fun union(a: String, b: String) {
-        val ra = find(a)
-        val rb = find(b)
-        if (ra != rb) parent[rb] = ra
-    }
+    val groups = radioIndex(lines)
     data class Heard(val macs: MutableSet<String>, val ssids: LinkedHashSet<String>, var bssid: String)
     val heard = LinkedHashMap<String, Heard>()
     for (line in lines) {
         if (line.type != "scan" || line.level != levelId) continue
-        val utc = line.clocks.utcMs
-        if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
-        if (query.toUtcMs != null && utc > query.toUtcMs) continue
         for (obs in line.bssids.orEmpty()) {
-            if (!passes(obs, query)) continue
             val ssid = obs.ssid?.trim()?.takeIf { it.isNotEmpty() && it in marked } ?: continue
             val mac = realMac(obs.bssid) ?: continue
-            if (mac !in parent) parent[mac] = mac
-            val group = ArrayList<String>()
-            group += mac
-            for (profile in obs.mbssid.orEmpty()) {
-                val other = realMac(profile.bssid) ?: continue
-                if (other == mac) continue
-                if (other !in parent) parent[other] = other
-                union(mac, other)
-                group += other
+            val key = groups.keyOf(mac)
+            val row = heard[key]
+            if (row == null) {
+                heard[key] = Heard(groups.macsOf(mac).toMutableSet(), LinkedHashSet<String>().apply { add(ssid) }, mac)
+            } else {
+                row.ssids += ssid
             }
-            val key = find(mac)
-            val row = heard.getOrPut(key) { Heard(LinkedHashSet(), LinkedHashSet(), mac) }
-            row.macs += mac
-            for (other in group) row.macs += other
-            row.ssids += ssid
         }
     }
     val radios = ArrayList<VenueRadio>()

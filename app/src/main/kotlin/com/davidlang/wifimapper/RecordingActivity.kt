@@ -1770,7 +1770,17 @@ class RecordingActivity : Activity() {
     }
 
     private fun openCriteria() {
-        showFilterSections(this, heard, filterSpan(), walkFilter) { next ->
+        val lines = filterLines()
+        showFilterSections(
+            this,
+            heard,
+            filterSpan(),
+            walkFilter,
+            lines,
+            WalkSettings.walkSpacingM(this),
+            WalkSettings.hiddenSsids(this),
+            WalkSettings.hiddenBssids(this),
+        ) { next ->
             walkFilter = next
             WalkSettings.setLiveContentionTint(this, next.contention)
             val box = findViewById<CheckBox>(R.id.contention_tint)
@@ -1811,13 +1821,15 @@ class RecordingActivity : Activity() {
             nextMapDrawAt = 0L
         }
         val gen = ++mapGen
-        val query = liveQuery()
         val thresholds = WalkSettings.thresholds(this)
         val tintOn = walkFilter.contention
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
+        val spacingM = WalkSettings.walkSpacingM(this)
+        val hiddenSsids = WalkSettings.hiddenSsids(this)
+        val hiddenBssids = WalkSettings.hiddenBssids(this)
         updateLegend(thresholds)
-        if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
+        if (tintOn && walkFilter.ssids.isNotEmpty()) {
             mapLegend.text = contentionLegend()
         }
         mapLevel.text = levelCaption(levelId)
@@ -1845,25 +1857,28 @@ class RecordingActivity : Activity() {
         io.execute {
             try {
                 val drawQuery = walkFilter.toMapQuery(
-                    query.hiddenSsids,
-                    query.hiddenBssids,
+                    hiddenSsids,
+                    hiddenBssids,
                     timeSpan(parsed, levelId),
+                    parsed,
+                    spacingM,
                 )
                 val drawn = drawLevel(parsed, levelId, drawQuery, stored = index)
-                val drawing = if (tintOn && drawQuery.mode == ShowMode.SSID && !drawQuery.ssid.isNullOrEmpty()) {
+                val drawing = if (tintOn && drawQuery.ssids.isNotEmpty()) {
                     highlightContention(
                         drawn,
                         parsed,
                         floorDbm,
                         marginDb,
-                        drawQuery.ssid,
+                        null,
                         drawQuery.hiddenSsids,
                         drawQuery.hiddenBssids,
+                        drawQuery.ssids,
                     )
                 } else {
                     drawn
                 }
-                val names = heardChoices(parsed, query.hiddenSsids, query.hiddenBssids)
+                val names = heardChoices(parsed, hiddenSsids, hiddenBssids)
                 val marker = if (phoneFrame == null) {
                     null
                 } else {
@@ -1971,6 +1986,8 @@ class RecordingActivity : Activity() {
             WalkSettings.hiddenSsids(this),
             WalkSettings.hiddenBssids(this),
             timeSpan(lines, level),
+            lines,
+            WalkSettings.walkSpacingM(this),
         )
         val drawn = try {
             drawLevel(lines, level, query)
@@ -1978,7 +1995,7 @@ class RecordingActivity : Activity() {
             return LevelDrawing.EMPTY
         }
         frozenNorth = recordingCompassYaw(lines, level, placementIndexOf(lines))
-        val tint = walkFilter.contention && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()
+        val tint = walkFilter.contention && query.ssids.isNotEmpty()
         return if (!tint) {
             drawn
         } else {
@@ -1987,9 +2004,10 @@ class RecordingActivity : Activity() {
                 lines,
                 WalkSettings.contentionFloor(this),
                 WalkSettings.contentionMargin(this),
-                query.ssid,
+                null,
                 query.hiddenSsids,
                 query.hiddenBssids,
+                query.ssids,
             )
         }
     }
@@ -2000,9 +2018,8 @@ class RecordingActivity : Activity() {
         updateLegend(thresholds)
         mapLevel.text = levelCaption(app.recorder.levelId)
         if (frozen != null && app.shownRunId != null) {
-            if (walkFilter.contention) {
-                val query = liveQuery()
-                if (query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) mapLegend.text = contentionLegend()
+            if (walkFilter.contention && walkFilter.ssids.isNotEmpty()) {
+                mapLegend.text = contentionLegend()
             }
             mapView.compassHeading = compassScreenHeading(recordingNorthYaw())
             mapView.show(frozen, thresholds, phone = null)
@@ -2098,6 +2115,22 @@ class RecordingActivity : Activity() {
         text.text = sourceText(badge, meters)
     }
 
+    private fun filterLines(): List<RecordedLine> {
+        if (app.recorder.openRunId != null) {
+            return try {
+                app.recorder.drawSnapshot()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        val run = app.shownRunId ?: return emptyList()
+        return try {
+            if (!app.runs.documentExists(run)) emptyList() else app.runs.readRecorded(run)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     private fun filterSpan(): Pair<Long, Long>? {
         val level = app.recorder.levelId ?: return null
         if (app.recorder.openRunId != null) {
@@ -2113,14 +2146,6 @@ class RecordingActivity : Activity() {
         } catch (_: Throwable) {
             null
         }
-    }
-
-    private fun liveQuery(): MapQuery {
-        return walkFilter.toMapQuery(
-            WalkSettings.hiddenSsids(this),
-            WalkSettings.hiddenBssids(this),
-            null,
-        )
     }
 
     private fun updateChoices(next: HeardLists) {

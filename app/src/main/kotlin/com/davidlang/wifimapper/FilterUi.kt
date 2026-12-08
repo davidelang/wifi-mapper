@@ -10,7 +10,6 @@ import android.os.Bundle
 import android.text.InputType
 import android.util.AttributeSet
 import android.view.View
-import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -67,6 +66,10 @@ fun showFilterSections(
     heard: HeardLists,
     span: Pair<Long, Long>?,
     filter: WalkFilter,
+    lines: List<RecordedLine>,
+    spacingM: Double,
+    hiddenSsids: Set<String>,
+    hiddenBssids: Set<String>,
     onApply: (WalkFilter) -> Unit,
 ) {
     val pad = (16 * activity.resources.displayMetrics.density).toInt()
@@ -85,7 +88,7 @@ fun showFilterSections(
             .create()
         layout.addView(sectionButton(activity, S("Signal")) {
             dialog.dismiss()
-            openSignal(activity, heard, filter, onApply) { openList() }
+            openSignal(activity, heard, filter, lines, spacingM, hiddenSsids, hiddenBssids, onApply) { openList() }
         })
         layout.addView(sectionButton(activity, S("Radio")) {
             dialog.dismiss()
@@ -104,82 +107,135 @@ private fun openSignal(
     activity: Activity,
     heard: HeardLists,
     filter: WalkFilter,
+    lines: List<RecordedLine>,
+    spacingM: Double,
+    hiddenSsids: Set<String>,
+    hiddenBssids: Set<String>,
     onApply: (WalkFilter) -> Unit,
     onBack: () -> Unit,
 ) {
     val layout = paddedColumn(activity)
-    val modePick = spinnerOf(activity, listOf(S("All"), S("SSID"), S("BSSID"), S("Band")))
-    modePick.styleSpinnerBox()
-    modePick.setSelection(when (filter.mode) {
-        ShowMode.SSID -> 1
-        ShowMode.BSSID -> 2
-        ShowMode.BAND -> 3
-        else -> 0
-    })
-    val ssidPick = spinnerOf(activity, heard.ssids)
-    ssidPick.styleSpinnerBox()
-    val bssidPick = spinnerOf(activity, heard.radios.map { radioLabel(it) })
-    bssidPick.styleSpinnerBox()
-    val bandPick = spinnerOf(activity, listOf(S("2.4 GHz"), S("5 GHz"), S("6 GHz")))
-    bandPick.styleSpinnerBox()
-    val ssidAt = heard.ssids.indexOf(filter.ssid)
-    if (ssidAt >= 0) ssidPick.setSelection(ssidAt)
-    val bssidAt = heard.radios.indexOfFirst { it.bssid.equals(filter.bssid, ignoreCase = true) }
-    if (bssidAt >= 0) bssidPick.setSelection(bssidAt)
-    bandPick.setSelection(when (filter.band) {
-        "5" -> 1
-        "6" -> 2
-        else -> 0
-    })
+    val catalog = apCatalog(lines, hiddenSsids, hiddenBssids, spacingM)
+    val names = LinkedHashSet<String>()
+    names.addAll(heard.ssids)
+    names.addAll(filter.ssids)
+    val ssidBoxes = ArrayList<CheckBox>()
+    addPicker(activity, layout, S("SSID"), ssidBoxes)
+    for (name in names) {
+        if (name.isBlank()) continue
+        ssidBoxes += check(activity, layout, name, name, name in filter.ssids)
+    }
+    val apBoxes = ArrayList<CheckBox>()
+    addPicker(activity, layout, S("AP"), apBoxes)
+    for (firm in catalog.firms) {
+        val id = firmPickId(firm.key)
+        val rep = firm.radios.firstOrNull { !it.ssid.isNullOrEmpty() } ?: firm.radios.firstOrNull()
+        val base = if (rep == null) firm.key else radioLabel(rep)
+        val title = if (firm.radios.size > 1) S("%1\$s (%2\$d radios)", base, firm.radios.size) else base
+        apBoxes += check(activity, layout, title, id, id in filter.aps)
+        if (firm.radios.isEmpty()) continue
+        val children = LinearLayout(activity)
+        children.orientation = LinearLayout.VERTICAL
+        val childBoxes = ArrayList<CheckBox>()
+        var anyChild = false
+        for (radio in firm.radios) {
+            val mac = realMac(radio.bssid) ?: continue
+            val childId = radioPickId(mac)
+            val picked = childId in filter.aps
+            if (picked) anyChild = true
+            val box = check(activity, children, radioLabel(radio), childId, picked)
+            childBoxes += box
+            apBoxes += box
+        }
+        children.visibility = if (anyChild) View.VISIBLE else View.GONE
+        val expand = Button(activity)
+        expand.text = S("BSSIDs")
+        expand.styleTonal()
+        expand.setOnClickListener {
+            children.visibility = if (children.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        layout.addView(expand)
+        layout.addView(children)
+    }
+    for (guess in catalog.guesses) {
+        val left = catalog.firms.firstOrNull { it.key == guess.leftKey }
+        val right = catalog.firms.firstOrNull { it.key == guess.rightKey }
+        val leftText = firmText(left)
+        val rightText = firmText(right)
+        val pair = S("Guessed %1\$s and %2\$s", leftText, rightText)
+        val label = if (guess.ready) pair else S("%1\$s, not enough data", pair)
+        val box = check(activity, layout, label, guess.id, guess.ready && guess.id in filter.aps)
+        if (!guess.ready) {
+            box.isEnabled = false
+            box.isChecked = false
+        }
+        apBoxes += box
+    }
+    val bandBoxes = ArrayList<CheckBox>()
+    addPicker(activity, layout, S("Band"), bandBoxes)
+    val bandChoices = listOf("2.4" to S("2.4 GHz"), "5" to S("5 GHz"), "6" to S("6 GHz"))
+    for ((band, label) in bandChoices) {
+        bandBoxes += check(activity, layout, label, band, band in filter.bands)
+    }
     val spacing = EditText(activity)
     spacing.styleInputBox()
     spacing.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
     spacing.setText(trimCoverageNumber(WalkSettings.walkSpacingM(activity)))
-    layout.addView(modePick)
-    layout.addView(ssidPick)
-    layout.addView(bssidPick)
-    layout.addView(bandPick)
     layout.addView(captionOf(activity, S("Walk spacing (m)")))
     layout.addView(spacing)
-    fun showPickers() {
-        ssidPick.visibility = if (modePick.selectedItemPosition == 1) View.VISIBLE else View.GONE
-        bssidPick.visibility = if (modePick.selectedItemPosition == 2) View.VISIBLE else View.GONE
-        bandPick.visibility = if (modePick.selectedItemPosition == 3) View.VISIBLE else View.GONE
-    }
-    modePick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-        override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = showPickers()
-        override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-    }
-    showPickers()
-    sectionDialog(activity, S("Signal"), layout, onBack) {
+    val scroll: ScrollView = DialogScroll(activity)
+    scroll.addView(layout)
+    sectionDialog(activity, S("Signal"), scroll, onBack) {
         val meters = spacing.text?.toString()?.trim()?.toDoubleOrNull()
         if (meters != null && meters.isFinite() && meters > 0.0) WalkSettings.setWalkSpacingM(activity, meters)
-        val mode = when (modePick.selectedItemPosition) {
-            1 -> ShowMode.SSID
-            2 -> ShowMode.BSSID
-            3 -> ShowMode.BAND
-            else -> ShowMode.ALL
-        }
-        val ssid = heard.ssids.getOrNull(ssidPick.selectedItemPosition)
-        val bssid = heard.radios.getOrNull(bssidPick.selectedItemPosition)?.bssid
-        val band = when (bandPick.selectedItemPosition) {
-            1 -> "5"
-            2 -> "6"
-            else -> "2.4"
-        }
-        val empty = when (mode) {
-            ShowMode.SSID -> ssid.isNullOrBlank()
-            ShowMode.BSSID -> bssid.isNullOrBlank()
-            ShowMode.BAND -> band.isBlank()
-            else -> false
-        }
         onApply(filter.copy(
-            mode = if (empty) ShowMode.ALL else mode,
-            ssid = if (mode == ShowMode.SSID) ssid else filter.ssid,
-            bssid = if (mode == ShowMode.BSSID) bssid else filter.bssid,
-            band = if (mode == ShowMode.BAND) band else filter.band,
+            ssids = checkedTags(ssidBoxes),
+            aps = checkedTags(apBoxes),
+            bands = checkedTags(bandBoxes),
         ))
     }
+}
+
+private fun firmText(firm: FirmAp?): String {
+    val rep = firm?.radios?.firstOrNull { !it.ssid.isNullOrEmpty() } ?: firm?.radios?.firstOrNull()
+    return if (rep == null) firm?.key ?: "" else radioLabel(rep)
+}
+
+private fun addPicker(activity: Activity, parent: LinearLayout, title: String, boxes: List<CheckBox>) {
+    val row = LinearLayout(activity)
+    row.orientation = LinearLayout.HORIZONTAL
+    val caption = captionOf(activity, title)
+    caption.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    row.addView(caption)
+    val clear = Button(activity)
+    clear.text = S("Clear")
+    clear.styleTonal()
+    clear.setOnClickListener {
+        for (box in boxes) {
+            if (box.isEnabled) box.isChecked = false
+        }
+    }
+    row.addView(clear)
+    parent.addView(row)
+}
+
+private fun check(activity: Activity, parent: LinearLayout, label: String, tag: String, picked: Boolean): CheckBox {
+    val box = CheckBox(activity)
+    box.text = label
+    box.tag = tag
+    box.isChecked = picked
+    parent.addView(box)
+    return box
+}
+
+private fun checkedTags(boxes: List<CheckBox>): Set<String> {
+    val out = LinkedHashSet<String>()
+    for (box in boxes) {
+        if (!box.isEnabled || !box.isChecked) continue
+        val tag = box.tag as? String ?: continue
+        if (tag.isNotEmpty()) out += tag
+    }
+    return out
 }
 
 private fun openRadio(
@@ -366,15 +422,9 @@ private fun captionOf(context: Context, text: String): TextView {
 }
 
 internal fun Bundle.putWalkFilter(filter: WalkFilter) {
-    putString("coverage_mode", when (filter.mode) {
-        ShowMode.SSID -> "ssid"
-        ShowMode.BSSID -> "bssid"
-        ShowMode.BAND -> "band"
-        else -> "all"
-    })
-    putString("coverage_ssid", filter.ssid)
-    putString("coverage_bssid", filter.bssid)
-    putString("coverage_band", filter.band)
+    putStringArrayList("filter_ssids", ArrayList(filter.ssids))
+    putStringArrayList("filter_aps", ArrayList(filter.aps))
+    putStringArrayList("filter_bands", ArrayList(filter.bands))
     putString("filter_channel", filter.channel)
     putStringArrayList("filter_widths", ArrayList(filter.widths))
     putStringArrayList("filter_generations", ArrayList(filter.generations))
@@ -388,15 +438,9 @@ internal fun Bundle.putWalkFilter(filter: WalkFilter) {
 
 internal fun Bundle.readWalkFilter(contentionDefault: Boolean): WalkFilter {
     return WalkFilter(
-        mode = when (getString("coverage_mode")) {
-            "ssid" -> ShowMode.SSID
-            "bssid" -> ShowMode.BSSID
-            "band" -> ShowMode.BAND
-            else -> ShowMode.ALL
-        },
-        ssid = getString("coverage_ssid"),
-        bssid = getString("coverage_bssid"),
-        band = getString("coverage_band"),
+        ssids = getStringArrayList("filter_ssids")?.toSet() ?: emptySet(),
+        aps = getStringArrayList("filter_aps")?.toSet() ?: emptySet(),
+        bands = getStringArrayList("filter_bands")?.toSet() ?: emptySet(),
         channel = getString("filter_channel").orEmpty(),
         widths = getStringArrayList("filter_widths")?.toSet() ?: emptySet(),
         generations = getStringArrayList("filter_generations")?.toSet() ?: emptySet(),

@@ -351,7 +351,16 @@ class LevelMapActivity : Activity() {
         } else {
             heardChoices(lines, hiddenSsids, hiddenBssids)
         }
-        showFilterSections(this, heard, span, walkFilter) { next ->
+        showFilterSections(
+            this,
+            heard,
+            span,
+            walkFilter,
+            mapLines(),
+            WalkSettings.walkSpacingM(this),
+            hiddenSsids,
+            hiddenBssids,
+        ) { next ->
             walkFilter = next
             WalkSettings.setLiveContentionTint(this, next.contention)
             if (ready) onFilterChanged()
@@ -466,7 +475,7 @@ class LevelMapActivity : Activity() {
             CompareMode.DIFFERENCE -> differenceDrawing(plain, otherShared)
             else -> aligned
         }
-        val tintContention = contention && filters.mode == ShowMode.SSID && !filters.ssid.isNullOrEmpty()
+        val tintContention = contention && filters.ssids.isNotEmpty()
         paintLegend(compare, tintContention, placing = false)
         val bitmap = floorBitmap
         val floorOverlay = if (
@@ -529,6 +538,8 @@ class LevelMapActivity : Activity() {
             WalkSettings.hiddenSsids(this),
             WalkSettings.hiddenBssids(this),
             span,
+            mapLines(),
+            WalkSettings.walkSpacingM(this),
         )
     }
 
@@ -782,8 +793,8 @@ class LevelMapActivity : Activity() {
                 if (useStoredMap) stored else null,
             ),
         )
-        val focus = if (filters.mode == ShowMode.SSID) filters.ssid?.takeIf { it.isNotEmpty() } else null
-        val shown = if (!contention || focus == null) {
+        val focus = filters.ssids
+        val shown = if (!contention || focus.isEmpty()) {
             placed
         } else {
             highlightContention(
@@ -791,9 +802,10 @@ class LevelMapActivity : Activity() {
                 source,
                 floorDbm,
                 marginDb,
-                focus,
+                null,
                 filters.hiddenSsids,
                 filters.hiddenBssids,
+                focus,
             )
         }
         return withMappedScans(source, shown, levelId, filters, useStoredMap, stored, contention, floorDbm, marginDb, focus)
@@ -809,7 +821,7 @@ class LevelMapActivity : Activity() {
         contention: Boolean = false,
         floorDbm: Int = CONTENTION_FLOOR_DBM,
         marginDb: Int = CONTENTION_MARGIN_DB,
-        focus: String? = null,
+        focus: Set<String> = emptySet(),
     ): LevelDrawing {
         val handle = when {
             source === lines && mapHandle != 0L -> mapHandle
@@ -833,7 +845,7 @@ class LevelMapActivity : Activity() {
         contention: Boolean = false,
         floorDbm: Int = CONTENTION_FLOOR_DBM,
         marginDb: Int = CONTENTION_MARGIN_DB,
-        focus: String? = null,
+        focus: Set<String> = emptySet(),
     ): List<MapSample> {
         val bytes = com.davidlang.walkformat.Engine.mapPoses(handle, limit) ?: return emptyList()
         val grouped = LinkedHashMap<Int, MutableList<MappedPose>>()
@@ -843,7 +855,7 @@ class LevelMapActivity : Activity() {
             if (query.toUtcMs != null && row.utcMs > query.toUtcMs) continue
             grouped.getOrPut(row.seq) { ArrayList() }.add(row)
         }
-        val radios = if (contention && focus != null) radioIndex(source) else null
+        val radios = if (contention && focus.isNotEmpty()) radioIndex(source) else null
         val out = ArrayList<MapSample>()
         for ((seq, group) in grouped) {
             val head = group[0]
@@ -872,15 +884,16 @@ class LevelMapActivity : Activity() {
                 else -> PlaceFrame.CAMERA
             }
             val unanchored = placement == null || (placement.into ?: INTO_WALK) != INTO_VENUE
-            val hit = if (radios != null && focus != null) {
+            val hit = if (radios != null && focus.isNotEmpty()) {
                 contentionForObservations(
                     radios,
                     observations,
                     floorDbm,
                     marginDb,
-                    focus,
+                    null,
                     query.hiddenSsids,
                     query.hiddenBssids,
+                    focus,
                 )
             } else {
                 null
@@ -1694,16 +1707,13 @@ class LevelMapActivity : Activity() {
     private fun saveBuilding() {
         if (!needRecordingFolder(this)) return
         val level = selectedLevel() ?: return
-        val filters = query()
-        val contention = walkFilter.contention && compareMode() != CompareMode.DIFFERENCE
-        val floorDbm = WalkSettings.contentionFloor(this)
-        val marginDb = WalkSettings.contentionMargin(this)
-        val (plain, _) = openWalk(level, filters, contention, floorDbm, marginDb)
+        val saveQuery = MapQuery(mode = ShowMode.STRONGEST)
+        val (plain, _) = openWalk(level, saveQuery, false, CONTENTION_FLOOR_DBM, CONTENTION_MARGIN_DB)
         val place = WalkSettings.placeSettings(this)
         val built = buildVenue(
             lines,
             level,
-            filters,
+            saveQuery,
             markedSsids.toList(),
             plain,
             gpsLimit(),

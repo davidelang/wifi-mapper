@@ -884,3 +884,9 @@
 - Resume of sandbox/plans/module-status-20261207-2324-plan.md from the saved-module and needs-restore step.
 - A saved permitted module already attached does not show "Plug the module in." needs_restore is set only when a restore read-back misses the profile. A later configure leaves that flag and its sentence in place.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Filter the map by SSID, AP, and band
+
+- Approved plan: sandbox/plans/wifi-map-filters-20261207-2112-plan.md
+- Work: replace the Show spinner with SSID, AP, and Band multi-select pickers. Firm radios stay the AP. A MAC-plus-signal guess is its own AP row. The display filter stops at the map, so recording and saveBuilding keep every radio.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

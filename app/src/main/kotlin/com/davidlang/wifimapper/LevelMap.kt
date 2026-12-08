@@ -27,12 +27,14 @@ data class RssiThresholds(
     val orange: Int = -82,
 )
 
-/** One applied filter. Empty signal choices stay on All when turned into a [MapQuery]. */
+/**
+ * Display choices for the open review. An empty SSID, AP, or band list means any value.
+ * Those lists live in the bundle. They are not a preference.
+ */
 data class WalkFilter(
-    val mode: ShowMode = ShowMode.ALL,
-    val ssid: String? = null,
-    val bssid: String? = null,
-    val band: String? = null,
+    val ssids: Set<String> = emptySet(),
+    val aps: Set<String> = emptySet(),
+    val bands: Set<String> = emptySet(),
     val channel: String = "",
     val widths: Set<String> = emptySet(),
     val generations: Set<String> = emptySet(),
@@ -66,8 +68,9 @@ fun WalkFilter.toMapQuery(
     hiddenSsids: Set<String>,
     hiddenBssids: Set<String>,
     span: Pair<Long, Long>?,
+    lines: List<RecordedLine> = emptyList(),
+    spacingM: Double = 8.0,
 ): MapQuery {
-    val signal = coverageQuery(mode, ssid, bssid, band, hiddenSsids, hiddenBssids)
     val channelText = channel.trim()
     val channels = when {
         channelText.isEmpty() -> emptySet()
@@ -78,7 +81,15 @@ fun WalkFilter.toMapQuery(
     val min = minSamples.trim().toIntOrNull()?.takeIf { it > 0 }
     val low = rssiFrom.trim().toIntOrNull()
     val high = rssiTo.trim().toIntOrNull()
-    return signal.copy(
+    val allowed = if (aps.isEmpty()) {
+        emptySet()
+    } else {
+        val resolved = resolveApBssids(aps, lines, hiddenSsids, hiddenBssids, spacingM)
+        if (resolved.isEmpty()) setOf("\u0000") else resolved
+    }
+    return MapQuery(
+        mode = ShowMode.ALL,
+        bands = bands,
         channels = channels,
         widths = widths,
         generations = generations,
@@ -86,7 +97,11 @@ fun WalkFilter.toMapQuery(
         rssiMax = high,
         fromUtcMs = from,
         toUtcMs = to,
+        hiddenSsids = hiddenSsids,
+        hiddenBssids = hiddenBssids,
         minSamples = min,
+        ssids = ssids,
+        apBssids = allowed,
     )
 }
 
@@ -105,6 +120,8 @@ data class MapQuery(
     val hiddenSsids: Set<String> = emptySet(),
     val hiddenBssids: Set<String> = emptySet(),
     val minSamples: Int? = null,
+    val ssids: Set<String> = emptySet(),
+    val apBssids: Set<String> = emptySet(),
 )
 
 data class HeardAp(
@@ -316,8 +333,7 @@ fun heardChoices(lines: List<RecordedLine>, hiddenSsids: Set<String>, hiddenBssi
 
 /**
  * Path points are fresh positions on [levelId]. A blob is the strongest observation
- * that passes [query] on a scan. SSID mode keeps that SSID on every band unless a band
- * filter is also set. BSSID mode keeps that radio. Strongest mode keeps the loudest
+ * that passes [query] on a scan. Empty SSID, AP, and band lists keep the loudest
  * observation after the other filters. No fresh position adds no sample.
  * [useStoredMap] false keeps the recorded pose so a similarity can move the walk.
  */
@@ -767,11 +783,16 @@ internal fun toHeard(obs: BssidObs) = HeardAp(
 internal fun passes(obs: BssidObs, query: MapQuery): Boolean {
     if (query.mode == ShowMode.NONE) return false
     if (hiddenObs(obs, query.hiddenSsids, query.hiddenBssids)) return false
-    if (query.mode == ShowMode.SSID) {
+    if (query.ssids.isNotEmpty()) {
+        if (obs.ssid !in query.ssids) return false
+    } else if (query.mode == ShowMode.SSID) {
         val want = query.ssid
         if (want.isNullOrEmpty() || obs.ssid != want) return false
     }
-    if (query.mode == ShowMode.BSSID) {
+    if (query.apBssids.isNotEmpty()) {
+        val mac = realMac(obs.bssid) ?: return false
+        if (mac !in query.apBssids) return false
+    } else if (query.mode == ShowMode.BSSID) {
         val want = query.bssid
         if (want.isNullOrEmpty() || !obs.bssid.equals(want, ignoreCase = true)) return false
     }
