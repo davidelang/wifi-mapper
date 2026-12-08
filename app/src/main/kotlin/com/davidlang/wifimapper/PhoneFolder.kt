@@ -83,7 +83,7 @@ object PhoneFolder {
         if (!app.runs.live()) return
         if (app.recorder.openRunId != null) return
         if (prefs(context).getBoolean(MIGRATED, false)) return
-        app.runs.importPrivate(
+        val landed = app.runs.importPrivate(
             File(context.filesDir, "runs"),
             File(context.filesDir, "imports"),
             File(context.filesDir, "venue"),
@@ -91,7 +91,7 @@ object PhoneFolder {
             WalkSettings.walkNameFormat(context),
             ZoneId.systemDefault(),
         )
-        prefs(context).edit().putBoolean(MIGRATED, true).apply()
+        if (landed) prefs(context).edit().putBoolean(MIGRATED, true).apply()
     }
 
     private fun grantedUri(context: Context): Uri? {

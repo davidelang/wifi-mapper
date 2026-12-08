@@ -855,3 +855,8 @@
 
 - Review fix for sandbox/plans/shared-walk-venue-files-20261207-2324-plan.md: the manual describes the run-id index. A combined walk places combined after the levels and before the date, including when the date token is first. A failed level rename puts the index back on the document that is still there, so the run stays in the list.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - review-2 private walk move is retried
+
+- Review fix for sandbox/plans/shared-walk-venue-files-20261207-2324-plan.md: a private walk whose copy fails stays indexed, is copied again on the next attempt, and recording_migrated is set only after every private walk and venue file has landed.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

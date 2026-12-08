@@ -174,4 +174,144 @@ class WalkFolderTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun failedPrivateMoveStaysRetryableUntilTheCopyLands() {
+        val root = TestTemp.create("wifi-folder-migrate")
+        try {
+            val runsDir = File(root, "runs")
+            val importsDir = File(root, "imports")
+            val venueDir = File(root, "venue")
+            val recorded = DirectoryRuns(runsDir)
+            val catalog = LevelCatalog(File(root, "levels.json"))
+            val recorder = WalkRecorder(recorded, catalog, "device-1")
+            recorder.nameZone = zone
+            recorder.nameFormat = WalkNameFormat.DEFAULT
+            val atrium = recorder.createLevel("Atrium")
+            assertTrue(recorder.start(atrium, RunInfo(model = "Pixel", venueName = "Lobby"), clocks))
+            val recordedId = recorder.openRunId!!
+            recorder.close()
+            val named = recorded.file(recordedId)
+            val privateWalk = File(runsDir, "$recordedId.wm")
+            assertTrue(named.renameTo(privateWalk))
+            val namedTrack = trackFileFor(named)
+            val privateTrack = File(runsDir, "$recordedId.track")
+            if (namedTrack.isFile) assertTrue(namedTrack.renameTo(privateTrack))
+            val annex = recorder.createLevel("Annex")
+            assertTrue(recorder.start(annex, RunInfo(venueName = "Hall"), clocks))
+            val importedId = recorder.openRunId!!
+            recorder.close()
+            assertTrue(importsDir.mkdirs())
+            val brought = File(importsDir, "brought.wm")
+            recorded.file(importedId).copyTo(brought)
+            val broughtTrack = trackFileFor(recorded.file(importedId))
+            if (broughtTrack.isFile) broughtTrack.copyTo(File(importsDir, "brought.track"))
+            assertTrue(recorded.file(importedId).delete())
+            if (broughtTrack.exists()) assertTrue(broughtTrack.delete())
+            assertTrue(venueDir.mkdirs())
+            val venueJson = """{"id":"hall"}"""
+            File(venueDir, "place.json").writeText(venueJson)
+            File(importsDir, "names.json").writeText("""{"brought.wm":"Custom title"}""")
+            val walkBytes = privateWalk.readBytes()
+            val importBytes = brought.readBytes()
+            val facts = factsOf(readWalkBytes(walkBytes, null))
+            assertTrue(facts != null)
+            val expectedWm = uniqueWalkName(
+                walkFileBase(
+                    WalkNameFormat.DEFAULT,
+                    facts!!.venue,
+                    facts.levels,
+                    localWalkStamp(facts.startedMs, zone),
+                    facts.device,
+                    combined = false,
+                ),
+                emptySet(),
+            )
+            assertFalse(expectedWm == "$recordedId.wm")
+
+            val publicDir = File(root, "public")
+            val dropping = DropBytes(FileFolder(publicDir)) { name ->
+                val lower = name.lowercase()
+                lower.endsWith(".wm") || lower.endsWith(".json")
+            }
+            val namesFile = File(importsDir, "names.json")
+            fun migrate(runs: DirectoryRuns): Boolean {
+                return runs.importPrivate(
+                    runsDir,
+                    importsDir,
+                    venueDir,
+                    namesFile,
+                    WalkNameFormat.DEFAULT,
+                    zone,
+                )
+            }
+            val first = DirectoryRuns(File(root, "first"))
+            first.bind(dropping, publicDir)
+            assertFalse(migrate(first))
+            assertTrue(privateWalk.isFile)
+            assertTrue(brought.isFile)
+            assertTrue(File(venueDir, "place.json").isFile)
+            val indexed = File(publicDir, "walk-index.json").readText()
+            assertTrue(indexed.contains(recordedId))
+            assertTrue(indexed.contains(importedId))
+            assertTrue(indexed.contains(expectedWm))
+            assertTrue(indexed.contains("brought.wm"))
+            assertTrue(indexed.contains("Custom title"))
+            assertFalse(indexed.contains("file:brought.wm"))
+            assertFalse(first.listed().any { it.first == recordedId || it.first == importedId })
+
+            val second = DirectoryRuns(File(root, "second"))
+            second.bind(DropBytes(FileFolder(publicDir)) { name ->
+                val lower = name.lowercase()
+                lower.endsWith(".wm") || lower.endsWith(".json")
+            }, publicDir)
+            assertFalse(migrate(second))
+            assertTrue(privateWalk.isFile)
+            assertTrue(brought.isFile)
+            assertTrue(File(venueDir, "place.json").isFile)
+            val still = File(publicDir, "walk-index.json").readText()
+            assertTrue(still.contains(expectedWm))
+            assertTrue(still.contains("brought.wm"))
+            assertFalse(still.contains("file:brought.wm"))
+
+            val done = DirectoryRuns(File(root, "done"))
+            done.bind(FileFolder(publicDir), publicDir)
+            assertTrue(migrate(done))
+            assertFalse(privateWalk.exists())
+            assertFalse(brought.exists())
+            assertFalse(File(venueDir, "place.json").exists())
+            assertFalse(namesFile.exists())
+            val publicWalk = File(publicDir, expectedWm)
+            val publicImport = File(publicDir, "brought.wm")
+            assertTrue(walkBytes.contentEquals(publicWalk.readBytes()))
+            assertTrue(importBytes.contentEquals(publicImport.readBytes()))
+            assertEquals(venueJson, File(publicDir, "venue/place.json").readText())
+            assertEquals(expectedWm, done.row(recordedId)!!.file)
+            assertEquals("brought.wm", done.row(importedId)!!.file)
+            assertEquals("Custom title", done.row(importedId)!!.title)
+            assertEquals(recordedId, factsOf(done.readRecorded(recordedId))!!.runId)
+            assertEquals(importedId, factsOf(done.readRecorded(importedId))!!.runId)
+            val keys = done.listed().map { it.first }
+            assertTrue(keys.contains(recordedId))
+            assertTrue(keys.contains(importedId))
+            assertFalse(keys.any { it.startsWith("file:") })
+            assertTrue(migrate(done))
+            assertFalse(File(publicDir, expectedWm.removeSuffix(".wm") + "_2.wm").exists())
+            assertTrue(walkBytes.contentEquals(publicWalk.readBytes()))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+}
+
+private class DropBytes(
+    private val inner: FolderIo,
+    private val block: (String) -> Boolean,
+) : FolderIo by inner {
+    override fun writeBytes(name: String, bytes: ByteArray) {
+        if (block(name)) return
+        inner.writeBytes(name, bytes)
+    }
+
+    override fun subdir(name: String): FolderIo = DropBytes(inner.subdir(name), block)
 }

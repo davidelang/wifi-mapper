@@ -282,6 +282,7 @@ class DirectoryRuns(
         return store.list(".wm").map { store.file(it) }.sortedBy { it.name }
     }
 
+    /** False when a private file is still unread. The caller retries and does not mark the move done. */
     fun importPrivate(
         runsDir: File,
         importsDir: File,
@@ -289,14 +290,15 @@ class DirectoryRuns(
         namesFile: File,
         format: WalkNameFormat,
         zone: ZoneId,
-    ) {
-        if (!live()) return
+    ): Boolean {
+        if (!live()) return false
         val names = readNameMap(namesFile)
         val rows = index.all().toMutableMap()
         val moves = ArrayList<PrivateMove>()
         val taken = HashSet<String>()
         taken.addAll(rows.values.map { it.file })
         taken.addAll(store.list(".wm"))
+        var changed = false
         for (file in wmFiles(runsDir)) {
             val bytes = try {
                 file.readBytes()
@@ -308,7 +310,12 @@ class DirectoryRuns(
             } catch (_: Exception) {
                 null
             } ?: continue
-            if (rows.containsKey(facts.runId)) continue
+            val existing = rows[facts.runId]
+            if (existing != null && !existing.keepName) {
+                moves.add(moveFor(file, existing.file))
+                continue
+            }
+            if (existing != null) continue
             val base = if (isUuidFileName(file.name)) {
                 walkFileBase(format, facts.venue, facts.levels, localWalkStamp(facts.startedMs, zone), facts.device, combined = false)
             } else {
@@ -317,8 +324,8 @@ class DirectoryRuns(
             val name = uniqueWalkName(base, taken)
             taken.add(name)
             rows[facts.runId] = rowFor(facts.runId, name, facts, keepName = false, title = null, format = format)
-            val track = trackSibling(file)
-            moves.add(PrivateMove(file, name, if (track.isFile) track else null, trackNameOf(name)))
+            changed = true
+            moves.add(moveFor(file, name))
         }
         for (file in wmFiles(importsDir)) {
             val bytes = try {
@@ -331,34 +338,42 @@ class DirectoryRuns(
             } catch (_: Exception) {
                 null
             }
-            val id = facts?.runId?.takeIf { it.isNotEmpty() && !rows.containsKey(it) } ?: "file:${file.name}"
+            val fileId = "file:${file.name}"
+            val runId = facts?.runId?.takeIf { it.isNotEmpty() }
+            val existingId = when {
+                rows.containsKey(fileId) -> fileId
+                runId != null && rows[runId]?.keepName == true -> runId
+                else -> null
+            }
+            if (existingId != null) {
+                moves.add(moveFor(file, rows.getValue(existingId).file))
+                continue
+            }
+            val id = runId?.takeIf { !rows.containsKey(it) } ?: fileId
             if (rows.containsKey(id)) continue
             val name = uniqueWalkName(file.name.removeSuffix(".wm"), taken)
             taken.add(name)
             val title = names[file.name]
             rows[id] = rowFor(id, name, facts, keepName = true, title = title, format = format)
-            val track = trackSibling(file)
-            moves.add(PrivateMove(file, name, if (track.isFile) track else null, trackNameOf(name)))
+            changed = true
+            moves.add(moveFor(file, name))
         }
-        index.replace(rows)
-        index.save()
+        if (changed) index.replace(rows)
+        // The index names each document before it is copied. A miss stays private and is tried again.
+        if (changed || moves.isNotEmpty()) index.save()
+        var landed = true
         for (move in moves) {
-            if (!store.exists(move.dest)) store.writeBytes(move.dest, move.src.readBytes())
-            if (store.exists(move.dest)) move.src.delete()
-            val track = move.track
-            if (track != null) {
-                if (!store.exists(move.trackDest)) store.writeBytes(move.trackDest, track.readBytes())
-                if (store.exists(move.trackDest)) track.delete()
-            }
+            if (!landMove(move)) landed = false
         }
         val venue = store.subdir("venue")
         val jsons = venueDir.listFiles() ?: emptyArray()
         for (json in jsons) {
             if (!json.isFile || !json.name.endsWith(".json")) continue
-            if (!venue.exists(json.name)) venue.writeBytes(json.name, json.readBytes())
-            if (venue.exists(json.name)) json.delete()
+            if (!landFile(venue, json, json.name) || !removePrivate(json)) landed = false
         }
+        if (!landed) return false
         namesFile.delete()
+        return true
     }
 
     fun storeCombined(lines: List<RecordedLine>, format: WalkNameFormat, zone: ZoneId, title: String?): File {
@@ -452,6 +467,50 @@ class DirectoryRuns(
             keepName = keepName,
             startedMs = facts?.startedMs ?: 0L,
         )
+    }
+
+    private fun moveFor(file: File, dest: String): PrivateMove {
+        val track = trackSibling(file)
+        return PrivateMove(file, dest, if (track.isFile) track else null, trackNameOf(dest))
+    }
+
+    private fun landMove(move: PrivateMove): Boolean {
+        if (!landFile(store, move.src, move.dest)) return false
+        val track = move.track
+        if (track != null && !landFile(store, track, move.trackDest)) return false
+        if (!removePrivate(move.src)) return false
+        if (track != null && !removePrivate(track)) return false
+        return true
+    }
+
+    private fun landFile(io: FolderIo, src: File, destName: String): Boolean {
+        val bytes = try {
+            src.readBytes()
+        } catch (_: Exception) {
+            return false
+        }
+        if (sameBytes(io, destName, bytes)) return true
+        return try {
+            io.writeBytes(destName, bytes)
+            sameBytes(io, destName, bytes)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun sameBytes(io: FolderIo, name: String, bytes: ByteArray): Boolean {
+        if (!io.exists(name)) return false
+        return try {
+            io.readBytes(name).contentEquals(bytes)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun removePrivate(file: File): Boolean {
+        if (!file.exists()) return true
+        file.delete()
+        return !file.exists()
     }
 }
 
