@@ -868,7 +868,7 @@ class EbyteModuleTest {
     }
 
     @Test
-    fun aStopAfterResetIsSentAndBeforeOkNeedsRestore() {
+    fun aStopAfterResetIsSentOwesRestoreAndAMissedReadBackDoesNotSetTheFlag() {
         var cut = false
         val port = TimedPort(
             queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500) +
@@ -892,13 +892,14 @@ class EbyteModuleTest {
         assertTrue(stopOwesRestore(baseLive = true, resetSent = false))
         assertFalse(stopOwesRestore(baseLive = false, resetSent = false))
         val memory = MapMemory()
-        markUnackedReset(memory, "usb-1", true)
-        assertTrue(memory.needsRestore("usb-1"))
-        val untouched = MapMemory()
-        markUnackedReset(untouched, "usb-1", false)
-        assertFalse(untouched.needsRestore("usb-1"))
-        markUnackedReset(untouched, "", true)
-        assertFalse(untouched.anyNeedsRestore())
+        noteStopRecord(memory, "usb-1", StopRestore.MISSED, nowMs = 40L)
+        assertFalse(memory.needsRestore("usb-1"))
+        assertNull(memory.baseAtMs("usb-1"))
+        val already = MapMemory()
+        rememberBecameBase(already, "usb-1", ok = true, resetDone = false, nowMs = 10L)
+        noteStopRecord(already, "usb-1", StopRestore.MISSED, nowMs = 40L)
+        assertTrue(already.needsRestore("usb-1"))
+        assertEquals(10L, already.baseAtMs("usb-1"))
 
         val early = TimedPort(queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500))
         val earlySession = ModuleSession(early, {}, nowMs = { early.now })
@@ -1514,12 +1515,6 @@ class EbyteModuleTest {
         assertNull(memory.baseAtMs("usb-2"))
         assertEquals(profile, memory.profile("usb-2"))
         assertEquals(RestoreAge.ABSENT, restoreAge(memory, "usb-2", 5_000L))
-        val flagged = MapMemory()
-        markUnackedReset(flagged, "usb-9", true, nowMs = 40L)
-        assertTrue(flagged.needsRestore("usb-9"))
-        assertEquals(40L, flagged.baseAtMs("usb-9"))
-        markUnackedReset(flagged, "usb-9", true, nowMs = 90L)
-        assertEquals(40L, flagged.baseAtMs("usb-9"))
     }
 
     @Test
@@ -1670,6 +1665,83 @@ class EbyteModuleTest {
         line.waiting(PlugPrompt.OPEN_FAILED, unknownAlready = false)
         assertTrue(line.dismiss())
         assertEquals(modulePlugMessage(), line.text())
+    }
+
+    @Test
+    fun aFinishedResetLeavesTheOldTargetsAndDropsTheAnchorWatch() {
+        val line = ModuleLineState()
+        line.opened()
+        line.ranging(listOf("0022"))
+        line.fail(moduleNoAnchorMessage())
+        var watch: AnchorWatch? = AnchorWatch(listOf("0022"), deadlineMs = 0L)
+        val missed = ConfigureResult(
+            ok = false,
+            refused = false,
+            readBackReason = READ_BACK_NO_AT_MODE,
+            resetDone = true,
+            label = "failed",
+            anchors = listOf("0022"),
+        )
+        val missedShown = applyConfigureDisplay(line, missed, nowMs = 10_000L)
+        if (missedShown.replaceWatch) watch = missedShown.watch
+        val missedDue = watch?.due(10_000L)
+        if (missedDue != null) line.fail(missedDue)
+        assertNull(watch)
+        assertFalse(line.text().contains("uwb0022"))
+        assertFalse(line.text().contains(moduleNoAnchorMessage()))
+        assertFalse(line.text().contains(moduleMismatchMessage()))
+        assertTrue(line.text().contains(moduleOpenedText()))
+
+        line.ranging(listOf("0022"))
+        line.fail(moduleNoAnchorMessage())
+        watch = AnchorWatch(listOf("0022"), deadlineMs = 0L)
+        val differ = ConfigureResult(
+            ok = false,
+            refused = false,
+            readBack = StoredModule(ModuleRole.BASE, List(5) { "0002" }, 5, 80, "0001"),
+            readBackReason = READ_BACK_DIFFER,
+            resetDone = true,
+            label = "mismatch",
+            anchors = listOf("0033"),
+        )
+        val differShown = applyConfigureDisplay(line, differ, nowMs = 20_000L)
+        if (differShown.replaceWatch) watch = differShown.watch
+        val differDue = watch?.due(20_000L)
+        if (differDue != null) line.fail(differDue)
+        assertNull(watch)
+        assertTrue(line.text().contains(moduleMismatchMessage()))
+        assertTrue(line.text().contains(moduleOpenedText()))
+        assertFalse(line.text().contains("uwb0022"))
+        assertFalse(line.text().contains("uwb0033"))
+        assertFalse(line.text().contains(moduleNoAnchorMessage()))
+
+        val previous = AnchorWatch(listOf("0022"), deadlineMs = 50_000L)
+        line.ranging(listOf("0022"))
+        val refused = ConfigureResult(
+            ok = false,
+            refused = true,
+            reason = WalkRefuse.NONE,
+            label = "none",
+        )
+        val kept = applyConfigureDisplay(line, refused, nowMs = 1_000L)
+        assertFalse(kept.replaceWatch)
+        assertNull(previous.due(1_000L))
+        assertTrue(line.text().contains(moduleNoneMessage()))
+        assertTrue(line.text().contains("uwb0022"))
+
+        val written = ConfigureResult(
+            ok = true,
+            refused = false,
+            label = "written",
+            anchors = listOf("0033"),
+        )
+        val next = applyConfigureDisplay(line, written, nowMs = 2_000L)
+        assertTrue(next.replaceWatch)
+        assertNotNull(next.watch)
+        assertEquals(moduleRangingText(listOf("0033")), line.text())
+        assertFalse(line.text().contains(moduleNoneMessage()))
+        assertNull(next.watch!!.due(2_000L + ANCHOR_WAIT_MS - 1L))
+        assertEquals(moduleNoAnchorMessage(), next.watch!!.due(2_000L + ANCHOR_WAIT_MS))
     }
 
     @Test

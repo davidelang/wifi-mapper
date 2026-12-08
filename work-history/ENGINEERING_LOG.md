@@ -873,3 +873,8 @@
 - Approved plan: sandbox/plans/module-status-20261207-2324-plan.md
 - Work: give the Ebyte module its own line under built-in UWB, driven by reader state, and store the read-back or why it failed. Warn only when a read-back shows the settings are wrong. A missed read-back does not set needs_restore.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Module line leaves ranging when a later reset is not confirmed
+
+- Review fix for sandbox/plans/module-status-20261207-2324-plan.md: a configure whose reset finished no longer stays on the old ranging targets, and the old anchor watch cannot replace the new failure. An unacked AT+RESET does not set needs_restore; a missed restore read-back leaves that flag unchanged.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

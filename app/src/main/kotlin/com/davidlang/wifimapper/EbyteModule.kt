@@ -1204,6 +1204,41 @@ internal fun noticeFor(result: ConfigureResult): String? {
 }
 
 /**
+ * The anchor watch to store after one configure, and whether it replaces the one already running.
+ * A finished reset replaces that watch, including with none, so the old no-anchor sentence
+ * cannot replace this result.
+ */
+internal data class ConfigureDisplay(
+    val watch: AnchorWatch?,
+    val replaceWatch: Boolean,
+)
+
+/**
+ * A configure whose reset finished is not still ranging the previous targets.
+ * A null read-back adds no failure. A real reason stays on the line.
+ * A configure that did not reset leaves the previous ranging line and watch.
+ */
+internal fun applyConfigureDisplay(
+    line: ModuleLineState,
+    result: ConfigureResult,
+    nowMs: Long,
+): ConfigureDisplay {
+    if (result.ok) {
+        line.ranging(result.anchors)
+        return ConfigureDisplay(
+            AnchorWatch(result.anchors, nowMs + ANCHOR_WAIT_MS),
+            replaceWatch = true,
+        )
+    }
+    if (result.resetDone) {
+        line.opened()
+        line.clearFailure(moduleNoAnchorMessage())
+    }
+    noticeFor(result)?.let { line.fail(it) }
+    return ConfigureDisplay(null, replaceWatch = result.resetDone)
+}
+
+/**
  * The read-back text when one happened, and the reason when it did not or the settings differ.
  * A matching read-back has text and no reason. A miss has a reason and no text.
  */
@@ -1811,22 +1846,12 @@ internal class ModuleDevices {
 
 /**
  * Stop restores when this open made the module a base, or when `AT+RESET` was written and
- * `+OK` was not read. `baseLive` is not required for that second case. An unacknowledged
- * reset stores the needs-restore flag before that restore runs; the restore result updates it.
+ * `+OK` was not read. `baseLive` is not required for that second case.
+ * That reset does not set needs-restore. The restore read-back sets the flag only when
+ * the settings differ. A missed read-back leaves the flag unchanged.
  */
 internal fun stopOwesRestore(baseLive: Boolean, resetSent: Boolean): Boolean =
     baseLive || resetSent
-
-internal fun markUnackedReset(
-    memory: ModuleMemory,
-    serial: String,
-    resetSent: Boolean,
-    nowMs: Long = System.currentTimeMillis(),
-) {
-    if (!resetSent || serial.isEmpty()) return
-    if (memory.baseAtMs(serial) == null) memory.noteBecameBase(serial, nowMs)
-    else memory.setNeedsRestore(serial, true)
-}
 
 /**
  * Stop result for one serial.
@@ -2573,7 +2598,6 @@ internal class EbyteReader(
                 }
             }
             if (stopped && stopOwesRestore(baseLive, resetUnacked)) {
-                markUnackedReset(memory, activeSerial, resetUnacked)
                 if (connection != null) {
                     restoring = true
                     val result = session.restore(memory.profile(activeSerial), openedAt, RESTORE_LIMIT_MS)
@@ -2639,12 +2663,8 @@ internal class EbyteReader(
                 if (!result.ok && result.readBack != null) line.setNeedsRestore(true)
             }
         }
-        if (result.ok) {
-            line.ranging(result.anchors)
-            anchorWatch = AnchorWatch(result.anchors, SystemClock.elapsedRealtime() + ANCHOR_WAIT_MS)
-        } else {
-            noticeFor(result)?.let { line.fail(it) }
-        }
+        val shown = applyConfigureDisplay(line, result, SystemClock.elapsedRealtime())
+        if (shown.replaceWatch) anchorWatch = shown.watch
         publishLine()
     }
 
