@@ -44,6 +44,43 @@ class WalkFolderTest {
     }
 
     @Test
+    fun combinedFollowsLevelsAndPrecedesTheDate() {
+        val levels = listOf("id" to "Atrium")
+        val stamp = "2023-11-14_2213"
+        val dateFirst = WalkNameFormat.parse("time,venue,levels")
+        assertEquals(
+            "2023-11-14_2213_Lobby_Atrium",
+            walkFileBase(dateFirst, "Lobby", levels, stamp, null, combined = false),
+        )
+        assertEquals(
+            "Lobby_Atrium_combined_2023-11-14_2213",
+            walkFileBase(dateFirst, "Lobby", levels, stamp, null, combined = true),
+        )
+        assertEquals(
+            "Pixel_Lobby_Atrium_combined_2023-11-14_2213",
+            walkFileBase(
+                WalkNameFormat.parse("device,time,venue,levels"),
+                "Lobby",
+                levels,
+                stamp,
+                "Pixel",
+                combined = true,
+            ),
+        )
+        assertEquals(
+            "Lobby_Atrium_Pixel_combined_2023-11-14_2213",
+            walkFileBase(
+                WalkNameFormat.parse("venue,levels,device,time"),
+                "Lobby",
+                levels,
+                stamp,
+                "Pixel",
+                combined = true,
+            ),
+        )
+    }
+
+    @Test
     fun recordedWalkKeepsRunIdBehindTheIndex() {
         val root = TestTemp.create("wifi-folder")
         try {
@@ -102,6 +139,37 @@ class WalkFolderTest {
             assertEquals(listOf("z", second, first), sortWalkItems(items, WalkListOrder.LOCATION).map { it.key })
             assertEquals(listOf("z", second, first), sortWalkItems(items, WalkListOrder.DATE).map { it.key })
             assertEquals(listOf(first, second, "z"), sortWalkItems(items, WalkListOrder.TITLE).map { it.key })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedLevelRenameKeepsTheIndexedDocument() {
+        val root = TestTemp.create("wifi-folder-rename")
+        try {
+            val runs = DirectoryRuns(File(root, "runs"))
+            val catalog = LevelCatalog(File(root, "levels.json"))
+            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder.nameZone = zone
+            recorder.nameFormat = WalkNameFormat.DEFAULT
+            val level = recorder.createLevel("Atrium")
+            assertTrue(recorder.start(level, RunInfo(model = "Pixel", venueName = "Lobby"), clocks))
+            val id = recorder.openRunId!!
+            val named = runs.file(id)
+            assertEquals("Lobby_Atrium_2023-11-14_2213.wm", named.name)
+            val blocked = File(root, "runs/Lobby_Atrium+Roof_2023-11-14_2213.wm")
+            assertTrue(blocked.mkdir())
+            val roof = recorder.createLevel("Roof")
+            recorder.chooseLevel(roof, false, clocks, "Roof")
+            recorder.close()
+            assertEquals("Lobby_Atrium_2023-11-14_2213.wm", runs.file(id).name)
+            assertTrue(named.isFile)
+            assertTrue(runs.listed().any { it.first == id })
+            val index = File(root, "runs/walk-index.json").readText()
+            assertTrue(index.contains("Lobby_Atrium_2023-11-14_2213.wm"))
+            assertFalse(index.contains("Lobby_Atrium+Roof_2023-11-14_2213.wm"))
+            assertTrue(blocked.delete())
         } finally {
             root.deleteRecursively()
         }

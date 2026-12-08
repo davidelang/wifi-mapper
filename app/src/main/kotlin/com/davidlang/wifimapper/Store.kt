@@ -164,13 +164,28 @@ class DirectoryRuns(
             row.combined,
         )
         val name = if (stemMatches(row.file, base)) row.file else uniqueWalkName(base, takenNames(), row.file)
-        val next = row.copy(file = name, levels = group, levelCount = levels.size)
-        index.put(runId, next)
+        val kept = row.copy(levels = group, levelCount = levels.size)
+        if (name == row.file) {
+            index.put(runId, kept)
+            index.save()
+            return
+        }
+        // The index names the document before the rename. A failed rename puts it back on the file that is still there.
+        index.put(runId, kept.copy(file = name))
         index.save()
-        if (name != row.file) {
-            store.rename(row.file, name)
-            val oldTrack = trackNameOf(row.file)
-            if (store.exists(oldTrack)) store.rename(oldTrack, trackNameOf(name))
+        if (!store.rename(row.file, name)) {
+            index.put(runId, kept)
+            index.save()
+            return
+        }
+        val oldTrack = trackNameOf(row.file)
+        if (store.exists(oldTrack) && !store.rename(oldTrack, trackNameOf(name))) {
+            index.put(runId, kept)
+            index.save()
+            if (!store.rename(name, row.file)) {
+                index.put(runId, kept.copy(file = name))
+                index.save()
+            }
         }
     }
 

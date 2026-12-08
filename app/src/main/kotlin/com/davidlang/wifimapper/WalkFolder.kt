@@ -81,20 +81,42 @@ fun walkFileBase(
     combined: Boolean,
 ): String {
     val parts = ArrayList<String>()
+    var levelsAt = -1
     var timeAt = -1
+    var dateAdded = false
     for (token in format.tokens) {
         when (token) {
             WalkNameToken.VENUE -> venue?.let { walkToken(it) }?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
-            WalkNameToken.LEVELS -> levelsPart(levels).takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+            WalkNameToken.LEVELS -> levelsPart(levels).takeIf { it.isNotEmpty() }?.let {
+                levelsAt = parts.size
+                parts.add(it)
+            }
             WalkNameToken.TIME -> {
                 timeAt = parts.size
-                walkToken(stamp).takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+                walkToken(stamp).takeIf { it.isNotEmpty() }?.let {
+                    parts.add(it)
+                    dateAdded = true
+                }
             }
             WalkNameToken.DEVICE -> device?.let { walkToken(it) }?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
         }
     }
     if (combined) {
-        val at = if (timeAt >= 0) timeAt else parts.size
+        var levelsIdx = levelsAt
+        var timeIdx = timeAt
+        // The date token can sit before the levels. Combined still follows the levels and precedes the date.
+        if (dateAdded && levelsIdx >= 0 && timeIdx < levelsIdx) {
+            val date = parts.removeAt(timeIdx)
+            levelsIdx -= 1
+            parts.add(levelsIdx + 1, date)
+            timeIdx = levelsIdx + 1
+        }
+        val at = when {
+            levelsIdx >= 0 && timeIdx > levelsIdx -> timeIdx
+            timeIdx >= 0 -> timeIdx
+            levelsIdx >= 0 -> levelsIdx + 1
+            else -> parts.size
+        }
         parts.add(at, "combined")
     }
     val joined = parts.joinToString("_")
