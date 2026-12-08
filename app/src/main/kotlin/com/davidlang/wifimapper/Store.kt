@@ -839,7 +839,10 @@ class WalkRecorder(
         return trailAt(trail, level, timeUs, useStoredMap = false)?.snapshot
     }
 
-    /** Compass heading and its spread for samples inside the scan window. A single sample has no spread. */
+    /**
+     * Compass heading and its spread for samples inside the scan window.
+     * No sample omits both. One sample, and a steady window, store a spread of 0.
+     */
     @Synchronized
     fun compassInWindow(startUs: Long, endUs: Long): Pair<Double?, Double?> {
         val samples = ArrayList<Double>()
@@ -847,7 +850,7 @@ class WalkRecorder(
             if (us in startUs..endUs) samples += value
         }
         if (samples.isEmpty()) return null to null
-        return circularMeanRadians(samples) to headingSpread(samples)
+        return circularMeanRadians(samples) to (headingSpread(samples) ?: 0.0)
     }
 
     /** One report per non-anchor address heard in the window. The distance is the median. */

@@ -837,3 +837,10 @@
 
 - Review fix for sandbox/plans/scan-file-reopen-20261207-2112-plan.md: the scan slot stores the RTT and the closed window, and information elements stay on the scan line, so a scan the writer already stored does not end the walk. An unplaced step drawing on the review map draws the slash.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Map needle yaw and a compass spread of 0
+
+- Resume of sandbox/plans/scan-file-reopen-20261207-2112-plan.md from the map-needle and compass-spread step.
+- Each map needle uses the yaw of the drawing that map is showing, including compare OTHER and each beside picture's base stretch.
+- A compass spread of 0 is stored and used. choose_direction weights the compass with the other directions even when they already agree.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

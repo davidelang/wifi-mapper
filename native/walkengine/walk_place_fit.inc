@@ -238,7 +238,7 @@ static D measured_compass(const vector<Line> &lines, const Ref &key, double *sig
         auto placed = place_sample(line);
         if (!placed || placed->key != key.frame) continue;
         if (!line.compass_heading.ok || !line.compass_uncertainty.ok) continue;
-        if (!(line.compass_uncertainty.v > 0)) continue;
+        if (!is_finite(line.compass_uncertainty.v) || line.compass_uncertainty.v < 0) continue;
         double sigma = std::max(line.compass_uncertainty.v, 1e-3);
         double w = 1.0 / (sigma * sigma);
         x += w * std::cos(line.compass_heading.v);
@@ -273,16 +273,14 @@ static DirChoice choose_direction(const vector<Reading> &readings, D compass, do
         choice.chosen = true;
         return choice;
     }
-    vector<Reading> disagree;
-    for (const Reading &r : readings) {
-        if (ang_diff(r.yaw, compass.v) > limit) disagree.push_back(r);
-    }
-    if (disagree.empty()) {
+    // No other direction: the compass stands, and the file omits a yaw that is that compass.
+    if (readings.empty()) {
         choice.chosen = true;
         return choice;
     }
+    // Weight the compass with every other reading, including ones already inside the disagree limit.
     double sigma = compass_sigma;
-    if (!(sigma > 0)) sigma = 1.0 / std::max(compass_q, 0.25);
+    if (!is_finite(sigma) || sigma < 0) sigma = 1.0 / std::max(compass_q, 0.25);
     if (sigma < 1e-3) sigma = 1e-3;
     double x = std::cos(compass.v) / (sigma * sigma);
     double y = std::sin(compass.v) / (sigma * sigma);
@@ -999,7 +997,9 @@ static Place fit_constraints(const Ref &key, const vector<Line> &members, const 
         for (const Constraint &row : kept) {
             if (row.gps && !row.stop) moving += 1;
         }
-        Place place = base_place(key, grade, xy.first, xy.second, scale, listed_seqs(kept), choice.yaw, field, spread, stop);
+        D stored_yaw = choice.yaw;
+        if (stored_yaw.ok && compass.ok && ang_diff(stored_yaw.v, compass.v) <= 1e-6) stored_yaw = D::no();
+        Place place = base_place(key, grade, xy.first, xy.second, scale, listed_seqs(kept), stored_yaw, field, spread, stop);
         place.residual = gps_residual.ok ? gps_residual : other_residual;
         place.rejected_scale = rejected_scale;
         if (choice.rejected) place.compass_rejected = true;

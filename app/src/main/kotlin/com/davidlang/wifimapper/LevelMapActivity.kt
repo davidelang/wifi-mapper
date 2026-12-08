@@ -489,8 +489,11 @@ class LevelMapActivity : Activity() {
             null
         }
         otherMap.visibility = if (compare == CompareMode.BESIDE) View.VISIBLE else View.GONE
-        map.compassHeading = compassScreenHeading(reviewNorthYaw(level))
-        otherMap.compassHeading = compassScreenHeading(besideNorthYaw())
+        val otherYaw = besideNorthYaw()
+        map.compassHeading = compassScreenHeading(
+            reviewMapNeedleYaw(compare == CompareMode.OTHER, reviewNorthYaw(level), otherYaw),
+        )
+        otherMap.compassHeading = compassScreenHeading(otherYaw)
         map.show(
             shown,
             thresholds,
@@ -1433,13 +1436,16 @@ class LevelMapActivity : Activity() {
         )
     }
 
-    /** Yaw of the beside picture. Its points are already in the north frame, then under the fits. */
+    /** Yaw of the beside picture. The moving walk's base stretch is that picture's north. */
     private fun besideNorthYaw(): Double? {
         val level = movingLevelId() ?: return null
-        val fits = fitsOnLevel(liveMovingFits(), level)
+        val base = baseStretch(movingLines, level)
         return besideDrawingYaw(
-            levelKnowsNorth(movingLines, level),
-            fits.values.firstOrNull { it.isApplied() }?.radians,
+            movingLines,
+            level,
+            base?.sourceRun,
+            base?.frameKey,
+            fitsOnLevel(liveMovingFits(), level),
         )
     }
 

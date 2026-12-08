@@ -3111,10 +3111,10 @@ class StretchPlaceTest {
         )
         assertFalse(levelKnowsNorth(listOf(steps), "L"))
         assertNull(reviewDrawingYaw(listOf(steps), "L", null, "r", "steps", emptyMap()))
-        assertNull(besideDrawingYaw(false, null))
+        assertNull(besideDrawingYaw(listOf(steps), "L", "r", "steps", emptyMap()))
         val fits = mapOf(FrameFit("r", "steps") to Similarity(radians = 0.3))
         assertEquals(0.3, reviewDrawingYaw(listOf(steps), "L", null, "r", "steps", fits)!!, 1e-9)
-        assertEquals(0.3, besideDrawingYaw(false, 0.3)!!, 1e-9)
+        assertEquals(0.3, besideDrawingYaw(listOf(steps), "L", "r", "steps", fits)!!, 1e-9)
         val gps = line(
             2,
             "position",
@@ -3122,7 +3122,7 @@ class StretchPlaceTest {
         )
         assertTrue(levelKnowsNorth(listOf(gps), "L"))
         assertEquals(0.0, reviewDrawingYaw(listOf(gps), "L", null, "r", "gps", emptyMap())!!, 0.0)
-        assertEquals(0.0, besideDrawingYaw(true, null)!!, 0.0)
+        assertEquals(0.0, besideDrawingYaw(listOf(gps), "L", "r", "gps", emptyMap())!!, 0.0)
         val placed = line(
             3,
             "placement",
@@ -3136,7 +3136,106 @@ class StretchPlaceTest {
             placement = StretchPlacement(1, "steps", GRADE_UNPLACED, 1.0, 2.0, 1.0),
         )
         assertFalse(levelKnowsNorth(listOf(steps, lost), "L"))
-        assertNull(besideDrawingYaw(false, Double.NaN))
+        assertNull(besideDrawingYaw(listOf(steps), "L", "r", "steps", mapOf(FrameFit("r", "steps") to Similarity(radians = Double.NaN))))
+    }
+
+    @Test
+    fun eachMapNeedleUsesThatDrawingsBaseStretch() {
+        val steps = line(
+            1,
+            "scan",
+            location = LocationSnapshot(
+                steps = StepSample(1L, 0.0, 0.75, 2.0, 3.0),
+                goodSource = "steps",
+            ),
+        )
+        val rotatedFirst = linkedMapOf(
+            FrameFit("r", "ar:1") to Similarity(radians = 1.2),
+            FrameFit("r", "steps") to Similarity(),
+        )
+        assertEquals(0.0, besideDrawingYaw(listOf(steps), "L", "r", "steps", rotatedFirst)!!, 0.0)
+        val gps = line(
+            2,
+            "position",
+            location = LocationSnapshot(gpsEastM = 1.0, gpsNorthM = 2.0, goodSource = "gps"),
+        )
+        assertEquals(
+            0.0,
+            besideDrawingYaw(listOf(gps), "L", "r", "gps", mapOf(FrameFit("r", "ar:1") to Similarity(radians = 1.2)))!!,
+            0.0,
+        )
+        assertEquals(1.1, reviewMapNeedleYaw(true, 0.2, 1.1)!!, 0.0)
+        assertEquals(0.2, reviewMapNeedleYaw(false, 0.2, 1.1)!!, 0.0)
+        assertNull(reviewMapNeedleYaw(true, 0.2, null))
+    }
+
+    @Test
+    fun agreeingDirectionsAreWeightedWithTheCompass() {
+        val angle = Math.toRadians(10.0)
+        fun at(seq: Int, x: Double) = pose(
+            seq,
+            1,
+            x,
+            0.0,
+            east = x * cos(angle),
+            north = x * sin(angle),
+            accuracy = 3.0,
+        )
+        val placement = solve(listOf(northAlignLine(1, 1, 0.0), at(2, 0.0), at(3, 20.0))).single().placement
+        val yaw = checkNotNull(placement.yawRad)
+        assertTrue("yaw $yaw", yaw > Math.toRadians(2.0))
+        assertTrue("yaw $yaw", yaw < angle)
+        assertNull(placement.compassRejected)
+        assertNull(placement.rejectReason)
+    }
+
+    @Test
+    fun aCompassSpreadOfZeroIsUsed() {
+        val angle = Math.toRadians(10.0)
+        fun at(seq: Int, x: Double) = pose(
+            seq,
+            1,
+            x,
+            0.0,
+            east = x * cos(angle),
+            north = x * sin(angle),
+            accuracy = 3.0,
+        )
+        val scan = line(
+            6,
+            "scan",
+            location = LocationSnapshot(
+                arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                goodSource = "arcore",
+            ),
+        ).copy(compassHeadingRad = angle, compassUncertaintyRad = 0.0)
+        val placement = solve(listOf(northAlignLine(1, 1, 0.0), at(2, 0.0), at(3, 20.0), scan)).single().placement
+        val yaw = checkNotNull(placement.yawRad)
+        assertEquals(angle, yaw, 0.005)
+        assertNull(placement.compassRejected)
+        assertNull(placement.rejectReason)
+    }
+
+    @Test
+    fun aSteadyHeadingWindowStoresSpreadZero() {
+        val root = TestTemp.create("compass-spread")
+        try {
+            val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+            val level = recorder.createLevel(null)
+            recorder.start(level, RunInfo(), Clocks(1, 1))
+            assertNull(recorder.compassInWindow(0, 10_000).first)
+            recorder.addHeading(Clocks(2, 2_000), 0.4, 0.0)
+            val one = recorder.compassInWindow(0, 10_000)
+            assertEquals(0.4, one.first!!, 1e-9)
+            assertEquals(0.0, one.second!!, 0.0)
+            recorder.addHeading(Clocks(3, 3_000), 0.4, 0.0)
+            val steady = recorder.compassInWindow(0, 10_000)
+            assertEquals(0.4, steady.first!!, 1e-9)
+            assertEquals(0.0, steady.second!!, 0.0)
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

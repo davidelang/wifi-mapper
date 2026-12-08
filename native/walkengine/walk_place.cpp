@@ -478,7 +478,11 @@ static Line line_from_val(const Val *m, const char *type_override) {
     if (line.type == "scan" || line.type == "scan_fill") {
         line.compass_heading = getd(m, "compass_heading_rad");
         line.compass_uncertainty = getd(m, "compass_uncertainty_rad");
-        if (line.compass_uncertainty.ok && !(line.compass_uncertainty.v > 0)) line.compass_uncertainty = D::no();
+        // A spread of 0 is a real uncertainty. heading_accuracy_rad of 0 is not this value.
+        if (line.compass_uncertainty.ok &&
+            (!is_finite(line.compass_uncertainty.v) || line.compass_uncertainty.v < 0)) {
+            line.compass_uncertainty = D::no();
+        }
     }
     return line;
 }

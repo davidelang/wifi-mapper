@@ -356,7 +356,7 @@ internal fun openDrawingYaw(
     if (venueYaw != null) return if (venueYaw.isFinite()) venueYaw else null
     if (baseRun != null && baseFrame != null) {
         val fit = fits[FrameFit(baseRun, baseFrame)]
-        if (fit != null) return fit.radians
+        if (fit != null) return if (fit.radians.isFinite()) fit.radians else null
     }
     return 0.0
 }
@@ -377,11 +377,21 @@ internal fun reviewDrawingYaw(
     return openDrawingYaw(levelKnowsNorth(lines, level) || turned, venueYaw, baseRun, baseFrame, fits)
 }
 
-/** Yaw of the beside picture. An applied fit turns it. Otherwise it is north-up, or the slash. */
-internal fun besideDrawingYaw(knowsNorth: Boolean, fitYaw: Double?): Double? {
-    if (fitYaw != null && fitYaw.isFinite()) return fitYaw
-    if (!knowsNorth) return null
-    return 0.0
+/**
+ * Yaw of the beside picture. The fit on that drawing's base stretch is its north.
+ * A fit on another stretch moves that stretch and does not turn the picture.
+ */
+internal fun besideDrawingYaw(
+    lines: List<RecordedLine>,
+    level: String,
+    baseRun: String?,
+    baseFrame: String?,
+    fits: Map<FrameFit, Similarity>,
+): Double? = reviewDrawingYaw(lines, level, null, baseRun, baseFrame, fits)
+
+/** OTHER shows the other walk. Every other compare mode shows the open drawing. */
+internal fun reviewMapNeedleYaw(showingOther: Boolean, openYaw: Double?, otherYaw: Double?): Double? {
+    return if (showingOther) otherYaw else openYaw
 }
 
 /** True when this level's drawing has a north. A step sample by itself does not. */
