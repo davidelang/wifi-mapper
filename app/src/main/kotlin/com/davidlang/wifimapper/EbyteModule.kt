@@ -273,13 +273,16 @@ internal const val READ_BACK_DIFFER = "differ"
 /**
  * The module line under built-in UWB. Map, GPS, and scan notes are not inputs.
  * A failure stays until the condition clears or [dismiss] removes it.
- * Needs-restore stays until a later read-back shows the module restored.
+ * Needs-restore stays until a later restore read-back shows the module restored.
+ * No plug sentence is shown until [waiting] asks for one.
  */
 internal class ModuleLineState {
     private val lock = Any()
     private var generation = 0
     private var phase = ModulePhase.WAITING
     private var prompt = PlugPrompt.PLUG
+    /** False until [waiting]. A saved module already attached never asks, so the plug sentence stays off. */
+    private var plugAsked = false
     private var targets: List<String> = emptyList()
     private var failure: String? = null
     private var skipped = false
@@ -292,6 +295,7 @@ internal class ModuleLineState {
     fun waiting(prompt: PlugPrompt, unknownAlready: Boolean) = synchronized(lock) {
         phase = ModulePhase.WAITING
         this.prompt = prompt
+        plugAsked = true
         targets = emptyList()
         skipped = unknownAlready && prompt != PlugPrompt.OPEN_FAILED
         if (prompt == PlugPrompt.OPEN_FAILED) failure = null
@@ -387,7 +391,8 @@ internal class ModuleLineState {
             skipped && phase == ModulePhase.WAITING -> moduleSkippedMessage()
             phase == ModulePhase.RANGING -> moduleRangingText(targets)
             phase == ModulePhase.OPENED -> moduleOpenedText()
-            else -> plugPromptText(prompt)
+            plugAsked -> plugPromptText(prompt)
+            else -> ""
         }
         if (!failure.isNullOrEmpty()) {
             for (part in failure!!.split("\n")) {
@@ -399,6 +404,21 @@ internal class ModuleLineState {
         if (phaseLine.isNotBlank() && phaseLine !in lines) lines += phaseLine
         return lines.joinToString("\n")
     }
+}
+
+/**
+ * Walk start. A saved permitted module that is already attached is not told to plug in.
+ * Needs-restore, when set, stays on the line. A later configure does not clear it.
+ */
+internal fun showModuleLineAtStart(
+    line: ModuleLineState,
+    savedPermittedAttached: Boolean,
+    unknownAlready: Boolean,
+    needsRestore: Boolean,
+) {
+    line.setNeedsRestore(needsRestore)
+    if (savedPermittedAttached) return
+    line.waiting(PlugPrompt.PLUG, unknownAlready)
 }
 
 /** How long the plug-in instruction watches for a new Ebyte device. */
@@ -928,7 +948,7 @@ internal interface ModuleMemory {
     fun anyNeedsRestore(): Boolean
     /** Wall-clock millis when this serial became the base, or null when none is stored. */
     fun baseAtMs(serial: String): Long?
-    /** The module is the base: the needs-restore flag and the time, in one write. */
+    /** A restore read-back missed the profile and no base time is stored yet: the flag and the time, in one write. */
     fun noteBecameBase(serial: String, atMs: Long)
     fun clearRecord(serial: String)
     fun recordSerials(): List<String>
@@ -1072,7 +1092,11 @@ internal fun dropAgedRecords(
     return dropped
 }
 
-/** Written when configure sees `ok` or `resetDone`. The tag profile is already saved. */
+/**
+ * A finished configure does not set needs_restore and does not clear it.
+ * The base time starts when a restore read-back misses the profile, not here.
+ */
+@Suppress("UNUSED_PARAMETER")
 internal fun rememberBecameBase(
     memory: ModuleMemory,
     serial: String,
@@ -1081,7 +1105,6 @@ internal fun rememberBecameBase(
     nowMs: Long,
 ) {
     if (serial.isEmpty() || (!ok && !resetDone)) return
-    memory.noteBecameBase(serial, nowMs)
 }
 
 /**
@@ -1236,6 +1259,20 @@ internal fun applyConfigureDisplay(
     }
     noticeFor(result)?.let { line.fail(it) }
     return ConfigureDisplay(null, replaceWatch = result.resetDone)
+}
+
+/**
+ * What a configure writes on the restore record: nothing about needs_restore.
+ * A read-back on this result is the walk read-back. It does not set the flag
+ * and it does not clear a flag a restore read-back already set.
+ */
+internal fun applyConfigureRecord(
+    memory: ModuleMemory,
+    serial: String,
+    result: ConfigureResult,
+    nowMs: Long,
+) {
+    rememberBecameBase(memory, serial, result.ok, result.resetDone, nowMs)
 }
 
 /**
@@ -2009,8 +2046,12 @@ internal class EbyteReader(
         for (device in usb?.deviceList?.values.orEmpty()) offer(device)
         val aged = moduleTakeAgedNotice(context)
         if (aged != null) line.addFailure(aged)
-        line.setNeedsRestore(memory.anyNeedsRestore())
-        if (permittedKnown() == null) line.waiting(PlugPrompt.PLUG, unknownAlreadyPresent())
+        showModuleLineAtStart(
+            line,
+            savedPermittedAttached = permittedKnown() != null,
+            unknownAlready = unknownAlreadyPresent(),
+            needsRestore = memory.anyNeedsRestore(),
+        )
         publishLine()
         val worker = Thread({ loop() }, "uwb-module")
         thread = worker
@@ -2651,18 +2692,8 @@ internal class EbyteReader(
         if (result.askOwnAddress) onAsk()
         resetUnacked = result.resetSent
         if (result.ok || result.resetDone) baseLive = true
-        val observed = result.readBack ?: if (result.ok) result.read else null
-        if (observed != null) {
-            val profile = memory.profile(activeSerial)
-            val restored = profile != null && sameStored(observed, restoreTarget(observed, profile))
-            if (restored) {
-                memory.setNeedsRestore(activeSerial, false)
-                line.setNeedsRestore(memory.anyNeedsRestore())
-            } else if (result.ok || result.resetDone) {
-                rememberBecameBase(memory, activeSerial, result.ok, result.resetDone, System.currentTimeMillis())
-                if (!result.ok && result.readBack != null) line.setNeedsRestore(true)
-            }
-        }
+        applyConfigureRecord(memory, activeSerial, result, System.currentTimeMillis())
+        line.setNeedsRestore(memory.anyNeedsRestore())
         val shown = applyConfigureDisplay(line, result, SystemClock.elapsedRealtime())
         if (shown.replaceWatch) anchorWatch = shown.watch
         publishLine()

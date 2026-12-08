@@ -878,3 +878,9 @@
 
 - Review fix for sandbox/plans/module-status-20261207-2324-plan.md: a configure whose reset finished no longer stays on the old ranging targets, and the old anchor watch cannot replace the new failure. An unacked AT+RESET does not set needs_restore; a missed restore read-back leaves that flag unchanged.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Saved module skips the plug line
+
+- Resume of sandbox/plans/module-status-20261207-2324-plan.md from the saved-module and needs-restore step.
+- A saved permitted module already attached does not show "Plug the module in." needs_restore is set only when a restore read-back misses the profile. A later configure leaves that flag and its sentence in place.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
