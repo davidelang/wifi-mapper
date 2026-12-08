@@ -77,6 +77,35 @@ class ApFilterTest {
     }
 
     @Test
+    fun aColocatedPairSavedAsTwoRadiosUpdatesThatPair() {
+        val a = radioEntry("a", "aa:aa:aa:aa:aa:01").copy(
+            observations = listOf(VenueObservation(1.0, 2.0, null, 1.0, null, 1L, "from-a")),
+            ssids = listOf("lobby"),
+        )
+        val b = radioEntry("b", "bb:bb:bb:bb:bb:02").copy(
+            observations = listOf(VenueObservation(8.0, 9.0, null, 1.0, null, 2L, "from-b")),
+            ssids = listOf("guest"),
+        )
+        val other = radioEntry("c", "cc:cc:cc:cc:cc:03")
+        val incoming = radioEntry("new", "aa:aa:aa:aa:aa:01", listOf("bb:bb:bb:bb:bb:02"))
+        val updated = foldVenueEntry(listOf(a, b, other), incoming, 0.3)
+        assertEquals(2, updated.entries.size)
+        assertEquals("a", updated.entries[0].id)
+        assertEquals(venueMatchKey(incoming), venueMatchKey(updated.entries[0]))
+        assertTrue(updated.entries[0].observations.any { it.source == "from-a" })
+        assertTrue(updated.entries[0].observations.any { it.source == "from-b" })
+        assertEquals(listOf("lobby", "guest"), updated.entries[0].ssids)
+        assertEquals("c", updated.entries[1].id)
+        val sharedLeft = radioEntry("left", "aa:aa:aa:aa:aa:01", listOf("bb:bb:bb:bb:bb:02"))
+        val sharedRight = radioEntry("right", "aa:aa:aa:aa:aa:01", listOf("cc:cc:cc:cc:cc:03"))
+        val wider = radioEntry("wider", "aa:aa:aa:aa:aa:01", listOf("bb:bb:bb:bb:bb:02", "cc:cc:cc:cc:cc:03"))
+        val kept = foldVenueEntry(listOf(sharedLeft, sharedRight), wider, 0.3)
+        assertEquals(3, kept.entries.size)
+        assertEquals(venueMatchKey(sharedLeft), venueMatchKey(kept.entries[0]))
+        assertEquals(venueMatchKey(sharedRight), venueMatchKey(kept.entries[1]))
+    }
+
+    @Test
     fun saveKeepsARadioTheDisplayFilterWouldHide() {
         val host = "aa:aa:aa:aa:aa:01"
         val named = "bb:bb:bb:bb:bb:02"

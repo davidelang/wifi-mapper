@@ -890,3 +890,8 @@
 - Approved plan: sandbox/plans/wifi-map-filters-20261207-2112-plan.md
 - Work: replace the Show spinner with SSID, AP, and Band multi-select pickers. Firm radios stay the AP. A MAC-plus-signal guess is its own AP row. The display filter stops at the map, so recording and saveBuilding keep every radio.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Live map keeps firm radios and an RNR pair updates the stored entry
+
+- Review fix for sandbox/plans/wifi-map-filters-20261207-2112-plan.md: a colocated pair already saved as two radios becomes that one venue entry, and an open recording's map filter still sees mbssid, mld, rnr, and ap_name.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

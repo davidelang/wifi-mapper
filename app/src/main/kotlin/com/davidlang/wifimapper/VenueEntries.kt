@@ -162,7 +162,8 @@ private fun firmMacs(entry: VenueEntry): Set<String> {
 
 /**
  * The entry that already holds this radio takes the incoming firm members.
- * Two entries that only share one BSSID are left as they are.
+ * Stored radios that share no BSSID, each a subset of the incoming set, become that one entry.
+ * Two entries that share a BSSID are left as they are.
  * After the update, [venueMatchKey] matches the incoming key.
  */
 private fun alignFirmEntries(entries: List<VenueEntry>, incoming: VenueEntry): List<VenueEntry>? {
@@ -178,7 +179,11 @@ private fun alignFirmEntries(entries: List<VenueEntry>, incoming: VenueEntry): L
     val maxima = groups.keys.filter { set ->
         groups.keys.none { other -> other.size > set.size && other.containsAll(set) }
     }
-    if (maxima.size != 1) return null
+    if (maxima.isEmpty()) return null
+    if (maxima.size > 1) {
+        if (!disjointFirmSets(maxima)) return null
+        return collapseDisjointFirmEntries(entries, groups, maxima, incoming)
+    }
     val indexes = groups.getValue(maxima[0]).toSet()
     val key = venueMatchKey(incoming)
     if (indexes.all { venueMatchKey(entries[it]) == key }) return null
@@ -186,6 +191,59 @@ private fun alignFirmEntries(entries: List<VenueEntry>, incoming: VenueEntry): L
     return entries.mapIndexed { index, entry ->
         if (index in indexes) entry.copy(bssid = bssid, members = incoming.members) else entry
     }
+}
+
+/** True when no two sets name the same BSSID. */
+private fun disjointFirmSets(sets: List<Set<String>>): Boolean {
+    for (i in sets.indices) {
+        for (j in i + 1 until sets.size) {
+            if (sets[i].any { it in sets[j] }) return false
+        }
+    }
+    return true
+}
+
+/**
+ * Separate stored radios that this firm set now joins.
+ * One entry keeps the sightings. The other stored radios are removed.
+ */
+private fun collapseDisjointFirmEntries(
+    entries: List<VenueEntry>,
+    groups: Map<Set<String>, MutableList<Int>>,
+    maxima: List<Set<String>>,
+    incoming: VenueEntry,
+): List<VenueEntry>? {
+    val bssid = realMac(incoming.bssid) ?: return null
+    val indexes = maxima.flatMap { groups.getValue(it) }
+    if (indexes.isEmpty()) return null
+    val keep = indexes.minWith(compareBy<Int> { entries[it].sigmaH }.thenBy { it })
+    val kept = entries[keep]
+    val observations = ArrayList<VenueObservation>()
+    observations += kept.observations
+    val ssids = ArrayList<String>()
+    for (name in kept.ssids) if (name !in ssids) ssids += name
+    for (index in indexes) {
+        if (index == keep) continue
+        val row = entries[index]
+        observations += row.observations
+        for (name in row.ssids) if (name !in ssids) ssids += name
+    }
+    val updated = kept.copy(
+        bssid = bssid,
+        members = incoming.members,
+        observations = observations,
+        ssids = ssids,
+    )
+    val drop = indexes.toSet()
+    val out = ArrayList<VenueEntry>(entries.size - drop.size + 1)
+    entries.forEachIndexed { index, entry ->
+        when (index) {
+            keep -> out += updated
+            in drop -> Unit
+            else -> out += entry
+        }
+    }
+    return out
 }
 
 /** A real position replaces one planned record. A planned row does not sit beside that real position. */

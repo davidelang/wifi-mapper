@@ -1013,6 +1013,49 @@ class WalkCodecTest {
     }
 
     @Test
+    fun liveSnapshotKeepsFirmLinksForTheOpenRun() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            val host = "aa:aa:aa:aa:aa:01"
+            val member = "aa:aa:aa:aa:aa:09"
+            val named = "bb:bb:bb:bb:bb:02"
+            val mldA = "cc:cc:cc:cc:cc:03"
+            val mldB = "cc:cc:cc:cc:cc:04"
+            h.recorder.addScan(
+                clocks(),
+                listOf(
+                    BssidObs(
+                        bssid = host,
+                        rssi = -40,
+                        freqMhz = 2412,
+                        heardUs = 1L,
+                        ssid = "lobby",
+                        mbssid = listOf(MbssidProfile(member, "guest")),
+                        rnr = listOf(RnrNeighbor(named, null, 81, 1, true, false, false)),
+                        apName = "Lobby",
+                    ),
+                    BssidObs(named, -42, 5180, 1L, ssid = "lobby"),
+                    BssidObs(mldA, -44, 2412, 1L, ssid = "lobby", mld = "dd:dd:dd:dd:dd:01"),
+                    BssidObs(mldB, -45, 5180, 1L, ssid = "lobby", mld = "dd:dd:dd:dd:dd:01"),
+                ),
+                null,
+            )
+            val live = h.recorder.drawSnapshot().first { it.type == "scan" }
+            val radios = radioIndex(listOf(live))
+            assertEquals(radios.keyOf(host), radios.keyOf(member))
+            assertEquals(radios.keyOf(host), radios.keyOf(named))
+            assertEquals(radios.keyOf(mldA), radios.keyOf(mldB))
+            assertNotEquals(radios.keyOf(host), radios.keyOf(mldA))
+            assertEquals("Lobby", live.bssids!!.first { it.bssid == host }.apName)
+            h.recorder.close()
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun lateRttAfterTheNextScanIsCountedNotMerged() {
         val h = harness()
         try {

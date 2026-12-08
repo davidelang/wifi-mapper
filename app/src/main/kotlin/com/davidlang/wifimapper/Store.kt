@@ -697,6 +697,8 @@ class WalkRecorder(
     private var lastFsync = true
     private val trail = ArrayList<RecordedLine>()
     private val markLines = ArrayList<RecordedLine>()
+    /** Firm fields the live pose rows omit, keyed by scan seq and BSSID. Cleared when the run ends. */
+    private val firmLinks = HashMap<Int, HashMap<String, FirmLink>>()
     private val pauseBle = ArrayList<RecordedLine>()
     private var pendingStop: StopFold? = null
     private val northAlignmentByGeneration = HashMap<Int, NorthAlignment>()
@@ -873,6 +875,7 @@ class WalkRecorder(
         markNotes.clear()
         latest = emptyList()
         scanLog.clear()
+        firmLinks.clear()
         val stamped = info.copy(
             placeWriteM = info.placeWriteM ?: PLACE_WRITE_M,
             placeWriteYawDeg = info.placeWriteYawDeg ?: PLACE_WRITE_YAW_DEG,
@@ -1786,10 +1789,45 @@ class WalkRecorder(
         }
         val poses = open?.livePoses()
         val scans = if (poses == null) emptyList() else posesToScanLines(decodeMappedPoses(poses))
-        val out = ArrayList<RecordedLine>(scans.size + marks.size)
-        out.addAll(scans)
+        val linked = synchronized(this) { attachFirmLinks(scans) }
+        val out = ArrayList<RecordedLine>(linked.size + marks.size)
+        out.addAll(linked)
         out.addAll(marks)
         return out
+    }
+
+    private fun rememberFirmLinks(seq: Int, bssids: List<BssidObs>?) {
+        if (bssids.isNullOrEmpty()) return
+        val byMac = HashMap<String, FirmLink>()
+        for (obs in bssids) {
+            val mac = realMac(obs.bssid) ?: continue
+            val name = obs.apName?.trim()?.takeIf { it.isNotEmpty() }
+            val mld = obs.mld?.trim()?.takeIf { it.isNotEmpty() }
+            val mbssid = obs.mbssid?.takeIf { it.isNotEmpty() }
+            val rnr = obs.rnr?.takeIf { it.isNotEmpty() }
+            if (mbssid == null && mld == null && rnr == null && name == null) continue
+            byMac[mac] = FirmLink(mbssid, mld, rnr, name)
+        }
+        if (byMac.isNotEmpty()) firmLinks[seq] = byMac
+    }
+
+    /** Puts mbssid, mld, rnr, and ap_name back on the pose rows for this open run. */
+    private fun attachFirmLinks(lines: List<RecordedLine>): List<RecordedLine> {
+        if (firmLinks.isEmpty()) return lines
+        return lines.map { line ->
+            if (line.type != "scan") return@map line
+            val links = firmLinks[line.seq] ?: return@map line
+            val bssids = line.bssids ?: return@map line
+            line.copy(bssids = bssids.map { obs ->
+                val mac = realMac(obs.bssid)
+                val link = if (mac == null) null else links[mac]
+                if (link == null) {
+                    obs
+                } else {
+                    obs.copy(mbssid = link.mbssid, mld = link.mld, rnr = link.rnr, apName = link.apName)
+                }
+            })
+        }
     }
 
     @Synchronized
@@ -1847,7 +1885,10 @@ class WalkRecorder(
     @Synchronized
     fun appendSaved(lines: List<RecordedLine>) {
         val open = checkNotNull(session)
-        for (line in lines) open.append(line)
+        for (line in lines) {
+            if (line.type == "scan") rememberFirmLinks(line.seq, line.bssids)
+            open.append(line)
+        }
     }
 
     /**
@@ -1974,6 +2015,7 @@ class WalkRecorder(
             promptOpen = false
             trail.clear()
             markLines.clear()
+            firmLinks.clear()
             pauseBle.clear()
             northAlignmentByGeneration.clear()
             clearAnchorSources()
@@ -2241,6 +2283,7 @@ class WalkRecorder(
         if (type == "north_align" && northAlignment != null) northAlignmentByGeneration[northAlignment.generation] = northAlignment
         if (type == "ble" && graded.bleAds.orEmpty().any { it.duringPause == true }) pauseBle += graded
         appendedSinceLog += 1
+        if (type == "scan") rememberFirmLinks(graded.seq, graded.bssids)
         val extras = LinkedHashMap<String, Any>()
         if ((type == "scan_attempt" || type == "rtt_attempt") && attemptsWriter != null) {
             attemptsWriter!!.append(type, graded.toWalkMap())
@@ -2908,6 +2951,14 @@ private fun mergeRtt(prev: RttFix?, next: RttFix): RttFix {
 private class StopFold(val n: Int, val nEff: Double, val rho: Double, val source: String, val spanS: Double)
 
 private class HeldDiff(val monoUs: Long, val fix: Fix)
+
+/** mbssid, mld, rnr, and ap_name for one BSSID on a live scan, kept beside the pose row. */
+private class FirmLink(
+    val mbssid: List<MbssidProfile>?,
+    val mld: String?,
+    val rnr: List<RnrNeighbor>?,
+    val apName: String?,
+)
 
 private fun metersToLatLon(east: Double, north: Double, lat0: Double, lon0: Double): Pair<Double, Double> {
     val lat = lat0 + Math.toDegrees(north / 6378137.0)
