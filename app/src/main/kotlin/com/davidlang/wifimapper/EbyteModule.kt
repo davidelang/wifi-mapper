@@ -532,23 +532,40 @@ internal fun heardModuleTargets(obs: List<BssidObs>, ownHex: String? = null): Li
 }
 
 /**
- * Venue anchors when the level has any. Otherwise the heard `uwbXXXX` modules.
- * A non-empty heard list stays until [levelChanged] or the venue has usable anchors.
- * A kept list is returned as it is, so a later scan does not reorder, drop, add, or clear it.
- * An empty venue list is not a reason to stop: the heard list may still configure.
- * Which addresses are chosen stays as it is. After a new choice they are sorted by address.
+ * Heard addresses remembered so far, plus any newly heard `uwbXXXX`, in address order.
+ * A quiet scan adds nothing, so a remembered name stays. Names past the first five stay in this list.
+ */
+internal fun rememberedModuleHexes(current: List<String>, heard: List<BssidObs>, ownHex: String? = null): List<String> {
+    val own = ownHex?.uppercase()
+    val have = ArrayList<String>()
+    for (item in current) {
+        val hex = deviceHex(item) ?: continue
+        if (hex in BLOCKED_ANCHOR || hex == own || hex in have) continue
+        have += hex
+    }
+    for (row in heard) {
+        val hex = moduleSsidHex(row.ssid) ?: continue
+        if (hex in BLOCKED_ANCHOR || hex == own || hex in have) continue
+        have += hex
+    }
+    return addressesInOrder(have)
+}
+
+/**
+ * Venue anchors when the level has any. Otherwise the remembered heard modules, five of them written.
+ * A newly heard name is inserted in address order. A quiet scan does not remove one.
+ * [levelChanged] does not drop a remembered name. Only usable venue anchors replace the list.
  */
 internal fun moduleDeviceList(
     entries: Iterable<VenueEntry>,
     heard: List<BssidObs>,
     ownHex: String? = null,
     current: List<String> = emptyList(),
-    levelChanged: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") levelChanged: Boolean = false,
 ): List<String> {
     val anchors = usableAnchors(entries, ownHex)
     if (anchors.isNotEmpty()) return addressesInOrder(anchors).map { "ebyte:$it" }
-    if (!levelChanged && current.isNotEmpty()) return current
-    return addressesInOrder(heardModuleTargets(heard, ownHex)).map { "ebyte:$it" }
+    return rememberedModuleHexes(current, heard, ownHex).take(5).map { "ebyte:$it" }
 }
 
 internal fun storedText(module: StoredModule): String {

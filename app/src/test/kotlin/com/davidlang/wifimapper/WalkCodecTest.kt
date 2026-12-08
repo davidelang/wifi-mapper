@@ -533,7 +533,7 @@ class WalkCodecTest {
         writer.sync()
         assertEquals(0, writer.pendingCount())
         val synced = file.length()
-        assertTrue(file.readBytes().decodeToString(0, 4) == "WMAP")
+        assertTrue(file.readBytes().decodeToString(0, 4) == "WALK")
         writer.append("scan_attempt", one + mapOf("seq" to 2, "outcome" to "refused"))
         assertEquals(synced, file.length())
         writer.close()
@@ -548,7 +548,7 @@ class WalkCodecTest {
         val run = h.recorder.openRunId!!
         assertTrue(h.runs.file(run).length() > 0L)
         assertTrue(h.recorder.unflushedLines() > 0)
-        assertEquals(h.recorder.recordedLines().size, h.recorder.unflushedLines())
+        assertEquals(h.recorder.recordedLines().size + 1, h.recorder.unflushedLines())
         assertTrue(h.runs.readLines(run).any { it.contains("\"type\":\"scan\"") })
         assertEquals(0, h.recorder.unflushedLines())
         h.recorder.close()
@@ -874,10 +874,16 @@ class WalkCodecTest {
         h.recorder.noteRtt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "success", distanceM = 2.0), null, second)
         h.recorder.noteRtt(clocks(), "bb:bb:bb:bb:bb:02", RttFix(status = "fail"), null, second)
         h.recorder.noteRtt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "success", distanceM = 9.0), null, first)
-        assertEquals(1, h.recorder.lateRtt)
+        assertEquals(0, h.recorder.lateRtt)
         h.recorder.commitStaged()
-        val scan = h.recorder.recordedLines().last { it.type == "scan" }
-        assertEquals(2.0, scan.bssids!!.single().rtt!!.distanceM!!, 0.0)
+        val scans = h.recorder.recordedLines().filter { it.type == "scan" }
+        assertEquals(9.0, scans.first().bssids!!.single().rtt!!.distanceM!!, 0.0)
+        assertEquals(2.0, scans.last().bssids!!.single().rtt!!.distanceM!!, 0.0)
+        h.recorder.noteRtt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "success", distanceM = 4.0), null, first)
+        assertEquals(1, h.recorder.lateRtt)
+        val after = h.recorder.recordedLines().filter { it.type == "scan" }
+        assertEquals(9.0, after.first().bssids!!.single().rtt!!.distanceM!!, 0.0)
+        assertEquals(2.0, after.last().bssids!!.single().rtt!!.distanceM!!, 0.0)
         } finally {
             h.root.deleteRecursively()
         }

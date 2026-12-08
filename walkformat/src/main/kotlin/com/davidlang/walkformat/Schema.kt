@@ -603,6 +603,11 @@ private fun scanStoredField(name: ScanStoredName): Field = when (name) {
     ScanStoredName.dropped -> f(name.name, "i32", "count")
 }
 
+private val MODULE_REPORT = listOf(
+    f("address", "bytes", "text"),
+    f("distance_m", "f64", "m"),
+)
+
 private val SCAN = ScanStoredName.entries.map { scanStoredField(it) } + listOf(
     listObj("bssids", BSSID),
     obj("association", ASSOC),
@@ -612,6 +617,9 @@ private val SCAN = ScanStoredName.entries.map { scanStoredField(it) } + listOf(
     f("unplaced", "u8", "bool"),
     f("grade", "bytes", "text"),
     f("yaw_rad", "f64", "rad"),
+    f("compass_heading_rad", "f64", "rad"),
+    f("compass_uncertainty_rad", "f64", "rad"),
+    listObj("module_report", MODULE_REPORT),
     f("scan_seq", "i32", "count"),
     f("stop_n", "i32", "count"),
     f("stop_n_eff", "f64", "count"),
@@ -703,6 +711,9 @@ sealed class WalkKind(val wire: String, val code: Int) {
     data object PlacementSave : WalkKind("placement_save", 14)
     data object PlacementError : WalkKind("placement_error", 15)
     data object RttAttempt : WalkKind("rtt_attempt", 16)
+    data object Position : WalkKind("position", 17)
+    data object Gps : WalkKind("gps", 18)
+    data object Uwb : WalkKind("uwb", 19)
 
     fun schemaFields(): List<Field> = when (this) {
         Run -> ID + RUN_BODY + RUN_RADIO
@@ -721,6 +732,9 @@ sealed class WalkKind(val wire: String, val code: Int) {
         PlacementSave -> ID + SAVE
         PlacementError -> ID + listOf(f("error_class", "bytes", "text"), f("error", "bytes", "text"))
         RttAttempt -> ID + RTT_ATTEMPT
+        Position -> ID + LOC + POSE_TAIL
+        Gps -> ID + LOC + listOf(SEGMENT_ID)
+        Uwb -> ID + UWB + listOf(SEGMENT_ID)
     }
 }
 
@@ -728,6 +742,7 @@ fun walkKinds(): List<WalkKind> = listOf(
     WalkKind.Run, WalkKind.Level, WalkKind.NorthAlignment, WalkKind.Rtcm, WalkKind.Scan, WalkKind.ScanAttempt,
     WalkKind.Association, WalkKind.UwbState, WalkKind.Mark, WalkKind.Lldp, WalkKind.Ble, WalkKind.BleState,
     WalkKind.Placement, WalkKind.PlacementSave, WalkKind.PlacementError, WalkKind.RttAttempt,
+    WalkKind.Position, WalkKind.Gps, WalkKind.Uwb,
 )
 
 fun encodeWalkKind(kind: WalkKind): List<Field> = when (kind) {
@@ -747,6 +762,9 @@ fun encodeWalkKind(kind: WalkKind): List<Field> = when (kind) {
     WalkKind.PlacementSave -> kind.schemaFields()
     WalkKind.PlacementError -> kind.schemaFields()
     WalkKind.RttAttempt -> kind.schemaFields()
+    WalkKind.Position -> kind.schemaFields()
+    WalkKind.Gps -> kind.schemaFields()
+    WalkKind.Uwb -> kind.schemaFields()
 }
 
 sealed class TrackKind(val wire: String, val code: Int) {
@@ -790,7 +808,7 @@ fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
 @Suppress("UNUSED_PARAMETER")
 fun header(pageSize: Int, records: List<RecordDef>): Header {
     val body = StringBuilder()
-    body.append("WMAP 2\n")
+    body.append("WALK 1\n")
     body.append("byte_order little-endian\n")
     body.append("endian little\n")
     body.append("length_counts payload_bytes\n")
@@ -803,6 +821,7 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("bytes u32le count then octets\n")
     body.append("list u32le count then items\n")
     body.append("unknown_record skip by frame length when the checksum matches\n")
+    body.append("reserved_slot kind u16 link u32 cap u32; two banks; each bank u32le len, octets[cap], u32le crc32, u32le score, u32le generation; generation 0 is empty; the higher score with a valid crc is the best payload; a torn bank leaves the other\n")
     body.append("bssid 6 octets\n")
     body.append("ssid u8 length then octets; 255 means omitted\n")
     body.append("rssi i8 dBm\n")
@@ -860,8 +879,12 @@ private fun writeField(out: StringBuilder, field: Field) {
 
 fun parseHeader(text: String): Header {
     val lines = text.split('\n')
-    if (lines.firstOrNull()?.startsWith("WMAP ") != true) error("missing WMAP")
-    val version = lines[0].removePrefix("WMAP ").trim().toInt()
+    val first = lines.firstOrNull().orEmpty()
+    val walk = first.startsWith("WALK ")
+    val wmap = first.startsWith("WMAP ")
+    if (!walk && !wmap) error("missing WMAP")
+    val version = first.substring(5).trim().toInt()
+    val framed = walk || version >= 2
     var pageSize = 0
     var usedOffset = 0
     var pagesBegin = 0
@@ -884,6 +907,7 @@ fun parseHeader(text: String): Header {
             "byte_order", "length_counts", "checksum", "end_offset", "end_slots",
             "compact", "bytes", "list", "unknown_record", "bssid", "ssid", "rssi",
             "channel", "band", "width", "escape", "capabilities", "ies", "rtt", "bssid_tail",
+            "reserved_slot",
             -> Unit
             "record" -> {
                 val name = tokens[1]
@@ -896,8 +920,8 @@ fun parseHeader(text: String): Header {
     }
     if (!ended) error("missing END-HEADER")
     val stored = text.substringBefore("END-HEADER\n") + "END-HEADER\n"
-    if (version >= 2 && pagesBegin <= 0) pagesBegin = stored.toByteArray(Charsets.UTF_8).size
-    if (version < 2 && (pageSize <= 0 || pagesBegin <= 0)) error("page header")
+    if (framed && pagesBegin <= 0) pagesBegin = stored.toByteArray(Charsets.UTF_8).size
+    if (!framed && (pageSize <= 0 || pagesBegin <= 0)) error("page header")
     return Header(version, pageSize, usedOffset, pagesBegin, records, stored)
 }
 

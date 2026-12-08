@@ -1834,6 +1834,7 @@ class RecordingActivity : Activity() {
                 runOnUiThread {
                     if (gen != mapGen || isDestroyed) return@runOnUiThread
                     mapView.follow = following
+                    mapView.compassHeading = compassScreenHeading(if (levelKnowsNorth(parsed, levelId)) 0.0 else null)
                     mapView.show(drawing, thresholds, phone = marker)
                     updateChoices(names)
                 }
@@ -1914,7 +1915,12 @@ class RecordingActivity : Activity() {
         frozenDrawing = drawFrozen(run)
     }
 
+    private var frozenNorth: Double? = null
+
+    private fun recordingNorthYaw(): Double? = frozenNorth
+
     private fun drawFrozen(run: String): LevelDrawing {
+        frozenNorth = null
         val level = app.recorder.levelId ?: return LevelDrawing.EMPTY
         val lines = try {
             readWalk(app.runs.file(run), app.runs.trackFile(run))
@@ -1931,6 +1937,7 @@ class RecordingActivity : Activity() {
         } catch (_: Throwable) {
             return LevelDrawing.EMPTY
         }
+        if (levelKnowsNorth(lines, level)) frozenNorth = 0.0
         val tint = walkFilter.contention && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()
         return if (!tint) {
             drawn
@@ -1957,9 +1964,11 @@ class RecordingActivity : Activity() {
                 val query = liveQuery()
                 if (query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) mapLegend.text = contentionLegend()
             }
+            mapView.compassHeading = compassScreenHeading(recordingNorthYaw())
             mapView.show(frozen, thresholds, phone = null)
             return
         }
+        mapView.compassHeading = null
         mapView.show(LevelDrawing.EMPTY, thresholds, phone = null)
     }
 

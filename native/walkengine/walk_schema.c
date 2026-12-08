@@ -207,6 +207,7 @@ static int known_preamble(const char *key) {
         "presence", "compact", "bytes", "list", "unknown_record", "bssid", "ssid", "rssi",
         "channel", "band", "width", "escape", "capabilities", "ies", "rtt", "bssid_tail",
         "page_size", "page_used_offset", "page_used_type", "pages_begin", "bytes_len", "list_count",
+        "reserved_slot",
         NULL
     };
     int i;
@@ -220,7 +221,7 @@ int schema_parse(const char *text, int len, Schema **out) {
     Schema *s;
     int i = 0;
     int ended = 0;
-    if (len < 6 || strncmp(text, "WMAP ", 5) != 0) return -1;
+    if (len < 6 || (strncmp(text, "WMAP ", 5) != 0 && strncmp(text, "WALK ", 5) != 0)) return -1;
     s = (Schema *)calloc(1, sizeof(Schema));
     if (s == NULL) return -1;
     s->text = dup_n(text, len);
@@ -240,7 +241,7 @@ int schema_parse(const char *text, int len, Schema **out) {
             schema_free(s);
             return -1;
         }
-        if (line[0] == 0 || strncmp(line, "WMAP ", 5) == 0) {
+        if (line[0] == 0 || strncmp(line, "WMAP ", 5) == 0 || strncmp(line, "WALK ", 5) == 0) {
             free(line);
             continue;
         }

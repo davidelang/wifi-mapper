@@ -419,6 +419,18 @@ data class LocationSnapshot(
     companion object
 }
 
+data class ModuleReport(val address: String, val distanceM: Double) {
+    fun toJson(): JSONObject = JSONObject().put("address", address).put("distance_m", distanceM)
+
+    companion object {
+        fun parse(o: JSONObject): ModuleReport? {
+            val address = o.optStringOrNull("address") ?: return null
+            val distance = o.optDoubleOrNull("distance_m") ?: return null
+            return ModuleReport(address, distance)
+        }
+    }
+}
+
 data class RecordedLine(
     val seq: Int,
     val type: String,
@@ -510,7 +522,25 @@ data class RecordedLine(
     val breadcrumb: Breadcrumb? = null,
     val segmentId: Int? = null,
     val uncertaintyM: Double? = null,
+    val compassHeadingRad: Double? = null,
+    val compassUncertaintyRad: Double? = null,
+    val moduleReports: List<ModuleReport>? = null,
 ) {
+    /** RTT, the closed location, the compass, and the module report from a reserved fill. */
+    fun mergedWith(fill: RecordedLine): RecordedLine {
+        val merged = bssids?.map { obs ->
+            val extra = fill.bssids?.firstOrNull { it.bssid.equals(obs.bssid, ignoreCase = true) && it.rtt != null }
+            if (extra?.rtt != null) obs.copy(rtt = extra.rtt) else obs
+        }
+        return copy(
+            bssids = merged ?: bssids,
+            location = fill.location ?: location,
+            compassHeadingRad = fill.compassHeadingRad ?: compassHeadingRad,
+            compassUncertaintyRad = fill.compassUncertaintyRad ?: compassUncertaintyRad,
+            moduleReports = fill.moduleReports ?: moduleReports,
+        )
+    }
+
     /** Field values for the native writer. This does not go through [toJson]. */
     fun toWalkMap(): LinkedHashMap<String, Any?> {
         val o = JSONObject()
@@ -576,17 +606,24 @@ data class RecordedLine(
             o.putValue("reason", bleReason)
             o.putValue("error", bleError)
         }
-        if (type == "scan") {
-            o.putValue("how", how)
-            o.putValue("duration_us", durationUs)
-            o.putValue("dropped", dropped)
-            o.putValue("grade", stretchGrade)
-            o.putValue("yaw_rad", stretchYaw)
-            o.putValue("stop_n", stopN)
-            o.putValue("stop_n_eff", stopNEff)
-            o.putValue("stop_rho", stopRho)
-            o.putValue("stop_source", stopSource)
-            o.putValue("stop_span_s", stopSpanS)
+        if (type == "scan" || type == "scan_fill") {
+            if (type == "scan") {
+                o.putValue("how", how)
+                o.putValue("duration_us", durationUs)
+                o.putValue("dropped", dropped)
+                o.putValue("grade", stretchGrade)
+                o.putValue("yaw_rad", stretchYaw)
+                o.putValue("stop_n", stopN)
+                o.putValue("stop_n_eff", stopNEff)
+                o.putValue("stop_rho", stopRho)
+                o.putValue("stop_source", stopSource)
+                o.putValue("stop_span_s", stopSpanS)
+            }
+            o.putValue("compass_heading_rad", compassHeadingRad)
+            o.putValue("compass_uncertainty_rad", compassUncertaintyRad)
+            if (!moduleReports.isNullOrEmpty()) {
+                o.put("module_report", JSONArray().apply { moduleReports.forEach { put(it.toJson()) } })
+            }
         }
         if (type == "level" && levelBleRecord != null) o.put("ble_record", levelBleRecord)
         if (type == "level" && bleAllow != null) o.put("ble_allow", jsonStrings(bleAllow))
@@ -758,6 +795,14 @@ data class RecordedLine(
                 breadcrumb = if (type == "breadcrumb") Breadcrumb.parse(o) else null,
                 segmentId = o.optIntOrNull("segment_id"),
                 uncertaintyM = o.optDoubleOrNull("uncertainty_m"),
+                compassHeadingRad = if (type == "scan" || type == "scan_fill") o.optDoubleOrNull("compass_heading_rad") else null,
+                compassUncertaintyRad = if (type == "scan" || type == "scan_fill") o.optDoubleOrNull("compass_uncertainty_rad") else null,
+                moduleReports = if ((type == "scan" || type == "scan_fill") && o.has("module_report")) {
+                    val arr = o.getJSONArray("module_report")
+                    (0 until arr.length()).mapNotNull { ModuleReport.parse(arr.getJSONObject(it)) }
+                } else {
+                    null
+                },
             )
         }
     }

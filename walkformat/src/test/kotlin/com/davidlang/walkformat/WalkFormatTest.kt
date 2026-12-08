@@ -11,8 +11,9 @@ class WalkFormatTest {
         val dir = scratch("one-each")
         try {
             val official = Schema.official(4096)
-            assertEquals(2, official.version)
-            assertTrue(official.text.startsWith("WMAP 2\n"))
+            assertEquals(1, official.version)
+            assertTrue(official.text.startsWith("WALK 1\n"))
+            assertTrue(!official.text.startsWith("WMAP "))
             assertTrue(official.text.contains("endian little"))
             assertTrue(official.text.contains("byte_order little-endian"))
             assertTrue(official.text.contains("length_counts payload_bytes"))

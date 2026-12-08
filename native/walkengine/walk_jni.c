@@ -59,6 +59,25 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_append(JNIEnv *env, 
     return rc;
 }
 
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_reserveSlot(JNIEnv *env, jclass cls, jlong handle, jint kind, jint link, jint cap) {
+    Walk *w = walk_handle_get((int)handle);
+    (void)env;
+    (void)cls;
+    if (w == NULL || cap < 0) return WALK_ENCODE;
+    return walk_reserve_slot(w, kind, (uint32_t)link, (uint32_t)cap);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_fillSlot(JNIEnv *env, jclass cls, jlong handle, jint kind, jint link, jobject bag, jint len, jint score) {
+    Walk *w = walk_handle_get((int)handle);
+    void *raw;
+    (void)cls;
+    if (w == NULL || bag == NULL || len < 0 || score <= 0) return WALK_ENCODE;
+    if (walk_jni_len((size_t)len) != WALK_OK) return WALK_ENCODE;
+    raw = (*env)->GetDirectBufferAddress(env, bag);
+    if (raw == NULL) return WALK_ENCODE;
+    return walk_fill_slot(w, kind, (uint32_t)link, (const uint8_t *)raw, len, (uint32_t)score);
+}
+
 JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_note(JNIEnv *env, jclass cls, jlong handle, jstring type, jobject bag, jint len) {
     Walk *w = walk_handle_get((int)handle);
     const char *name;

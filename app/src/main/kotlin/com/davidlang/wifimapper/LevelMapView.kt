@@ -19,6 +19,15 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
+/**
+ * Screen heading of map north after the drawing rotation [yawRad].
+ * Null when the direction is missing, which draws the slash.
+ */
+internal fun compassScreenHeading(yawRad: Double?): Double? {
+    if (yawRad == null || !yawRad.isFinite()) return null
+    return atan2(sin(-yawRad), cos(-yawRad))
+}
+
 /** Blank canvas. Blobs are world-sized. The path is a thin line in the same frame only. */
 class LevelMapView @JvmOverloads constructor(
     context: Context,

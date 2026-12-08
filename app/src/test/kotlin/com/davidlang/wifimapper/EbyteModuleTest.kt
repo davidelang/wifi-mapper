@@ -749,7 +749,7 @@ class EbyteModuleTest {
         )
         assertEquals(listOf("00F0", "00E0", "00D0", "00C0", "00B0"), heardModuleTargets(scan))
         assertEquals(
-            listOf("ebyte:00B0", "ebyte:00C0", "ebyte:00D0", "ebyte:00E0", "ebyte:00F0"),
+            listOf("ebyte:0002", "ebyte:00B0", "ebyte:00C0", "ebyte:00D0", "ebyte:00E0"),
             moduleDeviceList(emptyList(), scan),
         )
         val venue = listOf(place("b", "ebyte:00B2"), place("a", "ebyte:00A1"))
@@ -1450,16 +1450,17 @@ class EbyteModuleTest {
         assertEquals(filled, moduleDeviceList(emptyList(), reordered, current = filled))
         assertEquals(filled, moduleDeviceList(emptyList(), listOf(obs("uwb00A1")), current = filled))
         val withFreeSlot = listOf(obs("uwb00A1"), obs("uwb00B2"), obs("uwb00C3"), obs("uwb00D4"))
-        assertEquals(filled, moduleDeviceList(emptyList(), withFreeSlot, current = filled))
+        val inserted = listOf("ebyte:00A1", "ebyte:00B2", "ebyte:00C3", "ebyte:00D4")
+        assertEquals(inserted, moduleDeviceList(emptyList(), withFreeSlot, current = filled))
         assertEquals(filled, moduleDeviceList(emptyList(), listOf(obs("cafe")), current = filled))
         assertEquals(filled, moduleDeviceList(emptyList(), emptyList(), current = filled))
 
         assertEquals(
-            listOf("ebyte:00D4"),
+            inserted,
             moduleDeviceList(emptyList(), listOf(obs("uwb00D4")), current = filled, levelChanged = true),
         )
         assertEquals(
-            emptyList<String>(),
+            filled,
             moduleDeviceList(emptyList(), emptyList(), current = filled, levelChanged = true),
         )
         val kept = moduleDeviceList(
@@ -1468,8 +1469,12 @@ class EbyteModuleTest {
             current = filled,
             levelChanged = true,
         )
-        assertEquals(listOf("ebyte:00A1", "ebyte:00D4"), kept)
+        assertEquals(inserted, kept)
         assertEquals(kept, moduleDeviceList(emptyList(), listOf(obs("uwb00B2")), current = kept))
+        val six = listOf("0011", "0012", "0013", "0014", "0015", "0016").map { obs("uwb$it") }
+        val remembered = rememberedModuleHexes(emptyList(), six)
+        assertEquals(listOf("0011", "0012", "0013", "0014", "0015", "0016"), remembered)
+        assertEquals(remembered.take(5).map { "ebyte:$it" }, moduleDeviceList(emptyList(), six))
 
         val anchors = listOf(place("a", "ebyte:0011"), place("b", "ebyte:0010"))
         assertEquals(

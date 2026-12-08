@@ -168,6 +168,8 @@ struct Line {
     bool unplaced = false;
     NorthAlignment north_align;
     D declination;
+    D compass_heading;
+    D compass_uncertainty;
 };
 
 struct Radio {
@@ -469,8 +471,14 @@ static Line line_from_val(const Val *m, const char *type_override) {
         line.north_align.generation = (int)geti(m, "generation", &hk);
         line.north_align.heading = getd(m, "heading");
         line.north_align.accuracy = getd(m, "heading_accuracy_rad");
+        if (line.north_align.accuracy.ok && line.north_align.accuracy.v == 0) line.north_align.accuracy = D::no();
         line.north_align.field = getd(m, "field_ut");
         line.north_align.spread = getd(m, "field_spread_rad");
+    }
+    if (line.type == "scan" || line.type == "scan_fill") {
+        line.compass_heading = getd(m, "compass_heading_rad");
+        line.compass_uncertainty = getd(m, "compass_uncertainty_rad");
+        if (line.compass_uncertainty.ok && !(line.compass_uncertainty.v > 0)) line.compass_uncertainty = D::no();
     }
     return line;
 }

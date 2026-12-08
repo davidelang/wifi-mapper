@@ -1282,10 +1282,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         module?.setDevices(moduleDevices, moduleSetId)
     }
 
+    /** Remembered module addresses, including names past the five written to the module. */
+    private var rememberedModules: List<String> = emptyList()
+
     /**
      * Venue anchors for the current level, or heard `uwbXXXX` modules when the venue has none.
-     * The first non-empty heard list stays until the level changes or the venue has anchors.
-     * A scan that leaves that list in place does not configure the module again.
+     * A newly heard name joins the remembered set in address order. Only the first five are written.
+     * A scan that leaves the written list in place does not configure the module again.
      * The none notice is for an empty list in use. A quiet scan does not clear a list already ranging.
      */
     fun refreshModuleDevices(levelChanged: Boolean = false) {
@@ -1294,7 +1297,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val level = recorder.levelId
         val entries = if (level != null) recorder.venueForLevel(level).entries else emptyList()
         val heard = recorder.newestScan()?.obs.orEmpty()
-        val devices = moduleDeviceList(entries, heard, savedOwnHex(), moduleDevices, levelChanged)
+        val own = savedOwnHex()
+        val anchors = usableAnchors(entries, own)
+        rememberedModules = if (anchors.isNotEmpty()) {
+            addressesInOrder(anchors)
+        } else {
+            rememberedModuleHexes(rememberedModules, heard, own)
+        }
+        val devices = rememberedModules.take(5).map { "ebyte:$it" }
         if (devices.isEmpty()) {
             if (!moduleNoneNoted) {
                 moduleNoneNoted = true
@@ -1739,7 +1749,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val captured = captureArrived(windowStartUs)
             val cached = if (deliveryCached(previousKey, captured.pairs)) true else null
             previousKey = resultListKey(captured.pairs)
-            val snap = snapshot()
             finishAttempt()
             val plan = channelPlanOf(recorder.runInfo)
             val labelled = captured.pending
@@ -1747,7 +1756,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 recorder.stageScan(
                     clocks(),
                     labelled.map { it.obs },
-                    snap,
+                    null,
                     association = sample,
                     cached = cached,
                     resultsUpdated = updated,
@@ -1759,17 +1768,37 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
             if (cycle == null) return
             val rangeRows = labelled.filter { !skipRanging(it.obs.freqMhz, plan) }
-            val waitRtt = if (rttHardware()) ranging.submit(cycle, rangeRows, snap) else false
+            val waitRtt = if (rttHardware()) ranging.submit(cycle, rangeRows, null) else false
+            lastSubmittedSeq = cycle
             val uwbPeers = uwbRanger?.peerAddresses().orEmpty()
             if (uwbPeers.isNotEmpty()) recorder.armUwbProbes(uwbPeers, SystemClock.elapsedRealtimeNanos())
-            lastSubmittedSeq = cycle
-            awaitProbes(gen, cycle, waitRtt, uwbPeers.isNotEmpty())
+            if (!waitRtt) {
+                val closedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+                val snap = snapshot()
+                val (heading, uncertainty) = recorder.compassInWindow(windowStartUs, closedUs)
+                val reports = recorder.moduleReportsInWindow(windowStartUs, closedUs)
+                recorder.guardWrite { recorder.closeStaged(snap, heading, uncertainty, reports) }
+                val seq = writeSeq { recorder.commitStaged() }
+                if (seq == null) return
+            } else {
+                val seq = writeSeq { recorder.commitStaged() }
+                if (seq == null) return
+                if (sample.associated && !sample.ssid.isNullOrBlank()) {
+                    try {
+                        wifi?.reconnect()
+                    } catch (_: Throwable) {
+                    }
+                }
+                awaitRanging(cycle, rttWaitMs)
+                val closedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+                val snap = snapshot()
+                val (heading, uncertainty) = recorder.compassInWindow(windowStartUs, closedUs)
+                val reports = recorder.moduleReportsInWindow(windowStartUs, closedUs)
+                if (writeSeq { recorder.finishScanWindow(snap, heading, uncertainty, reports) } == null) return
+                ranging.alias(cycle, seq)
+            }
             uwbRanger?.noteRound(recorder.uwbHeard())
-            awaitBleWindow(gen)
-            val seq = writeSeq { recorder.commitStaged() }
-            if (seq == null) return
             main.post { refreshModuleDevices() }
-            if (waitRtt) ranging.alias(cycle, seq)
             synchronized(sleepLock) { sleepLock.notifyAll() }
             sleepMs(pauseMs, gen)
         }

@@ -521,6 +521,232 @@ static int put_zstr(Buf *b, const char *s) {
     return buf_bytes(b, s == NULL ? "" : s, n);
 }
 
+/* Fixed slot. Type code 30 is not a schema record. Two banks; generation 0 is empty. */
+enum { SLOT_CODE = 30 };
+
+static uint32_t slot_crc(const uint8_t *len_and_body, uint32_t n) {
+    return walk_crc32(len_and_body, (int)n);
+}
+
+static int slot_bank_ok(const uint8_t *bank, uint32_t cap, uint32_t *score, uint32_t *gen, const uint8_t **data, uint32_t *len) {
+    uint32_t g1;
+    uint32_t g2;
+    uint32_t n;
+    uint32_t crc;
+    uint32_t got;
+    uint32_t sc;
+    if (cap > 16u * 1024u * 1024u) return 0;
+    g1 = ru32(bank + 12u + cap);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    n = ru32(bank);
+    got = ru32(bank + 4u + cap);
+    sc = ru32(bank + 8u + cap);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    g2 = ru32(bank + 12u + cap);
+    if (g1 != g2 || g1 == 0 || sc == 0) return 0;
+    if (n > cap) return 0;
+    crc = slot_crc(bank, 4u + n);
+    if (crc != got) return 0;
+    *score = sc;
+    *gen = g1;
+    *data = bank + 4;
+    *len = n;
+    return 1;
+}
+
+static int emit_reserved_slot(Buf *bags, const uint8_t *frame, int frame_len, int *count) {
+    uint32_t length;
+    uint32_t cap;
+    int kind;
+    const uint8_t *payload;
+    const uint8_t *best = NULL;
+    uint32_t best_len = 0;
+    uint32_t best_score = 0;
+    uint32_t best_gen = 0;
+    int bank;
+    const char *name;
+    if (frame_len < 16) return 0;
+    length = ru32(frame);
+    if ((int)length + 10 != frame_len) return 0;
+    payload = frame + 6;
+    if (length < 10) return 0;
+    kind = payload[0] | (payload[1] << 8);
+    cap = ru32(payload + 6);
+    if (cap > 16u * 1024u * 1024u) return 0;
+    if (10u + 2u * (cap + 16u) != length) return 0;
+    for (bank = 0; bank < 2; bank++) {
+        const uint8_t *data = NULL;
+        uint32_t n = 0;
+        uint32_t score = 0;
+        uint32_t gen = 0;
+        const uint8_t *at = payload + 10u + (uint32_t)bank * (cap + 16u);
+        if (!slot_bank_ok(at, cap, &score, &gen, &data, &n)) continue;
+        if (best == NULL || score > best_score || (score == best_score && gen > best_gen)) {
+            best = data;
+            best_len = n;
+            best_score = score;
+            best_gen = gen;
+        }
+    }
+    if (best == NULL) return 0;
+    name = kind == 2 ? "placement" : "scan_fill";
+    if (put_named_bag(bags, name, best, (int)best_len) != 0) return -1;
+    *count += 1;
+    return 0;
+}
+
+static int write_slot_frame(Walk *w, int kind, uint32_t link, uint32_t cap) {
+    uint32_t payload_len = 10u + 2u * (cap + 16u);
+    uint32_t frame_len = payload_len + 10u;
+    uint8_t *frame;
+    uint8_t *payload;
+    uint8_t type[2];
+    uint32_t crc;
+    int rc;
+    if (cap == 0 || cap > 16u * 1024u * 1024u) return WALK_ENCODE;
+    if (w->end > w->reserve || (uint64_t)frame_len > w->reserve - w->end) return WALK_FULL;
+    rc = ensure_mapped(w, w->end + frame_len, frame_len);
+    if (rc != WALK_OK) return rc;
+    frame = (uint8_t *)w->base + w->end;
+    memset(frame, 0, frame_len);
+    wu32(frame, payload_len);
+    frame[4] = (uint8_t)SLOT_CODE;
+    frame[5] = (uint8_t)(SLOT_CODE >> 8);
+    payload = frame + 6;
+    payload[0] = (uint8_t)kind;
+    payload[1] = (uint8_t)(kind >> 8);
+    wu32(payload + 2, link);
+    wu32(payload + 6, cap);
+    type[0] = frame[4];
+    type[1] = frame[5];
+    crc = walk_crc32_2(type, 2, payload, (int)payload_len);
+    wu32(frame + 6 + payload_len, crc);
+    __sync_synchronize();
+    publish(w, w->end + frame_len);
+    note_rate(w, frame_len);
+    if ((uint64_t)frame_len > w->largest_record) w->largest_record = frame_len;
+    return WALK_OK;
+}
+
+static uint8_t *find_slot(Walk *w, int kind, uint32_t link, uint32_t *cap_out) {
+    uint8_t *base = (uint8_t *)w->base;
+    uint64_t cursor = records_begin(w->schema);
+    uint64_t limit = w->end;
+    while (cursor + 10 <= limit) {
+        uint32_t length = ru32(base + cursor);
+        uint64_t frame = 10ull + (uint64_t)length;
+        int type;
+        uint32_t slot_kind;
+        uint32_t slot_link;
+        uint32_t cap;
+        if (frame < 10 || cursor + frame > limit) break;
+        type = base[cursor + 4] | (base[cursor + 5] << 8);
+        if (type == SLOT_CODE && length >= 10) {
+            slot_kind = base[cursor + 6] | (base[cursor + 7] << 8);
+            slot_link = ru32(base + cursor + 8);
+            cap = ru32(base + cursor + 12);
+            if (slot_kind == (uint32_t)kind && slot_link == link && 10u + 2u * (cap + 16u) == length) {
+                if (cap_out != NULL) *cap_out = cap;
+                return base + cursor;
+            }
+        }
+        cursor += frame;
+    }
+    return NULL;
+}
+
+int walk_reserve_slot(Walk *w, int kind, uint32_t link, uint32_t cap) {
+    int rc;
+    if (w == NULL || (kind != 1 && kind != 2) || link == 0 || cap == 0) return WALK_ENCODE;
+    pthread_mutex_lock(&w->lock);
+    if (find_slot(w, kind, link, NULL) != NULL) {
+        pthread_mutex_unlock(&w->lock);
+        return WALK_OK;
+    }
+    rc = write_slot_frame(w, kind, link, cap);
+    pthread_mutex_unlock(&w->lock);
+    return rc;
+}
+
+int walk_fill_slot(Walk *w, int kind, uint32_t link, const uint8_t *payload, int payload_len, uint32_t score) {
+    uint8_t *frame;
+    uint8_t *body;
+    uint32_t cap = 0;
+    uint32_t best_score = 0;
+    uint32_t best_gen = 0;
+    int bank;
+    int target;
+    uint8_t *dest;
+    uint32_t crc;
+    uint32_t gen;
+    uint8_t type[2];
+    uint32_t length;
+    if (w == NULL || payload == NULL || payload_len < 0 || score == 0) return WALK_ENCODE;
+    pthread_mutex_lock(&w->lock);
+    frame = find_slot(w, kind, link, &cap);
+    if (frame == NULL) {
+        pthread_mutex_unlock(&w->lock);
+        return WALK_ENCODE;
+    }
+    if ((uint32_t)payload_len > cap) {
+        pthread_mutex_unlock(&w->lock);
+        return WALK_FULL;
+    }
+    body = frame + 6;
+    for (bank = 0; bank < 2; bank++) {
+        const uint8_t *data = NULL;
+        uint32_t n = 0;
+        uint32_t sc = 0;
+        uint32_t g = 0;
+        uint8_t *at = body + 10u + (uint32_t)bank * (cap + 16u);
+        if (!slot_bank_ok(at, cap, &sc, &g, &data, &n)) continue;
+        if (sc > best_score || (sc == best_score && g > best_gen)) {
+            best_score = sc;
+            best_gen = g;
+        }
+    }
+    if (score <= best_score) {
+        pthread_mutex_unlock(&w->lock);
+        return WALK_OK;
+    }
+    target = 0;
+    if (best_gen != 0) {
+        uint8_t *b0 = body + 10u;
+        uint32_t g0 = ru32(b0 + 12u + cap);
+        target = (g0 == best_gen) ? 1 : 0;
+    }
+    dest = body + 10u + (uint32_t)target * (cap + 16u);
+    memset(dest, 0, cap + 16u);
+    wu32(dest, (uint32_t)payload_len);
+    memcpy(dest + 4, payload, (size_t)payload_len);
+    crc = slot_crc(dest, 4u + (uint32_t)payload_len);
+    wu32(dest + 4u + cap, crc);
+    wu32(dest + 8u + cap, score);
+    __sync_synchronize();
+    gen = best_gen + 1;
+    if (gen == 0) gen = 1;
+    wu32(dest + 12u + cap, gen);
+    __sync_synchronize();
+    length = ru32(frame);
+    type[0] = frame[4];
+    type[1] = frame[5];
+    crc = walk_crc32_2(type, 2, body, (int)length);
+    wu32(frame + 6 + length, crc);
+    if (kind == 1) {
+        Val *filled = NULL;
+        int used = 0;
+        if (bag_parse(payload, payload_len, &filled, &used) == 0 && filled != NULL) {
+            if (val_map_get(filled, "gps_east_m") != NULL || val_map_get(filled, "steps") != NULL ||
+                val_map_get(filled, "arcore") != NULL || val_map_get(filled, "gps") != NULL) {
+                note_live_scan(w, filled);
+            }
+        }
+        val_free(filled);
+    }
+    pthread_mutex_unlock(&w->lock);
+    return WALK_OK;
+}
+
 static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_t limit, uint64_t *good_end, Buf *bags, WalkRead *into) {
     uint64_t cursor = records_begin(schema);
     int count = 0;
@@ -539,6 +765,17 @@ static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_
         Val *val = NULL;
         Buf bag;
         if (frame < 10 || cursor + frame > limit) break;
+        type = (int)(base[cursor + 4] | ((uint16_t)base[cursor + 5] << 8));
+        if (type == 30) {
+            if (!own) {
+                if (emit_reserved_slot(&local, base + cursor, (int)frame, &count) != 0) {
+                    if (own) buf_free(&local);
+                    return WALK_ENCODE;
+                }
+            }
+            cursor += frame;
+            continue;
+        }
         if (walk_check_frame(base + cursor, (int)frame, &type, &payload, &payload_len) != 0) break;
         rec = schema_code(schema, type);
         if (rec == NULL) {
@@ -640,7 +877,8 @@ int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve
     size_t header_len;
     if (header == NULL || out == NULL) return WALK_ENCODE;
     header_len = strlen(header);
-    if (header_len < 12 || memcmp(header, "WMAP ", 5) != 0) return WALK_ENCODE;
+    if (header_len < 12) return WALK_ENCODE;
+    if (memcmp(header, "WMAP ", 5) != 0 && memcmp(header, "WALK ", 5) != 0) return WALK_ENCODE;
     if (strstr(header, "END-HEADER\n") == NULL) return WALK_ENCODE;
     bytes = choose_reserve(reserve);
     if (bytes < header_len + 32) return WALK_IO;

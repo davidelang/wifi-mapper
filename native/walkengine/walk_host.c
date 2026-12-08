@@ -23,7 +23,7 @@ static void expect(int cond, const char *msg) {
 }
 
 static const char HEADER[] =
-    "WMAP 2\n"
+    "WALK 1\n"
     "byte_order little-endian\n"
     "endian little\n"
     "length_counts payload_bytes\n"
@@ -36,6 +36,7 @@ static const char HEADER[] =
     "bytes u32le count then octets\n"
     "list u32le count then items\n"
     "unknown_record skip by frame length when the checksum matches\n"
+    "reserved_slot kind u16 link u32 cap u32; two banks; each bank u32le len, octets[cap], u32le crc32, u32le score, u32le generation; generation 0 is empty; the higher score with a valid crc is the best payload; a torn bank leaves the other\n"
     "bssid 6 octets\n"
     "ssid u8 length then octets; 255 means omitted\n"
     "rssi i8 dBm\n"
@@ -453,6 +454,149 @@ static void expect_prefix_mismatch_fails(const char *dir) {
     remove(path);
 }
 
+static int bag_of(Val *map, Buf *bag) {
+    buf_init(bag);
+    if (val_to_bag(map, bag) != 0) {
+        val_free(map);
+        return -1;
+    }
+    val_free(map);
+    return 0;
+}
+
+static int bags_contain(Walk *w, const char *text) {
+    uint8_t *bags = NULL;
+    int n = 0;
+    int ok;
+    if (walk_records(w, &bags, &n) != WALK_OK) return 0;
+    ok = bags != NULL && n > 0 && memmem(bags, (size_t)n, text, strlen(text)) != NULL;
+    free(bags);
+    return ok;
+}
+
+static void corrupt_idle_bank(uint8_t *file, long n) {
+    long i;
+    for (i = 0; i + 10 < n; i++) {
+        uint32_t length = ru32(file + i);
+        int type = file[i + 4] | (file[i + 5] << 8);
+        uint32_t cap;
+        uint8_t *body;
+        uint32_t g0;
+        uint32_t g1;
+        if (type != 30 || i + 10 + (long)length > n) continue;
+        if (length < 10) continue;
+        cap = ru32(file + i + 12);
+        if (10u + 2u * (cap + 16u) != length) continue;
+        body = file + i + 6;
+        g0 = ru32(body + 10u + 12u + cap);
+        g1 = ru32(body + 10u + (cap + 16u) + 12u + cap);
+        if (g0 == 0 && g1 == 0) continue;
+        if (g1 > g0) body[10u + 4u] ^= 0xff;
+        else body[10u + (cap + 16u) + 4u] ^= 0xff;
+        return;
+    }
+}
+
+static void expect_slots(const char *dir) {
+    char path[512];
+    char *wmap = NULL;
+    Walk *w = NULL;
+    Buf bag;
+    uint8_t *file = NULL;
+    long file_n = 0;
+    FILE *fp;
+    Val *note;
+    snprintf(path, sizeof(path), "%s/slot.wm", dir);
+    remove(path);
+    expect(walk_open(&w, path, HEADER, 1 << 20) == WALK_OK, "slot open");
+    note = val_new(BAG_MAP);
+    val_put(note, "seq", i32(1));
+    val_put(note, "bssids", val_new(BAG_LIST));
+    {
+        Val *list = val_map_get(note, "bssids");
+        list->kids = (Val **)calloc(1, sizeof(Val *));
+        list->kids[0] = bssid("aa:bb:cc:dd:ee:11", -20, 2412, "before-slot");
+        list->nkids = 1;
+    }
+    expect(append_val(w, "scan", note) == WALK_OK, "scan before slot");
+    expect(walk_reserve_slot(w, 1, 5, 64) == WALK_OK, "reserve scan slot");
+    note = val_new(BAG_MAP);
+    val_put(note, "seq", i32(9));
+    val_put(note, "bssids", val_new(BAG_LIST));
+    {
+        Val *list = val_map_get(note, "bssids");
+        list->kids = (Val **)calloc(1, sizeof(Val *));
+        list->kids[0] = bssid("aa:bb:cc:dd:ee:22", -20, 2412, "after-slot");
+        list->nkids = 1;
+    }
+    expect(append_val(w, "scan", note) == WALK_OK, "scan after slot");
+    expect(!bags_contain(w, "best-a"), "empty slot has no payload");
+    expect(bags_contain(w, "before-slot"), "record before the slot loads");
+    expect(bags_contain(w, "after-slot"), "record after the empty slot loads");
+    note = val_new(BAG_MAP);
+    val_put(note, "seq", i32(5));
+    val_put(note, "device", strv("best-a"));
+    expect(bag_of(note, &bag) == 0, "bag a");
+    expect(walk_fill_slot(w, 1, 5, bag.p, bag.n, 2) == WALK_OK, "fill a");
+    buf_free(&bag);
+    expect(bags_contain(w, "best-a"), "fill a is stored");
+    note = val_new(BAG_MAP);
+    val_put(note, "seq", i32(5));
+    val_put(note, "device", strv("worse"));
+    expect(bag_of(note, &bag) == 0, "bag worse");
+    expect(walk_fill_slot(w, 1, 5, bag.p, bag.n, 1) == WALK_OK, "worse score is ignored");
+    buf_free(&bag);
+    expect(!bags_contain(w, "worse"), "worse payload is not the best");
+    expect(bags_contain(w, "best-a"), "best a stays");
+    note = val_new(BAG_MAP);
+    val_put(note, "seq", i32(5));
+    val_put(note, "device", strv("best-b"));
+    expect(bag_of(note, &bag) == 0, "bag b");
+    expect(walk_fill_slot(w, 1, 5, bag.p, bag.n, 3) == WALK_OK, "fill b");
+    buf_free(&bag);
+    expect(bags_contain(w, "best-b"), "better payload replaces");
+    walk_close(w);
+    w = NULL;
+    fp = fopen(path, "r+b");
+    expect(fp != NULL, "reopen slot file");
+    if (fp != NULL) {
+        fseek(fp, 0, SEEK_END);
+        file_n = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        file = (uint8_t *)malloc((size_t)file_n);
+        expect(file != NULL && fread(file, 1, (size_t)file_n, fp) == (size_t)file_n, "read slot file");
+        corrupt_idle_bank(file, file_n);
+        fseek(fp, 0, SEEK_SET);
+        expect(fwrite(file, 1, (size_t)file_n, fp) == (size_t)file_n, "write torn bank");
+        fclose(fp);
+        free(file);
+    }
+    expect(walk_open(&w, path, HEADER, 1 << 20) == WALK_OK, "open after torn bank");
+    expect(bags_contain(w, "best-b"), "torn bank leaves the best payload");
+    expect(bags_contain(w, "before-slot"), "torn fill keeps the earlier record");
+    expect(bags_contain(w, "after-slot"), "torn fill keeps the later record");
+    if (w != NULL) walk_close(w);
+    remove(path);
+
+    wmap = (char *)malloc(sizeof(HEADER));
+    expect(wmap != NULL, "wmap header");
+    if (wmap != NULL) {
+        memcpy(wmap, HEADER, sizeof(HEADER));
+        memcpy(wmap, "WMAP 2\n", 7);
+        snprintf(path, sizeof(path), "%s/wmap2.wm", dir);
+        remove(path);
+        w = NULL;
+        expect(walk_open(&w, path, wmap, 1 << 20) == WALK_OK, "WMAP 2 still opens");
+        note = val_new(BAG_MAP);
+        val_put(note, "seq", i32(4));
+        expect(append_val(w, "note", note) == WALK_OK, "WMAP 2 still appends");
+        expect(bags_contain(w, "seq"), "WMAP 2 still reads");
+        if (w != NULL) walk_close(w);
+        remove(path);
+        free(wmap);
+    }
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     char path[512];
@@ -495,7 +639,8 @@ int main(int argc, char **argv) {
         expect(fread(file, 1, (size_t)file_n, fp) == (size_t)file_n, "slurp");
         fclose(fp);
     }
-    expect(file != NULL && memcmp(file, "WMAP 2\n", 7) == 0, "magic");
+    expect(file != NULL && memcmp(file, "WALK 1\n", 7) == 0, "magic");
+    expect(file == NULL || memcmp(file, "WMAP 3", 6) != 0, "magic is not WMAP 3");
     expect(walk_jsonl_scans(file, (int)file_n, &jsonl, &jsonl_n) == WALK_OK, "jsonl");
     expect(jsonl != NULL && strstr(jsonl, "uwb-peer") != NULL, "jsonl uwb");
     expect(jsonl != NULL && strstr(jsonl, "\"bssid\"") != NULL, "jsonl has a bssid on the radio");
@@ -933,6 +1078,7 @@ int main(int argc, char **argv) {
         }
         expect_dump_stops_and_resyncs(dir);
         expect_prefix_mismatch_fails(dir);
+        expect_slots(dir);
     }
     {
         double one[4] = {4, 5, 2, 0.2};

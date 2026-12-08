@@ -10,8 +10,15 @@ import org.json.JSONObject
 import java.io.File
 
 private val TRACK_TYPES = setOf(
-    "position", "gps", "gnss", "uwb", "uwb_range", "uwb_module", "breadcrumb", "heading",
+    "gnss", "uwb_range", "uwb_module", "breadcrumb", "heading",
 )
+
+internal object WalkSlots {
+    const val SCAN = 1
+    const val PLACE = 2
+    const val SCAN_CAP = 16384
+    const val PLACE_CAP = 4096
+}
 
 /** Official `.wm` plus the sibling track. Pending frames stay off disk until [sync]. */
 class WalkSession(val file: File, val trackFile: File) {
@@ -54,6 +61,10 @@ class WalkSession(val file: File, val trackFile: File) {
     /** Poses of scans written so far. The caller drops the list. */
     fun livePoses(): ByteArray? = official.livePoses()
 
+    fun reserveSlot(kind: Int, link: Int, cap: Int) = official.reserveSlot(kind, link, cap)
+
+    fun fillSlot(kind: Int, link: Int, score: Int, values: Map<String, Any?>) = official.fillSlot(kind, link, score, values)
+
     /** Assembled records, including bytes not yet synced. A new list each call. */
     fun readRecords(): List<RecordedLine> {
         val rows = ArrayList<RecordedLine>()
@@ -65,12 +76,17 @@ class WalkSession(val file: File, val trackFile: File) {
 
     private fun write(type: String, values: Map<String, Any?>) {
         if (type in TRACK_TYPES) {
-            val fitted = fitFields(trackHeader.byName.getValue(type).fields, values)
-            track.append(type, fitted)
-        } else {
-            val rec = officialHeader.byName[type] ?: return
-            official.append(type, fitFields(rec.fields, values))
+            val rec = trackHeader.byName[type] ?: return
+            track.append(type, fitFields(rec.fields, values))
+            return
         }
+        val officialRec = officialHeader.byName[type]
+        if (officialRec != null) {
+            official.append(type, fitFields(officialRec.fields, values))
+            return
+        }
+        val trackRec = trackHeader.byName[type] ?: return
+        track.append(type, fitFields(trackRec.fields, values))
     }
 }
 
@@ -266,7 +282,22 @@ private fun framesToLines(rows: List<com.davidlang.walkformat.RawFrame>): List<R
             decodeFailures += 1
         }
     }
-    return out
+    return mergeScanFills(out)
+}
+
+internal fun mergeScanFills(lines: List<RecordedLine>): List<RecordedLine> {
+    val fills = HashMap<Int, RecordedLine>()
+    for (line in lines) {
+        if (line.type == "scan_fill") fills[line.seq] = line
+    }
+    if (fills.isEmpty()) return lines
+    val merged = ArrayList<RecordedLine>(lines.size)
+    for (line in lines) {
+        if (line.type == "scan_fill") continue
+        val fill = if (line.type == "scan") fills[line.seq] else null
+        merged += if (fill == null) line else line.mergedWith(fill)
+    }
+    return merged
 }
 
 private fun resolveHeader(file: File, fallback: Header): Header {

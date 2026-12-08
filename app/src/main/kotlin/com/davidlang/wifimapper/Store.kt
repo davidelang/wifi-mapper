@@ -598,7 +598,30 @@ class WalkRecorder(
             durationUs = held.durationUs,
             dropped = held.dropped,
             presetSeq = held.recordSeq,
+            compassHeadingRad = held.compassHeading,
+            compassUncertaintyRad = held.compassUncertainty,
+            moduleReports = held.reports,
         )
+        val window = ScanWindow(
+            held.seq,
+            written,
+            held.clocks,
+            held.bssids,
+            pose,
+            held.compassHeading,
+            held.compassUncertainty,
+            held.reports,
+            0,
+            held.association,
+            held.cached,
+            held.resultsUpdated,
+            held.requestedUs,
+            held.how,
+            held.durationUs,
+            held.dropped,
+        )
+        scanWindow = window
+        session?.reserveSlot(WalkSlots.SCAN, written, WalkSlots.SCAN_CAP)
         val elapsed = try {
             SystemClock.elapsedRealtime()
         } catch (_: Throwable) {
@@ -749,6 +772,8 @@ class WalkRecorder(
     fun addHeading(clocks: Clocks, heading: Double, headingAccuracyRad: Double?): Int {
         check(session != null) { "no open run" }
         if (!heading.isFinite()) return 0
+        headingRing.addLast(clocks.monoUs to heading)
+        while (headingRing.size > 4000) headingRing.removeFirst()
         val previous = storedHeading
         val elapsedUs = if (storedHeadingUs < 0L) Long.MAX_VALUE else clocks.monoUs - storedHeadingUs
         val moved = previous == null || headingChangeRad(previous, heading) >= headingRecordRad()
@@ -814,18 +839,107 @@ class WalkRecorder(
         return trailAt(trail, level, timeUs, useStoredMap = false)?.snapshot
     }
 
+    /** Compass heading and its spread for samples inside the scan window. A single sample has no spread. */
+    @Synchronized
+    fun compassInWindow(startUs: Long, endUs: Long): Pair<Double?, Double?> {
+        val samples = ArrayList<Double>()
+        for ((us, value) in headingRing) {
+            if (us in startUs..endUs) samples += value
+        }
+        if (samples.isEmpty()) return null to null
+        return circularMeanRadians(samples) to headingSpread(samples)
+    }
+
+    /** One report per non-anchor address heard in the window. The distance is the median. */
+    @Synchronized
+    fun moduleReportsInWindow(startUs: Long, endUs: Long): List<ModuleReport> {
+        val by = LinkedHashMap<String, ArrayList<Double>>()
+        for (hit in moduleHits) {
+            if (hit.us !in startUs..endUs) continue
+            by.getOrPut(hit.address) { ArrayList() }.add(hit.distanceM)
+        }
+        return by.map { (address, distances) ->
+            val sorted = distances.sorted()
+            ModuleReport(address, sorted[sorted.size / 2])
+        }
+    }
+
+    /** Put the closed window on the scan that is about to be written. */
+    @Synchronized
+    fun closeStaged(location: LocationSnapshot?, heading: Double?, uncertainty: Double?, reports: List<ModuleReport>) {
+        val held = staged ?: return
+        held.location = location
+        held.compassHeading = heading
+        held.compassUncertainty = uncertainty
+        held.reports = reports
+    }
+
+    /** Location, compass, and module report after RTT. A step during the pause is not in this window. */
+    @Synchronized
+    fun finishScanWindow(location: LocationSnapshot?, heading: Double?, uncertainty: Double?, reports: List<ModuleReport>): Int {
+        val window = scanWindow ?: return 0
+        window.location = location
+        window.compassHeading = heading
+        window.compassUncertainty = uncertainty
+        window.reports = reports
+        fillScan(window)
+        return window.fileSeq
+    }
+
     @Synchronized
     fun noteRtt(clocks: Clocks, bssid: String, fix: RttFix, location: LocationSnapshot?, scanSeq: Int? = null) {
         check(session != null) { "no open run" }
         val held = staged
-        if (held == null || (scanSeq != null && scanSeq != held.seq)) {
+        if (held != null && (scanSeq == null || scanSeq == held.seq)) {
+            mergeRttOnto(held.bssids, bssid, fix)
+            rttNotes += RttNote(clocks, bssid, fix, location)
+            return
+        }
+        val window = scanWindow
+        if (window == null || (scanSeq != null && scanSeq != window.cycle)) {
             lateRtt += 1
             return
         }
-        val index = held.bssids.indexOfFirst { it.bssid.equals(bssid, ignoreCase = true) }
-        if (index < 0) return
-        held.bssids[index] = held.bssids[index].copy(rtt = mergeRtt(held.bssids[index].rtt, fix))
+        if (!mergeRttOnto(window.bssids, bssid, fix)) return
         rttNotes += RttNote(clocks, bssid, fix, location)
+        if (rttFillsSlot(fix)) fillScan(window)
+    }
+
+    private fun mergeRttOnto(bssids: MutableList<BssidObs>, bssid: String, fix: RttFix): Boolean {
+        val index = bssids.indexOfFirst { it.bssid.equals(bssid, ignoreCase = true) }
+        if (index < 0) return false
+        bssids[index] = bssids[index].copy(rtt = mergeRtt(bssids[index].rtt, fix))
+        return true
+    }
+
+    private fun rttFillsSlot(fix: RttFix): Boolean {
+        return fix.status != "via_group" && fix.status != "not_available" && fix.status != "no_11mc"
+    }
+
+    private fun fillScan(window: ScanWindow) {
+        val session = session ?: return
+        window.score += 1
+        val line = RecordedLine(
+            seq = window.fileSeq,
+            type = "scan_fill",
+            device = deviceId,
+            run = openRunId ?: return,
+            level = levelId ?: return,
+            clocks = window.clocks,
+            bssids = window.bssids.toList(),
+            location = window.location,
+            association = window.association,
+            cached = window.cached,
+            resultsUpdated = window.resultsUpdated,
+            requestedUs = window.requestedUs,
+            how = window.how,
+            durationUs = window.durationUs,
+            dropped = window.dropped,
+            compassHeadingRad = window.compassHeading,
+            compassUncertaintyRad = window.compassUncertainty,
+            moduleReports = window.reports,
+        )
+        session.fillSlot(WalkSlots.SCAN, window.fileSeq, window.score, line.toWalkMap())
     }
 
     /** One real ranging try. via_group and a not-available that never requested are not attempts. */
@@ -935,6 +1049,15 @@ class WalkRecorder(
         check(session != null) { "no open run" }
         val written = append("uwb_range", clocks, moduleRange = range)
         offerAnchorPose(null, null, listOf(range), clocks.monoUs * 1_000L)
+        val address = range.address
+        val distance = range.distanceM
+        if (address != null && distance != null) {
+            val venue = levelId?.let { venueForLevel(it) } ?: VenueMap.empty()
+            if (rangedUwb(venue, address) == null) {
+                moduleHits.addLast(ModuleHit(clocks.monoUs, address, distance))
+                while (moduleHits.size > 4000) moduleHits.removeFirst()
+            }
+        }
         return written
     }
 
@@ -1390,6 +1513,9 @@ class WalkRecorder(
         nfcUid: String? = null,
         breadcrumb: Breadcrumb? = null,
         uncertaintyM: Double? = null,
+        compassHeadingRad: Double? = null,
+        compassUncertaintyRad: Double? = null,
+        moduleReports: List<ModuleReport>? = null,
         adoptSegment: Boolean = true,
     ): Int {
         val session = checkNotNull(this.session)
@@ -1500,6 +1626,9 @@ class WalkRecorder(
             breadcrumb = if (type == "breadcrumb") breadcrumb else null,
             segmentId = segmentStamp,
             uncertaintyM = if (type == "position") uncertaintyM else null,
+            compassHeadingRad = if (type == "scan") compassHeadingRad else null,
+            compassUncertaintyRad = if (type == "scan") compassUncertaintyRad else null,
+            moduleReports = if (type == "scan") moduleReports else null,
         )
         pendingStop = null
         val graded = if (type == "scan") {
@@ -1819,6 +1948,7 @@ class WalkRecorder(
             book.lastWritten[key] = next
             if (kind == PlacementWrite.REJECT) book.rejectAtUtc[key] = clocks.utcMs else book.rejectAtUtc.remove(key)
             append("placement", clocks, levelOverride = key.level, placement = next, sourceRun = key.run.takeIf { it != openRunId })
+            rememberPlacement(key, clocks, next)
         }
         pendingShift = best
         publishedPlace = PublishedPlace(
@@ -1831,6 +1961,34 @@ class WalkRecorder(
     private fun anchorRank(placement: StretchPlacement): Int {
         val grade = gradeRank(placement.grade)
         return if ((placement.into ?: INTO_WALK) == INTO_VENUE) grade + 4 else grade
+    }
+
+    private fun rememberPlacement(key: StretchRef, clocks: Clocks, placement: StretchPlacement) {
+        val session = session ?: return
+        val link = stretchLink(key.run, key.level, key.frame)
+        if (reservedPlace.add(link)) session.reserveSlot(WalkSlots.PLACE, link, WalkSlots.PLACE_CAP)
+        val rank = gradeRank(placement.grade)
+        if (rank <= 0) return
+        val residual = placement.residualM
+        val residualScore = if (residual == null || !residual.isFinite()) {
+            0
+        } else {
+            (10000 - (residual * 100.0).toInt()).coerceAtLeast(0)
+        }
+        val score = rank * 1_000_000 + residualScore
+        if (score <= (placeSlotScore[link] ?: 0)) return
+        placeSlotScore[link] = score
+        val line = RecordedLine(
+            seq = placement.version,
+            type = "placement",
+            device = deviceId,
+            run = key.run,
+            level = key.level,
+            clocks = clocks,
+            placement = placement,
+            sourceRun = key.run,
+        )
+        session.fillSlot(WalkSlots.PLACE, link, score, line.toWalkMap())
     }
 
     private fun compassOf(key: StretchRef): Double {
@@ -1909,7 +2067,7 @@ class WalkRecorder(
     private class StagedScan(
         val clocks: Clocks,
         val bssids: MutableList<BssidObs>,
-        val location: LocationSnapshot?,
+        var location: LocationSnapshot?,
         val association: Association?,
         val cached: Boolean?,
         val resultsUpdated: Boolean?,
@@ -1919,7 +2077,31 @@ class WalkRecorder(
         val dropped: Int?,
         val seq: Int,
         val recordSeq: Int,
+        var compassHeading: Double? = null,
+        var compassUncertainty: Double? = null,
+        var reports: List<ModuleReport>? = null,
     )
+
+    private class ScanWindow(
+        val cycle: Int,
+        val fileSeq: Int,
+        val clocks: Clocks,
+        val bssids: MutableList<BssidObs>,
+        var location: LocationSnapshot?,
+        var compassHeading: Double?,
+        var compassUncertainty: Double?,
+        var reports: List<ModuleReport>?,
+        var score: Int,
+        val association: Association?,
+        val cached: Boolean?,
+        val resultsUpdated: Boolean?,
+        val requestedUs: Long?,
+        val how: String?,
+        val durationUs: Long?,
+        val dropped: Int?,
+    )
+
+    private class ModuleHit(val us: Long, val address: String, val distanceM: Double)
 
     private data class LiveRange(val x: Double, val y: Double, val range: Double, val sigma: Double, val atNs: Long)
 
@@ -1947,6 +2129,11 @@ class WalkRecorder(
     /** Last heading [addHeading] stored, and its monotonic time in microseconds. */
     private var storedHeading: Double? = null
     private var storedHeadingUs: Long = -1L
+    private val headingRing = ArrayDeque<Pair<Long, Double>>()
+    private val moduleHits = ArrayDeque<ModuleHit>()
+    private var scanWindow: ScanWindow? = null
+    private val reservedPlace = HashSet<Int>()
+    private val placeSlotScore = HashMap<Int, Int>()
 
     /** ARCore generation that is tracking. Copied onto records at append. Not rewritten later. */
     private var currentSegmentId: Int? = null
@@ -1959,6 +2146,11 @@ class WalkRecorder(
         ebyteCursor = null
         storedHeading = null
         storedHeadingUs = -1L
+        headingRing.clear()
+        moduleHits.clear()
+        scanWindow = null
+        reservedPlace.clear()
+        placeSlotScore.clear()
     }
 
     /**

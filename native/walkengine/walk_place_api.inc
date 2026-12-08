@@ -379,6 +379,46 @@ static uint32_t ru32b(const uint8_t *p) {
 }
 static int ru16b(const uint8_t *p) { return p[0] | (p[1] << 8); }
 
+static void apply_scan_fill(Line &scan, const Line &fill) {
+    if (fill.has_loc) {
+        scan.has_loc = true;
+        scan.gps = fill.gps;
+        scan.ar = fill.ar;
+        scan.steps = fill.steps;
+        scan.uwb = fill.uwb;
+        scan.heading = fill.heading;
+        scan.step_drift = fill.step_drift;
+        scan.east = fill.east;
+        scan.north = fill.north;
+        scan.good_source = fill.good_source;
+    }
+    if (fill.compass_heading.ok) scan.compass_heading = fill.compass_heading;
+    if (fill.compass_uncertainty.ok) scan.compass_uncertainty = fill.compass_uncertainty;
+    for (const Obs &extra : fill.bssids) {
+        if (!extra.rtt.ok) continue;
+        for (Obs &obs : scan.bssids) {
+            if (obs.bssid == extra.bssid) obs.rtt = extra.rtt;
+        }
+    }
+}
+
+static vector<Line> merge_scan_fills(vector<Line> raw) {
+    std::map<int, Line> fills;
+    for (const Line &line : raw) {
+        if (line.type == "scan_fill") fills[line.seq] = line;
+    }
+    if (fills.empty()) return raw;
+    vector<Line> out;
+    out.reserve(raw.size());
+    for (Line line : raw) {
+        if (line.type == "scan_fill") continue;
+        auto it = fills.find(line.seq);
+        if (line.type == "scan" && it != fills.end()) apply_scan_fill(line, it->second);
+        out.push_back(line);
+    }
+    return out;
+}
+
 static vector<Line> lines_from_records(const uint8_t *p, int n) {
     vector<Line> out;
     if (p == NULL || n < 4) return out;
@@ -400,7 +440,7 @@ static vector<Line> lines_from_records(const uint8_t *p, int n) {
         val_free(val);
         off += (int)bag_len;
     }
-    return out;
+    return merge_scan_fills(out);
 }
 
 static vector<Line> lines_for_path(const string &path) {

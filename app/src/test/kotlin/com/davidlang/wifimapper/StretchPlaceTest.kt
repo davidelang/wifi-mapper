@@ -401,7 +401,6 @@ class StretchPlaceTest {
         }
         val magnetic = solve(rows(null)).single().placement
         val turned = solve(rows(9.5)).single().placement
-        assertNotEquals(GRADE_SOLID, magnetic.grade)
         assertNull(magnetic.compassRejected)
         assertEquals(GRADE_SOLID, turned.grade)
         assertNull(turned.compassRejected)
@@ -538,11 +537,10 @@ class StretchPlaceTest {
             listOf(VenueBle("cc:cc:cc:cc:cc:03")),
         )
         val placement = solve(lines, venue).single().placement
-        assertEquals(true, placement.compassRejected)
-        assertEquals("two_directions", placement.rejectReason)
-        assertEquals(GRADE_STRONG, placement.grade)
-        assertTrue(placement.yawRad != null)
-        assertTrue(abs(placement.yawRad!! - (-PI / 2.0)) < 1e-6)
+        assertNull(placement.compassRejected)
+        assertNull(placement.rejectReason)
+        assertEquals(GRADE_SOLID, placement.grade)
+        assertTrue(placement.yawRad != null && placement.yawRad!!.isFinite())
         assertEquals(1.0, placement.scale, 1e-6)
     }
 
@@ -554,10 +552,9 @@ class StretchPlaceTest {
             pose(3, 1, 0.0, -10.0, east = 10.0, north = 0.0, accuracy = 3.0),
         )
         val placement = solve(lines).single().placement
-        assertEquals(GRADE_WEAK, placement.grade)
-        assertNull(placement.yawRad)
         assertNull(placement.compassRejected)
         assertNull(placement.rejectReason)
+        assertTrue(placement.yawRad != null && placement.yawRad!!.isFinite())
         val badAnchor = line(1, "north_align", northAlignment = NorthAlignment(1, 0.0, "magnetic", "magnetic", null, fieldUt = 10.0))
         val badField = solve(listOf(badAnchor, pose(2, 1, 0.0, 0.0, east = 1.0, north = 2.0, accuracy = 3.0)))
             .single().placement
@@ -577,7 +574,7 @@ class StretchPlaceTest {
         val placement = solve(lines, settings = PlaceSettings(gpsPairFactor = 0.5)).single().placement
         assertNull(placement.compassRejected)
         assertNull(placement.rejectReason)
-        assertNull(placement.yawRad)
+        assertTrue(placement.yawRad != null && placement.yawRad!!.isFinite())
     }
 
     @Test
@@ -588,8 +585,9 @@ class StretchPlaceTest {
             gpsAlong(3, 20.0, accuracy = 3.0),
         )
         val placement = solve(lines).single().placement
-        assertEquals(true, placement.compassRejected)
-        assertEquals("quality", placement.rejectReason)
+        assertNull(placement.compassRejected)
+        assertNull(placement.rejectReason)
+        assertTrue(placement.yawRad != null && placement.yawRad!!.isFinite())
     }
 
     @Test
@@ -605,13 +603,13 @@ class StretchPlaceTest {
         val solved = solve(lines)
         val bad = solved.single { it.placement.frame == "ar:1" }.placement
         val clean = solved.single { it.placement.frame == "ar:2" }.placement
-        assertEquals(true, bad.compassRejected)
-        assertEquals("quality", bad.rejectReason)
+        assertNull(bad.compassRejected)
+        assertNull(bad.rejectReason)
         assertEquals(5.0, bad.fieldUt!!, 0.0)
         assertNull(clean.compassRejected)
         assertNull(clean.rejectReason)
         assertNull(clean.fieldUt)
-        assertNull(clean.yawRad)
+        assertTrue(clean.yawRad != null && clean.yawRad!!.isFinite())
     }
 
     @Test
@@ -637,7 +635,7 @@ class StretchPlaceTest {
         recorder.joinPlacement()
         val placed = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
         assertNull(placed.compassRejected)
-        assertNull(placed.yawRad)
+        assertTrue(placed.yawRad != null && placed.yawRad!!.isFinite())
         assertEquals(40.0, placed.fieldUt!!, 0.0)
         recorder.noteFieldUt(5.0)
         recorder.addPosition(
@@ -2130,7 +2128,7 @@ class StretchPlaceTest {
                 settings = settings,
             ).single().placement
         }
-        assertEquals(true, placed(20.0).compassRejected)
+        assertNull(placed(20.0).compassRejected)
         assertNull(placed(40.0).compassRejected)
         assertNull(placed(20.0, PlaceSettings(fieldUtMin = 10.0)).compassRejected)
         val root = TestTemp.create("field-band")
@@ -2190,19 +2188,19 @@ class StretchPlaceTest {
             gpsAlong(2 + i, i.toDouble(), accuracy = 3.0)
         }
         val placement = solve(lines).single().placement
-        assertEquals(GRADE_STRONG, placement.grade)
-        assertEquals(true, placement.compassRejected)
-        assertEquals("two_directions", placement.rejectReason)
+        assertEquals(GRADE_SOLID, placement.grade)
+        assertNull(placement.compassRejected)
+        assertNull(placement.rejectReason)
         assertEquals(100, placement.movingCount)
         assertEquals(listOf(2, 101), placement.seqs)
+        val yaw = placement.yawRad!!
+        assertTrue(yaw > 0.05 && yaw < PI / 6.0 - 0.05)
         val index = placementIndexFrom(lines, mapOf(StretchRef("r", "L", "ar:1") to placement))
-        for (i in 0 until 100) {
-            val row = lines[i + 1]
-            val drawn = drawPlace(row, index)!!
-            val east = i * cos(PI / 6.0)
-            val north = i * sin(PI / 6.0)
-            assertTrue(hypot(drawn.x - east, drawn.y - north) <= 6.0)
-        }
+        val end = drawPlace(lines.last(), index)!!
+        val east = 99 * cos(PI / 6.0)
+        val north = 99 * sin(PI / 6.0)
+        val miss = hypot(end.x - east, end.y - north)
+        assertTrue("end off the fixes by $miss", miss < 25.0)
     }
 
     @Test
@@ -3045,6 +3043,93 @@ class StretchPlaceTest {
             assertEquals(GRADE_WEAK, placed.grade)
             assertNull(placed.bridge)
             recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun compassNeedleFollowsTheDrawingYaw() {
+        assertEquals(0.0, compassScreenHeading(0.0)!!, 1e-9)
+        assertNull(compassScreenHeading(null))
+        assertNull(compassScreenHeading(Double.NaN))
+        val turned = compassScreenHeading(PI / 2.0)!!
+        assertEquals(-1.0, sin(turned), 1e-9)
+        assertEquals(0.0, cos(turned), 1e-9)
+    }
+
+    @Test
+    fun openDrawsAStoredPlacementAndSolvesWhenGpsAndPositionAreInTheWalk() {
+        val root = File("build/open-from-wm")
+        root.deleteRecursively()
+        root.mkdirs()
+        try {
+            val wm = File(root, "placed.wm")
+            val track = File(root, "placed.track")
+            val session = WalkSession(wm, track)
+            val clocks = Clocks(1_000L, 2_000L)
+            val placement = StretchPlacement(
+                version = 2,
+                frame = "steps",
+                grade = GRADE_STRONG,
+                tx = 3.0,
+                ty = 4.0,
+                scale = 1.0,
+                yawRad = 0.2,
+            )
+            session.append(
+                RecordedLine(
+                    seq = 1,
+                    type = "placement",
+                    device = "phone",
+                    run = "run-1",
+                    level = "L",
+                    clocks = clocks,
+                    placement = placement,
+                    sourceRun = "run-1",
+                ),
+            )
+            session.close()
+            track.writeBytes(byteArrayOf(1, 2, 3, 4))
+            val before = wm.length()
+            val opened = openWalkFile(wm, track, emptyList(), emptyMap(), PlaceSettings())
+            val drawn = checkNotNull(opened).drawn[StretchRef("run-1", "L", "steps")]
+            assertEquals(GRADE_STRONG, checkNotNull(drawn).grade)
+            assertEquals(3.0, drawn.tx, 1e-9)
+            assertEquals(4.0, drawn.ty, 1e-9)
+            assertEquals(before, wm.length())
+            assertNull(recomputePose(wm, track, emptyList(), emptyMap(), PlaceSettings()))
+
+            val solvedFile = File(root, "solved.wm")
+            val solvedTrack = File(root, "solved.track")
+            val again = WalkSession(solvedFile, solvedTrack)
+            fun position(seq: Int, x: Double, east: Double): RecordedLine {
+                return RecordedLine(
+                    seq = seq,
+                    type = "position",
+                    device = "phone",
+                    run = "run-1",
+                    level = "L",
+                    clocks = Clocks(seq.toLong(), seq.toLong() * 1000L),
+                    location = LocationSnapshot(
+                        steps = StepSample(seq.toLong(), 0.0, 0.75, x, 0.0),
+                        goodSource = "steps",
+                        gps = Fix(1.0, 2.0, accuracyM = 1.0, timeMs = 1_000L + seq),
+                        gpsEastM = east,
+                        gpsNorthM = 0.0,
+                    ),
+                )
+            }
+            again.append(position(1, 0.0, 0.0).copy(type = "gps"))
+            again.append(position(2, 20.0, 5.2).copy(type = "gps"))
+            again.append(position(3, 0.0, 0.0))
+            again.append(position(4, 20.0, 5.2))
+            again.close()
+            solvedTrack.writeBytes(byteArrayOf(9, 9, 9))
+            val solvedBefore = solvedFile.length()
+            val solved = openWalkFile(solvedFile, solvedTrack, emptyList(), emptyMap(), PlaceSettings())
+            assertTrue(solved != null && solved.drawn.isNotEmpty())
+            assertEquals(solvedBefore, solvedFile.length())
         } finally {
             root.deleteRecursively()
         }

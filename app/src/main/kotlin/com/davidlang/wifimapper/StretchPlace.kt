@@ -267,20 +267,13 @@ fun openWalkResult(
     return OpenedWalk(placementIndexFrom(lines, map), map)
 }
 
-/** Phone-UWB track records. A walk without them still opens from the `.wm` alone. */
-private fun trackHasPhoneUwb(track: java.io.File): Boolean {
-    return try {
-        readWalk(track, null).any { it.type == "uwb" }
-    } catch (_: Throwable) {
-        false
-    }
-}
-
 /**
- * Places an opened `.wm`. The track is read when it holds phone-UWB records.
- * A missing track, and a track with none, still opens from the `.wm` alone.
+ * Places an opened `.wm` from the file itself.
+ * A walk with no `gps` and no `position` keeps the stored placement, including a grade that is not solid.
+ * A walk with both is re-solved from the `.wm` alone. The file is not rewritten.
  * [indexLines] supplies anchors for the drawn index and is not the scan store.
  */
+@Suppress("UNUSED_PARAMETER")
 fun openWalkFile(
     wm: java.io.File,
     track: java.io.File?,
@@ -288,8 +281,43 @@ fun openWalkFile(
     venues: Map<String, VenueMap>,
     settings: PlaceSettings,
 ): OpenedWalk? {
-    val trackPath = if (track != null && track.isFile && trackHasPhoneUwb(track)) track.absolutePath else null
-    val solved = nativeSolveFileFull(wm.absolutePath, trackPath, venues, settings)
+    return openedFromWalk(wm, indexLines, venues, settings, drawStored = true)
+}
+
+/** Explicit recompute. The `.track` is not read. A walk without both `gps` and `position` is left as stored. */
+@Suppress("UNUSED_PARAMETER")
+fun recomputePose(
+    wm: java.io.File,
+    track: java.io.File?,
+    indexLines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+): OpenedWalk? {
+    return openedFromWalk(wm, indexLines, venues, settings, drawStored = false)
+}
+
+private fun openedFromWalk(
+    wm: java.io.File,
+    indexLines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+    drawStored: Boolean,
+): OpenedWalk? {
+    val official = try {
+        readWalk(wm, null)
+    } catch (_: Throwable) {
+        return null
+    }
+    val hasGps = official.any { it.type == "gps" }
+    val hasPosition = official.any { it.type == "position" }
+    if (!hasGps || !hasPosition) {
+        if (!drawStored) return null
+        val placed = filePlacements(official)
+        if (placed.isEmpty()) return null
+        val index = placementIndexOf(official) ?: return null
+        return OpenedWalk(index, placed)
+    }
+    val solved = nativeSolveFileFull(wm.absolutePath, null, venues, settings)
     if (solved.isEmpty()) return null
     val map = LinkedHashMap<StretchRef, StretchPlacement>()
     for (item in solved) {
@@ -298,22 +326,31 @@ fun openWalkFile(
     return OpenedWalk(placementIndexFrom(indexLines, map), map)
 }
 
-/** Explicit recompute of a pose. Does not run when the track is absent. Not used on open. */
-fun recomputePose(
-    wm: java.io.File,
-    track: java.io.File?,
-    indexLines: List<RecordedLine>,
-    venues: Map<String, VenueMap>,
-    settings: PlaceSettings,
-): OpenedWalk? {
-    if (track == null || !track.isFile) return null
-    val solved = nativeSolveFileFull(wm.absolutePath, track.absolutePath, venues, settings)
-    if (solved.isEmpty()) return null
-    val map = LinkedHashMap<StretchRef, StretchPlacement>()
-    for (item in solved) {
-        map[StretchRef(item.run, item.level, item.placement.frame)] = item.placement
+/** True when this level has a north: steps, GPS, a north alignment, or a placement yaw. */
+internal fun levelKnowsNorth(lines: List<RecordedLine>, level: String): Boolean {
+    for (line in lines) {
+        if (line.level != level) continue
+        val aligned = line.northAlignment?.heading
+        if (aligned != null && aligned.isFinite()) return true
+        val yaw = line.placement?.yawRad
+        if (yaw != null && yaw.isFinite()) return true
+        val loc = line.location ?: continue
+        if (loc.steps != null) return true
+        if (loc.gpsEastM != null && loc.gpsNorthM != null) return true
     }
-    return OpenedWalk(placementIndexFrom(indexLines, map), map)
+    return false
+}
+
+/** Stable slot id for one stretch. Zero is rewritten so an empty link is never used. */
+internal fun stretchLink(run: String, level: String, frame: String): Int {
+    val text = run + "\u0000" + level + "\u0000" + frame
+    var hash = 2166136261u
+    for (byte in text.toByteArray(Charsets.UTF_8)) {
+        hash = hash xor byte.toUInt()
+        hash *= 16777619u
+    }
+    val link = hash.toInt()
+    return if (link == 0) 1 else link
 }
 
 /** True when an explicit save has already recorded placements for this file. */

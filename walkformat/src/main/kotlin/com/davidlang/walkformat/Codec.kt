@@ -208,6 +208,34 @@ class WalkWriter(val file: File, val header: Header) {
         return 1
     }
 
+    /** A fixed slot. A second reserve of the same kind and link leaves the first. */
+    fun reserveSlot(kind: Int, link: Int, cap: Int) {
+        synchronized(lock) {
+            if (closed) return
+            ensureOpen()
+            val rc = Engine.reserveSlot(handle, kind, link, cap)
+            if (rc == Engine.FULL) throw WalkFullException()
+            if (rc != Engine.OK) throw WalkEncodeException()
+        }
+    }
+
+    /** The best payload so far. A score that is not higher leaves the previous payload. */
+    fun fillSlot(kind: Int, link: Int, score: Int, values: Map<String, Any?>) {
+        val cleaned = LinkedHashMap<String, Any?>()
+        for ((key, value) in values) {
+            if (key == "type" || value == null) continue
+            cleaned[key] = value
+        }
+        synchronized(lock) {
+            if (closed || score <= 0) return
+            ensureOpen()
+            val n = pack(cleaned)
+            val rc = Engine.fillSlot(handle, kind, link, scratch, n, score)
+            if (rc == Engine.FULL) throw WalkFullException()
+            if (rc != Engine.OK) throw WalkEncodeException()
+        }
+    }
+
     /** Indexes one record for live placement. Does not write the file. */
     fun note(type: String, values: Map<String, Any?>) {
         val cleaned = LinkedHashMap<String, Any?>()
@@ -352,7 +380,7 @@ class WalkFile(val header: Header, private val rows: List<RawFrame>) {
         fun isWalk(bytes: ByteArray): Boolean {
             if (bytes.size < 8) return false
             val head = String(bytes, 0, minOf(bytes.size, 16), Charsets.UTF_8)
-            if (!head.startsWith("WMAP ")) return false
+            if (!head.startsWith("WMAP ") && !head.startsWith("WALK ")) return false
             val end = indexOf(bytes, "END-HEADER\n".toByteArray(Charsets.UTF_8))
             if (end < 0) return false
             return try {

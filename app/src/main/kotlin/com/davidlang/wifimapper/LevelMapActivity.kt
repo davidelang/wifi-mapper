@@ -489,7 +489,8 @@ class LevelMapActivity : Activity() {
             null
         }
         otherMap.visibility = if (compare == CompareMode.BESIDE) View.VISIBLE else View.GONE
-        map.compassHeading = lines.lastOrNull { it.level == level && it.northAlignment?.heading != null }?.northAlignment?.heading
+        map.compassHeading = compassScreenHeading(reviewNorthYaw(level))
+        otherMap.compassHeading = compassScreenHeading(besideNorthYaw())
         map.show(
             shown,
             thresholds,
@@ -1415,6 +1416,25 @@ class LevelMapActivity : Activity() {
             fitsOnLevel(openFits, line.level),
             drawn?.let { it.x to it.y },
         )
+    }
+
+    /** Yaw of the picture on the review map. Null when that level has no north. */
+    private fun reviewNorthYaw(level: String): Double? {
+        if (!levelKnowsNorth(lines, level)) return null
+        val venueSim = venueSimByLevel[level]
+        val venue = venueByLevel[level]
+        if (venueSim != null && venue != null && venue.hasPlaces()) return venueSim.radians
+        if (selectedStretch != null) return similarity.radians
+        val fits = fitsOnLevel(openFits, level)
+        return fits.values.firstOrNull { it.isApplied() }?.radians ?: 0.0
+    }
+
+    /** Yaw of the beside picture. Its points are already in the north frame, then under the fits. */
+    private fun besideNorthYaw(): Double? {
+        val level = movingLevelId() ?: return null
+        if (!levelKnowsNorth(movingLines, level)) return null
+        val fits = fitsOnLevel(liveMovingFits(), level)
+        return fits.values.firstOrNull { it.isApplied() }?.radians ?: 0.0
     }
 
     private fun displayedSimilarity(): Similarity {
