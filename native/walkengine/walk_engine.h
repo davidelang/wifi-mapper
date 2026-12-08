@@ -22,6 +22,7 @@ uint64_t walk_default_reserve(void);
 
 /* reserve 0 selects the production reservation. A finished file is mapped read-only. */
 int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve);
+int walk_open_fd(Walk **out, int fd, const char *header, uint64_t reserve);
 int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len);
 /* A fixed slot. kind 1 is a scan fill, kind 2 is a placement. Score 0 is empty. A higher score replaces. */
 int walk_reserve_slot(Walk *w, int kind, uint32_t link, uint32_t cap);
@@ -33,6 +34,7 @@ int walk_handle_add(Walk *w);
 Walk *walk_handle_get(int id);
 void walk_handle_release(int id);
 void walk_test_fallocate(int fail);
+void walk_test_fallocate_refuse(int refuse);
 int walk_decode_failures(void);
 void walk_decode_failures_reset(void);
 int walk_dump(const uint8_t *file, size_t file_len, int resync, char **out, int *out_len);
@@ -43,6 +45,7 @@ int walk_pending(Walk *w);
 void walk_close(Walk *w);
 
 int walk_read_open(WalkRead **out, const char *path);
+int walk_read_open_fd(WalkRead **out, int fd);
 int walk_read_bags(WalkRead *r, uint8_t **out, int *out_len);
 void walk_read_close(WalkRead *r);
 

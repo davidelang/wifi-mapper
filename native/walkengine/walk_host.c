@@ -1029,6 +1029,23 @@ int main(int argc, char **argv) {
         }
         walk_test_fallocate(0);
         walk_close(sig);
+        snprintf(sigpath, sizeof(sigpath), "%s/refused-fallocate.wm", dir);
+        remove(sigpath);
+        sig = NULL;
+        walk_test_fallocate_refuse(1);
+        expect(walk_open(&sig, sigpath, HEADER, 1 << 20) == WALK_OK, "refused fallocate opens");
+        {
+            Val *note = val_new(BAG_MAP);
+            val_put(note, "seq", i32(1));
+            expect(append_val(sig, "note", note) == WALK_OK, "refused fallocate still reserves");
+        }
+        walk_close(sig);
+        expect(stat(sigpath, &st) == 0 && st.st_size > 0, "refused fallocate grew the file");
+        expect(st.st_blocks > 0, "refused fallocate wrote the reserved bytes");
+        walk_test_fallocate_refuse(0);
+        sig = NULL;
+        expect(walk_open(&sig, sigpath, HEADER, 1 << 20) == WALK_OK, "reopen after written reserve");
+        walk_close(sig);
         free(raw);
         {
             Val *odd = val_new(BAG_MAP);

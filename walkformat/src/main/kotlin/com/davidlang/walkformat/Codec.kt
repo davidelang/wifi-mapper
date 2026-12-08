@@ -171,7 +171,11 @@ data class PageView(val buf: ByteBuffer, val used: Int)
 
 data class Snapshot(val pages: List<PageView>, val pending: List<ByteArray>)
 
-class WalkWriter(val file: File, val header: Header) {
+class WalkWriter(
+    val file: File,
+    val header: Header,
+    private val openHandle: ((String, String) -> Long)? = null,
+) {
     private val lock = Any()
     private val liveLock = Any()
     @Volatile private var handle: Long = 0
@@ -320,10 +324,16 @@ class WalkWriter(val file: File, val header: Header) {
         }
     }
 
+    fun isLive(): Boolean = synchronized(lock) { handle != 0L }
+
     private fun ensureOpen() {
         if (handle != 0L) return
-        file.parentFile?.mkdirs()
-        val opened = Engine.open(file.absolutePath, header.text, 0)
+        val opened = if (openHandle != null) {
+            openHandle.invoke(header.text, file.absolutePath)
+        } else {
+            file.parentFile?.mkdirs()
+            Engine.open(file.absolutePath, header.text, 0)
+        }
         if (opened < 0) {
             val code = (-opened).toInt()
             if (code == Engine.FULL) throw WalkFullException()

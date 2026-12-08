@@ -2227,9 +2227,9 @@ class WalkCodecTest {
     fun fileFormatNamesEveryKeyOnASampleOfEachLine() {
         val doc = fileFormatDoc().readText()
         assertTrue(doc.contains("not a translation source"))
-        assertTrue(doc.contains("filesDir/runs/"))
-        assertTrue(doc.contains("filesDir/imports/"))
-        assertTrue(doc.contains("filesDir/imports/names.json"))
+        assertTrue(doc.contains("walk-index.json"))
+        assertTrue(doc.contains("venue/"))
+        assertTrue(doc.contains("combined"))
         assertTrue(doc.contains("filesDir/levels.json"))
         assertTrue(doc.contains("filesDir/floorplans/"))
         assertTrue(doc.contains(".img"))

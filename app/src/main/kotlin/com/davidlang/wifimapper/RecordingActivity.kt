@@ -408,6 +408,8 @@ class RecordingActivity : Activity() {
         bindTimeout(R.id.pause_caption, R.id.pause, S("Scan interval. The time from the end of one scan to the start of the next."), WalkSettings.pauseChoices(), WalkSettings.pauseMs(this)) {
             WalkSettings.setPauseMs(this, it)
         }
+        bindWalkName()
+        if (savedInstanceState == null && !PhoneFolder.has(this)) PhoneFolder.ask(this)
         blankCover.setOnClickListener { setBlank(false) }
         walkFilter = if (savedInstanceState != null) {
             savedInstanceState.readWalkFilter(WalkSettings.liveContentionTint(this))
@@ -618,6 +620,18 @@ class RecordingActivity : Activity() {
         }
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PhoneFolder.REQ || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        when (PhoneFolder.take(this, uri)) {
+            FolderTake.NOT_PHONE -> notice = S("The folder has to be on this phone.")
+            FolderTake.FAILED -> notice = S("Could not write that file.")
+            FolderTake.OK -> notice = null
+        }
+        if (!isDestroyed) refresh()
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_PERMISSIONS && pendingStart) {
@@ -688,6 +702,10 @@ class RecordingActivity : Activity() {
 
     private fun beginRecording() {
         notice = null
+        if (!needRecordingFolder(this)) {
+            refresh()
+            return
+        }
         if (!granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
             refresh()
             return
@@ -829,6 +847,7 @@ class RecordingActivity : Activity() {
             uwbElevation = uwbAngles?.second,
         )
         val started = try {
+            app.recorder.nameFormat = WalkSettings.walkNameFormat(this)
             app.recorder.start(
                 id,
                 caps,
@@ -1063,7 +1082,7 @@ class RecordingActivity : Activity() {
         return bleAllowMacs(map.ble.map { it.address })
     }
 
-    private fun venueDir(): File = File(filesDir, "venue")
+    private fun venueDir(): NamedDir = app.runs.venueDir()
 
     private fun selectedVenueRow(): VenueRow {
         if (!::venuePick.isInitialized) return VenueRow.None
@@ -1864,6 +1883,7 @@ class RecordingActivity : Activity() {
             false
         }
         if (!resumed) {
+            if (app.recorder.fileMissing) notice = S("That file is missing.")
             refresh()
             return
         }
@@ -1923,7 +1943,8 @@ class RecordingActivity : Activity() {
         frozenNorth = null
         val level = app.recorder.levelId ?: return LevelDrawing.EMPTY
         val lines = try {
-            readWalk(app.runs.file(run), app.runs.trackFile(run))
+            if (!app.runs.documentExists(run)) return LevelDrawing.EMPTY
+            app.runs.readRecorded(run)
         } catch (_: Throwable) {
             return LevelDrawing.EMPTY
         }
@@ -2069,7 +2090,7 @@ class RecordingActivity : Activity() {
         }
         val run = app.shownRunId ?: return null
         return try {
-            timeSpan(readWalk(app.runs.file(run), app.runs.trackFile(run)), level)
+            if (!app.runs.documentExists(run)) null else timeSpan(app.runs.readRecorded(run), level)
         } catch (_: Throwable) {
             null
         }
@@ -2119,6 +2140,35 @@ class RecordingActivity : Activity() {
     private fun setBlank(blank: Boolean) {
         blanked = blank
         applyScreen()
+    }
+
+    private fun bindWalkName() {
+        val caption = findViewById<TextView>(R.id.walk_name_caption) ?: return
+        val spinner = findViewById<Spinner>(R.id.walk_name) ?: return
+        caption.text = S("Walk name")
+        spinner.styleSpinnerBox()
+        val presets = WalkNameFormat.PRESETS.map { WalkNameFormat.parse(it) }
+        val labels = listOf(
+            S("Venue, levels, date"),
+            S("Venue, levels, date, device"),
+            S("Date, venue, levels"),
+            S("Levels, date"),
+            S("Venue, date"),
+            S("Device, venue, levels, date"),
+        )
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinner.adapter = adapter
+        val current = WalkSettings.walkNameFormat(this).encode()
+        val index = presets.indexOfFirst { it.encode() == current }.let { if (it < 0) 0 else it }
+        spinner.setSelection(index)
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (position in presets.indices) WalkSettings.setWalkNameFormat(this@RecordingActivity, presets[position])
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
     }
 
     private fun bindTimeout(captionId: Int, spinnerId: Int, caption: String, choices: List<Long>, current: Long, save: (Long) -> Unit) {

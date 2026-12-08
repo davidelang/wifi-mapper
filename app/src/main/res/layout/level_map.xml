@@ -158,6 +158,20 @@
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
+                <TextView
+                    android:id="@+id/walk_order_caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textColor="#0F172A"
+                    android:textSize="14sp" />
+
+                <Spinner
+                    android:id="@+id/walk_order"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp" />
+
                 <LinearLayout
                     android:id="@+id/walks"
                     android:layout_width="match_parent"

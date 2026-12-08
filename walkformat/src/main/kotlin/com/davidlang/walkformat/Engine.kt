@@ -17,6 +17,7 @@ object Engine {
     }
 
     @JvmStatic external fun open(path: String, header: String, reserve: Long): Long
+    @JvmStatic external fun openFd(fd: Int, key: String, header: String, reserve: Long): Long
     @JvmStatic external fun append(handle: Long, typeCode: Int, bag: java.nio.ByteBuffer, len: Int): Int
     @JvmStatic external fun reserveSlot(handle: Long, kind: Int, link: Int, cap: Int): Int
     @JvmStatic external fun fillSlot(handle: Long, kind: Int, link: Int, bag: java.nio.ByteBuffer, len: Int, score: Int): Int
@@ -61,6 +62,7 @@ object Engine {
     @JvmStatic external fun refilterStep(handle: Long, budgetMs: Int, out: IntArray): Int
     @JvmStatic external fun refilterClose(handle: Long)
     @JvmStatic external fun mapOpen(path: String): Long
+    @JvmStatic external fun mapOpenFd(fd: Int): Long
     @JvmStatic external fun mapIndex(handle: Long): ByteArray?
     @JvmStatic external fun mapScanCount(handle: Long): Int
     @JvmStatic external fun mapMaxSeq(handle: Long): Int

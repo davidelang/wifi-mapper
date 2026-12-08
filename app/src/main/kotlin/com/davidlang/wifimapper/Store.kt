@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.ArrayDeque
+import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ExecutorService
@@ -58,18 +59,55 @@ class LevelCatalog(private val file: File) {
     }
 }
 
-class DirectoryRuns(val dir: File) {
+class DirectoryRuns(
+    initial: File,
+    private val attemptsRoot: File = File(initial.parentFile ?: initial, "attempts"),
+) {
+    var dir: File = initial
+        private set
+    private var store: FolderIo = FileFolder(initial)
+    private var index = RunIndex(store)
+    private var held = false
     private val openSessions = HashMap<String, WalkSession>()
 
-    fun file(runId: String): File = File(dir, "$runId.wm")
+    fun live(): Boolean = !held && store.live()
 
-    fun trackFile(runId: String): File = File(dir, "$runId.track")
+    fun holdUntilBound() {
+        held = true
+    }
 
-    fun attemptsFile(runId: String): File = File(File(dir.parentFile, "attempts"), "$runId.attempts")
+    fun bind(io: FolderIo, display: File) {
+        store = io
+        dir = display
+        index = RunIndex(io)
+        held = false
+    }
+
+    fun file(runId: String): File {
+        val name = index.fileName(runId) ?: "$runId.wm"
+        return store.file(name)
+    }
+
+    fun trackFile(runId: String): File {
+        val name = index.fileName(runId) ?: "$runId.wm"
+        return store.file(trackNameOf(name))
+    }
+
+    fun attemptsFile(runId: String): File = File(attemptsRoot, "$runId.attempts")
+
+    fun documentExists(runId: String): Boolean {
+        if (!live()) return false
+        val name = index.fileName(runId) ?: return false
+        return store.exists(name)
+    }
+
+    fun row(runId: String): RunRow? = if (live()) index.row(runId) else null
+
+    fun venueDir(): NamedDir = if (!live()) EmptyNamedDir else FolderNamedDir(store.subdir("venue"))
 
     fun open(runId: String): WalkSession {
-        dir.mkdirs()
-        val session = WalkSession(file(runId), trackFile(runId))
+        val name = index.fileName(runId) ?: "$runId.wm"
+        val session = store.openSession(name)
         synchronized(openSessions) { openSessions[runId] = session }
         return session
     }
@@ -78,26 +116,352 @@ class DirectoryRuns(val dir: File) {
         synchronized(openSessions) { openSessions.remove(runId) }
     }
 
+    fun allocate(
+        runId: String,
+        base: String,
+        stamp: String,
+        venue: String?,
+        levels: String,
+        levelCount: Int,
+        device: String?,
+        format: WalkNameFormat,
+        startedMs: Long,
+        combined: Boolean = false,
+        title: String? = null,
+        keepName: Boolean = false,
+    ): String {
+        val name = uniqueWalkName(base, takenNames())
+        index.put(
+            runId,
+            RunRow(
+                file = name,
+                stamp = stamp,
+                venue = venue,
+                levels = levels,
+                levelCount = levelCount,
+                device = device,
+                combined = combined,
+                title = title,
+                format = format.encode(),
+                keepName = keepName,
+                startedMs = startedMs,
+            ),
+        )
+        index.save()
+        return name
+    }
+
+    fun renameForLevels(runId: String, levels: List<Pair<String, String?>>, group: String) {
+        val row = index.row(runId) ?: return
+        if (row.keepName) return
+        if (levels.size <= row.levelCount) return
+        val base = walkFileBase(
+            WalkNameFormat.parse(row.format),
+            row.venue,
+            levels,
+            row.stamp,
+            row.device,
+            row.combined,
+        )
+        val name = if (stemMatches(row.file, base)) row.file else uniqueWalkName(base, takenNames(), row.file)
+        val next = row.copy(file = name, levels = group, levelCount = levels.size)
+        index.put(runId, next)
+        index.save()
+        if (name != row.file) {
+            store.rename(row.file, name)
+            val oldTrack = trackNameOf(row.file)
+            if (store.exists(oldTrack)) store.rename(oldTrack, trackNameOf(name))
+        }
+    }
+
+    fun setTitle(runId: String, title: String?) {
+        val row = index.row(runId) ?: return
+        index.put(runId, row.copy(title = title?.takeIf { it.isNotBlank() }))
+        index.save()
+    }
+
+    fun deleteDocument(runId: String) {
+        val name = index.fileName(runId) ?: return
+        store.delete(name)
+        val track = trackNameOf(name)
+        if (store.exists(track)) store.delete(track)
+        index.remove(runId)
+        index.save()
+    }
+
+    fun noteExternal() {
+        if (!live()) return
+        val known = index.takenNames()
+        var changed = false
+        for (name in store.list(".wm")) {
+            if (name in known || name == WALK_INDEX) continue
+            val lines = try {
+                readWalkBytes(store.readBytes(name), null)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val facts = factsOf(lines)
+            val id = facts?.runId?.takeIf { it.isNotEmpty() && index.row(it) == null } ?: "file:$name"
+            if (index.row(id) != null) continue
+            index.put(id, rowFor(id, name, facts, keepName = true, title = null))
+            changed = true
+        }
+        if (changed) index.save()
+    }
+
+    fun listed(): List<Pair<String, RunRow>> {
+        if (!live()) return emptyList()
+        noteExternal()
+        return index.all().filter { store.exists(it.value.file) }.map { it.key to it.value }
+    }
+
     fun readAttemptLines(runId: String): List<String> {
         val file = attemptsFile(runId)
         if (!file.isFile) return emptyList()
         return readWalk(file, null).map { it.text() }
     }
 
-    fun readLines(runId: String): List<String> {
+    fun readRecorded(runId: String): List<RecordedLine> {
         synchronized(openSessions) { openSessions[runId] }?.sync()
-        return readWalk(file(runId), trackFile(runId)).map { it.text() }
+        val name = index.fileName(runId) ?: return emptyList()
+        if (!store.exists(name)) return emptyList()
+        val track = trackNameOf(name)
+        val trackBytes = if (store.exists(track)) store.readBytes(track) else null
+        return readWalkBytes(store.readBytes(name), trackBytes)
+    }
+
+    fun readLines(runId: String): List<String> = readRecorded(runId).map { it.text() }
+
+    fun mapOpen(runId: String): Long {
+        if (!live()) return 0L
+        val name = index.fileName(runId) ?: return 0L
+        if (!store.exists(name)) return 0L
+        val path = store.file(name)
+        if (path.isFile && path.canRead()) return com.davidlang.walkformat.Engine.mapOpen(path.absolutePath)
+        val fd = store.openReadFd(name)
+        if (fd < 0) return 0L
+        return try {
+            com.davidlang.walkformat.Engine.mapOpenFd(fd)
+        } finally {
+            try {
+                android.os.ParcelFileDescriptor.adoptFd(fd).close()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun readBytes(runId: String): ByteArray {
         synchronized(openSessions) { openSessions[runId] }?.sync()
-        val f = file(runId)
-        return if (f.isFile) f.readBytes() else ByteArray(0)
+        val name = index.fileName(runId) ?: return ByteArray(0)
+        return if (store.exists(name)) store.readBytes(name) else ByteArray(0)
+    }
+
+    fun readTrackBytes(runId: String): ByteArray? {
+        val name = index.fileName(runId) ?: return null
+        val track = trackNameOf(name)
+        return if (store.exists(track)) store.readBytes(track) else null
     }
 
     fun files(): List<File> {
-        val found = dir.listFiles() ?: return emptyList()
-        return found.filter { it.isFile && isWalkName(it.name) }.sortedBy { it.name }
+        if (!live()) return emptyList()
+        return store.list(".wm").map { store.file(it) }.sortedBy { it.name }
+    }
+
+    fun importPrivate(
+        runsDir: File,
+        importsDir: File,
+        venueDir: File,
+        namesFile: File,
+        format: WalkNameFormat,
+        zone: ZoneId,
+    ) {
+        if (!live()) return
+        val names = readNameMap(namesFile)
+        val rows = index.all().toMutableMap()
+        val moves = ArrayList<PrivateMove>()
+        val taken = HashSet<String>()
+        taken.addAll(rows.values.map { it.file })
+        taken.addAll(store.list(".wm"))
+        for (file in wmFiles(runsDir)) {
+            val bytes = try {
+                file.readBytes()
+            } catch (_: Exception) {
+                continue
+            }
+            val facts = try {
+                factsOf(readWalkBytes(bytes, null))
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (rows.containsKey(facts.runId)) continue
+            val base = if (isUuidFileName(file.name)) {
+                walkFileBase(format, facts.venue, facts.levels, localWalkStamp(facts.startedMs, zone), facts.device, combined = false)
+            } else {
+                file.name.removeSuffix(".wm")
+            }
+            val name = uniqueWalkName(base, taken)
+            taken.add(name)
+            rows[facts.runId] = rowFor(facts.runId, name, facts, keepName = false, title = null, format = format)
+            val track = trackSibling(file)
+            moves.add(PrivateMove(file, name, if (track.isFile) track else null, trackNameOf(name)))
+        }
+        for (file in wmFiles(importsDir)) {
+            val bytes = try {
+                file.readBytes()
+            } catch (_: Exception) {
+                continue
+            }
+            val facts = try {
+                factsOf(readWalkBytes(bytes, null))
+            } catch (_: Exception) {
+                null
+            }
+            val id = facts?.runId?.takeIf { it.isNotEmpty() && !rows.containsKey(it) } ?: "file:${file.name}"
+            if (rows.containsKey(id)) continue
+            val name = uniqueWalkName(file.name.removeSuffix(".wm"), taken)
+            taken.add(name)
+            val title = names[file.name]
+            rows[id] = rowFor(id, name, facts, keepName = true, title = title, format = format)
+            val track = trackSibling(file)
+            moves.add(PrivateMove(file, name, if (track.isFile) track else null, trackNameOf(name)))
+        }
+        index.replace(rows)
+        index.save()
+        for (move in moves) {
+            if (!store.exists(move.dest)) store.writeBytes(move.dest, move.src.readBytes())
+            if (store.exists(move.dest)) move.src.delete()
+            val track = move.track
+            if (track != null) {
+                if (!store.exists(move.trackDest)) store.writeBytes(move.trackDest, track.readBytes())
+                if (store.exists(move.trackDest)) track.delete()
+            }
+        }
+        val venue = store.subdir("venue")
+        val jsons = venueDir.listFiles() ?: emptyArray()
+        for (json in jsons) {
+            if (!json.isFile || !json.name.endsWith(".json")) continue
+            if (!venue.exists(json.name)) venue.writeBytes(json.name, json.readBytes())
+            if (venue.exists(json.name)) json.delete()
+        }
+        namesFile.delete()
+    }
+
+    fun storeCombined(lines: List<RecordedLine>, format: WalkNameFormat, zone: ZoneId, title: String?): File {
+        val facts = factsOf(lines) ?: return store.file("combined.wm")
+        val started = facts.startedMs.takeIf { it != 0L } ?: System.currentTimeMillis()
+        val stamp = localWalkStamp(started, zone)
+        allocate(
+            facts.runId,
+            walkFileBase(format, facts.venue, facts.levels, stamp, facts.device, combined = true),
+            stamp,
+            facts.venue,
+            locationGroup(null, facts.levels),
+            facts.levels.size.coerceAtLeast(1),
+            facts.device,
+            format,
+            started,
+            combined = true,
+            title = title,
+        )
+        val session = open(facts.runId)
+        try {
+            for (line in lines) session.append(line)
+            session.sync()
+        } finally {
+            session.close()
+            release(facts.runId)
+        }
+        return file(facts.runId)
+    }
+
+    fun importKept(bytes: ByteArray, displayName: String, track: ByteArray?, title: String?): String {
+        val lines = try {
+            readWalkBytes(bytes, track)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val facts = factsOf(lines)
+        val id = facts?.runId?.takeIf { it.isNotEmpty() && index.row(it) == null }
+            ?: "file:$displayName:${System.nanoTime()}"
+        val started = facts?.startedMs ?: 0L
+        val stamp = if (started == 0L) "" else localWalkStamp(started, ZoneId.systemDefault())
+        val name = uniqueWalkName(keptBase(displayName), takenNames())
+        index.put(
+            id,
+            RunRow(
+                file = name,
+                stamp = stamp,
+                venue = facts?.venue,
+                levels = locationGroup(null, facts?.levels ?: emptyList()),
+                levelCount = facts?.levels?.size ?: 0,
+                device = facts?.device,
+                combined = false,
+                title = title?.takeIf { it.isNotBlank() && it != name && it != displayName },
+                format = WalkNameFormat.DEFAULT.encode(),
+                keepName = true,
+                startedMs = started,
+            ),
+        )
+        index.save()
+        store.writeBytes(name, bytes)
+        if (track != null) store.writeBytes(trackNameOf(name), track)
+        return id
+    }
+
+    private fun takenNames(): Set<String> {
+        val names = HashSet<String>()
+        names.addAll(index.takenNames())
+        names.addAll(store.list(".wm"))
+        return names
+    }
+
+    private fun rowFor(
+        id: String,
+        name: String,
+        facts: WalkFacts?,
+        keepName: Boolean,
+        title: String?,
+        format: WalkNameFormat = WalkNameFormat.DEFAULT,
+    ): RunRow {
+        val levels = facts?.levels ?: emptyList()
+        return RunRow(
+            file = name,
+            stamp = if (facts == null || facts.startedMs == 0L) "" else localWalkStamp(facts.startedMs, ZoneId.systemDefault()),
+            venue = facts?.venue,
+            levels = locationGroup(null, levels),
+            levelCount = levels.size.coerceAtLeast(if (keepName) 0 else 1),
+            device = facts?.device,
+            combined = false,
+            title = title?.takeIf { it.isNotBlank() },
+            format = format.encode(),
+            keepName = keepName,
+            startedMs = facts?.startedMs ?: 0L,
+        )
+    }
+}
+
+private data class PrivateMove(val src: File, val dest: String, val track: File?, val trackDest: String)
+
+private fun wmFiles(dir: File): List<File> {
+    val found = dir.listFiles() ?: return emptyList()
+    return found.filter { it.isFile && isWalkName(it.name) }
+}
+
+private fun trackSibling(file: File): File = trackFileFor(file)
+
+private fun readNameMap(file: File): Map<String, String> {
+    if (!file.isFile) return emptyMap()
+    return try {
+        val o = org.json.JSONObject(file.readText(Charsets.UTF_8))
+        val map = LinkedHashMap<String, String>()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            map[key] = o.getString(key)
+        }
+        map
+    } catch (_: Exception) {
+        emptyMap()
     }
 }
 
@@ -167,6 +531,15 @@ class WalkRecorder(
     /** Fired after a pass publishes. The caller is not the recorder lock. */
     @Volatile var onPlaced: (() -> Unit)? = null
     private var northAlignmentGeneration: Int? = null
+    var nameFormat: WalkNameFormat = WalkNameFormat.DEFAULT
+    var nameZone: ZoneId = ZoneId.systemDefault()
+    var fileMissing: Boolean = false
+        private set
+    private val levelOrder = ArrayList<String>()
+    private var namedVenue: String? = null
+    private var namedDevice: String? = null
+    private var namedStamp: String = ""
+    private var namedFormat: WalkNameFormat = WalkNameFormat.DEFAULT
     var openRunId: String? = null
         private set
     var levelId: String? = null
@@ -262,6 +635,14 @@ class WalkRecorder(
     }
 
     @Synchronized
+    fun adoptLevels(lines: List<RecordedLine>) {
+        for (line in lines) {
+            if (line.level.isEmpty()) continue
+            catalog.add(line.level, line.levelLabel)
+        }
+    }
+
+    @Synchronized
     fun createLevel(label: String?): String {
         val id = UUID.randomUUID().toString()
         catalog.add(id, label)
@@ -286,6 +667,7 @@ class WalkRecorder(
         venueStamp: VenueStamp? = null,
     ) {
         catalog.add(id, label)
+        if (session != null && id !in levelOrder) levelOrder.add(id)
         if (levelId != id) {
             clearAnchorSources()
         }
@@ -318,6 +700,7 @@ class WalkRecorder(
         recordAttempts: Boolean = false,
     ): Boolean {
         check(session == null) { "a run is already open" }
+        if (!runs.live()) return false
         walkFull = false
         segmentRunId = null
         steps.reset()
@@ -394,6 +777,24 @@ class WalkRecorder(
         solvingNow = false
         val stamp = venueLive
         if (stamp != null) venueMaps[level] = if (stamp.none) VenueMap.empty() else venue
+        levelOrder.clear()
+        levelOrder.add(level)
+        namedVenue = stamped.venueName?.takeIf { it.isNotBlank() && stamped.venueNone != true }
+        namedDevice = stamped.deviceLabel?.takeIf { it.isNotBlank() } ?: stamped.model?.takeIf { it.isNotBlank() }
+        namedStamp = localWalkStamp(clocks.utcMs, nameZone)
+        namedFormat = nameFormat
+        val tokens = levelTokens()
+        runs.allocate(
+            run,
+            walkFileBase(namedFormat, namedVenue, tokens, namedStamp, namedDevice, combined = false),
+            namedStamp,
+            namedVenue,
+            locationGroup(null, tokens),
+            tokens.size,
+            namedDevice,
+            namedFormat,
+            clocks.utcMs,
+        )
         val opened = runs.open(run)
         lastFsync = fsync
         opened.fsyncOn = fsync
@@ -417,12 +818,27 @@ class WalkRecorder(
     @Synchronized
     fun resume(run: String): Boolean {
         check(session == null) { "a run is already open" }
+        fileMissing = false
         if (run.isBlank()) return false
+        if (!runs.live() || !runs.documentExists(run)) {
+            fileMissing = true
+            return false
+        }
         val opened = runs.open(run)
-        val onDisk = readWalk(opened.file, opened.trackFile)
-        val existing = if (onDisk.isNotEmpty()) onDisk else opened.readRecords()
+        val recorded = runs.readRecorded(run)
+        val existing = if (recorded.isNotEmpty()) recorded else readWalk(opened.file, opened.trackFile)
         if (levelId == null) {
             levelId = existing.lastOrNull { it.type == "level" }?.level
+        }
+        levelOrder.clear()
+        for (line in existing) {
+            if (line.type == "level" && line.level.isNotEmpty() && line.level !in levelOrder) levelOrder.add(line.level)
+        }
+        runs.row(run)?.let { row ->
+            namedStamp = row.stamp
+            namedVenue = row.venue
+            namedDevice = row.device
+            namedFormat = WalkNameFormat.parse(row.format)
         }
         if (levelId == null) {
             opened.close()
@@ -1443,11 +1859,17 @@ class WalkRecorder(
             attemptsWriter?.close(fsync = true)
             attemptsWriter = null
             val run = closing.second
-            if (run != null) runs.release(run)
+            if (run != null) {
+                val tokens = levelTokens()
+                runs.renameForLevels(run, tokens, locationGroup(null, tokens))
+                runs.release(run)
+            }
         }
         placeWorker?.shutdownNow()
         placeWorker = null
     }
+
+    private fun levelTokens(): List<Pair<String, String?>> = levelOrder.map { it to catalog.label(it) }
 
     private fun writeLevel(clocks: Clocks) {
         val id = levelId

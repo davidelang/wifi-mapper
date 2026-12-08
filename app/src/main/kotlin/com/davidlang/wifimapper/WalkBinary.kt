@@ -31,11 +31,18 @@ internal object WalkSlots {
 }
 
 /** Official `.wm` plus the sibling track. Pending frames stay off disk until [sync]. */
-class WalkSession(val file: File, val trackFile: File) {
-    private val officialHeader: Header = resolveHeader(file, Schema.official())
-    private val trackHeader: Header = resolveHeader(trackFile, Schema.track())
-    private val official: WalkWriter = WalkWriter(file, officialHeader)
-    private val track: WalkWriter = WalkWriter(trackFile, trackHeader)
+class WalkSession(
+    val file: File,
+    val trackFile: File,
+    private val openOfficial: ((String, String) -> Long)? = null,
+    private val openTrack: ((String, String) -> Long)? = null,
+    officialPrefix: ByteArray? = null,
+    trackPrefix: ByteArray? = null,
+) {
+    private val officialHeader: Header = resolveHeader(file, Schema.official(), officialPrefix)
+    private val trackHeader: Header = resolveHeader(trackFile, Schema.track(), trackPrefix)
+    private val official: WalkWriter = WalkWriter(file, officialHeader, openOfficial)
+    private val track: WalkWriter = WalkWriter(trackFile, trackHeader, openTrack)
 
     var fsyncOn: Boolean = true
 
@@ -51,12 +58,12 @@ class WalkSession(val file: File, val trackFile: File) {
 
     fun sync() {
         official.sync(fsyncOn)
-        if (track.pendingCount() > 0 || trackFile.isFile) track.sync(fsyncOn)
+        if (track.pendingCount() > 0 || trackFile.isFile || track.isLive()) track.sync(fsyncOn)
     }
 
     fun close() {
         official.close(fsyncOn)
-        if (track.pendingCount() > 0 || trackFile.isFile) track.close(fsyncOn)
+        if (track.pendingCount() > 0 || trackFile.isFile || track.isLive()) track.close(fsyncOn)
     }
 
     /** Official records only. The debug track is not merged. */
@@ -310,7 +317,14 @@ internal fun mergeScanFills(lines: List<RecordedLine>): List<RecordedLine> {
     return merged
 }
 
-private fun resolveHeader(file: File, fallback: Header): Header {
+private fun resolveHeader(file: File, fallback: Header, prefix: ByteArray? = null): Header {
+    if (prefix != null && prefix.isNotEmpty() && WalkFile.isWalk(prefix)) {
+        return try {
+            WalkFile.open(prefix).header
+        } catch (_: Exception) {
+            fallback
+        }
+    }
     if (!file.isFile || file.length() == 0L) return fallback
     return try {
         WalkFile.open(file).header

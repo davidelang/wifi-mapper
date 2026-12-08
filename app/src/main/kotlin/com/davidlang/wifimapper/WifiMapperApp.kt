@@ -24,8 +24,10 @@ class WifiMapperApp : Application() {
         super.onCreate()
         AppStrings.install(this)
         val catalog = LevelCatalog(File(filesDir, "levels.json"))
-        runs = DirectoryRuns(File(filesDir, "runs"))
+        runs = DirectoryRuns(File(filesDir, "runs"), File(filesDir, "attempts"))
+        runs.holdUntilBound()
         recorder = WalkRecorder(runs, catalog, DeviceId.get(this))
+        PhoneFolder.restore(this)
         restoreFreshAtStartup(this)
     }
 
@@ -36,8 +38,8 @@ class WifiMapperApp : Application() {
         stopAr?.invoke()
         hub?.stop()
         if (id != null && recorder.openRunId == id) {
-            closedFile = runs.file(id)
             recorder.close()
+            closedFile = runs.file(id)
         }
         try {
             stopService(Intent(this, RecordingService::class.java))

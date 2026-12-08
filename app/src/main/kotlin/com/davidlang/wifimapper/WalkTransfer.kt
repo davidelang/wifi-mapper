@@ -59,7 +59,12 @@ internal class WalkTransfer(
                     open.text = S("Open")
                     open.stylePrimary()
                     open.setOnClickListener { onOpen?.invoke(item) }
+                    val title = Button(activity)
+                    title.text = S("Title")
+                    title.styleTonal()
+                    title.setOnClickListener { editTitle(item, walks) }
                     row.addView(box)
+                    row.addView(title)
                     row.addView(open)
                     walks.addView(row)
                 }
@@ -83,34 +88,34 @@ internal class WalkTransfer(
                 val payload = if (chosen.size == 1) {
                     val bytes = library.readBytes(chosen[0]) ?: throw IllegalStateException("empty")
                     val track = library.readTrack(chosen[0])
+                    val wm = entryName(chosen[0])
                     if (track == null) {
-                        val name = shareName(chosen[0].label, zip = false)
-                        val file = File(dir, name)
+                        val file = File(dir, wm)
                         file.writeBytes(bytes)
                         file to "application/octet-stream"
                     } else {
-                        val file = File(dir, "walk.zip")
+                        val file = File(dir, shareZipName(listOf(wm)))
                         ZipOutputStream(file.outputStream()).use { zip ->
-                            val name = shareName(chosen[0].label, zip = false)
-                            zip.putNextEntry(ZipEntry(name))
+                            zip.putNextEntry(ZipEntry(wm))
                             zip.write(bytes)
                             zip.closeEntry()
-                            zip.putNextEntry(ZipEntry(name.removeSuffix(".wm") + ".track"))
+                            zip.putNextEntry(ZipEntry(trackNameOf(wm)))
                             zip.write(track)
                             zip.closeEntry()
                         }
                         file to "application/zip"
                     }
                 } else {
-                    val file = File(dir, "walks.zip")
+                    val names = chosen.map { entryName(it) }
+                    val file = File(dir, shareZipName(names))
                     ZipOutputStream(file.outputStream()).use { zip ->
                         val used = HashSet<String>()
                         for (item in chosen) {
                             val bytes = library.readBytes(item) ?: continue
-                            var name = shareName(item.label, zip = false)
+                            var name = entryName(item)
                             var n = 2
                             while (!used.add(name)) {
-                                name = shareName(item.label, zip = false).removeSuffix(".wm") + "-$n.wm"
+                                name = entryName(item).removeSuffix(".wm") + "_$n.wm"
                                 n += 1
                             }
                             zip.putNextEntry(ZipEntry(name))
@@ -118,7 +123,7 @@ internal class WalkTransfer(
                             zip.closeEntry()
                             val track = library.readTrack(item)
                             if (track != null) {
-                                zip.putNextEntry(ZipEntry(name.removeSuffix(".wm") + ".track"))
+                                zip.putNextEntry(ZipEntry(trackNameOf(name)))
                                 zip.write(track)
                                 zip.closeEntry()
                             }
@@ -150,11 +155,11 @@ internal class WalkTransfer(
         val open = app.recorder.openRunId?.let { app.runs.file(it) }
         val library = WalkLibrary(activity)
         io.execute {
-            var unlisted = false
+            var missing = false
             var busy = false
             for (item in chosen) {
                 when (library.delete(item, open)) {
-                    "unlisted" -> unlisted = true
+                    "missing" -> missing = true
                     "busy" -> busy = true
                 }
             }
@@ -162,7 +167,7 @@ internal class WalkTransfer(
                 if (activity.isDestroyed) return@runOnUiThread
                 when {
                     busy -> onNote(S("Stop the run before deleting it."))
-                    unlisted -> onNote(S("That file stays where it is. It was removed from this list."))
+                    missing -> onNote(S("That file is missing."))
                 }
                 selected.clear()
                 refresh(walks)
@@ -171,6 +176,7 @@ internal class WalkTransfer(
     }
 
     fun import() {
+        if (!needRecordingFolder(activity)) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
         intent.addCategory(Intent.CATEGORY_OPENABLE)
         intent.type = "*/*"
@@ -178,9 +184,7 @@ internal class WalkTransfer(
     }
 
     fun chooseFolder() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        activity.startActivityForResult(intent, REQ_TREE)
+        PhoneFolder.ask(activity)
     }
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?, walks: LinearLayout): Boolean {
@@ -188,11 +192,6 @@ internal class WalkTransfer(
         if (resultCode != Activity.RESULT_OK) return true
         val uri = data?.data ?: return true
         if (requestCode == REQ_TREE) {
-            try {
-                activity.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: SecurityException) {
-            }
-            WalkLibrary(activity).setTree(uri.toString())
             refresh(walks)
         } else {
             ingest(uri, walks)
@@ -201,8 +200,8 @@ internal class WalkTransfer(
     }
 
     fun ingest(uri: Uri, walks: LinearLayout) {
+        if (!needRecordingFolder(activity)) return
         val name = displayName(uri)
-        val app = activity.application as WifiMapperApp
         io.execute {
             try {
                 val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -212,9 +211,7 @@ internal class WalkTransfer(
                     }
                     return@execute
                 }
-                WalkLibrary(activity).import(name, bytes) { dest, data ->
-                    app.recorder.importFile(data, dest)
-                }
+                WalkLibrary(activity).import(name, bytes)
                 activity.runOnUiThread {
                     if (!activity.isDestroyed) refresh(walks)
                 }
@@ -237,12 +234,24 @@ internal class WalkTransfer(
         return uri.lastPathSegment ?: "walk.wm"
     }
 
-    private fun shareName(label: String, zip: Boolean): String {
-        val cleaned = label.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifEmpty { "walk" }
-        if (zip) return "walks.zip"
-        val lower = cleaned.lowercase()
-        if (lower.endsWith(".wm") || lower.endsWith(".zip") || lower.endsWith(".track")) return cleaned
-        return "$cleaned.wm"
+    private fun editTitle(item: WalkItem, walks: LinearLayout) {
+        val input = android.widget.EditText(activity)
+        input.setText(item.label)
+        input.hint = S("List title")
+        android.app.AlertDialog.Builder(activity)
+            .setTitle(S("Title"))
+            .setView(input)
+            .setPositiveButton(S("Save")) { _, _ ->
+                WalkLibrary(activity).setTitle(item.key, input.text?.toString())
+                refresh(walks)
+            }
+            .setNegativeButton(S("Cancel"), null)
+            .show()
+    }
+
+    private fun entryName(item: WalkItem): String {
+        val name = item.fileName.ifBlank { item.label }
+        return if (name.lowercase().endsWith(".wm")) name else "$name.wm"
     }
 
     companion object {

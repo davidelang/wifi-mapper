@@ -196,6 +196,7 @@ class LevelMapActivity : Activity() {
             loadWalk(item.key)
         }
         wireWalkButtons(transfer, walksView)
+        bindWalkOrder(walksView)
         transfer.refresh(walksView)
         val shared = savedInstanceState == null &&
             (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) &&
@@ -213,29 +214,7 @@ class LevelMapActivity : Activity() {
     private fun loadWalk(key: String) {
         io.execute {
             val parsed = try {
-                val library = WalkLibrary(this)
-                val item = library.list().firstOrNull { it.key == key }
-                val file = item?.appFile
-                if (file == null || !file.isFile) {
-                    null
-                } else {
-                    if (mapHandle != 0L) com.davidlang.walkformat.Engine.mapClose(mapHandle)
-                    val handle = com.davidlang.walkformat.Engine.mapOpen(file.absolutePath)
-                    if (handle == 0L) {
-                        mapHandle = 0L
-                        null
-                    } else {
-                        mapHandle = handle
-                        val index = com.davidlang.walkformat.Engine.mapIndex(handle)
-                        if (index == null) {
-                            com.davidlang.walkformat.Engine.mapClose(handle)
-                            mapHandle = 0L
-                            null
-                        } else {
-                            linesFromIndex(index)
-                        }
-                    }
-                }
+                mappedLines(key, map = true)
             } catch (_: Exception) {
                 null
             }
@@ -279,6 +258,16 @@ class LevelMapActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PhoneFolder.REQ) {
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data ?: return
+            when (PhoneFolder.take(this, uri)) {
+                FolderTake.NOT_PHONE -> detail.text = S("The folder has to be on this phone.")
+                FolderTake.FAILED -> detail.text = S("Could not write that file.")
+                FolderTake.OK -> if (::transfer.isInitialized) transfer.refresh(walksView)
+            }
+            return
+        }
         if (::transfer.isInitialized && transfer.onActivityResult(requestCode, resultCode, data, walksView)) return
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
@@ -1281,27 +1270,7 @@ class LevelMapActivity : Activity() {
     private fun loadMoving(item: WalkItem) {
         io.execute {
             val parsed = try {
-                val file = item.appFile
-                if (file == null || !file.isFile) {
-                    null
-                } else {
-                    if (movingHandle != 0L) com.davidlang.walkformat.Engine.mapClose(movingHandle)
-                    val handle = com.davidlang.walkformat.Engine.mapOpen(file.absolutePath)
-                    if (handle == 0L) {
-                        movingHandle = 0L
-                        null
-                    } else {
-                        movingHandle = handle
-                        val index = com.davidlang.walkformat.Engine.mapIndex(handle)
-                        if (index == null) {
-                            com.davidlang.walkformat.Engine.mapClose(handle)
-                            movingHandle = 0L
-                            null
-                        } else {
-                            linesFromIndex(index)
-                        }
-                    }
-                }
+                mappedLines(item.key, map = false)
             } catch (_: Exception) {
                 null
             }
@@ -1462,7 +1431,52 @@ class LevelMapActivity : Activity() {
         venueSimByLevel[level] = next
     }
 
-    private fun venueDir(): File = File(filesDir, "venue")
+    private fun venueDir(): NamedDir = (application as WifiMapperApp).runs.venueDir()
+
+    private fun mappedLines(key: String, map: Boolean): List<RecordedLine>? {
+        val runs = (application as WifiMapperApp).runs
+        if (!runs.documentExists(key)) return null
+        val slot = if (map) mapHandle else movingHandle
+        if (slot != 0L) com.davidlang.walkformat.Engine.mapClose(slot)
+        val handle = runs.mapOpen(key)
+        if (handle == 0L) {
+            if (map) mapHandle = 0L else movingHandle = 0L
+            val bytes = runs.readBytes(key)
+            return if (bytes.isEmpty()) null else readWalkBytes(bytes, runs.readTrackBytes(key))
+        }
+        if (map) mapHandle = handle else movingHandle = handle
+        val index = com.davidlang.walkformat.Engine.mapIndex(handle)
+        if (index == null) {
+            com.davidlang.walkformat.Engine.mapClose(handle)
+            if (map) mapHandle = 0L else movingHandle = 0L
+            val bytes = runs.readBytes(key)
+            return if (bytes.isEmpty()) null else readWalkBytes(bytes, runs.readTrackBytes(key))
+        }
+        return linesFromIndex(index)
+    }
+
+    private fun bindWalkOrder(walks: android.widget.LinearLayout) {
+        val caption = findViewById<android.widget.TextView>(R.id.walk_order_caption) ?: return
+        val spinner = findViewById<Spinner>(R.id.walk_order) ?: return
+        caption.text = S("Order")
+        spinner.styleSpinnerBox()
+        val orders = listOf(WalkListOrder.LOCATION, WalkListOrder.DATE, WalkListOrder.TITLE)
+        val labels = listOf(S("Location"), S("Date"), S("Title"))
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinner.adapter = adapter
+        val index = orders.indexOf(WalkSettings.walkListOrder(this)).let { if (it < 0) 0 else it }
+        spinner.setSelection(index)
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (position !in orders.indices) return
+                WalkSettings.setWalkListOrder(this@LevelMapActivity, orders[position])
+                if (::transfer.isInitialized) transfer.refresh(walks)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+    }
 
     /** One full solve for this opened file, off the main thread. Later renders reuse it and do not write the file. */
     private fun startOpenSolve() {
@@ -1666,6 +1680,7 @@ class LevelMapActivity : Activity() {
     }
 
     private fun persistMarks() {
+        if (!needRecordingFolder(this)) return
         val level = selectedLevel() ?: return
         val doc = selectedVenueDoc() ?: return
         val current = venueByLevel[level] ?: doc.map
@@ -1676,6 +1691,7 @@ class LevelMapActivity : Activity() {
     }
 
     private fun saveBuilding() {
+        if (!needRecordingFolder(this)) return
         val level = selectedLevel() ?: return
         val filters = query()
         val contention = walkFilter.contention && compareMode() != CompareMode.DIFFERENCE
@@ -1760,6 +1776,7 @@ class LevelMapActivity : Activity() {
     }
 
     private fun importVenue() {
+        if (!needRecordingFolder(this)) return
         if (selectedLevel() == null) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
         intent.addCategory(Intent.CATEGORY_OPENABLE)
@@ -2063,10 +2080,8 @@ class LevelMapActivity : Activity() {
             val sources = ArrayList<WalkItem>()
             if (openItem != null) sources += openItem
             sources += chosen
-            val openFile = (application as WifiMapperApp).recorder.openRunId?.let {
-                (application as WifiMapperApp).runs.file(it).absolutePath
-            }
-            if (replace && sources.any { openFile != null && it.appFile?.absolutePath == openFile }) {
+            val openId = (application as WifiMapperApp).recorder.openRunId
+            if (replace && openId != null && sources.any { it.key == openId }) {
                 runOnUiThread {
                     if (!isDestroyed) residualView.text = S("Stop the run before combining.")
                 }
@@ -2117,8 +2132,7 @@ class LevelMapActivity : Activity() {
                 return@execute
             }
             val wrote = try {
-                val stored = library.storeLines(S("Combined walk"), combined)
-                (application as WifiMapperApp).recorder.importFile(stored.readBytes(), stored)
+                library.storeLines(S("Combined walk"), combined)
                 if (replace) {
                     for (item in sources) library.delete(item, null)
                 }

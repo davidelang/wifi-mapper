@@ -34,9 +34,12 @@ enum { WALK_HANDLES = 64, POSE_SLOTS = 32, CHUNK_CAP = 64 * 1024 * 1024, RATE_WI
 static Walk *handles[WALK_HANDLES];
 static pthread_mutex_t handle_mu = PTHREAD_MUTEX_INITIALIZER;
 static int fallocate_fail;
+static int fallocate_refuse;
 static int decode_failures;
 
 void walk_test_fallocate(int fail) { fallocate_fail = fail ? 1 : 0; }
+
+void walk_test_fallocate_refuse(int refuse) { fallocate_refuse = refuse ? 1 : 0; }
 
 int walk_decode_failures(void) { return decode_failures; }
 
@@ -242,10 +245,33 @@ static uint64_t next_pow2(uint64_t v) {
     return v + 1;
 }
 
+static int write_reserve(int fd, off_t off, off_t len) {
+    char buf[65536];
+    off_t left = len;
+    memset(buf, 0, sizeof(buf));
+    while (left > 0) {
+        size_t n = left > (off_t)sizeof(buf) ? sizeof(buf) : (size_t)left;
+        ssize_t w = pwrite(fd, buf, n, off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return errno != 0 ? errno : EIO;
+        }
+        if (w == 0) return ENOSPC;
+        off += w;
+        left -= w;
+    }
+    return 0;
+}
+
 static int do_fallocate(int fd, off_t off, off_t len) {
+    int rc;
     if (len <= 0) return 0;
     if (fallocate_fail) return ENOSPC;
-    return posix_fallocate(fd, off, len);
+    if (fallocate_refuse) return write_reserve(fd, off, len);
+    rc = posix_fallocate(fd, off, len);
+    if (rc == 0) return 0;
+    if (rc == EOPNOTSUPP || rc == ENOTSUP || rc == ENOSYS || rc == EINVAL) return write_reserve(fd, off, len);
+    return rc;
 }
 
 static int map_gap(Walk *w, uint64_t want) {
@@ -901,27 +927,28 @@ static int recover(Walk *w) {
     return WALK_OK;
 }
 
-int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve) {
+static int release_fd(int fd, void *base, uint64_t bytes, int rc) {
+    if (fd >= 0) close(fd);
+    if (base != NULL && bytes != 0) munmap(base, (size_t)bytes);
+    return rc;
+}
+
+static int open_on_fd(Walk **out, int fd, const char *header, uint64_t reserve) {
     Walk *w;
-    int fd;
     struct stat st;
     uint64_t bytes;
     void *base;
     size_t header_len;
-    if (header == NULL || out == NULL) return WALK_ENCODE;
+    if (fd < 0) return WALK_IO;
+    if (header == NULL || out == NULL) return release_fd(fd, NULL, 0, WALK_ENCODE);
     header_len = strlen(header);
-    if (header_len < 12) return WALK_ENCODE;
-    if (memcmp(header, "WMAP ", 5) != 0 && memcmp(header, "WALK ", 5) != 0) return WALK_ENCODE;
-    if (strstr(header, "END-HEADER\n") == NULL) return WALK_ENCODE;
+    if (header_len < 12) return release_fd(fd, NULL, 0, WALK_ENCODE);
+    if (memcmp(header, "WMAP ", 5) != 0 && memcmp(header, "WALK ", 5) != 0) return release_fd(fd, NULL, 0, WALK_ENCODE);
+    if (strstr(header, "END-HEADER\n") == NULL) return release_fd(fd, NULL, 0, WALK_ENCODE);
     bytes = choose_reserve(reserve);
-    if (bytes < header_len + 32) return WALK_IO;
+    if (bytes < header_len + 32) return release_fd(fd, NULL, 0, WALK_IO);
     base = reserve_map(bytes);
-    if (base == NULL) return WALK_IO;
-    fd = open(path, O_RDWR | O_CREAT, 0660);
-    if (fd < 0) {
-        munmap(base, (size_t)bytes);
-        return WALK_IO;
-    }
+    if (base == NULL) return release_fd(fd, NULL, 0, WALK_IO);
     w = (Walk *)calloc(1, sizeof(Walk));
     if (w == NULL) {
         close(fd);
@@ -986,6 +1013,18 @@ int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve
         *out = w;
         return WALK_OK;
     }
+}
+
+int walk_open_fd(Walk **out, int fd, const char *header, uint64_t reserve) {
+    return open_on_fd(out, fd, header, reserve);
+}
+
+int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve) {
+    int fd;
+    if (path == NULL) return WALK_ENCODE;
+    fd = open(path, O_RDWR | O_CREAT, 0660);
+    if (fd < 0) return WALK_IO;
+    return open_on_fd(out, fd, header, reserve);
 }
 
 int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len) {
@@ -1152,14 +1191,15 @@ static int read_published(const uint8_t *base, size_t len, Schema *schema, uint6
     return hend;
 }
 
-int walk_read_open(WalkRead **out, const char *path) {
-    int fd;
+int walk_read_open_fd(WalkRead **out, int fd) {
     struct stat st;
     void *map;
     int hend;
     WalkRead *r;
-    fd = open(path, O_RDONLY);
-    if (fd < 0) return WALK_IO;
+    if (fd < 0 || out == NULL) {
+        if (fd >= 0) close(fd);
+        return WALK_IO;
+    }
     if (fstat(fd, &st) != 0 || st.st_size <= 0) {
         close(fd);
         return WALK_IO;
@@ -1186,6 +1226,14 @@ int walk_read_open(WalkRead **out, const char *path) {
     r->cursor = records_begin(r->schema);
     *out = r;
     return WALK_OK;
+}
+
+int walk_read_open(WalkRead **out, const char *path) {
+    int fd;
+    if (path == NULL) return WALK_IO;
+    fd = open(path, O_RDONLY);
+    if (fd < 0) return WALK_IO;
+    return walk_read_open_fd(out, fd);
 }
 
 int walk_read_bags(WalkRead *r, uint8_t **out, int *out_len) {

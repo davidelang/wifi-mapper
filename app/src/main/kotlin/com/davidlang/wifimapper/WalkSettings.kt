@@ -129,6 +129,28 @@ object WalkSettings {
 
     fun setRecordAttempts(context: Context, value: Boolean) = putBool(context, "record_attempts", value)
 
+    fun walkNameFormat(context: Context): WalkNameFormat =
+        WalkNameFormat.parse(prefs(context).getString("walk_name_format", null))
+
+    fun setWalkNameFormat(context: Context, format: WalkNameFormat) {
+        prefs(context).edit().putString("walk_name_format", format.encode()).apply()
+    }
+
+    fun walkListOrder(context: Context): WalkListOrder = when (prefs(context).getString("walk_list_order", null)) {
+        "date" -> WalkListOrder.DATE
+        "title" -> WalkListOrder.TITLE
+        else -> WalkListOrder.LOCATION
+    }
+
+    fun setWalkListOrder(context: Context, order: WalkListOrder) {
+        val stored = when (order) {
+            WalkListOrder.DATE -> "date"
+            WalkListOrder.TITLE -> "title"
+            WalkListOrder.LOCATION -> "location"
+        }
+        prefs(context).edit().putString("walk_list_order", stored).apply()
+    }
+
     fun channelPlanMode(context: Context): String {
         val stored = prefs(context).getString("channel_plan", "auto") ?: "auto"
         return if (stored == "country" || stored == "superset") stored else "auto"

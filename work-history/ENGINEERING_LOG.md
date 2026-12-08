@@ -844,3 +844,9 @@
 - Each map needle uses the yaw of the drawing that map is showing, including compare OTHER and each beside picture's base stretch.
 - A compass spread of 0 is stored and used. choose_direction weights the compass with the other directions even when they already agree.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Walks and venue files in one granted folder
+
+- Approved plan: sandbox/plans/shared-walk-venue-files-20261207-2324-plan.md
+- Work: record walks and venue JSON in one persistable read-write folder on this phone, name walks from venue, levels, and start time, and keep the run id as a UUID behind an index. Move the private copies once. Scan attempts stay in filesDir.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
