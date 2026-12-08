@@ -2361,10 +2361,19 @@ class StretchPlaceTest {
 
     @Test
     fun aRunLineFreezesGpsResidualRms() {
+        val certain = line(
+            4,
+            "scan",
+            location = LocationSnapshot(
+                arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+                goodSource = "arcore",
+            ),
+        ).copy(compassHeadingRad = 0.0, compassUncertaintyRad = 0.0)
         val wide = listOf(
             northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0),
             pose(3, 1, 10.0, 0.0, east = 10.0, north = 3.5, accuracy = 1.0),
+            certain,
         )
         assertEquals(GRADE_STRONG, solve(wide).single().placement.grade)
         assertEquals(GRADE_SOLID, solve(wide, settings = PlaceSettings(gpsResidualRms = 3.0)).single().placement.grade)
