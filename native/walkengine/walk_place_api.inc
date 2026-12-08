@@ -444,26 +444,50 @@ static vector<Line> lines_from_records(const uint8_t *p, int n) {
     return merge_scan_fills(out);
 }
 
-static vector<Line> lines_for_path(const string &path) {
-    bool cached = false;
-    vector<Line> copy;
+static int lines_from_reader(WalkRead *reader, vector<Line> *out) {
+    uint8_t *bytes = NULL;
+    int n = 0;
+    int rc;
+    if (reader == NULL || out == NULL) {
+        walk_read_close(reader);
+        return WALK_IO;
+    }
+    rc = walk_read_bags(reader, &bytes, &n);
+    walk_read_close(reader);
+    if (rc != WALK_OK) return rc;
+    *out = lines_from_records(bytes, n);
+    std::free(bytes);
+    return WALK_OK;
+}
+
+/* The caller's descriptor stays open. A failed read is not an empty walk. */
+static int lines_from_fd(int fd, vector<Line> *out) {
+    int owned;
+    WalkRead *reader = NULL;
+    if (fd < 0 || out == NULL) return WALK_IO;
+    owned = dup(fd);
+    if (owned < 0) return WALK_IO;
+    if (walk_read_open_fd(&reader, owned) != WALK_OK) return WALK_IO;
+    return lines_from_reader(reader, out);
+}
+
+static int lines_from_path_open(const string &path, vector<Line> *out) {
+    WalkRead *reader = NULL;
+    if (out == NULL || path.empty()) return WALK_IO;
     {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_open.count(path)) {
-            cached = true;
-            copy = g_lines[path];
+            *out = g_lines[path];
+            return WALK_OK;
         }
     }
-    if (cached) return copy;
-    WalkRead *reader = NULL;
-    if (walk_read_open(&reader, path.c_str()) != WALK_OK) return {};
-    uint8_t *bytes = NULL;
-    int n = 0;
-    int rc = walk_read_bags(reader, &bytes, &n);
-    walk_read_close(reader);
-    if (rc != WALK_OK) return {};
-    vector<Line> lines = lines_from_records(bytes, n);
-    std::free(bytes);
+    if (walk_read_open(&reader, path.c_str()) != WALK_OK) return WALK_IO;
+    return lines_from_reader(reader, out);
+}
+
+static vector<Line> lines_for_path(const string &path) {
+    vector<Line> lines;
+    if (lines_from_path_open(path, &lines) != WALK_OK) return {};
     return lines;
 }
 
@@ -671,7 +695,11 @@ extern "C" int walk_place_solve_files(const char *wm_path, const char *track_pat
 }
 
 extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, int extra_len, uint8_t **out, int *out_len) {
-    if (wm_path == NULL || out == NULL || out_len == NULL) return WALK_ENCODE;
+    return walk_place_solve_live_fd(wm_path, -1, extra, extra_len, out, out_len);
+}
+
+extern "C" int walk_place_solve_live_fd(const char *wm_path, int fd, const uint8_t *extra, int extra_len, uint8_t **out, int *out_len) {
+    if ((wm_path == NULL && fd < 0) || out == NULL || out_len == NULL) return WALK_ENCODE;
     *out = NULL;
     *out_len = 0;
     Val *root = NULL;
@@ -681,14 +709,14 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
     } else {
         root = vmap();
     }
-    string key(wm_path);
+    string key = wm_path == NULL ? string() : string(wm_path);
     vector<Line> incoming = lines_of_list(getm(root, "lines"), NULL);
     bool open = false;
     vector<Line> delta;
     vector<Line> revived;
     {
         std::lock_guard<std::mutex> lock(g_mu);
-        if (g_open.count(key)) {
+        if (!key.empty() && g_open.count(key)) {
             revived = apply_pending_scan_fills(key);
             auto &src = g_lines[key];
             size_t at = 0;
@@ -738,7 +766,15 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
         val_free(root);
         return rc;
     }
-    vector<Line> lines = carried(lines_for_path(key));
+    vector<Line> lines;
+    int got = WALK_IO;
+    if (fd >= 0) got = lines_from_fd(fd, &lines);
+    if (got != WALK_OK) got = lines_from_path_open(key, &lines);
+    if (got != WALK_OK) {
+        val_free(root);
+        return WALK_IO;
+    }
+    lines = carried(lines);
     int rc = solve_prepared(lines, venues_of(root), settings_of(root), root, out, out_len);
     val_free(root);
     return rc;

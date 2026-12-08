@@ -16,6 +16,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unistd.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>

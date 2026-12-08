@@ -85,6 +85,9 @@ object Engine {
     @JvmStatic external fun solve(bag: ByteArray): ByteArray?
     @JvmStatic external fun solveFile(wmPath: String, trackPath: String?, extra: ByteArray): ByteArray?
     @JvmStatic external fun solveLive(wmPath: String, extra: ByteArray): ByteArray?
+    @JvmStatic external fun solveLiveFd(fd: Int, wmPath: String, extra: ByteArray): ByteArray?
+    @JvmStatic external fun dupFd(fd: Int): Int
+    @JvmStatic external fun closeFd(fd: Int)
 }
 
 class WalkFullException : RuntimeException()

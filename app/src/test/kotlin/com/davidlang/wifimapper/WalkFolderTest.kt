@@ -2,6 +2,8 @@ package com.davidlang.wifimapper
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -299,6 +301,162 @@ class WalkFolderTest {
             assertFalse(File(publicDir, expectedWm.removeSuffix(".wm") + "_2.wm").exists())
             assertTrue(walkBytes.contentEquals(publicWalk.readBytes()))
         } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unreadablePrivateWalkBlocksMigrationUntilItCanBeRead() {
+        val root = TestTemp.create("wifi-folder-unread")
+        val runsDir = File(root, "runs")
+        val blocked = File(runsDir, "blocked.wm")
+        try {
+            assertTrue(runsDir.mkdirs())
+            val importsDir = File(root, "imports")
+            assertTrue(importsDir.mkdirs())
+            val bytes = byteArrayOf(1, 2, 3, 4)
+            blocked.writeBytes(bytes)
+            assertTrue(blocked.setReadable(false, false))
+            val publicDir = File(root, "public")
+            val holder = DirectoryRuns(File(root, "holder"))
+            holder.bind(FileFolder(publicDir), publicDir)
+            val names = File(importsDir, "names.json")
+            assertFalse(
+                holder.importPrivate(runsDir, importsDir, File(root, "venue"), names, WalkNameFormat.DEFAULT, zone),
+            )
+            assertTrue(blocked.isFile)
+            assertFalse(File(publicDir, "blocked.wm").exists())
+            assertTrue(blocked.setReadable(true, false))
+            assertTrue(
+                holder.importPrivate(runsDir, importsDir, File(root, "venue"), names, WalkNameFormat.DEFAULT, zone),
+            )
+            assertFalse(blocked.exists())
+            assertTrue(bytes.contentEquals(File(publicDir, "blocked.wm").readBytes()))
+        } finally {
+            blocked.setReadable(true, false)
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recordedWalkAlreadyIndexedWithKeepNameIsStillCopied() {
+        val root = TestTemp.create("wifi-folder-keep")
+        try {
+            val runsDir = File(root, "runs")
+            val recorded = DirectoryRuns(runsDir)
+            val catalog = LevelCatalog(File(root, "levels.json"))
+            val recorder = WalkRecorder(recorded, catalog, "device-1")
+            recorder.nameZone = zone
+            val atrium = recorder.createLevel("Atrium")
+            assertTrue(recorder.start(atrium, RunInfo(model = "Pixel", venueName = "Lobby"), clocks))
+            val id = recorder.openRunId!!
+            recorder.close()
+            val privateWalk = File(runsDir, "$id.wm")
+            assertTrue(recorded.file(id).renameTo(privateWalk))
+            val bytes = privateWalk.readBytes()
+            val publicDir = File(root, "public")
+            assertTrue(publicDir.mkdirs())
+            File(publicDir, "walk-index.json").writeText(
+                """{"runs":{"$id":{"file":"kept.wm","stamp":"2023-11-14_2213","levels":"Atrium","level_count":1,"combined":false,"format":"venue,levels,time","keep":true,"started_ms":1700000000000}}}""",
+            )
+            val dropping = DirectoryRuns(File(root, "drop"))
+            dropping.bind(DropBytes(FileFolder(publicDir)) { name -> name.lowercase().endsWith(".wm") }, publicDir)
+            val importsDir = File(root, "imports")
+            val venueDir = File(root, "venue")
+            val names = File(importsDir, "names.json")
+            assertFalse(dropping.importPrivate(runsDir, importsDir, venueDir, names, WalkNameFormat.DEFAULT, zone))
+            assertTrue(privateWalk.isFile)
+            assertFalse(File(publicDir, "kept.wm").exists())
+            val runs = DirectoryRuns(File(root, "holder"))
+            runs.bind(FileFolder(publicDir), publicDir)
+            assertTrue(runs.importPrivate(runsDir, importsDir, venueDir, names, WalkNameFormat.DEFAULT, zone))
+            assertFalse(privateWalk.exists())
+            assertTrue(bytes.contentEquals(File(publicDir, "kept.wm").readBytes()))
+            assertEquals("kept.wm", runs.row(id)!!.file)
+            assertTrue(runs.importPrivate(runsDir, importsDir, venueDir, names, WalkNameFormat.DEFAULT, zone))
+            assertFalse(File(publicDir, "kept_2.wm").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun liveSolveUsesTheDescriptorWhenThePathCannotBeRead() {
+        val root = TestTemp.create("wifi-live-fd")
+        try {
+            val wm = File(root, "placed.wm")
+            val session = WalkSession(wm, File(root, "placed.track"))
+            val placement = StretchPlacement(
+                version = 2,
+                frame = "steps",
+                grade = GRADE_STRONG,
+                tx = 3.0,
+                ty = 4.0,
+                scale = 1.0,
+            )
+            session.append(
+                RecordedLine(
+                    seq = 1,
+                    type = "placement",
+                    device = "phone",
+                    run = "run-1",
+                    level = "L",
+                    clocks = clocks,
+                    placement = placement,
+                    sourceRun = "run-1",
+                ),
+            )
+            session.close()
+            val lines = readWalk(wm, null)
+            val fromFile = openWalkFile(wm, null, lines, emptyMap(), PlaceSettings())
+            assertTrue(wm.setReadable(false, false))
+            assertNull(openWalkFile(wm, null, lines, emptyMap(), PlaceSettings()))
+            val fromLines = openWalkLines(lines, lines, emptyMap(), PlaceSettings(), drawStored = true)
+            val ref = StretchRef("run-1", "L", "steps")
+            assertEquals(fromFile!!.drawn.getValue(ref).tx, fromLines!!.drawn.getValue(ref).tx, 1e-9)
+            assertEquals(GRADE_STRONG, fromLines.drawn.getValue(ref).grade)
+            assertTrue(wm.setReadable(true, false))
+            val runs = DirectoryRuns(root)
+            val missing = File(root, "missing.wm").absolutePath
+            val marker = StretchRef("other-run", "L", "gps")
+            val previous = StretchPlacement(
+                version = 1,
+                frame = "gps",
+                grade = GRADE_SOLID,
+                tx = 9.0,
+                ty = 8.0,
+                scale = 1.0,
+            )
+            val known = mapOf(marker to previous)
+            val missed = nativeSolveLive(missing, emptyMap(), PlaceSettings(), emptySet(), known, known, emptyList()) { -1 }
+            assertFalse(missed.closed.containsKey(marker))
+            assertTrue(missed.closed.isEmpty())
+            val packed = com.davidlang.walkformat.Bags.packMap(
+                linkedMapOf(
+                    "lines" to emptyList<Any>(),
+                    "venues" to emptyList<Any>(),
+                    "settings" to linkedMapOf<String, Any?>(),
+                    "mode" to "touched",
+                    "raw_present" to false,
+                    "fresh" to emptyList<Int>(),
+                    "closed" to emptyList<Any>(),
+                    "drawn" to emptyList<Any>(),
+                ),
+            )
+            val pathBytes = com.davidlang.walkformat.Engine.solveLive(wm.absolutePath, packed)
+            val fd = runs.openReadFd(wm.name)
+            assertTrue(fd >= 0)
+            val fdBytes = try {
+                com.davidlang.walkformat.Engine.solveLiveFd(fd, missing, packed)
+            } finally {
+                com.davidlang.walkformat.Engine.closeFd(fd)
+            }
+            assertNotNull(pathBytes)
+            assertNotNull(fdBytes)
+            assertTrue(pathBytes!!.contentEquals(fdBytes))
+            assertNull(com.davidlang.walkformat.Engine.solveLive(missing, packed))
+        } finally {
+            File(root, "placed.wm").setReadable(true, false)
             root.deleteRecursively()
         }
     }

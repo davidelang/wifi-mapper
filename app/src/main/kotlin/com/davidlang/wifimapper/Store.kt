@@ -247,6 +247,11 @@ class DirectoryRuns(
 
     fun readLines(runId: String): List<String> = readRecorded(runId).map { it.text() }
 
+    fun openReadFd(name: String): Int {
+        if (!live() || name.isEmpty()) return -1
+        return store.openReadFd(name)
+    }
+
     fun mapOpen(runId: String): Long {
         if (!live()) return 0L
         val name = index.fileName(runId) ?: return 0L
@@ -299,23 +304,39 @@ class DirectoryRuns(
         taken.addAll(rows.values.map { it.file })
         taken.addAll(store.list(".wm"))
         var changed = false
+        var blocked = false
         for (file in wmFiles(runsDir)) {
             val bytes = try {
                 file.readBytes()
             } catch (_: Exception) {
+                blocked = true
                 continue
             }
             val facts = try {
                 factsOf(readWalkBytes(bytes, null))
             } catch (_: Exception) {
-                null
-            } ?: continue
-            val existing = rows[facts.runId]
-            if (existing != null && !existing.keepName) {
-                moves.add(moveFor(file, existing.file))
+                blocked = true
                 continue
             }
-            if (existing != null) continue
+            if (facts == null) {
+                val id = "file:${file.name}"
+                val named = rows[id]
+                if (named != null) {
+                    if (!queueLanded(file, named.file, bytes, moves)) blocked = true
+                } else {
+                    val name = uniqueWalkName(file.name.removeSuffix(".wm"), taken)
+                    taken.add(name)
+                    rows[id] = rowFor(id, name, null, keepName = true, title = null, format = format)
+                    changed = true
+                    moves.add(moveFor(file, name))
+                }
+                continue
+            }
+            val existing = rows[facts.runId]
+            if (existing != null) {
+                if (!queueLanded(file, existing.file, bytes, moves)) blocked = true
+                continue
+            }
             val base = if (isUuidFileName(file.name)) {
                 walkFileBase(format, facts.venue, facts.levels, localWalkStamp(facts.startedMs, zone), facts.device, combined = false)
             } else {
@@ -331,12 +352,14 @@ class DirectoryRuns(
             val bytes = try {
                 file.readBytes()
             } catch (_: Exception) {
+                blocked = true
                 continue
             }
             val facts = try {
                 factsOf(readWalkBytes(bytes, null))
             } catch (_: Exception) {
-                null
+                blocked = true
+                continue
             }
             val fileId = "file:${file.name}"
             val runId = facts?.runId?.takeIf { it.isNotEmpty() }
@@ -346,11 +369,14 @@ class DirectoryRuns(
                 else -> null
             }
             if (existingId != null) {
-                moves.add(moveFor(file, rows.getValue(existingId).file))
+                if (!queueLanded(file, rows.getValue(existingId).file, bytes, moves)) blocked = true
                 continue
             }
             val id = runId?.takeIf { !rows.containsKey(it) } ?: fileId
-            if (rows.containsKey(id)) continue
+            if (rows.containsKey(id)) {
+                if (!queueLanded(file, rows.getValue(id).file, bytes, moves)) blocked = true
+                continue
+            }
             val name = uniqueWalkName(file.name.removeSuffix(".wm"), taken)
             taken.add(name)
             val title = names[file.name]
@@ -361,7 +387,7 @@ class DirectoryRuns(
         if (changed) index.replace(rows)
         // The index names each document before it is copied. A miss stays private and is tried again.
         if (changed || moves.isNotEmpty()) index.save()
-        var landed = true
+        var landed = !blocked
         for (move in moves) {
             if (!landMove(move)) landed = false
         }
@@ -372,6 +398,9 @@ class DirectoryRuns(
             if (!landFile(venue, json, json.name) || !removePrivate(json)) landed = false
         }
         if (!landed) return false
+        if (wmFiles(runsDir).isNotEmpty() || wmFiles(importsDir).isNotEmpty()) return false
+        val venueLeft = venueDir.listFiles()?.any { it.isFile && it.name.endsWith(".json") } == true
+        if (venueLeft) return false
         namesFile.delete()
         return true
     }
@@ -472,6 +501,29 @@ class DirectoryRuns(
     private fun moveFor(file: File, dest: String): PrivateMove {
         val track = trackSibling(file)
         return PrivateMove(file, dest, if (track.isFile) track else null, trackNameOf(dest))
+    }
+
+    /** Copy when the indexed document is not this file. A matching document drops the private copy. */
+    private fun queueLanded(file: File, dest: String, bytes: ByteArray, moves: MutableList<PrivateMove>): Boolean {
+        val track = trackSibling(file)
+        val trackBytes = if (!track.isFile) {
+            null
+        } else {
+            try {
+                track.readBytes()
+            } catch (_: Exception) {
+                return false
+            }
+        }
+        val wmSame = sameBytes(store, dest, bytes)
+        val trackSame = trackBytes == null || sameBytes(store, trackNameOf(dest), trackBytes)
+        if (wmSame && trackSame) {
+            if (!removePrivate(file)) return false
+            if (track.isFile && !removePrivate(track)) return false
+            return true
+        }
+        moves.add(PrivateMove(file, dest, if (trackBytes != null) track else null, trackNameOf(dest)))
+        return true
     }
 
     private fun landMove(move: PrivateMove): Boolean {
@@ -763,6 +815,26 @@ class WalkRecorder(
 
     val activeRunId: String? get() = segmentRunId ?: openRunId
 
+    private fun solveOpenDocument(
+        seqs: Set<Int>,
+        closedKnown: Map<StretchRef, StretchPlacement>,
+        drawnKnown: Map<StretchRef, StretchPlacement>,
+        venues: Map<String, VenueMap>,
+        settings: PlaceSettings,
+        batch: List<RecordedLine>,
+    ): TouchedPlacements {
+        val open = session ?: return TouchedPlacements(closedKnown, drawnKnown)
+        return nativeSolveLive(
+            open.file.absolutePath,
+            venues,
+            settings,
+            seqs,
+            closedKnown,
+            drawnKnown,
+            batch,
+        ) { runs.openReadFd(open.file.name) }
+    }
+
     @Synchronized
     fun start(
         level: String,
@@ -839,12 +911,7 @@ class WalkRecorder(
         book.clear()
         book.snapshotLines = { emptyList() }
         book.fileSolve = { seqs, closedKnown, drawnKnown, venues, settings, batch ->
-            val open = session
-            if (open == null) {
-                TouchedPlacements(closedKnown, drawnKnown)
-            } else {
-                nativeSolveLive(open.file.path, venues, settings, seqs, closedKnown, drawnKnown, batch)
-            }
+            solveOpenDocument(seqs, closedKnown, drawnKnown, venues, settings, batch)
         }
         publishedPlace = PublishedPlace(null, emptyMap())
         lastPassNanos = 0L
@@ -950,12 +1017,7 @@ class WalkRecorder(
         book.clear()
         book.snapshotLines = { emptyList() }
         book.fileSolve = { seqs, closedKnown, drawnKnown, venues, settings, batch ->
-            val open = session
-            if (open == null) {
-                TouchedPlacements(closedKnown, drawnKnown)
-            } else {
-                nativeSolveLive(open.file.path, venues, settings, seqs, closedKnown, drawnKnown, batch)
-            }
+            solveOpenDocument(seqs, closedKnown, drawnKnown, venues, settings, batch)
         }
         val known = filePlacements(existing)
         book.drawn.putAll(known)

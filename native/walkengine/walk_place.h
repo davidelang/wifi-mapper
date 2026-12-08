@@ -29,6 +29,9 @@ int walk_place_solve_files(
 /* Open walk cache. A pass appends the records added since the last pass into stretch groups. It does not regroup the walk and does not read the track. */
 int walk_place_solve_live(const char *wm_path, const uint8_t *extra, int extra_len, uint8_t **out, int *out_len);
 
+/* Same pass. When the path cannot be read, fd is the descriptor the file open already has. The caller keeps fd. */
+int walk_place_solve_live_fd(const char *wm_path, int fd, const uint8_t *extra, int extra_len, uint8_t **out, int *out_len);
+
 #ifdef __cplusplus
 }
 #endif

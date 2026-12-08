@@ -1518,10 +1518,11 @@ class LevelMapActivity : Activity() {
         val item = if (key.isNullOrEmpty()) null else library.list().firstOrNull { it.key == key }
         val file = item?.appFile
         val venues = venuesFor(snapshot)
-        if (file != null && file.isFile) {
+        if (file != null && file.isFile && file.canRead()) {
             return openWalkFile(file, trackFileFor(file), snapshot, venues, settings)
         }
-        return openWalkResult(snapshot, venues, settings, null)
+        if (snapshot.isEmpty()) return null
+        return openWalkLines(snapshot, snapshot, venues, settings, drawStored = true)
     }
 
     private fun venuesFor(snapshot: List<RecordedLine>): Map<String, VenueMap> {

@@ -378,6 +378,21 @@ class FileFolder(val dir: File) : FolderIo {
         return WalkSession(file(wmName), file(trackNameOf(wmName)))
     }
 
+    override fun openReadFd(name: String): Int {
+        val file = File(dir, name)
+        if (!file.isFile) return -1
+        return try {
+            java.io.FileInputStream(file).use { input ->
+                val field = java.io.FileDescriptor::class.java.getDeclaredField("fd")
+                field.isAccessible = true
+                val raw = field.getInt(input.fd)
+                if (raw < 0) -1 else com.davidlang.walkformat.Engine.dupFd(raw)
+            }
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
     override fun readPrefix(name: String): ByteArray? {
         val file = File(dir, name)
         if (!file.isFile || file.length() == 0L) return null

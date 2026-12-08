@@ -308,6 +308,32 @@ private fun openedFromWalk(
     } catch (_: Throwable) {
         return null
     }
+    return finishOpened(official, indexLines, venues, settings, drawStored) {
+        nativeSolveFileFull(wm.absolutePath, null, venues, settings)
+    }
+}
+
+/** Open or re-solve from lines already read off the mapped document. */
+fun openWalkLines(
+    official: List<RecordedLine>,
+    indexLines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+    drawStored: Boolean,
+): OpenedWalk? {
+    return finishOpened(official, indexLines, venues, settings, drawStored) {
+        nativeSolvePlacements(official, venues, settings, null)
+    }
+}
+
+private fun finishOpened(
+    official: List<RecordedLine>,
+    indexLines: List<RecordedLine>,
+    venues: Map<String, VenueMap>,
+    settings: PlaceSettings,
+    drawStored: Boolean,
+    solve: () -> List<SolvedStretch>,
+): OpenedWalk? {
     val hasGps = official.any { it.type == "gps" }
     val hasPosition = official.any { it.type == "position" }
     if (!hasGps || !hasPosition) {
@@ -317,7 +343,7 @@ private fun openedFromWalk(
         val index = placementIndexOf(official) ?: return null
         return OpenedWalk(index, placed)
     }
-    val solved = nativeSolveFileFull(wm.absolutePath, null, venues, settings)
+    val solved = solve()
     if (solved.isEmpty()) return null
     val map = LinkedHashMap<StretchRef, StretchPlacement>()
     for (item in solved) {

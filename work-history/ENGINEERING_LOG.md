@@ -860,3 +860,10 @@
 
 - Review fix for sandbox/plans/shared-walk-venue-files-20261207-2324-plan.md: a private walk whose copy fails stays indexed, is copied again on the next attempt, and recording_migrated is set only after every private walk and venue file has landed.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - private files land before the folder is migrated
+
+- Resume of sandbox/plans/shared-walk-venue-files-20261207-2324-plan.md from the migrated-folder and mapped-document step.
+- A private walk whose read throws, and a recorded walk already indexed under another name, stay unmigrated until the bytes are in the granted folder.
+- Live placement, open, and re-solve read that mapped document. When the shared-storage path is not readable they use the descriptor the file open already has, and a failed path open does not keep the previous placements.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
