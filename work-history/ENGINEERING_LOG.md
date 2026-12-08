@@ -821,3 +821,9 @@
 - Approved plan: sandbox/plans/ebyte-second-probe-20261207-2112-plan.md
 - Work: a second module that attaches during a walk is probed on its own thread, so the open module keeps ranging while the USB permission dialog is up. If the first module later unplugs, that second serial stays saved and is not opened for the rest of that walk. An old walk with no built-in UWB key stays unknown. A serial read does not start after the reader has stopped.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-07 - Scan in parallel and reopen from the walk file
+
+- Approved plan: sandbox/plans/scan-file-reopen-20261207-2112-plan.md
+- Work: open an old walk from the placement stored in the .wm and point the compass at the drawn map's north. Write gps, position, and phone-UWB sightings into the .wm with reserved slots a torn fill cannot drop. Run the other sensors during the Wi-Fi scan and its RTT, and start the pause when that RTT ends.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
