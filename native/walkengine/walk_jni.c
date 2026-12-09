@@ -1,6 +1,7 @@
 #include "walk_engine.h"
 #include "walk_place.h"
 
+#include <fcntl.h>
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
@@ -266,6 +267,18 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_dupFd(JNIEnv *env, j
     (void)cls;
     if (fd < 0) return -1;
     return dup(fd);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_openRead(JNIEnv *env, jclass cls, jstring path) {
+    const char *cpath;
+    int fd;
+    (void)cls;
+    if (path == NULL) return -1;
+    cpath = (*env)->GetStringUTFChars(env, path, NULL);
+    if (cpath == NULL) return -1;
+    fd = open(cpath, O_RDONLY);
+    (*env)->ReleaseStringUTFChars(env, path, cpath);
+    return fd;
 }
 
 JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_closeFd(JNIEnv *env, jclass cls, jint fd) {

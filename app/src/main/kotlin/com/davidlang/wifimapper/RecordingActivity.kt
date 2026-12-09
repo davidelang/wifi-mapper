@@ -475,7 +475,6 @@ class RecordingActivity : Activity() {
         if (!opening.isNullOrEmpty()) showNamedPage(opening)
         showBuiltInUwb()
         refresh()
-        if (savedInstanceState == null) takeShared(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -519,7 +518,6 @@ class RecordingActivity : Activity() {
         }
         val named = intent.getStringExtra(EXTRA_PAGE)
         if (!named.isNullOrEmpty()) showNamedPage(named)
-        takeShared(intent)
     }
 
     override fun onResume() {
@@ -889,6 +887,7 @@ class RecordingActivity : Activity() {
         }
         pendingNewWalk = false
         app.shownRunId = app.recorder.openRunId
+        app.shownFileName = app.runs.sessionFileName
         frozenDrawing = null
         hub.onLine = onRecorded
         wireModule(hub)
@@ -1047,18 +1046,6 @@ class RecordingActivity : Activity() {
 
     private fun hideAtApCard() {
         if (::atApCard.isInitialized) atApCard.visibility = View.GONE
-    }
-
-    private fun takeShared(intent: Intent?) {
-        if (intent == null) return
-        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_VIEW) return
-        val uri = streamUri(intent) ?: return
-        val review = Intent(this, LevelMapActivity::class.java)
-        review.action = Intent.ACTION_VIEW
-        review.data = uri
-        review.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        navigatingInternal = true
-        startActivity(review)
     }
 
     private fun wireBle() {
@@ -1924,12 +1911,13 @@ class RecordingActivity : Activity() {
 
     private fun continueWalk() {
         val run = app.shownRunId ?: return
+        val fileName = app.shownFileName
         if (!granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
             refresh()
             return
         }
         val resumed = try {
-            app.recorder.resume(run)
+            app.recorder.resume(run, fileName)
         } catch (_: IllegalStateException) {
             false
         }
@@ -2333,16 +2321,6 @@ class RecordingActivity : Activity() {
                 scanClockProgress.visibility = View.GONE
             }
         }
-    }
-
-    private fun streamUri(intent: Intent): Uri? {
-        val stream = if (Build.VERSION.SDK_INT >= 33) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_STREAM)
-        }
-        return stream ?: intent.data
     }
 
     private fun syncNfcReaderMode() {

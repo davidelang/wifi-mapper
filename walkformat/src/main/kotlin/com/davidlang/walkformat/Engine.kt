@@ -87,6 +87,7 @@ object Engine {
     @JvmStatic external fun solveLive(wmPath: String, extra: ByteArray): ByteArray?
     @JvmStatic external fun solveLiveFd(fd: Int, wmPath: String, extra: ByteArray): ByteArray?
     @JvmStatic external fun dupFd(fd: Int): Int
+    @JvmStatic external fun openRead(path: String): Int
     @JvmStatic external fun closeFd(fd: Int)
 }
 

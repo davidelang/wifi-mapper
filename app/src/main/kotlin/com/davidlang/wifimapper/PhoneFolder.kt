@@ -9,7 +9,6 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import com.davidlang.walkformat.Engine
 import java.io.File
-import java.time.ZoneId
 
 enum class FolderTake { OK, NOT_PHONE, FAILED }
 
@@ -17,7 +16,6 @@ object PhoneFolder {
     const val REQ = 47
     private const val PREFS = "walk_library"
     private const val FOLDER = "recording_folder"
-    private const val MIGRATED = "recording_migrated"
 
     fun has(context: Context): Boolean = grantedUri(context) != null
 
@@ -47,15 +45,13 @@ object PhoneFolder {
             return false
         }
         val volume = id.substringBefore(':')
-        if (volume.isEmpty() || volume.equals("home", ignoreCase = true)) return false
-        return true
+        return volume.isNotEmpty()
     }
 
     fun restore(context: Context) {
         val uri = grantedUri(context) ?: return
         val app = context.applicationContext as WifiMapperApp
         bind(app, context, uri)
-        migrate(context, app)
     }
 
     fun take(activity: Activity, uri: Uri): FolderTake {
@@ -66,7 +62,6 @@ object PhoneFolder {
             prefs(activity).edit().putString(FOLDER, uri.toString()).apply()
             val app = activity.application as WifiMapperApp
             bind(app, activity, uri)
-            migrate(activity, app)
             FolderTake.OK
         } catch (_: Exception) {
             FolderTake.FAILED
@@ -77,21 +72,6 @@ object PhoneFolder {
         val folder = SafFolder(context, uri, DocumentsContract.getTreeDocumentId(uri), displayDir(uri))
         app.runs.bind(folder, folder.display)
         app.recorder.nameFormat = WalkSettings.walkNameFormat(context)
-    }
-
-    private fun migrate(context: Context, app: WifiMapperApp) {
-        if (!app.runs.live()) return
-        if (app.recorder.openRunId != null) return
-        if (prefs(context).getBoolean(MIGRATED, false)) return
-        val landed = app.runs.importPrivate(
-            File(context.filesDir, "runs"),
-            File(context.filesDir, "imports"),
-            File(context.filesDir, "venue"),
-            File(File(context.filesDir, "imports"), "names.json"),
-            WalkSettings.walkNameFormat(context),
-            ZoneId.systemDefault(),
-        )
-        if (landed) prefs(context).edit().putBoolean(MIGRATED, true).apply()
     }
 
     private fun grantedUri(context: Context): Uri? {
@@ -109,10 +89,10 @@ object PhoneFolder {
         val id = DocumentsContract.getTreeDocumentId(uri)
         val volume = id.substringBefore(':')
         val rel = id.substringAfter(':', "")
-        val root = if (volume.equals("primary", ignoreCase = true)) {
-            Environment.getExternalStorageDirectory()
-        } else {
-            File("/storage", volume)
+        val root = when {
+            volume.equals("primary", ignoreCase = true) -> Environment.getExternalStorageDirectory()
+            volume.equals("home", ignoreCase = true) -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+            else -> File("/storage", volume)
         }
         return if (rel.isEmpty()) root else File(root, rel)
     }
@@ -131,37 +111,24 @@ class SafFolder(
     private val parentId: String,
     val display: File,
 ) : FolderIo {
+    private class Child(val uri: Uri, val directory: Boolean)
+
     private val resolver get() = context.contentResolver
+    private val childLock = Any()
+    private var cached: LinkedHashMap<String, Child>? = null
 
     override fun live(): Boolean = true
 
     override fun file(name: String): File = File(display, name)
 
-    override fun exists(name: String): Boolean = childUri(name) != null
+    override fun exists(name: String): Boolean = snapshot(reload = false)[name] != null
 
     override fun list(suffix: String): List<String> {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
-        val cursor = resolver.query(
-            children,
-            arrayOf(
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE,
-            ),
-            null,
-            null,
-            null,
-        ) ?: return emptyList()
+        val loaded = snapshot(reload = true)
         val out = ArrayList<String>()
-        cursor.use {
-            val nameCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            while (it.moveToNext()) {
-                val mime = if (mimeCol >= 0) it.getString(mimeCol) else null
-                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                val name = if (nameCol >= 0) it.getString(nameCol) else continue
-                if (name.isNullOrEmpty() || name.endsWith(".tmp")) continue
-                if (suffix.isEmpty() || name.lowercase().endsWith(suffix.lowercase())) out.add(name)
-            }
+        for ((name, child) in loaded) {
+            if (child.directory || name.endsWith(".tmp")) continue
+            if (suffix.isEmpty() || name.lowercase().endsWith(suffix.lowercase())) out.add(name)
         }
         return out.sorted()
     }
@@ -199,7 +166,9 @@ class SafFolder(
     override fun delete(name: String) {
         val uri = childUri(name) ?: return
         try {
-            DocumentsContract.deleteDocument(resolver, uri)
+            if (DocumentsContract.deleteDocument(resolver, uri)) {
+                synchronized(childLock) { cached?.remove(name) }
+            }
         } catch (_: Exception) {
         }
     }
@@ -207,7 +176,13 @@ class SafFolder(
     override fun rename(from: String, to: String): Boolean {
         val uri = childUri(from) ?: return false
         return try {
-            DocumentsContract.renameDocument(resolver, uri, to) != null
+            val next = DocumentsContract.renameDocument(resolver, uri, to) ?: return false
+            synchronized(childLock) {
+                val directory = cached?.get(from)?.directory == true
+                cached?.remove(from)
+                cached?.put(to, Child(next, directory))
+            }
+            true
         } catch (_: Exception) {
             false
         }
@@ -261,39 +236,62 @@ class SafFolder(
         }
     }
 
-    private fun childUri(name: String): Uri? {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+    private fun childUri(name: String): Uri? = snapshot(reload = false)[name]?.uri
+
+    private fun snapshot(reload: Boolean): Map<String, Child> {
+        synchronized(childLock) {
+            if (reload) cached = null
+            cached?.let { return LinkedHashMap(it) }
+            val loaded = queryChildren()
+            cached = loaded
+            return LinkedHashMap(loaded)
+        }
+    }
+
+    private fun queryChildren(): LinkedHashMap<String, Child> {
+        val loaded = LinkedHashMap<String, Child>()
+        val queryUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
         val cursor = resolver.query(
-            children,
+            queryUri,
             arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
             ),
             null,
             null,
             null,
-        ) ?: return null
+        ) ?: return loaded
         cursor.use {
             val idCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
             while (it.moveToNext()) {
-                val found = if (nameCol >= 0) it.getString(nameCol) else null
-                if (found == name && idCol >= 0) {
-                    val id = it.getString(idCol) ?: continue
-                    return DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                }
+                val name = if (nameCol >= 0) it.getString(nameCol) else null
+                val id = if (idCol >= 0) it.getString(idCol) else null
+                if (name.isNullOrEmpty() || id.isNullOrEmpty()) continue
+                val mime = if (mimeCol >= 0) it.getString(mimeCol) else null
+                val directory = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                loaded[name] = Child(DocumentsContract.buildDocumentUriUsingTree(tree, id), directory)
             }
         }
-        return null
+        return loaded
     }
 
     private fun ensure(name: String, mime: String): Uri? {
-        childUri(name)?.let { return it }
+        snapshot(reload = false)[name]?.let { return it.uri }
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, parentId)
-        return try {
+        val created = try {
             DocumentsContract.createDocument(resolver, parent, mime, name)
         } catch (_: Exception) {
             null
+        } ?: return null
+        val directory = mime == DocumentsContract.Document.MIME_TYPE_DIR
+        synchronized(childLock) {
+            val map = cached ?: LinkedHashMap()
+            map[name] = Child(created, directory)
+            cached = map
         }
+        return created
     }
 }

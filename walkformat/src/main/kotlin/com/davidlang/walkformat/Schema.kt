@@ -551,6 +551,11 @@ private val RUN_BODY = listOf(
     f("map_id", "bytes", "text"),
 ) + SAVE
 
+private val RUN_FILE = listOf(
+    f("title", "bytes", "text"),
+    f("app_created", "u8", "bool"),
+)
+
 private val RUN_RADIO = listOf(
     f("dwell_ms", "bytes", "i64"),
     f("rtt_retry_ms", "bytes", "i64"),
@@ -717,7 +722,7 @@ sealed class WalkKind(val wire: String, val code: Int) {
     data object Uwb : WalkKind("uwb", 19)
 
     fun schemaFields(): List<Field> = when (this) {
-        Run -> ID + RUN_BODY + RUN_RADIO
+        Run -> ID + RUN_BODY + RUN_RADIO + RUN_FILE
         Level -> ID + LEVEL
         NorthAlignment -> ID + NORTH_ALIGN
         Rtcm -> ID + RTCM

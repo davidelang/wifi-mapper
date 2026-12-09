@@ -112,6 +112,8 @@ data class RunInfo(
     val regdbVersion: String? = null,
     val bleActive: Boolean? = null,
     val mapId: String? = null,
+    val title: String? = null,
+    val appCreated: Boolean? = null,
 ) {
     companion object
 }
@@ -929,6 +931,8 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("ntrip_interval_ms", ntripIntervalMs)
     o.putValue("ntrip_min_interval_ms", ntripMinIntervalMs)
     checks?.writeInto(o)
+    o.putValue("title", title?.takeIf { it.isNotBlank() })
+    if (appCreated == true) o.put("app_created", true)
 }
 
 private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
@@ -1038,6 +1042,8 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     ntripIntervalMs = o.optLongOrNull("ntrip_interval_ms"),
     ntripMinIntervalMs = o.optLongOrNull("ntrip_min_interval_ms"),
     checks = if (o.has("checks")) StartupChecks.parse(o.getJSONObject("checks")) else null,
+    title = o.optStringOrNull("title")?.takeIf { it.isNotBlank() },
+    appCreated = if (o.optBoolOrNull("app_created") == true) true else null,
 )
 
 private fun jsonStrings(values: List<String>): JSONArray {

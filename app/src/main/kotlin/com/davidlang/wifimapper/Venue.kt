@@ -651,44 +651,8 @@ object VenueFiles {
         return next
     }
 
-    /**
-     * Stores [text] as a new file. Bytes already in [dir] are not written.
-     * A stored incoming id is kept as [VenueDoc.originId] on the new id.
-     */
-    fun importDoc(
-        dir: File,
-        text: String,
-        displayName: String,
-        screenLevel: String,
-        nowMs: Long,
-        newId: () -> String = { java.util.UUID.randomUUID().toString() },
-    ): VenueDoc {
-        val root = JSONObject(text)
-        val map = VenueMap.parse(text)
-        val incoming = root.optStringOrNull("id")?.takeIf { it.isNotEmpty() }
-        val level = root.optStringOrNull("level")?.takeIf { it.isNotEmpty() } ?: screenLevel
-        val name = if (root.has("name") && !root.isNull("name")) root.getString("name") else displayName
-        val saved = root.optLongOrNull("saved_ms") ?: nowMs
-        val source = if (root.has("source") && !root.isNull("source")) root.getString("source") else displayName
-        var id = if (incoming != null && !idTaken(dir, incoming)) incoming else newId()
-        var guard = 0
-        while (idTaken(dir, id) && guard < 8) {
-            id = newId()
-            guard += 1
-        }
-        val origin = if (incoming != null && id != incoming) incoming else root.optStringOrNull("origin_id")
-        val doc = VenueDoc(id, level, name, saved, source, origin, map)
-        writeDoc(dir, doc)
-        return doc
-    }
-
     private fun writeDoc(dir: File, doc: VenueDoc) {
         writeText(File(dir, venueFileName(doc.id)), doc.toJson().toString())
-    }
-
-    private fun idTaken(dir: File, id: String): Boolean {
-        if (readAll(dir).any { it.id == id }) return true
-        return File(dir, venueFileName(id)).exists()
     }
 
     private fun readAll(dir: File): List<VenueDoc> {
@@ -780,44 +744,12 @@ object VenueFiles {
         return next
     }
 
-    fun importDoc(
-        dir: NamedDir,
-        text: String,
-        displayName: String,
-        screenLevel: String,
-        nowMs: Long,
-        newId: () -> String = { java.util.UUID.randomUUID().toString() },
-    ): VenueDoc {
-        val root = JSONObject(text)
-        val map = VenueMap.parse(text)
-        val incoming = root.optStringOrNull("id")?.takeIf { it.isNotEmpty() }
-        val level = root.optStringOrNull("level")?.takeIf { it.isNotEmpty() } ?: screenLevel
-        val name = if (root.has("name") && !root.isNull("name")) root.getString("name") else displayName
-        val saved = root.optLongOrNull("saved_ms") ?: nowMs
-        val source = if (root.has("source") && !root.isNull("source")) root.getString("source") else displayName
-        var id = if (incoming != null && !idTaken(dir, incoming)) incoming else newId()
-        var guard = 0
-        while (idTaken(dir, id) && guard < 8) {
-            id = newId()
-            guard += 1
-        }
-        val origin = if (incoming != null && id != incoming) incoming else root.optStringOrNull("origin_id")
-        val doc = VenueDoc(id, level, name, saved, source, origin, map)
-        writeDoc(dir, doc)
-        return doc
-    }
-
     fun delete(dir: NamedDir, fileName: String) {
         dir.delete(fileName)
     }
 
     private fun writeDoc(dir: NamedDir, doc: VenueDoc) {
         dir.write(venueFileName(doc.id), doc.toJson().toString())
-    }
-
-    private fun idTaken(dir: NamedDir, id: String): Boolean {
-        if (list(dir, "").any { it.id == id }) return true
-        return dir.exists(venueFileName(id))
     }
 }
 

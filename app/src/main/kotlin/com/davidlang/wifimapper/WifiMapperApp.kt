@@ -13,8 +13,9 @@ class WifiMapperApp : Application() {
         private set
     var hub: SourceHub? = null
     var closedFile: File? = null
-    /** The walk on screen after Stop. Continue reopens this id. */
+    /** The walk on screen after Stop. Continue reopens this id and file. Process memory only. */
     var shownRunId: String? = null
+    var shownFileName: String? = null
     val arGeneration = ArGeneration()
     var ui: (() -> Unit)? = null
     var stopAr: (() -> Unit)? = null
@@ -24,8 +25,7 @@ class WifiMapperApp : Application() {
         super.onCreate()
         AppStrings.install(this)
         val catalog = LevelCatalog(File(filesDir, "levels.json"))
-        runs = DirectoryRuns(File(filesDir, "runs"), File(filesDir, "attempts"))
-        runs.holdUntilBound()
+        runs = DirectoryRuns(File(filesDir, "runs"), File(filesDir, "attempts"), boundInitially = false)
         recorder = WalkRecorder(runs, catalog, DeviceId.get(this))
         PhoneFolder.restore(this)
         restoreFreshAtStartup(this)
@@ -39,6 +39,8 @@ class WifiMapperApp : Application() {
         hub?.stop()
         if (id != null && recorder.openRunId == id) {
             recorder.close()
+            shownRunId = id
+            shownFileName = runs.sessionFileName
             closedFile = runs.file(id)
         }
         try {

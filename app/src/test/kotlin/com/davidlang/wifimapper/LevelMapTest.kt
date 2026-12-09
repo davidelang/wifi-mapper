@@ -1053,47 +1053,6 @@ class LevelMapTest {
             } finally {
                 failedDir.deleteRecursively()
             }
-            val kept = File(dir, venueFileName("adopted-id")).readBytes()
-            val imported = VenueFiles.importDoc(
-                dir,
-                """{"id":"fresh","level":"L","name":"Copied","saved_ms":9,"source":"phone-b","ssids":["hall"],"radios":[],"gps":[]}""",
-                "ignored.json",
-                "screen",
-                99L,
-            ) { "generated" }
-            assertTrue(kept.contentEquals(File(dir, venueFileName("adopted-id")).readBytes()))
-            assertEquals("fresh", imported.id)
-            assertEquals("Copied", imported.name)
-            assertEquals(9L, imported.savedMs)
-            assertEquals("phone-b", imported.source)
-            assertNull(imported.originId)
-            val collided = VenueFiles.importDoc(
-                dir,
-                """{"id":"fresh","level":"M","name":"Copied","saved_ms":9,"source":"phone-b","ssids":["other"],"radios":[],"gps":[]}""",
-                "again.json",
-                "screen",
-                100L,
-            ) { "generated-2" }
-            assertEquals("generated-2", collided.id)
-            assertEquals("fresh", collided.originId)
-            assertEquals("Copied", collided.name)
-            assertEquals(9L, collided.savedMs)
-            assertEquals("phone-b", collided.source)
-            assertEquals("M", collided.level)
-            assertTrue(kept.contentEquals(File(dir, venueFileName("adopted-id")).readBytes()))
-            val bare = VenueFiles.importDoc(
-                dir,
-                """{"ssids":["bare"],"radios":[],"gps":[]}""",
-                "from-desk.json",
-                "screen",
-                101L,
-            ) { "generated-3" }
-            assertEquals("generated-3", bare.id)
-            assertEquals("screen", bare.level)
-            assertEquals("from-desk.json", bare.name)
-            assertEquals(101L, bare.savedMs)
-            assertEquals("from-desk.json", bare.source)
-            assertNull(bare.originId)
             val unplaced = VenueRadio("cc:cc:cc:cc:cc:03", listOf("cc:cc:cc:cc:cc:03"), emptyList(), 0.0, 0.0, 0.0, false, "", placed = false)
             val positioned = VenueRadio("aa:aa:aa:aa:aa:01", listOf("aa:aa:aa:aa:aa:01"), listOf("lobby"), 4.0, 5.0, 1.0, false, "r")
             val round = VenueMap.parse(VenueMap(emptyList(), listOf(unplaced, positioned), emptyList()).toJson().toString())

@@ -3,7 +3,6 @@ package com.davidlang.wifimapper
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
-import org.json.JSONObject
 
 enum class WalkNameToken { VENUE, LEVELS, TIME, DEVICE }
 
@@ -170,12 +169,6 @@ fun isUuidFileName(name: String): Boolean {
     return base.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"))
 }
 
-fun shareZipName(fileNames: List<String>): String {
-    val first = fileNames.firstOrNull()?.removeSuffix(".wm")?.ifEmpty { null } ?: "walk"
-    if (fileNames.size <= 1) return "$first.zip"
-    return "${first}_and_${fileNames.size - 1}.zip"
-}
-
 data class WalkFacts(
     val runId: String,
     val venue: String?,
@@ -196,6 +189,19 @@ fun factsOf(lines: List<RecordedLine>): WalkFacts? {
     return WalkFacts(runLine.run, venue, levels, runLine.clocks.utcMs, device)
 }
 
+/** The list title. A later run record replaces the one written at the start. */
+fun walkTitle(lines: List<RecordedLine>): String? {
+    val runs = lines.filter { it.type == "run" }
+    if (runs.isEmpty()) return null
+    val chosen = if (runs.size == 1) runs[0] else runs.last()
+    return chosen.runInfo?.title?.takeIf { it.isNotBlank() }
+}
+
+/** True when a run record says this app created the file. */
+fun appCreatedOf(lines: List<RecordedLine>): Boolean {
+    return lines.any { it.type == "run" && it.runInfo?.appCreated == true }
+}
+
 data class RunRow(
     val file: String,
     val stamp: String,
@@ -206,94 +212,10 @@ data class RunRow(
     val combined: Boolean,
     val title: String?,
     val format: String,
-    val keepName: Boolean,
+    val appCreated: Boolean,
     val startedMs: Long,
 ) {
     fun group(): String = listOfNotNull(venue?.trim()?.takeIf { it.isNotEmpty() }, levels.takeIf { it.isNotEmpty() }).joinToString(" ")
-}
-
-const val WALK_INDEX = "walk-index.json"
-
-class RunIndex(private val io: FolderIo) {
-    private val rows = LinkedHashMap<String, RunRow>()
-
-    init {
-        load()
-    }
-
-    fun row(id: String): RunRow? = rows[id]
-
-    fun fileName(id: String): String? = rows[id]?.file
-
-    fun all(): Map<String, RunRow> = LinkedHashMap(rows)
-
-    fun put(id: String, row: RunRow) {
-        rows[id] = row
-    }
-
-    fun remove(id: String) {
-        rows.remove(id)
-    }
-
-    fun replace(next: Map<String, RunRow>) {
-        rows.clear()
-        rows.putAll(next)
-    }
-
-    fun save() {
-        io.writeText(WALK_INDEX, toJson())
-    }
-
-    fun takenNames(): Set<String> = rows.values.map { it.file }.toSet()
-
-    private fun load() {
-        val text = io.readText(WALK_INDEX) ?: return
-        try {
-            val root = JSONObject(text)
-            val runs = root.optJSONObject("runs") ?: return
-            val keys = runs.keys()
-            while (keys.hasNext()) {
-                val id = keys.next()
-                val o = runs.optJSONObject(id) ?: continue
-                val file = o.optString("file", "")
-                if (file.isEmpty()) continue
-                rows[id] = RunRow(
-                    file = file,
-                    stamp = o.optString("stamp", ""),
-                    venue = o.optStringOrNull("venue"),
-                    levels = o.optString("levels", ""),
-                    levelCount = o.optInt("level_count", 1),
-                    device = o.optStringOrNull("device"),
-                    combined = o.optBoolean("combined", false),
-                    title = o.optStringOrNull("title"),
-                    format = o.optString("format", WalkNameFormat.DEFAULT.encode()),
-                    keepName = o.optBoolean("keep", false),
-                    startedMs = o.optLong("started_ms", 0L),
-                )
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun toJson(): String {
-        val runs = JSONObject()
-        for ((id, row) in rows) {
-            val o = JSONObject()
-            o.put("file", row.file)
-            o.put("stamp", row.stamp)
-            if (row.venue != null) o.put("venue", row.venue)
-            o.put("levels", row.levels)
-            o.put("level_count", row.levelCount)
-            if (row.device != null) o.put("device", row.device)
-            o.put("combined", row.combined)
-            if (row.title != null) o.put("title", row.title)
-            o.put("format", row.format)
-            o.put("keep", row.keepName)
-            o.put("started_ms", row.startedMs)
-            runs.put(id, o)
-        }
-        return JSONObject().put("runs", runs).toString()
-    }
 }
 
 interface FolderIo {
@@ -381,13 +303,14 @@ class FileFolder(val dir: File) : FolderIo {
     override fun openReadFd(name: String): Int {
         val file = File(dir, name)
         if (!file.isFile) return -1
+        try {
+            val pfd = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+            val fd = pfd.detachFd()
+            if (fd >= 0) return fd
+        } catch (_: Exception) {
+        }
         return try {
-            java.io.FileInputStream(file).use { input ->
-                val field = java.io.FileDescriptor::class.java.getDeclaredField("fd")
-                field.isAccessible = true
-                val raw = field.getInt(input.fd)
-                if (raw < 0) -1 else com.davidlang.walkformat.Engine.dupFd(raw)
-            }
+            com.davidlang.walkformat.Engine.openRead(file.absolutePath)
         } catch (_: Exception) {
             -1
         }

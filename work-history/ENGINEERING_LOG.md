@@ -906,3 +906,9 @@
 
 - Review fix for sandbox/plans/venue-map-review-20261209-0016-plan.md: a hidden SSID or BSSID is left out of walk and venue pins, two stored rows farther apart than PIN_AGREE_M are not joined through a nearer keeper, and dismissing a venue dialog or switching level no longer drops unsaved marks or leaves Save aimed at the other file.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-09 - Plain walk files and session Continue
+
+- Approved plan: sandbox/plans/walk-folder-files-20261209-0016-plan.md
+- Work: walks and venue files stay in the granted folder; remove share, import, export, and private-walk migration; Continue reopens the file open in this session
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

@@ -556,16 +556,16 @@ class WalkCodecTest {
         val bytes = h.runs.readBytes(run)
         val other = harness("other-phone")
         try {
-        val dest = File(other.root, "imports/copy.wm")
-        other.recorder.importFile(bytes, dest)
+        val dest = File(other.root, "runs/copy.wm")
+        dest.parentFile?.mkdirs()
+        dest.writeBytes(bytes)
         assertArrayEquals(bytes, dest.readBytes())
         assertEquals("other-phone", other.recorder.deviceId)
         assertNull(other.recorder.openRunId)
         val imported = readWalk(dest, null)
         assertEquals(listOf(1, 2, 3), imported.map { it.seq })
         assertTrue(imported.all { it.device == "phone-device" && it.run == run && it.level == level })
-        assertEquals(level, other.catalog.all().single().id)
-        assertEquals("Imported", other.catalog.label(level))
+        assertTrue(other.catalog.all().isEmpty())
         val untouched = h.runs.readBytes(run)
         assertArrayEquals(bytes, untouched)
         } finally {
@@ -1743,7 +1743,7 @@ class WalkCodecTest {
             out.write("not a walk".toByteArray(Charsets.UTF_8))
             out.closeEntry()
         }
-        assertEquals(listOf("one.wm", "notes/two.wm"), listWalkNames("bundle.zip", zip.toByteArray()))
+        assertEquals(emptyList<String>(), listWalkNames("bundle.zip", zip.toByteArray()))
         } finally {
             namesDir.deleteRecursively()
         }
@@ -2270,7 +2270,7 @@ class WalkCodecTest {
     fun fileFormatNamesEveryKeyOnASampleOfEachLine() {
         val doc = fileFormatDoc().readText()
         assertTrue(doc.contains("not a translation source"))
-        assertTrue(doc.contains("walk-index.json"))
+        assertFalse(doc.contains("walk-index.json"))
         assertTrue(doc.contains("venue/"))
         assertTrue(doc.contains("combined"))
         assertTrue(doc.contains("filesDir/levels.json"))

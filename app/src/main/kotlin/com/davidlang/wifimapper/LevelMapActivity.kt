@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -118,8 +117,6 @@ class LevelMapActivity : Activity() {
     private var venueDocs: List<VenueDoc> = emptyList()
     private var venueRows: List<VenueRow> = listOf(VenueRow.None)
     private var venuePickId: String? = null
-    private var pendingExport: String? = null
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.level_map)
@@ -207,13 +204,9 @@ class LevelMapActivity : Activity() {
         wireWalkButtons(transfer, walksView)
         bindWalkOrder(walksView)
         transfer.refresh(walksView)
-        val shared = savedInstanceState == null &&
-            (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) &&
-            intent.data != null
-        if (shared) transfer.ingest(intent.data!!, walksView)
         val key = intent.getStringExtra(EXTRA_KEY)
         if (key.isNullOrEmpty()) {
-            if (!shared) mapEmpty.visibility = View.VISIBLE
+            mapEmpty.visibility = View.VISIBLE
             return
         }
         mapEmpty.visibility = View.GONE
@@ -277,17 +270,8 @@ class LevelMapActivity : Activity() {
             }
             return
         }
-        if (::transfer.isInitialized && transfer.onActivityResult(requestCode, resultCode, data, walksView)) return
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        if (requestCode == REQ_VENUE_IMPORT) {
-            importVenueResult(uri)
-            return
-        }
-        if (requestCode == REQ_VENUE_EXPORT) {
-            exportVenueResult(uri)
-            return
-        }
         if (requestCode != REQ_FLOOR) return
         val level = selectedLevel() ?: return
         io.execute {
@@ -734,8 +718,6 @@ class LevelMapActivity : Activity() {
         parent.addView(venuePick)
         venueKnown = caption("")
         parent.addView(venueKnown)
-        parent.addView(button(S("Import venue")) { importVenue() })
-        parent.addView(button(S("Export venue")) { exportVenue() })
         parent.addView(caption(S("Building SSID")))
         buildingSsidPick = spinnerView(emptyList())
         buildingSsidPick.onItemSelectedListener = changeListener {
@@ -2026,90 +2008,6 @@ class LevelMapActivity : Activity() {
         venueBind = false
     }
 
-    private fun importVenue() {
-        if (!needRecordingFolder(this)) return
-        if (selectedLevel() == null) return
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
-        intent.addCategory(Intent.CATEGORY_OPENABLE)
-        intent.type = "*/*"
-        startActivityForResult(intent, REQ_VENUE_IMPORT)
-    }
-
-    private fun exportVenue() {
-        val doc = selectedVenueDoc() ?: run {
-            residualView.text = S("Pick a venue file.")
-            return
-        }
-        pendingExport = doc.toJson().toString()
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
-        intent.addCategory(Intent.CATEGORY_OPENABLE)
-        intent.type = "application/json"
-        intent.putExtra(Intent.EXTRA_TITLE, doc.name + ".json")
-        startActivityForResult(intent, REQ_VENUE_EXPORT)
-    }
-
-    private fun importVenueResult(uri: Uri) {
-        val level = selectedLevel() ?: return
-        val name = displayName(uri)
-        io.execute {
-            val text = try {
-                contentResolver.openInputStream(uri)?.use { it.readBytes() }?.toString(Charsets.UTF_8)
-            } catch (_: Exception) {
-                null
-            }
-            val doc = if (text == null) {
-                null
-            } else {
-                try {
-                    VenueFiles.importDoc(venueDir(), text, name, level, System.currentTimeMillis())
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                if (doc == null) {
-                    residualView.text = S("Could not read that file.")
-                    return@runOnUiThread
-                }
-                if (doc.level == level) {
-                    buildingSsidKey = ""
-                    venueLevel = level
-                    val files = VenueFiles.list(venueDir(), level)
-                    showVenue(level, files.firstOrNull { it.id == doc.id }, false)
-                    render()
-                }
-            }
-        }
-    }
-
-    private fun exportVenueResult(uri: Uri) {
-        val text = pendingExport ?: return
-        io.execute {
-            val ok = try {
-                contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                true
-            } catch (_: Exception) {
-                false
-            }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                if (!ok) residualView.text = S("Could not write that file.")
-            }
-        }
-    }
-
-    private fun displayName(uri: Uri): String {
-        val cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        cursor?.use {
-            if (it.moveToFirst()) {
-                val name = it.getString(0)
-                if (!name.isNullOrBlank()) return name
-            }
-        }
-        return uri.lastPathSegment ?: "import"
-    }
-
     private fun proposeVenue() {
         val level = selectedLevel()
         val venue = level?.let { venueByLevel[it] }
@@ -2604,7 +2502,5 @@ class LevelMapActivity : Activity() {
     companion object {
         const val EXTRA_KEY = "walk_key"
         private const val REQ_FLOOR = 41
-        private const val REQ_VENUE_IMPORT = 42
-        private const val REQ_VENUE_EXPORT = 43
     }
 }
