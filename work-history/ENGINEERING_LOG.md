@@ -954,3 +954,8 @@
 ## 2026-12-09 - Manual test drops the walk index
 
 - The walk-page test was still requiring an index sentence the manual no longer has. It now checks that the list reads the folder and that the manual does not name walk-index.json.
+
+## 2026-12-09 - Answer-only UWB advert
+
+- Review fix for sandbox/plans/radio-roles-20261209-0016-plan.md: a probing phone becomes controller against an answer-only advert without the hello tie-break, and the controller advert is sent only while probing is still on.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

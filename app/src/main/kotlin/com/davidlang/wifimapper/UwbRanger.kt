@@ -168,7 +168,8 @@ internal fun uwbAngleSupport(context: Context): Pair<Boolean, Boolean>? {
  * Ranging session on the public UWB API. BLE advertisements carry the out-of-band
  * parameters: address, complex channel, session id, and the 8-byte static STS key.
  * A peer is another phone running this app, or a FiRa MAC 1.3 device that advertises
- * that same blob. With no walk this phone only answers. A walk also probes.
+ * that same blob. With no walk this phone advertises answer-only and does not become controller.
+ * A walk also probes.
  * The Wi-Fi scan waits for this cycle's results alongside RTT.
  */
 class UwbRanger(
@@ -247,13 +248,21 @@ class UwbRanger(
     }
 
     /**
-     * A walk turns probing on. Stopping the walk turns it off and leaves this ranger advertising.
-     * Dropping the controller role uses "answer only", so the phone can answer again at once.
+     * A walk turns probing on. While idle, that advertises a hello.
+     * Stopping the walk turns probing off. While idle, that advertises answer-only.
+     * A controller session is dropped, and the advert after it is answer-only.
      */
     fun setProbing(on: Boolean) {
         val drop = synchronized(sessionLock) {
             probing = on
-            !on && phase == CONTROLLER
+            if (!on && phase == CONTROLLER) {
+                true
+            } else if (phase == UNDECIDED && !stopped) {
+                refreshAdvertise(idlePayload())
+                false
+            } else {
+                false
+            }
         }
         if (!drop) return
         try {
@@ -287,7 +296,7 @@ class UwbRanger(
             return
         }
         onState(false)
-        startBle(hello())
+        startBle()
         // Peer handling continues on scan callbacks until stop cancels the scope.
         kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
             cont.invokeOnCancellation { stopBle() }
@@ -304,6 +313,18 @@ class UwbRanger(
         bytes[12] = tie.toByte()
         return bytes
     }
+
+    /** Idle advert. Not a hello: a probing peer takes controller without the tie-break. The hash is the same 8 bytes. */
+    private fun answer(): ByteArray {
+        val bytes = hello()
+        bytes[3] = ROLE_ANSWER.toByte()
+        return bytes
+    }
+
+    /** Caller holds [sessionLock]. Hello while probing, answer-only otherwise. */
+    private fun idlePayload(): ByteArray = if (probing) hello() else answer()
+
+    private fun hashRole(role: Int): Boolean = role == ROLE_HELLO || role == ROLE_ANSWER
 
     private fun controllerPayload(address: ByteArray, channel: Int, preamble: Int): ByteArray {
         val bytes = hello()
@@ -328,10 +349,10 @@ class UwbRanger(
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val data = result.scanRecord?.getServiceData(serviceData) ?: return
             val parsed = parse(data) ?: return
-            if (parsed.role == ROLE_HELLO && parsed.hash.contentEquals(hash) && parsed.tie == tie) return
+            if (hashRole(parsed.role) && parsed.hash.contentEquals(hash) && parsed.tie == tie) return
             val ble = result.device.address
             val released = ArrayList<ReleasedPhoneRanges>()
-            if (parsed.role == ROLE_HELLO && parsed.hash.isNotEmpty()) {
+            if (hashRole(parsed.role) && parsed.hash.isNotEmpty()) {
                 val hello = parsed.hash.joinToString("") { "%02x".format(it) }
                 released += phoneIds.noteHello(ble, hello)
             }
@@ -359,6 +380,7 @@ class UwbRanger(
             ROLE_HELLO -> if (uwbTakeController(probing, phase == UNDECIDED, held, rankLower(parsed.hash, parsed.tie))) {
                 becomeController()
             }
+            ROLE_ANSWER -> if (uwbTakeAnswer(probing, phase == UNDECIDED, held)) becomeController()
         }
     }
 
@@ -387,7 +409,10 @@ class UwbRanger(
                     sessionKey = key
                     controllerSession = session
                     controllerChannel = channel
-                    controllerPayload(session.localAddress.address, channel.channel, channel.preambleIndex)
+                    val built = controllerPayload(session.localAddress.address, channel.channel, channel.preambleIndex)
+                    // Still probing, and still holding the lock a walk stop has to take before it advertises.
+                    refreshAdvertise(built)
+                    built
                 }
             }
         } catch (t: Throwable) {
@@ -395,11 +420,7 @@ class UwbRanger(
             if (t is CancellationException) throw t
             return
         }
-        if (payload == null) {
-            if (!probing) dropControllerRole()
-            return
-        }
-        refreshAdvertise(payload)
+        if (payload == null && !probing) dropControllerRole()
     }
 
     /** Leaves a controller session when probing has stopped. A stopped ranger does not advertise again. */
@@ -487,7 +508,7 @@ class UwbRanger(
     }
 
     /**
-     * Creating the platform session threw. Drop the half-open role, advertise hello,
+     * Creating the platform session threw. Drop the half-open role, advertise the idle role,
      * and hold [onPeer] for [UWB_NO_RANGE_MS]. A stopped ranger only clears the phase.
      */
     private fun failOpen(reason: String) {
@@ -501,12 +522,12 @@ class UwbRanger(
             sessionKey = ByteArray(8)
             if (!stopped) errorCloseMs = SystemClock.elapsedRealtime()
             phase = UNDECIDED
+            if (!stopped) refreshAdvertise(idlePayload())
             !stopped
         }
         if (!recover) return
         Log.i("WifiMapper", "uwb close reason=$reason")
         Log.i("WifiMapper", "uwb re-pair")
-        refreshAdvertise(hello())
     }
 
     /** Store each held range under its hello hash, then mark that session's probe done. */
@@ -635,12 +656,12 @@ class UwbRanger(
     }
 
     /**
-     * Clears the one session, joins the old ranging job, and advertises a fresh hello.
-     * [phase] stays [CLOSING] until that hello is advertised, then becomes [UNDECIDED].
+     * Clears the one session, joins the old ranging job, and advertises hello or answer-only.
+     * [phase] stays [CLOSING] until that advert is out, then becomes [UNDECIDED].
      * "flow ended", "no range", and "answer only" let [onPeer] open a session at once. Any other reason
      * writes [errorCloseMs] so [onPeer] waits [UWB_NO_RANGE_MS]. Opening the phase sooner
      * lets a scan start a session on the peer's stale advert while the old job is still
-     * closing, and this hello then replaces that session's advert. Advertising keeps
+     * closing, and this advert then replaces that session's advert. Advertising keeps
      * running; scanning was never stopped.
      */
     private suspend fun endSession(gen: Int, reason: String) {
@@ -683,10 +704,11 @@ class UwbRanger(
         }
         if (stopped) return
         Log.i("WifiMapper", "uwb re-pair")
-        try {
-            refreshAdvertise(hello())
-        } finally {
-            synchronized(sessionLock) {
+        synchronized(sessionLock) {
+            if (stopped || phase != CLOSING) return
+            try {
+                refreshAdvertise(idlePayload())
+            } finally {
                 if (!stopped && phase == CLOSING) phase = UNDECIDED
             }
         }
@@ -701,7 +723,7 @@ class UwbRanger(
         return peerTie < tie
     }
 
-    private fun startBle(payload: ByteArray) {
+    private fun startBle() {
         val manager = context.getSystemService(BluetoothManager::class.java) ?: return
         val adapter = try {
             manager.adapter
@@ -718,7 +740,10 @@ class UwbRanger(
         } catch (_: SecurityException) {
             null
         }
-        refreshAdvertise(payload, advertiser)
+        synchronized(sessionLock) {
+            this.advertiser = advertiser
+            refreshAdvertise(idlePayload(), advertiser)
+        }
         if (scanner != null) {
             val wm = byteArrayOf('W'.code.toByte(), 'M'.code.toByte())
             val filters = listOf(ScanFilter.Builder().setServiceData(serviceData, wm).build())
@@ -729,11 +754,22 @@ class UwbRanger(
             }
         }
         this.scanner = scanner
-        this.advertiser = advertiser
     }
 
     private var scanner: android.bluetooth.le.BluetoothLeScanner? = null
     private var advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = null
+
+    /** Caller holds [sessionLock]. A failed start must not replay a role the walk has already left. */
+    private fun advertStillCurrent(payload: ByteArray): Boolean {
+        if (payload.size < 4) return false
+        return when (payload[3].toInt() and 0xff) {
+            ROLE_CONTROLLER -> probing && phase == CONTROLLER
+            ROLE_CONTROLEE -> phase == CONTROLEE
+            ROLE_HELLO -> probing && phase == UNDECIDED
+            ROLE_ANSWER -> !probing && phase == UNDECIDED
+            else -> false
+        }
+    }
 
     private fun refreshAdvertise(payload: ByteArray, advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = this.advertiser) {
         if (stopped) return
@@ -798,7 +834,12 @@ class UwbRanger(
             }
             if (retry) {
                 try {
-                    scope.launch { refreshAdvertise(payload) }
+                    scope.launch {
+                        synchronized(sessionLock) {
+                            if (stopped || !advertStillCurrent(payload)) return@launch
+                            refreshAdvertise(payload)
+                        }
+                    }
                 } catch (_: Throwable) {
                 }
             }
@@ -821,7 +862,7 @@ class UwbRanger(
         if (bytes.size < 20) return null
         if (bytes[0] != 'W'.code.toByte() || bytes[1] != 'M'.code.toByte() || bytes[2] != 1.toByte()) return null
         val role = bytes[3].toInt() and 0xff
-        if (role == ROLE_HELLO) {
+        if (hashRole(role)) {
             return Oob(role, bytes.copyOfRange(4, 12), bytes[12].toInt() and 0xff, 0, 0, 0, ByteArray(0), ByteArray(8))
         }
         val sid = readInt(bytes, 4)
@@ -871,10 +912,12 @@ class UwbRanger(
         private const val UNDECIDED = 0
         private const val CONTROLLER = 1
         private const val CONTROLEE = 2
-        /** Session is cleared. [onPeer] and [startRanging] must not open another until hello is out. */
+        /** Session is cleared. [onPeer] and [startRanging] must not open another until the idle advert is out. */
         private const val CLOSING = 3
         private const val ROLE_HELLO = 0
         private const val ROLE_CONTROLLER = 1
         private const val ROLE_CONTROLEE = 2
+        /** Not a hello. A probing peer becomes controller without the tie-break. */
+        private const val ROLE_ANSWER = 3
     }
 }

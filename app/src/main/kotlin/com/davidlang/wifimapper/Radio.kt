@@ -163,11 +163,18 @@ internal fun uwbNoRange(lastDistanceMs: Long, nowMs: Long, limitMs: Long = UWB_N
 }
 
 /**
- * A hello opens a controller session only while a walk is probing.
- * With no walk the phone answers, so two phones that are only answering do not range.
+ * A probing hello opens a controller session only while a walk is probing, and only when
+ * this phone wins the tie-break. An answer-only advert is not a hello.
  */
 internal fun uwbTakeController(probing: Boolean, undecided: Boolean, held: Boolean, rankLower: Boolean): Boolean =
     probing && undecided && !held && !rankLower
+
+/**
+ * An answer-only advert is not a hello. A probing phone becomes controller without the
+ * tie-break, including when that peer's id would have won it.
+ */
+internal fun uwbTakeAnswer(probing: Boolean, undecided: Boolean, held: Boolean): Boolean =
+    uwbTakeController(probing, undecided, held, rankLower = false)
 
 /** A controller advert is answered when this phone has not already chosen a role. */
 internal fun uwbTakeControlee(undecided: Boolean, held: Boolean): Boolean = undecided && !held
