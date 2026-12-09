@@ -1658,7 +1658,12 @@ class RecordingActivity : Activity() {
             setOnCheckedChangeListener { _, checked ->
                 WalkSettings.setLiveContentionTint(this@RecordingActivity, checked)
                 walkFilter = walkFilter.copy(contention = checked)
-                redrawLiveMap()
+                if (app.recorder.openRunId == null && app.shownRunId != null) {
+                    frozenDrawing = null
+                    refresh()
+                } else {
+                    refreshMap()
+                }
             }
         }
         findViewById<CheckBox>(R.id.hide_on_map).apply {
