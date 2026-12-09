@@ -399,7 +399,8 @@ static int opt_f64(const Val *map, const char *name, double *out, int *has) {
     return 0;
 }
 
-/* Fixed 109-byte blank. Status 0 was never filled. Status 1 stores a distance, including zero. Status 2 was attempted with no distance. */
+/* Fixed 111-byte blank. Status 0 was never filled. Status 1 stores a distance, including zero. Status 2 was attempted with no distance.
+ * has_std and has_alt are presence bytes, the same shape as the UWB accuracy flags. A missing value stays absent. A stored 0 stays 0. */
 static int encode_range_blank(const Val *map, const uint8_t mac[6], Buf *b) {
     const Val *rtt = val_map_get(map, "rtt");
     const Val *uwb = val_map_get(map, "range_uwb");
@@ -408,16 +409,18 @@ static int encode_range_blank(const Val *map, const uint8_t mac[6], Buf *b) {
     int rtt_status = 0;
     double dist = 0, std = 0, lat = 0, lon = 0, alt = 0;
     int attempts = 0, successes = 0, mc = 0, azf = 0, resp = 0;
+    int has_std = 0, has_alt = 0;
     int uwb_status = 0;
     double ud = 0, ua = 0, azi = 0, aza = 0, el = 0, ela = 0;
     int has_ua = 0, has_azi = 0, has_aza = 0, has_el = 0, has_ela = 0;
+    int blank_at = b->n;
     uint8_t via[6];
     int via_on = 0;
     memset(via, 0, sizeof(via));
     if (rtt != NULL) {
         if (opt_f64(rtt, "distance_m", &dist, &has) != 0) return -1;
         rtt_status = has ? 1 : 2;
-        if (opt_f64(rtt, "distance_stddev_m", &std, &has) != 0) return -1;
+        if (opt_f64(rtt, "distance_stddev_m", &std, &has_std) != 0) return -1;
         if (val_map_get(rtt, "attempts") != NULL) {
             attempts = (int)as_i64(val_map_get(rtt, "attempts"), &ok);
             if (!ok) return -1;
@@ -436,7 +439,7 @@ static int encode_range_blank(const Val *map, const uint8_t mac[6], Buf *b) {
                 if (!ok) return -1;
                 lon = as_f64(val_map_get(loc, "longitude"), &ok);
                 if (!ok) return -1;
-                if (opt_f64(loc, "altitude_m", &alt, &has) != 0) return -1;
+                if (opt_f64(loc, "altitude_m", &alt, &has_alt) != 0) return -1;
             }
         }
         {
@@ -457,9 +460,10 @@ static int encode_range_blank(const Val *map, const uint8_t mac[6], Buf *b) {
         if (opt_f64(uwb, "elevation_deg", &el, &has_el) != 0) return -1;
         if (opt_f64(uwb, "elevation_accuracy_deg", &ela, &has_ela) != 0) return -1;
     }
-    if (buf_u8(b, (unsigned)rtt_status) != 0 || buf_f64(b, dist) != 0 || buf_f64(b, std) != 0 || buf_u16(b, (unsigned)attempts) != 0 ||
-        buf_u16(b, (unsigned)successes) != 0 || buf_u8(b, (unsigned)mc) != 0 || buf_u8(b, (unsigned)azf) != 0 || buf_u8(b, (unsigned)resp) != 0 ||
-        buf_f64(b, lat) != 0 || buf_f64(b, lon) != 0 || buf_f64(b, alt) != 0) {
+    if (buf_u8(b, (unsigned)rtt_status) != 0 || buf_f64(b, dist) != 0 || buf_u8(b, (unsigned)has_std) != 0 || buf_f64(b, std) != 0 ||
+        buf_u16(b, (unsigned)attempts) != 0 || buf_u16(b, (unsigned)successes) != 0 || buf_u8(b, (unsigned)mc) != 0 ||
+        buf_u8(b, (unsigned)azf) != 0 || buf_u8(b, (unsigned)resp) != 0 || buf_f64(b, lat) != 0 || buf_f64(b, lon) != 0 ||
+        buf_u8(b, (unsigned)has_alt) != 0 || buf_f64(b, alt) != 0) {
         return -1;
     }
     if (buf_u8(b, (unsigned)uwb_status) != 0 || buf_f64(b, ud) != 0 || buf_u8(b, (unsigned)has_ua) != 0 || buf_f64(b, ua) != 0 ||
@@ -468,6 +472,7 @@ static int encode_range_blank(const Val *map, const uint8_t mac[6], Buf *b) {
         return -1;
     }
     if (buf_u8(b, (unsigned)via_on) != 0 || buf_bytes(b, via, 6) != 0) return -1;
+    if (b->n - blank_at != RANGE_BLANK_BYTES) return -1;
     return 0;
 }
 
@@ -913,14 +918,15 @@ static int put_f64(Val *map, const char *key, double v) {
 }
 
 static int decode_range_blank(Val *map, const uint8_t mac[6], const uint8_t *p, int n, int *io) {
-    int rtt_status, attempts, successes, mc, azf, resp;
+    int rtt_status, attempts, successes, mc, azf, resp, has_std, has_alt;
     int uwb_status, has_ua, has_azi, has_aza, has_el, has_ela, via_on;
     double dist, std, lat, lon, alt, ud, ua, azi, aza, el, ela;
     uint8_t via[6];
-    if (take_u8(p, n, io, &rtt_status) != 0 || take_f64(p, n, io, &dist) != 0 || take_f64(p, n, io, &std) != 0 ||
-        take_u16(p, n, io, &attempts) != 0 || take_u16(p, n, io, &successes) != 0 || take_u8(p, n, io, &mc) != 0 ||
-        take_u8(p, n, io, &azf) != 0 || take_u8(p, n, io, &resp) != 0 || take_f64(p, n, io, &lat) != 0 ||
-        take_f64(p, n, io, &lon) != 0 || take_f64(p, n, io, &alt) != 0) {
+    if (take_u8(p, n, io, &rtt_status) != 0 || take_f64(p, n, io, &dist) != 0 || take_u8(p, n, io, &has_std) != 0 ||
+        take_f64(p, n, io, &std) != 0 || take_u16(p, n, io, &attempts) != 0 || take_u16(p, n, io, &successes) != 0 ||
+        take_u8(p, n, io, &mc) != 0 || take_u8(p, n, io, &azf) != 0 || take_u8(p, n, io, &resp) != 0 ||
+        take_f64(p, n, io, &lat) != 0 || take_f64(p, n, io, &lon) != 0 || take_u8(p, n, io, &has_alt) != 0 ||
+        take_f64(p, n, io, &alt) != 0) {
         return -1;
     }
     if (take_u8(p, n, io, &uwb_status) != 0 || take_f64(p, n, io, &ud) != 0 || take_u8(p, n, io, &has_ua) != 0 ||
@@ -944,15 +950,15 @@ static int decode_range_blank(Val *map, const uint8_t mac[6], const uint8_t *p, 
             val_free(rtt);
             return -1;
         }
-        if (put_f64(rtt, "distance_stddev_m", std) != 0 || put_i32(rtt, "attempts", attempts) != 0 || put_i32(rtt, "successes", successes) != 0 ||
-            map_put(rtt, "11mc", val_bool(mc)) != 0 || map_put(rtt, "11az", val_bool(azf)) != 0) {
+        if ((has_std && put_f64(rtt, "distance_stddev_m", std) != 0) || put_i32(rtt, "attempts", attempts) != 0 ||
+            put_i32(rtt, "successes", successes) != 0 || map_put(rtt, "11mc", val_bool(mc)) != 0 || map_put(rtt, "11az", val_bool(azf)) != 0) {
             val_free(rtt);
             return -1;
         }
         if (resp) {
             Val *loc = val_new(BAG_MAP);
-            if (loc == NULL || put_f64(loc, "latitude", lat) != 0 || put_f64(loc, "longitude", lon) != 0 || put_f64(loc, "altitude_m", alt) != 0 ||
-                map_put(rtt, "responder_location", loc) != 0) {
+            if (loc == NULL || put_f64(loc, "latitude", lat) != 0 || put_f64(loc, "longitude", lon) != 0 ||
+                (has_alt && put_f64(loc, "altitude_m", alt) != 0) || map_put(rtt, "responder_location", loc) != 0) {
                 val_free(loc);
                 val_free(rtt);
                 return -1;

@@ -137,6 +137,16 @@ internal class PhoneHelloBook {
             waiting.clear()
         }
     }
+
+    /** Hello hashes already learned for these session addresses. A session with no hash is omitted. */
+    fun hellosFor(sessions: Collection<String>): Set<String> = synchronized(lock) {
+        val found = HashSet<String>()
+        for (session in sessions) {
+            val hello = hashByUwb[session] ?: continue
+            if (hello.isNotEmpty()) found += hello
+        }
+        found
+    }
 }
 
 /**
@@ -210,10 +220,19 @@ class UwbRanger(
     /** Hello hash by BLE advertiser and by session address. Ranges wait here until the hash is known. */
     private val phoneIds = PhoneHelloBook()
 
-    /** Peers still inside the advert window and under the miss limit. */
+    /** Session addresses still inside the advert window and under the miss limit. The scan waits on these. */
     fun peerAddresses(nowMs: Long = SystemClock.elapsedRealtime()): Set<String> = synchronized(peers) {
         dropStale(nowMs)
         peers.keys.toSet()
+    }
+
+    /**
+     * Hello hashes of the peers [peerAddresses] would return.
+     * A peer whose hash is not known yet is omitted. This is the live-anchor id.
+     */
+    fun peerHelloHashes(nowMs: Long = SystemClock.elapsedRealtime()): Set<String> {
+        val sessions = peerAddresses(nowMs)
+        return phoneIds.hellosFor(sessions)
     }
 
     /** A hit resets the miss count. Three misses, or advert silence, drops the peer. */

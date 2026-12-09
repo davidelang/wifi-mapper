@@ -15,9 +15,10 @@ enum {
     WALK_IO = 4
 };
 
-/* Fixed range blank on a BSSID when the scan's ranging flag is set. Status 0 is never filled. */
+/* Fixed range blank on a BSSID when the scan's ranging flag is set. Status 0 is never filled.
+ * Two presence bytes keep a missing distance standard deviation and a missing responder altitude absent. */
 enum {
-    RANGE_BLANK_BYTES = 109,
+    RANGE_BLANK_BYTES = 111,
     SEGMENT_CODE = 31,
     SEGMENT_ENTRIES = 7,
     SEGMENT_ENTRY_BYTES = 92,

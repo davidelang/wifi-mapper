@@ -948,7 +948,7 @@ class WalkCodecTest {
 
     @Test
     fun rangeBlankAndSegmentBlockKeepTheirFixedSizes() {
-        assertEquals(109, com.davidlang.walkformat.Engine.rangeBlankBytes())
+        assertEquals(111, com.davidlang.walkformat.Engine.rangeBlankBytes())
         assertEquals(648, com.davidlang.walkformat.Engine.segmentBytes())
         val h = harness()
         try {
@@ -1005,6 +1005,64 @@ class WalkCodecTest {
             val other = mutableListOf(BssidObs("bb:bb:bb:bb:bb:02", -40, 5180, 2L))
             assertFalse(placePhoneRange(other, sighting, venue))
             h.recorder.close()
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aMissingRangeBlankStddevOrAltitudeStaysAbsent() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            val open = ap("aa:aa:aa:aa:aa:01", -40, 1L)
+            val filled = ap("aa:aa:aa:aa:aa:02", -41, 2L)
+            h.recorder.stageScan(clocks(), listOf(open, filled), null)
+            h.recorder.noteScanRanging()
+            h.recorder.noteRtt(
+                clocks(),
+                "aa:aa:aa:aa:aa:01",
+                RttFix(status = "success", distanceM = 1.5, successes = 1, latitude = 37.0, longitude = -122.0),
+                null,
+            )
+            h.recorder.noteRtt(
+                clocks(),
+                "aa:aa:aa:aa:aa:02",
+                RttFix(
+                    status = "success",
+                    distanceM = 2.5,
+                    distanceStddevM = 0.0,
+                    successes = 1,
+                    latitude = 37.1,
+                    longitude = -122.1,
+                    altitudeM = 0.0,
+                ),
+                null,
+            )
+            h.recorder.commitStaged()
+            val run = h.recorder.openRunId!!
+            h.recorder.close()
+            val scan = h.runs.readLines(run).map { RecordedLine.parse(it) }.first { it.type == "scan" }
+            val missing = scan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:01" }.rtt!!
+            val zero = scan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:02" }.rtt!!
+            assertEquals(1.5, missing.distanceM!!, 0.0)
+            assertNull(missing.distanceStddevM)
+            assertEquals(37.0, missing.latitude!!, 0.0)
+            assertEquals(-122.0, missing.longitude!!, 0.0)
+            assertNull(missing.altitudeM)
+            assertEquals(0.0, zero.distanceStddevM!!, 0.0)
+            assertEquals(0.0, zero.altitudeM!!, 0.0)
+            val raw = h.runs.readLines(run).first { JSONObject(it).optString("type") == "scan" }
+            val rows = JSONObject(raw).getJSONArray("bssids")
+            val missingJson = (0 until rows.length()).map { rows.getJSONObject(it) }
+                .first { it.getString("bssid") == "aa:aa:aa:aa:aa:01" }
+            val zeroJson = (0 until rows.length()).map { rows.getJSONObject(it) }
+                .first { it.getString("bssid") == "aa:aa:aa:aa:aa:02" }
+            assertFalse(missingJson.getJSONObject("rtt").has("distance_stddev_m"))
+            assertFalse(missingJson.getJSONObject("rtt").getJSONObject("responder_location").has("altitude_m"))
+            assertEquals(0.0, zeroJson.getJSONObject("rtt").getDouble("distance_stddev_m"), 0.0)
+            assertEquals(0.0, zeroJson.getJSONObject("rtt").getJSONObject("responder_location").getDouble("altitude_m"), 0.0)
         } finally {
             h.root.deleteRecursively()
         }

@@ -645,6 +645,45 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun aLiveAnchorDropsAPeerByItsHelloHash() {
+        val hello = "0011223344556677"
+        val other = "8899aabbccddeeff"
+        val session = "AABB"
+        val root = TestTemp.create("uwb-hello-drop")
+        try {
+            val recorder = anchoredRecorder(root)
+            recorder.venueForLevel = {
+                VenueMap(
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    entries = listOf(
+                        VenueEntry(id = "u", mapId = "L", x = 4.0, y = 0.0, sigmaH = 0.3, kind = "surveyed", uwb = hello),
+                        VenueEntry(id = "v", mapId = "L", x = 8.0, y = 1.0, sigmaH = 0.3, kind = "surveyed", uwb = other),
+                    ),
+                )
+            }
+            recorder.armUwbProbes(setOf(session), 0L)
+            recorder.addUwb(Clocks(1, 0L), UwbSighting(address = hello, distanceM = 3.0))
+            recorder.armUwbProbes(setOf(session), 1_000_000_000L)
+            assertTrue(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
+            recorder.armUwbProbes(setOf(hello, other), 2_000_000_000L)
+            recorder.addUwb(Clocks(2, 2_000_000L), UwbSighting(address = hello, distanceM = 3.0))
+            recorder.addUwb(Clocks(3, 3_000_000L), UwbSighting(address = other, distanceM = 5.0))
+            recorder.armUwbProbes(setOf(hello, other), 4_000_000_000L)
+            assertTrue(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
+            recorder.armUwbProbes(setOf(other), 5_000_000_000L)
+            assertEquals(4, recorder.lastAnchorOffer.size)
+            assertFalse(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
+            assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun aPhoneRangeWithoutAHelloHashIsNotTheSessionAddress() {
         assertNull(phoneWalkAddress("AABB", emptyMap()))
         assertEquals("0011223344556677", phoneWalkAddress("AABB", mapOf("AABB" to "0011223344556677")))
@@ -664,6 +703,8 @@ class EbyteModuleTest {
         assertEquals(10.0, released.single().ranges.single().azimuthDeg!!, 0.0)
         assertFalse(early.isWaiting("AABB"))
         assertEquals("0011223344556677", early.takeHash("AABB", HeldPhoneRange(2.0, null, null)))
+        assertEquals(setOf("0011223344556677"), early.hellosFor(listOf("AABB", "CCDD")))
+        assertTrue(early.hellosFor(listOf("CCDD")).isEmpty())
 
         val late = PhoneHelloBook()
         late.noteSession("radio", "CCDD")

@@ -959,3 +959,8 @@
 
 - Review fix for sandbox/plans/radio-roles-20261209-0016-plan.md: a probing phone becomes controller against an answer-only advert without the hello tie-break, and the controller advert is sent only while probing is still on.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - Absent range blank and hello-hash drop
+
+- Review fix for sandbox/plans/walk-file-format-20261209-0016-plan.md: a missing range-blank distance standard deviation or responder altitude stays absent on reload, and the live UWB anchor set drops a peer by its hello hash.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

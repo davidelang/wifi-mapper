@@ -864,7 +864,7 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("capabilities u16 length then octets; 65535 means omitted; stored in full\n")
     body.append("ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n")
     body.append("rtt on the bssid is inside the range blank when ranging is set\n")
-    body.append("range_blank 109 bytes on each bssid when the scan ranging flag is set; status 0 is blank, 1 stores a distance including zero, 2 was attempted with no distance\n")
+    body.append("range_blank 111 bytes on each bssid when the scan ranging flag is set; status 0 is blank, 1 stores a distance including zero, 2 was attempted with no distance; presence bytes keep a missing distance standard deviation and a missing responder altitude absent\n")
     body.append("stray variable list after the bssids; a phone entry holds the hello hash and an ebyte entry holds a range only\n")
     body.append("segment_block type 31, u32le segment id then 7 fixed entries, updated in place\n")
     body.append("bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n")

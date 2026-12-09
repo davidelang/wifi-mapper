@@ -1844,9 +1844,11 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val rangeRows = labelled.filter { !skipRanging(it.obs.freqMhz, plan) }
             val waitRtt = if (rttHardware()) ranging.submit(cycle, rangeRows, null) else false
             lastSubmittedSeq = cycle
-            val uwbPeers = uwbRanger?.peerAddresses().orEmpty()
-            if (uwbPeers.isNotEmpty()) recorder.armUwbProbes(uwbPeers, SystemClock.elapsedRealtimeNanos())
-            val waitUwb = uwbPeers.isNotEmpty()
+            val ranger = uwbRanger
+            val sessions = ranger?.peerAddresses().orEmpty()
+            val hellos = ranger?.peerHelloHashes().orEmpty()
+            if (ranger != null) recorder.armUwbProbes(hellos, SystemClock.elapsedRealtimeNanos(), sessions)
+            val waitUwb = sessions.isNotEmpty()
             if (waitRtt || waitUwb || rttHardware()) recorder.noteScanRanging()
             if (waitRtt && sample.associated && !sample.ssid.isNullOrBlank()) {
                 try {

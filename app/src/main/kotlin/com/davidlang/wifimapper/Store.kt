@@ -1373,25 +1373,24 @@ class WalkRecorder(
     }
 
     /**
-     * Peers ranging in this round. Closing the previous round drops each peer that had no sighting.
-     * A peer that sighted stays. The offer itself is written by [offerAnchorPose].
+     * Hello hashes ranging in this round. Closing the previous round drops each hash that had no sighting.
+     * A peer that sighted stays. [waitFor] is who this scan still waits on; production passes session addresses.
+     * The offer itself is written by [offerAnchorPose].
      */
     @Synchronized
-    fun armUwbProbes(addresses: Set<String>, nowNs: Long) {
+    fun armUwbProbes(addresses: Set<String>, nowNs: Long, waitFor: Set<String> = addresses) {
         check(session != null) { "no open run" }
-        if (addresses.isNotEmpty()) {
-            val hadRound = uwbRoundPeers.isNotEmpty()
-            if (hadRound) {
-                for (peer in uwbRoundPeers) {
-                    if (peer !in uwbSighted) uwbRoundDrop += peer
-                }
+        val hadRound = uwbRoundPeers.isNotEmpty()
+        if (hadRound) {
+            for (peer in uwbRoundPeers) {
+                if (peer !in uwbSighted) uwbRoundDrop += peer
             }
-            uwbRoundPeers = addresses.toSet()
-            uwbSighted.clear()
-            if (hadRound) offerAnchorPose(null, emptyList(), null, nowNs)
         }
+        uwbRoundPeers = addresses.toSet()
+        uwbSighted.clear()
+        if (hadRound) offerAnchorPose(null, emptyList(), null, nowNs)
         uwbExpected.clear()
-        uwbExpected.addAll(addresses)
+        uwbExpected.addAll(waitFor)
     }
 
     /** A probe that failed or disconnected. It does not add a range. */
@@ -2599,7 +2598,7 @@ class WalkRecorder(
     /** One live range per Wi-Fi BSSID. Written only by [offerAnchorPose]. */
     private val anchorWifi = LinkedHashMap<String, LiveRange>()
 
-    /** One live range per phone-UWB address. Written only by [offerAnchorPose]. */
+    /** One live range per phone hello hash. Written only by [offerAnchorPose]. */
     private val anchorUwb = LinkedHashMap<String, LiveRange>()
 
     /** One live range per Ebyte address. Written only by [offerAnchorPose]. */
