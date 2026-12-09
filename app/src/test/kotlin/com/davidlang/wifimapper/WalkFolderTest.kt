@@ -255,6 +255,77 @@ class WalkFolderTest {
     }
 
     @Test
+    fun titleDuringRecordingUsesTheRecorderSeq() {
+        val root = TestTemp.create("wifi-folder-title-live")
+        try {
+            val runs = DirectoryRuns(File(root, "runs"))
+            val catalog = LevelCatalog(File(root, "levels.json"))
+            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder.nameZone = zone
+            val level = recorder.createLevel("Atrium")
+            assertTrue(recorder.start(level, RunInfo(venueName = "Lobby"), clocks))
+            val id = recorder.openRunId!!
+            assertTrue(recorder.writeTitle(id, "Night walk"))
+            val roof = recorder.createLevel("Roof")
+            recorder.chooseLevel(roof, false, clocks, "Roof")
+            assertTrue(recorder.writeTitle(id, "Day walk"))
+            assertEquals("Day walk", recorder.runInfo?.title)
+            runs.setTitle(id, "From review")
+            recorder.close()
+            assertFalse(recorder.writeTitle(id, "After"))
+            val lines = runs.readRecorded(id)
+            val seqs = lines.map { it.seq }
+            assertEquals(seqs.size, seqs.toSet().size)
+            val night = lines.filter { it.runInfo?.title == "Night walk" }
+            val day = lines.filter { it.runInfo?.title == "Day walk" }
+            val roofLine = lines.filter { it.type == "level" && it.levelLabel == "Roof" }
+            assertEquals(1, night.size)
+            assertEquals(1, day.size)
+            assertEquals(1, roofLine.size)
+            assertTrue(night[0].seq < roofLine[0].seq)
+            assertTrue(roofLine[0].seq < day[0].seq)
+            assertEquals("Day walk", walkTitle(lines))
+            assertFalse(lines.any { it.runInfo?.title == "From review" })
+            runs.setTitle(id, "After")
+            assertEquals("After", walkTitle(runs.readRecorded(id)))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sessionReadDoesNotListTheFolder() {
+        val root = TestTemp.create("wifi-folder-session-read")
+        try {
+            val dir = File(root, "runs")
+            val runs = DirectoryRuns(dir)
+            val catalog = LevelCatalog(File(root, "levels.json"))
+            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder.nameZone = zone
+            val level = recorder.createLevel("Atrium")
+            assertTrue(recorder.start(level, RunInfo(venueName = "Lobby"), clocks))
+            val id = recorder.openRunId!!
+            val name = runs.sessionFileName!!
+            recorder.close()
+            File(dir, "other.wm").writeBytes(File(dir, name).readBytes())
+            val counting = CountingFolder(FileFolder(dir))
+            runs.bind(counting, dir)
+            runs.noteSession(id, name)
+            assertEquals(0, counting.lists)
+            val lines = runs.readNamed(name)
+            assertTrue(lines.isNotEmpty())
+            assertEquals(0, counting.lists)
+            assertFalse(counting.reads.contains("other.wm"))
+            assertTrue(counting.reads.contains(name))
+            assertFalse(runs.existsName("gone.wm"))
+            assertEquals(0, counting.lists)
+            assertFalse(File(dir, "gone.wm").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun fileTheAppDidNotCreateKeepsItsName() {
         val root = TestTemp.create("wifi-folder-foreign")
         try {
@@ -383,5 +454,44 @@ class WalkFolderTest {
             root.deleteRecursively()
         }
     }
+}
+
+private class CountingFolder(private val inner: FolderIo) : FolderIo {
+    var lists = 0
+    val reads = ArrayList<String>()
+
+    override fun live(): Boolean = inner.live()
+
+    override fun file(name: String): File = inner.file(name)
+
+    override fun exists(name: String): Boolean = inner.exists(name)
+
+    override fun list(suffix: String): List<String> {
+        lists += 1
+        return inner.list(suffix)
+    }
+
+    override fun readBytes(name: String): ByteArray {
+        reads.add(name)
+        return inner.readBytes(name)
+    }
+
+    override fun writeBytes(name: String, bytes: ByteArray) = inner.writeBytes(name, bytes)
+
+    override fun readText(name: String): String? = inner.readText(name)
+
+    override fun writeText(name: String, text: String) = inner.writeText(name, text)
+
+    override fun delete(name: String) = inner.delete(name)
+
+    override fun rename(from: String, to: String): Boolean = inner.rename(from, to)
+
+    override fun subdir(name: String): FolderIo = inner.subdir(name)
+
+    override fun openSession(wmName: String): WalkSession = inner.openSession(wmName)
+
+    override fun readPrefix(name: String): ByteArray? = inner.readPrefix(name)
+
+    override fun openReadFd(name: String): Int = inner.openReadFd(name)
 }
 

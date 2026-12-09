@@ -40,6 +40,7 @@ class WalkLibrary(private val context: Context) {
     }
 
     fun setTitle(key: String, title: String?) {
+        if (app.recorder.writeTitle(key, title)) return
         app.runs.setTitle(key, title)
     }
 

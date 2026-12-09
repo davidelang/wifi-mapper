@@ -1969,6 +1969,21 @@ class RecordingActivity : Activity() {
         )
     }
 
+    /** The file this session already holds. A missing name does not list the folder. */
+    private fun heldWalkName(run: String): String? {
+        val session = app.runs.sessionFileName
+        if (!session.isNullOrEmpty() && run == app.runs.sessionRunId) return session
+        val shown = app.shownFileName
+        if (!shown.isNullOrEmpty() && run == app.shownRunId) return shown
+        return null
+    }
+
+    private fun readHeldWalk(run: String): List<RecordedLine>? {
+        val name = heldWalkName(run) ?: return null
+        if (!app.runs.existsName(name)) return null
+        return app.runs.readNamed(name)
+    }
+
     private fun maybeFreeze() {
         if (app.recorder.openRunId != null) return
         val run = app.shownRunId ?: return
@@ -1984,8 +1999,7 @@ class RecordingActivity : Activity() {
         frozenNorth = null
         val level = app.recorder.levelId ?: return LevelDrawing.EMPTY
         val lines = try {
-            if (!app.runs.documentExists(run)) return LevelDrawing.EMPTY
-            app.runs.readRecorded(run)
+            readHeldWalk(run) ?: return LevelDrawing.EMPTY
         } catch (_: Throwable) {
             return LevelDrawing.EMPTY
         }
@@ -2133,7 +2147,7 @@ class RecordingActivity : Activity() {
         }
         val run = app.shownRunId ?: return emptyList()
         return try {
-            if (!app.runs.documentExists(run)) emptyList() else app.runs.readRecorded(run)
+            readHeldWalk(run) ?: emptyList()
         } catch (_: Throwable) {
             emptyList()
         }
@@ -2150,7 +2164,8 @@ class RecordingActivity : Activity() {
         }
         val run = app.shownRunId ?: return null
         return try {
-            if (!app.runs.documentExists(run)) null else timeSpan(app.runs.readRecorded(run), level)
+            val lines = readHeldWalk(run) ?: return null
+            timeSpan(lines, level)
         } catch (_: Throwable) {
             null
         }

@@ -103,7 +103,7 @@ class WifiMapperApp : Application() {
             recorder.close()
             shownRunId = id
             shownFileName = runs.sessionFileName
-            closedFile = runs.file(id)
+            closedFile = shownFileName?.let { File(runs.dir, it) }
         }
         try {
             stopService(Intent(this, RecordingService::class.java))

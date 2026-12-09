@@ -92,6 +92,14 @@ class DirectoryRuns(
 
     fun existsName(name: String): Boolean = live() && name.isNotEmpty() && store.exists(name)
 
+    /** One file the caller already named. Does not list the folder or read the other walks. */
+    fun readNamed(name: String): List<RecordedLine> {
+        if (!existsName(name)) return emptyList()
+        val track = trackNameOf(name)
+        val trackBytes = if (store.exists(track)) store.readBytes(track) else null
+        return readWalkBytes(store.readBytes(name), trackBytes)
+    }
+
     fun file(runId: String): File {
         val name = fileName(runId) ?: return store.file("$runId.wm")
         return store.file(name)
@@ -165,8 +173,10 @@ class DirectoryRuns(
         cachedRows = null
     }
 
+    /** Title of a closed walk. An open recording is written by [WalkRecorder.writeTitle]. */
     fun setTitle(runId: String, title: String?) {
         if (!live()) return
+        if (synchronized(openSessions) { openSessions.containsKey(runId) }) return
         val name = fileName(runId) ?: return
         val lines = readRecorded(runId)
         val first = lines.firstOrNull { it.type == "run" && it.run.isNotEmpty() } ?: return
@@ -180,18 +190,12 @@ class DirectoryRuns(
             clocks = first.clocks,
             runInfo = RunInfo(title = title?.takeIf { it.isNotBlank() }, appCreated = first.runInfo?.appCreated),
         )
-        val open = synchronized(openSessions) { openSessions[runId] }
-        if (open != null) {
-            open.append(line)
-            open.sync()
-        } else {
-            val session = store.openSession(name)
-            try {
-                session.append(line)
-                session.sync()
-            } finally {
-                session.close()
-            }
+        val session = store.openSession(name)
+        try {
+            session.append(line)
+            session.sync()
+        } finally {
+            session.close()
         }
         cachedRows = null
     }
@@ -450,6 +454,8 @@ class WalkRecorder(
     @Volatile var suppressTrail: Boolean = false
     @Volatile var blePauseSnap: LocationSnapshot? = null
     private var seq = 0
+    /** Clocks of the run line, so a later title sorts with that line and seq decides. */
+    private var runClocks: Clocks? = null
     private var session: WalkSession? = null
     private var attemptsWriter: com.davidlang.walkformat.WalkWriter? = null
     private var recordAttempts: Boolean = false
@@ -640,6 +646,7 @@ class WalkRecorder(
             appCreated = true,
         )
         runInfo = stamped
+        runClocks = clocks
         suppressTrail = false
         placementErrors.clear()
         blePauseSnap = null
@@ -754,7 +761,10 @@ class WalkRecorder(
         segmentRunId = newRunId()
         seq = existing.maxOfOrNull { it.seq } ?: 0
         markNotes.clear()
-        existing.firstOrNull { it.type == "run" }?.runInfo?.let { runInfo = it }
+        existing.firstOrNull { it.type == "run" }?.let { line ->
+            line.runInfo?.let { runInfo = it }
+            runClocks = line.clocks
+        }
         for (line in existing) {
             if (line.type == "level" && line.gpsOriginLat != null && line.gpsOriginLon != null) {
                 gpsOrigins[line.level] = Fix(line.gpsOriginLat, line.gpsOriginLon)
@@ -1801,6 +1811,38 @@ class WalkRecorder(
     fun unflushedLines(): Int {
         val open = synchronized(this) { session } ?: return 0
         return open.pendingCount()
+    }
+
+    /**
+     * Title while this run is recording. Takes the next seq on the recorder lock and appends
+     * to the open session. Returns false when this run is not open, so the caller can write a closed file.
+     */
+    fun writeTitle(runId: String, title: String?): Boolean {
+        val open = synchronized(this) {
+            val current = session ?: return false
+            if (openRunId != runId) return false
+            val info = runInfo ?: return true
+            val clean = title?.takeIf { it.isNotBlank() }
+            val clocks = runClocks ?: Clocks(0L, 0L)
+            val wrote = guardWrite {
+                seq += 1
+                current.append(
+                    RecordedLine(
+                        seq = seq,
+                        type = "run",
+                        device = deviceId,
+                        run = runId,
+                        level = levelId.orEmpty(),
+                        clocks = clocks,
+                        runInfo = RunInfo(title = clean, appCreated = info.appCreated),
+                    ),
+                )
+                runInfo = info.copy(title = clean)
+            }
+            if (wrote) current else null
+        }
+        open?.sync()
+        return true
     }
 
     /** Fsync off the recorder lock. The session does the sync off the main thread. */

@@ -945,3 +945,8 @@
 
 - Review fix for sandbox/plans/walk-file-format-20261209-0016-plan.md: stop and close write the staged scan with the window compass and the Ebyte blanks and strays. A phone range stays held until its hello hash is known, then is stored under that hash.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - Post-Stop screen and live title
+
+- Review fix for sandbox/plans/walk-folder-files-20261209-0016-plan.md: after Stop the screen checks the session file by name and does not list the folder. A title during a recording is written on the recorder lock with the recorder's next seq. A closed walk is still titled in that file only.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
