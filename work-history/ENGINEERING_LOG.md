@@ -950,3 +950,7 @@
 
 - Review fix for sandbox/plans/walk-folder-files-20261209-0016-plan.md: after Stop the screen checks the session file by name and does not list the folder. A title during a recording is written on the recorder lock with the recorder's next seq. A closed walk is still titled in that file only.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - Manual test drops the walk index
+
+- The walk-page test was still requiring an index sentence the manual no longer has. It now checks that the list reads the folder and that the manual does not name walk-index.json.
