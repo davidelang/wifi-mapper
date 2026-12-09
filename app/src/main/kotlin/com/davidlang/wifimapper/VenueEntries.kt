@@ -22,6 +22,8 @@ data class VenueObservation(
  * One device position in the venue file.
  * [kind] is surveyed, measured, estimated, or planned. Planned is not an anchor.
  * [members] is the other firm BSSIDs of this radio, or empty.
+ * [uwb] is `ebyte:` plus 4 hex for a module, or the 16 hex digits of [deviceHelloHash] for a phone.
+ * A UWB session address is not a venue id.
  */
 data class VenueEntry(
     val id: String,

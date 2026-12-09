@@ -33,6 +33,16 @@ import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.CancellationException
 
+/** First 8 bytes of SHA-256 of [deviceId]. The BLE hello and a phone venue `uwb` use this. */
+internal fun deviceHelloHashBytes(deviceId: String): ByteArray {
+    return MessageDigest.getInstance("SHA-256").digest(deviceId.toByteArray(Charsets.UTF_8)).copyOf(8)
+}
+
+/** [deviceHelloHashBytes] as 16 lowercase hex digits. Stable until app data is cleared. */
+internal fun deviceHelloHash(deviceId: String): String {
+    return deviceHelloHashBytes(deviceId).joinToString("") { "%02x".format(it) }
+}
+
 /**
  * Azimuth and elevation support from a client scope.
  * Does not call prepareSession and does not keep the scope for [UwbRanger].
@@ -76,7 +86,7 @@ class UwbRanger(
     private val random = SecureRandom()
     /** 16-bit carrier. A 128-bit service-data UUID plus the 20-byte blob is 38 bytes, and legacy advertising rejects a packet over 31. */
     private val serviceData = ParcelUuid(UUID.fromString("00006f0e-0000-1000-8000-00805f9b34fb"))
-    private val hash = MessageDigest.getInstance("SHA-256").digest(deviceId.toByteArray(Charsets.UTF_8)).copyOf(8)
+    private val hash = deviceHelloHashBytes(deviceId)
     private val tie = random.nextInt(256)
     @Volatile private var stopped = false
     /** True only while a walk wants this phone to probe. Otherwise it answers and does not become controller. */
@@ -100,6 +110,9 @@ class UwbRanger(
     @Volatile private var errorCloseMs = 0L
     private class UwbPeer(var misses: Int, var lastAdvertMs: Long)
     private val peers = LinkedHashMap<String, UwbPeer>()
+    /** Hello hash by the BLE advertiser, then by the session address advertised from that radio. */
+    private val hashByBle = HashMap<String, String>()
+    private val hashByUwb = HashMap<String, String>()
 
     /** Peers still inside the advert window and under the miss limit. */
     fun peerAddresses(nowMs: Long = SystemClock.elapsedRealtime()): Set<String> = synchronized(peers) {
@@ -220,6 +233,14 @@ class UwbRanger(
             val data = result.scanRecord?.getServiceData(serviceData) ?: return
             val parsed = parse(data) ?: return
             if (parsed.role == ROLE_HELLO && parsed.hash.contentEquals(hash) && parsed.tie == tie) return
+            val ble = result.device.address
+            if (parsed.role == ROLE_HELLO && parsed.hash.isNotEmpty()) {
+                hashByBle[ble] = parsed.hash.joinToString("") { "%02x".format(it) }
+            }
+            if (parsed.address.size >= 2) {
+                val known = hashByBle[ble]
+                if (known != null) hashByUwb[androidx.core.uwb.UwbAddress(parsed.address).toString()] = known
+            }
             scope.launch { onPeer(parsed) }
         }
     }
@@ -431,7 +452,8 @@ class UwbRanger(
                         is RangingResult.RangingResultPosition -> {
                             val position = result.position
                             if (position.distance != null) lastDistanceMs = SystemClock.elapsedRealtime()
-                            val address = result.device.address.toString()
+                            val sessionAddress = result.device.address.toString()
+                            val address = hashByUwb[sessionAddress] ?: sessionAddress
                             onResult(
                                 UwbSighting(
                                     address = address,
@@ -440,7 +462,7 @@ class UwbRanger(
                                     elevationDeg = position.elevation?.value?.toDouble(),
                                 ),
                             )
-                            onProbeDone(address)
+                            onProbeDone(sessionAddress)
                         }
                         is RangingResult.RangingResultFailure -> onProbeDone(result.device.address.toString())
                         is RangingResult.RangingResultPeerDisconnected -> {

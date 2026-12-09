@@ -15,6 +15,15 @@ enum {
     WALK_IO = 4
 };
 
+/* Fixed range blank on a BSSID when the scan's ranging flag is set. Status 0 is never filled. */
+enum {
+    RANGE_BLANK_BYTES = 109,
+    SEGMENT_CODE = 31,
+    SEGMENT_ENTRIES = 7,
+    SEGMENT_ENTRY_BYTES = 92,
+    SEGMENT_BYTES = 4 + 7 * 92
+};
+
 typedef struct Walk Walk;
 typedef struct WalkRead WalkRead;
 
@@ -27,6 +36,12 @@ int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len);
 /* A fixed slot. kind 1 is a scan fill, kind 2 is a placement. Score 0 is empty. A higher score replaces. */
 int walk_reserve_slot(Walk *w, int kind, uint32_t link, uint32_t cap);
 int walk_fill_slot(Walk *w, int kind, uint32_t link, const uint8_t *payload, int payload_len, uint32_t score);
+/* One fixed block per segment. Not a two-bank slot. A second reserve of the same id leaves the first. */
+int walk_reserve_segment(Walk *w, uint32_t segment_id);
+int walk_update_segment(Walk *w, uint32_t segment_id, int entry, const uint8_t *fixed_entry, int entry_len);
+int walk_update_segment_packed(Walk *w, uint32_t segment_id, int entry, const double *fields, int n);
+int walk_range_blank_bytes(void);
+int walk_segment_bytes(void);
 int walk_append_code(Walk *w, int code, const uint8_t *bag, int bag_len);
 const char *walk_type_name(Walk *w, int code);
 int walk_records(Walk *w, uint8_t **out, int *out_len);

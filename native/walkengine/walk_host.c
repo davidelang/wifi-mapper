@@ -23,7 +23,7 @@ static void expect(int cond, const char *msg) {
 }
 
 static const char HEADER[] =
-    "WALK 1\n"
+    "WALK 2\n"
     "byte_order little-endian\n"
     "endian little\n"
     "length_counts payload_bytes\n"
@@ -46,14 +46,18 @@ static const char HEADER[] =
     "escape three u32le kHz values freq, centre0, centre1; 0 means none; 5935 is 6 GHz channel 2; 5960 and 60 GHz escape\n"
     "capabilities u16 length then octets; 65535 means omitted; stored in full\n"
     "ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n"
-    "rtt on the bssid: u8 present, then the rtt object\n"
+    "rtt on the bssid is inside the range blank when ranging is set\n"
+    "range_blank 109 bytes on each bssid when the scan ranging flag is set; status 0 is blank, 1 stores a distance including zero, 2 was attempted with no distance\n"
+    "stray variable list after the bssids\n"
+    "segment_block type 31, fixed entries, updated in place\n"
     "bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n"
-    "record scan 5 v u8 count seq i32 count utc_ms bytes i64 mono_us bytes i64 "
+    "record scan 5 v u8 count seq i32 count utc_ms bytes i64 mono_us bytes i64 ranging u8 bool "
     "bssids list object (bssid bytes text rssi i8 dbm freq_mhz u16 mhz ssid bytes text channel_width bytes text "
     "center_freq0_mhz i32 mhz center_freq1_mhz i32 mhz "
     "freq_khz u32 khz centre0_khz u32 khz centre1_khz u32 khz width_khz u32 khz "
     "capabilities bytes text "
     "rtt object (status bytes text distance_m f64 m attempts i32 count successes i32 count) "
+    "range_uwb object (distance_m f64 m) "
     "ies list object (id i32 count hex bytes hex) "
     "heard_us bytes i64) "
     "uwb list object (address bytes text distance_m f64 m bssid bytes text)\n"
@@ -134,6 +138,7 @@ static Val *scan_map(void) {
     uwb->kids[0] = sight;
     uwb->nkids = 1;
     val_put(map, "v", i32(1));
+    val_put(map, "ranging", i32(1));
     val_put(map, "seq", i32(1));
     val_put(map, "utc_ms", i64(1000));
     val_put(map, "mono_us", i64(2000));
@@ -268,7 +273,8 @@ static void expect_known_decode_failure_keeps_the_tail(const char *dir) {
         uint32_t len = ru32(file + frames[1]);
         uint32_t crc;
         file[frames[1] + 4] = 5;
-        file[frames[1] + 6] = 0x10;
+        /* Bit 5 is the bssid list. A count with no item stays a checksum-valid decode failure. */
+        file[frames[1] + 6] = 0x20;
         if (len >= 5) {
             file[frames[1] + 7] = 1;
             file[frames[1] + 8] = 0;
@@ -448,8 +454,7 @@ static void expect_prefix_mismatch_fails(const char *dir) {
         "END-HEADER\n";
     snprintf(path, sizeof(path), "%s/prefix.wm", dir);
     remove(path);
-    expect(walk_open(&w, path, bad, 1 << 20) == WALK_OK, "prefix mismatch opens");
-    expect(append_val(w, "scan", scan_map()) == WALK_ENCODE, "prefix mismatch fails the round trip");
+    expect(walk_open(&w, path, bad, 1 << 20) == WALK_ENCODE, "WMAP 2 is rejected");
     if (w != NULL) walk_close(w);
     remove(path);
 }
@@ -586,11 +591,10 @@ static void expect_slots(const char *dir) {
         snprintf(path, sizeof(path), "%s/wmap2.wm", dir);
         remove(path);
         w = NULL;
-        expect(walk_open(&w, path, wmap, 1 << 20) == WALK_OK, "WMAP 2 still opens");
+        expect(walk_open(&w, path, wmap, 1 << 20) == WALK_ENCODE, "WMAP 2 is rejected");
         note = val_new(BAG_MAP);
         val_put(note, "seq", i32(4));
-        expect(append_val(w, "note", note) == WALK_OK, "WMAP 2 still appends");
-        expect(bags_contain(w, "seq"), "WMAP 2 still reads");
+        val_free(note);
         if (w != NULL) walk_close(w);
         remove(path);
         free(wmap);
@@ -639,7 +643,7 @@ int main(int argc, char **argv) {
         expect(fread(file, 1, (size_t)file_n, fp) == (size_t)file_n, "slurp");
         fclose(fp);
     }
-    expect(file != NULL && memcmp(file, "WALK 1\n", 7) == 0, "magic");
+    expect(file != NULL && memcmp(file, "WALK 2\n", 7) == 0, "magic");
     expect(file == NULL || memcmp(file, "WMAP 3", 6) != 0, "magic is not WMAP 3");
     expect(walk_jsonl_scans(file, (int)file_n, &jsonl, &jsonl_n) == WALK_OK, "jsonl");
     expect(jsonl != NULL && strstr(jsonl, "uwb-peer") != NULL, "jsonl uwb");

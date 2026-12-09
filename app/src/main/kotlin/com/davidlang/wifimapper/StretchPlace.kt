@@ -221,7 +221,7 @@ fun placementIndexFrom(lines: List<RecordedLine>, solved: Map<StretchRef, Stretc
 }
 
 /**
- * Minus the stored magnetic offset. A finite declination is added here, where the AR frame meets the map.
+ * The stored north-alignment offset. A finite declination is added here, where the AR frame meets the map.
  * A placement that stored [StretchPlacement.yawRad] does not use this value.
  */
 internal fun compassYawForDraw(lines: List<RecordedLine>): Map<StretchRef, Double> {
@@ -231,7 +231,7 @@ internal fun compassYawForDraw(lines: List<RecordedLine>): Map<StretchRef, Doubl
         val heading = anchor.heading ?: continue
         val run = sourceRunOf(line)
         val key = StretchRef(run, line.level, "ar:" + anchor.generation)
-        yaw[key] = magneticYawPlusDeclination(-heading, finiteDeclinationDeg(lines, run, line.level))
+        yaw[key] = magneticYawPlusDeclination(heading, finiteDeclinationDeg(lines, run, line.level))
     }
     return yaw
 }

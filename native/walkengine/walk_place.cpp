@@ -685,7 +685,7 @@ static D declination_deg(const vector<Line> &lines, const Ref &key) {
     return D::no();
 }
 
-/** Minus the stored magnetic offset. A finite declination, degrees east, is added. Missing stays magnetic. */
+/** The stored north-alignment offset, used as the yaw. A finite declination, degrees east, is added. */
 static D compass_yaw(const vector<Line> &lines, const Ref &key) {
     if (key.frame == "steps" || key.frame == "gps") return D::yes(0);
     if (key.frame.rfind("ar:", 0) != 0) return D::no();
@@ -698,7 +698,7 @@ static D compass_yaw(const vector<Line> &lines, const Ref &key) {
     for (const Line &line : lines) {
         if (line.level == key.level && source_run(line) == key.run && line.north_align.ok && line.north_align.generation == gen &&
             line.north_align.heading.ok) {
-            double yaw = -line.north_align.heading.v;
+            double yaw = line.north_align.heading.v;
             D dec = declination_deg(lines, key);
             if (dec.ok) yaw = wrap_pi(yaw + dec.v * PI / 180.0);
             return D::yes(yaw);

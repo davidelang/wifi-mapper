@@ -927,3 +927,12 @@
 
 - Review fix for sandbox/plans/radio-roles-20261209-0016-plan.md: a module-line failure that is still true, including an aged restore record, stays when no-anchor is reported and when a configure is refused. A new configure sentence replaces only the previous configure sentence.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - Walk file is WALK 2
+
+- A new walk is WALK 2 only. The scan is written once when the range window ends, with a fixed range blank on each heard BSSID and a stray block after them. A segment block is reserved at the start and at each ARCore restart. Scan compass heading is the north-alignment offset, and a phone UWB range stores the hello hash.
+
+## 2026-12-09 - Walk file WALK 2 continue
+
+- Continuing sandbox/plans/walk-file-format-20261209-0016-plan.md after the stopped executor
+- The scan stays open until RTT and phone UWB finish, a phone range that matches a heard BSSID goes in that section, and the format and design docs describe WALK 2

@@ -806,6 +806,275 @@ int walk_fill_slot(Walk *w, int kind, uint32_t link, const uint8_t *payload, int
     return WALK_OK;
 }
 
+static Val *seg_i32(int v) {
+    Val *n = val_new(BAG_I32);
+    if (n != NULL) n->i = v;
+    return n;
+}
+
+static Val *seg_i64(int64_t v) {
+    Val *n = val_new(BAG_I64);
+    if (n != NULL) n->i = v;
+    return n;
+}
+
+static Val *seg_f64(double v) {
+    Val *n = val_new(BAG_F64);
+    if (n != NULL) n->d = v;
+    return n;
+}
+
+static Val *seg_str(const char *s) {
+    Val *n = val_new(BAG_STR);
+    if (n == NULL) return NULL;
+    n->s = strdup(s);
+    if (n->s == NULL) {
+        val_free(n);
+        return NULL;
+    }
+    return n;
+}
+
+static double seg_f64_at(const uint8_t *p) {
+    double d;
+    memcpy(&d, p, 8);
+    return d;
+}
+
+static int seg_add(Val *parent, Val *child) {
+    Val **next;
+    if (parent == NULL || child == NULL) return -1;
+    next = (Val **)realloc(parent->kids, (size_t)(parent->nkids + 1) * sizeof(Val *));
+    if (next == NULL) return -1;
+    parent->kids = next;
+    parent->kids[parent->nkids++] = child;
+    return 0;
+}
+
+static int64_t seg_i64_at(const uint8_t *p) {
+    uint64_t v = 0;
+    int i;
+    for (i = 0; i < 8; i++) v |= (uint64_t)p[i] << (8 * i);
+    return (int64_t)v;
+}
+
+static int emit_segment(Buf *bags, const uint8_t *frame, int frame_len, int *count) {
+    int type = 0;
+    const uint8_t *payload = NULL;
+    int payload_len = 0;
+    Val *map = NULL;
+    Val *list = NULL;
+    Buf bag;
+    uint32_t id;
+    int e;
+    if (walk_check_frame(frame, (size_t)frame_len, &type, &payload, &payload_len) != 0) return 0;
+    if (type != SEGMENT_CODE || payload == NULL || payload_len != SEGMENT_BYTES) return 0;
+    id = ru32(payload);
+    map = val_new(BAG_MAP);
+    list = val_new(BAG_LIST);
+    if (map == NULL || list == NULL) {
+        val_free(map);
+        val_free(list);
+        return -1;
+    }
+    if (val_put(map, "v", seg_i32(1)) != 0 || val_put(map, "seq", seg_i32((int)id)) != 0 ||
+        val_put(map, "device", seg_str("")) != 0 || val_put(map, "run", seg_str("")) != 0 ||
+        val_put(map, "level", seg_str("")) != 0 || val_put(map, "utc_ms", seg_i64(0)) != 0 ||
+        val_put(map, "mono_us", seg_i64(0)) != 0 ||         val_put(map, "segment_id", seg_i32((int)id)) != 0 ||
+        val_put(map, "type", seg_str("segment")) != 0 ||
+        val_put(map, "block_bytes", seg_i32(SEGMENT_BYTES)) != 0) {
+        val_free(map);
+        val_free(list);
+        return -1;
+    }
+    for (e = 0; e < SEGMENT_ENTRIES; e++) {
+        const uint8_t *ent = payload + 4 + e * SEGMENT_ENTRY_BYTES;
+        Val *row = val_new(BAG_MAP);
+        int status = ent[0];
+        int pos_acc = ent[25];
+        int dir_acc = ent[42];
+        int ar = ent[91];
+        if (row == NULL) {
+            val_free(map);
+            val_free(list);
+            return -1;
+        }
+        if (val_put(row, "status", seg_i32(status)) != 0 || val_put(row, "x", seg_f64(seg_f64_at(ent + 1))) != 0 ||
+            val_put(row, "y", seg_f64(seg_f64_at(ent + 9))) != 0 || val_put(row, "z", seg_f64(seg_f64_at(ent + 17))) != 0 ||
+            val_put(row, "direction", seg_f64(seg_f64_at(ent + 34))) != 0 ||
+            val_put(row, "time_us", seg_i64(seg_i64_at(ent + 51))) != 0) {
+            val_free(row);
+            val_free(map);
+            val_free(list);
+            return -1;
+        }
+        if (pos_acc && val_put(row, "pos_acc", seg_f64(seg_f64_at(ent + 26))) != 0) {
+            val_free(row);
+            val_free(map);
+            val_free(list);
+            return -1;
+        }
+        if (dir_acc && val_put(row, "dir_acc", seg_f64(seg_f64_at(ent + 43))) != 0) {
+            val_free(row);
+            val_free(map);
+            val_free(list);
+            return -1;
+        }
+        if (ar && (val_put(row, "ar_x", seg_f64(seg_f64_at(ent + 59))) != 0 ||
+                      val_put(row, "ar_y", seg_f64(seg_f64_at(ent + 67))) != 0 ||
+                      val_put(row, "ar_z", seg_f64(seg_f64_at(ent + 75))) != 0 ||
+                      val_put(row, "ar_yaw", seg_f64(seg_f64_at(ent + 83))) != 0)) {
+            val_free(row);
+            val_free(map);
+            val_free(list);
+            return -1;
+        }
+        if (seg_add(list, row) != 0) {
+            val_free(row);
+            val_free(map);
+            val_free(list);
+            return -1;
+        }
+    }
+    if (val_put(map, "entries", list) != 0) {
+        val_free(list);
+        val_free(map);
+        return -1;
+    }
+    buf_init(&bag);
+    if (val_to_bag(map, &bag) != 0 || put_named_bag(bags, "segment", bag.p, bag.n) != 0) {
+        buf_free(&bag);
+        val_free(map);
+        return -1;
+    }
+    buf_free(&bag);
+    val_free(map);
+    *count += 1;
+    return 0;
+}
+
+static uint8_t *find_segment(Walk *w, uint32_t segment_id) {
+    uint8_t *base = (uint8_t *)w->base;
+    uint64_t cursor = records_begin(w->schema);
+    uint64_t limit = w->end;
+    while (cursor + 10 <= limit) {
+        uint32_t length = ru32(base + cursor);
+        uint64_t frame = 10ull + (uint64_t)length;
+        int type;
+        if (frame < 10 || cursor + frame > limit) break;
+        type = base[cursor + 4] | (base[cursor + 5] << 8);
+        if (type == SEGMENT_CODE && length == (uint32_t)SEGMENT_BYTES && ru32(base + cursor + 6) == segment_id) {
+            return base + cursor;
+        }
+        cursor += frame;
+    }
+    return NULL;
+}
+
+static void restamp_frame(uint8_t *frame) {
+    uint32_t length = ru32(frame);
+    uint8_t type[2];
+    type[0] = frame[4];
+    type[1] = frame[5];
+    wu32(frame + 6 + length, walk_crc32_2(type, 2, frame + 6, (int)length));
+}
+
+static int write_segment_frame(Walk *w, uint32_t segment_id) {
+    uint32_t payload_len = (uint32_t)SEGMENT_BYTES;
+    uint32_t frame_len = payload_len + 10u;
+    uint8_t *frame;
+    int rc;
+    if (w->end > w->reserve || (uint64_t)frame_len > w->reserve - w->end) return WALK_FULL;
+    rc = ensure_mapped(w, w->end + frame_len, frame_len);
+    if (rc != WALK_OK) return rc;
+    frame = (uint8_t *)w->base + w->end;
+    memset(frame, 0, frame_len);
+    wu32(frame, payload_len);
+    frame[4] = (uint8_t)SEGMENT_CODE;
+    frame[5] = (uint8_t)(SEGMENT_CODE >> 8);
+    wu32(frame + 6, segment_id);
+    restamp_frame(frame);
+    __sync_synchronize();
+    publish(w, w->end + frame_len);
+    note_rate(w, frame_len);
+    if ((uint64_t)frame_len > w->largest_record) w->largest_record = frame_len;
+    return WALK_OK;
+}
+
+int walk_range_blank_bytes(void) { return RANGE_BLANK_BYTES; }
+
+int walk_segment_bytes(void) { return SEGMENT_BYTES; }
+
+static void pack_entry(uint8_t *ent, const double *f) {
+    uint8_t ar = f[14] != 0.0 ? 1 : 0;
+    memset(ent, 0, SEGMENT_ENTRY_BYTES);
+    ent[0] = (uint8_t)f[0];
+    memcpy(ent + 1, &f[1], 8);
+    memcpy(ent + 9, &f[2], 8);
+    memcpy(ent + 17, &f[3], 8);
+    ent[25] = f[4] != 0.0 ? 1 : 0;
+    memcpy(ent + 26, &f[5], 8);
+    memcpy(ent + 34, &f[6], 8);
+    ent[42] = f[7] != 0.0 ? 1 : 0;
+    memcpy(ent + 43, &f[8], 8);
+    {
+        int64_t t = (int64_t)f[9];
+        int i;
+        for (i = 0; i < 8; i++) ent[51 + i] = (uint8_t)((uint64_t)t >> (8 * i));
+    }
+    memcpy(ent + 59, &f[10], 8);
+    memcpy(ent + 67, &f[11], 8);
+    memcpy(ent + 75, &f[12], 8);
+    memcpy(ent + 83, &f[13], 8);
+    ent[91] = ar;
+}
+
+int walk_update_segment_packed(Walk *w, uint32_t segment_id, int entry, const double *fields, int n) {
+    uint8_t ent[SEGMENT_ENTRY_BYTES];
+    if (fields == NULL || n != 15) return WALK_ENCODE;
+    pack_entry(ent, fields);
+    return walk_update_segment(w, segment_id, entry, ent, SEGMENT_ENTRY_BYTES);
+}
+
+int walk_reserve_segment(Walk *w, uint32_t segment_id) {
+    int rc;
+    if (w == NULL) return WALK_ENCODE;
+    pthread_mutex_lock(&w->lock);
+    if (find_segment(w, segment_id) != NULL) {
+        pthread_mutex_unlock(&w->lock);
+        return WALK_OK;
+    }
+    rc = write_segment_frame(w, segment_id);
+    pthread_mutex_unlock(&w->lock);
+    return rc;
+}
+
+int walk_update_segment(Walk *w, uint32_t segment_id, int entry, const uint8_t *fixed_entry, int entry_len) {
+    uint8_t *frame;
+    if (w == NULL || fixed_entry == NULL || entry < 0 || entry >= SEGMENT_ENTRIES || entry_len != SEGMENT_ENTRY_BYTES) {
+        return WALK_ENCODE;
+    }
+    pthread_mutex_lock(&w->lock);
+    frame = find_segment(w, segment_id);
+    if (frame == NULL) {
+        int rc = write_segment_frame(w, segment_id);
+        if (rc != WALK_OK) {
+            pthread_mutex_unlock(&w->lock);
+            return rc;
+        }
+        frame = find_segment(w, segment_id);
+    }
+    if (frame == NULL) {
+        pthread_mutex_unlock(&w->lock);
+        return WALK_ENCODE;
+    }
+    memcpy(frame + 6 + 4 + entry * SEGMENT_ENTRY_BYTES, fixed_entry, (size_t)SEGMENT_ENTRY_BYTES);
+    __sync_synchronize();
+    restamp_frame(frame);
+    pthread_mutex_unlock(&w->lock);
+    return WALK_OK;
+}
+
 static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_t limit, uint64_t *good_end, Buf *bags, WalkRead *into) {
     uint64_t cursor = records_begin(schema);
     int count = 0;
@@ -828,6 +1097,16 @@ static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_
         if (type == 30) {
             if (!own) {
                 if (emit_reserved_slot(&local, base + cursor, (int)frame, &count) != 0) {
+                    if (own) buf_free(&local);
+                    return WALK_ENCODE;
+                }
+            }
+            cursor += frame;
+            continue;
+        }
+        if (type == SEGMENT_CODE) {
+            if (!own) {
+                if (emit_segment(&local, base + cursor, (int)frame, &count) != 0) {
                     if (own) buf_free(&local);
                     return WALK_ENCODE;
                 }
@@ -943,7 +1222,7 @@ static int open_on_fd(Walk **out, int fd, const char *header, uint64_t reserve) 
     if (header == NULL || out == NULL) return release_fd(fd, NULL, 0, WALK_ENCODE);
     header_len = strlen(header);
     if (header_len < 12) return release_fd(fd, NULL, 0, WALK_ENCODE);
-    if (memcmp(header, "WMAP ", 5) != 0 && memcmp(header, "WALK ", 5) != 0) return release_fd(fd, NULL, 0, WALK_ENCODE);
+    if (strncmp(header, "WALK 2\n", 7) != 0) return release_fd(fd, NULL, 0, WALK_ENCODE);
     if (strstr(header, "END-HEADER\n") == NULL) return release_fd(fd, NULL, 0, WALK_ENCODE);
     bytes = choose_reserve(reserve);
     if (bytes < header_len + 32) return release_fd(fd, NULL, 0, WALK_IO);

@@ -1838,8 +1838,8 @@ class LevelMapTest {
             heardAr(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby", 1) +
             heardAr(5, 0.0, 10.0, "cc:cc:cc:cc:cc:03", "lobby", 2)
         val reference = heardPin(1, 3.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
-            heardPin(3, 13.0, 0.0, "bb:bb:bb:bb:bb:02", "lobby") +
-            heardPin(5, 10.0, 0.0, "cc:cc:cc:cc:cc:03", "lobby")
+            heardPin(3, -7.0, 0.0, "bb:bb:bb:bb:bb:02", "lobby") +
+            heardPin(5, -10.0, 0.0, "cc:cc:cc:cc:cc:03", "lobby")
         val fitted = ssidGroupFit(
             reference,
             moving,
@@ -1867,8 +1867,8 @@ class LevelMapTest {
                 heardAr(3, 0.0, 10.0, "bb:bb:bb:bb:bb:02", "lobby", 1) +
                 heardAr(5, 0.0, 10.0, "cc:cc:cc:cc:cc:03", "side", 2),
             heardPin(1, 3.0, 0.0, "aa:aa:aa:aa:aa:01", "lobby") +
-                heardPin(3, 13.0, 0.0, "bb:bb:bb:bb:bb:02", "lobby") +
-                heardPin(5, 10.0, 0.0, "cc:cc:cc:cc:cc:03", "side"),
+                heardPin(3, -7.0, 0.0, "bb:bb:bb:bb:bb:02", "lobby") +
+                heardPin(5, -10.0, 0.0, "cc:cc:cc:cc:cc:03", "side"),
             "L",
             "L",
             query,
@@ -1909,7 +1909,7 @@ class LevelMapTest {
             99.0 to 99.0,
         )
         assertNotNull(hand)
-        assertEquals(13.0, hand!!.first, 1e-6)
+        assertEquals(-7.0, hand!!.first, 1e-6)
         assertEquals(0.0, hand.second, 1e-6)
         val missing = posedScreenPoint(
             scan,
@@ -1919,7 +1919,7 @@ class LevelMapTest {
             99.0 to 99.0,
         )
         assertNotNull(missing)
-        assertEquals(10.0, missing!!.first, 1e-6)
+        assertEquals(-10.0, missing!!.first, 1e-6)
         assertEquals(0.0, missing.second, 1e-6)
         val stored = posedScreenPoint(scan, lines, null, emptyMap(), 99.0 to 99.0)
         assertNotNull(stored)

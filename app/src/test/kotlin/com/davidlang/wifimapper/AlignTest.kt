@@ -1021,14 +1021,14 @@ class AlignTest {
         assertNotNullFit(northFit)
         assertEquals(0.0, northFit!!.radians, 1e-9)
         assertEquals(0.5, northFit.scale, 1e-6)
-        assertEquals(-1.0, northFit.tx, 1e-6)
-        assertEquals(-0.5, northFit.ty, 1e-6)
-        val northWindow = Similarity(radians = -yaw).apply(-1.0, 22.0)
+        assertEquals(1.0, northFit.tx, 1e-6)
+        assertEquals(0.5, northFit.ty, 1e-6)
+        val northWindow = Similarity(radians = yaw).apply(-1.0, 22.0)
         val once = northFit.apply(northWindow.first, northWindow.second)
         val writtenPoints = transformedMapPoints(anchoredMov, "L", northFit, "ar:1", "move")
         assertEquals(once.first, writtenPoints.getValue(SourceSeq("move", 2)).first, 1e-6)
         assertEquals(once.second, writtenPoints.getValue(SourceSeq("move", 2)).second, 1e-6)
-        assertEquals(10.0, once.first, 1e-6)
+        assertEquals(-10.0, once.first, 1e-6)
         assertEquals(0.0, once.second, 1e-6)
         val northRows = combined(
             listOf(

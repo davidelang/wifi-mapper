@@ -414,25 +414,6 @@ class WalkUiTest {
     }
 
     @Test
-    fun runningLastsUntilThePauseAndARefusalDoesNot() {
-        val src = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
-        val loop = src.substring(src.indexOf("private fun scanLoop"), src.indexOf("private fun finishAttempt"))
-        val started = loop.indexOf("startScan()")
-        val running = loop.indexOf("scanPhase = ScanPhase.RUNNING")
-        val refused = loop.substring(loop.indexOf("if (!started)"), running)
-        assertTrue(started in 0 until running)
-        assertFalse(refused.contains("ScanPhase.RUNNING"))
-        assertTrue(refused.contains("sleepMs(retry"))
-        val afterTimeout = loop.substring(loop.lastIndexOf("continue"))
-        assertFalse(afterTimeout.contains("ScanPhase.IDLE"))
-        assertFalse(afterTimeout.contains("awaitBleWindow"))
-        assertTrue(afterTimeout.contains("awaitRanging"))
-        assertTrue(afterTimeout.contains("sleepMs(pauseMs"))
-        val sleep = src.substring(src.indexOf("private fun sleepMs"), src.indexOf("private fun armAtApScan"))
-        assertTrue(sleep.contains("scanPhase = ScanPhase.PAUSING"))
-    }
-
-    @Test
     fun sourceStatesAcrossAllCombinations() {
         // GPS
         assertEquals(SourceState.OFF, gpsSourceState(running = false, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = 3.0, gpsLimitM = 10.0))

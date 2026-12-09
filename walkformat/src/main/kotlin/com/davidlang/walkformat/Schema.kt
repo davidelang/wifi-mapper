@@ -265,6 +265,8 @@ private val LOC = listOf(
     f("step_drift_m", "f64", "m"),
     f("gps_east_m", "f64", "m"),
     f("gps_north_m", "f64", "m"),
+    f("anchor_error_m", "f64", "m"),
+    f("ar_backtrack_m", "f64", "m"),
 )
 
 private val ADDR = listOf(
@@ -336,6 +338,15 @@ private val IE = listOf(
     f("hex", "bytes", "hex"),
 )
 
+private val RANGE_UWB = listOf(
+    f("distance_m", "f64", "m"),
+    f("accuracy_m", "f64", "m"),
+    f("azimuth_deg", "f64", "deg"),
+    f("azimuth_accuracy_deg", "f64", "deg"),
+    f("elevation_deg", "f64", "deg"),
+    f("elevation_accuracy_deg", "f64", "deg"),
+)
+
 private val BSSID = listOf(
     f("bssid", "bytes", "text"),
     f("rssi", "i8", "dbm"),
@@ -367,6 +378,7 @@ private val BSSID = listOf(
     listObj("mbssid", listOf(f("bssid", "bytes", "text"), f("ssid", "bytes", "text"))),
     f("mld", "bytes", "text"),
     obj("rtt", RTT),
+    obj("range_uwb", RANGE_UWB),
     listObj("vendor", IE),
     listObj("ies", IE),
     f("ap_name", "bytes", "text"),
@@ -609,13 +621,24 @@ private fun scanStoredField(name: ScanStoredName): Field = when (name) {
     ScanStoredName.dropped -> f(name.name, "i32", "count")
 }
 
-private val MODULE_REPORT = listOf(
-    f("address", "bytes", "text"),
+private val STRAY = listOf(
+    f("source", "bytes", "text"),
     f("distance_m", "f64", "m"),
+    f("accuracy_m", "f64", "m"),
+    f("azimuth_deg", "f64", "deg"),
+    f("azimuth_accuracy_deg", "f64", "deg"),
+    f("elevation_deg", "f64", "deg"),
+    f("elevation_accuracy_deg", "f64", "deg"),
+    f("compass_heading_rad", "f64", "rad"),
+    f("orient_qx", "f64", "count"),
+    f("orient_qy", "f64", "count"),
+    f("orient_qz", "f64", "count"),
+    f("orient_qw", "f64", "count"),
+    f("orient_frame", "bytes", "text"),
+    f("hello", "bytes", "hex"),
 )
 
 private val SCAN = ScanStoredName.entries.map { scanStoredField(it) } + listOf(
-    listObj("bssids", BSSID),
     obj("association", ASSOC),
     f("cached", "u8", "bool"),
     f("results_updated", "u8", "bool"),
@@ -625,14 +648,17 @@ private val SCAN = ScanStoredName.entries.map { scanStoredField(it) } + listOf(
     f("yaw_rad", "f64", "rad"),
     f("compass_heading_rad", "f64", "rad"),
     f("compass_uncertainty_rad", "f64", "rad"),
-    listObj("module_report", MODULE_REPORT),
     f("scan_seq", "i32", "count"),
     f("stop_n", "i32", "count"),
     f("stop_n_eff", "f64", "count"),
     f("stop_rho", "f64", "count"),
     f("stop_source", "bytes", "text"),
     f("stop_span_s", "f64", "s"),
-) + LOC
+    f("ranging", "u8", "bool"),
+) + LOC + listOf(
+    listObj("bssids", BSSID),
+    listObj("stray", STRAY),
+)
 
 private val ATTEMPT = listOf(
     f("outcome", "bytes", "text"),
@@ -814,7 +840,7 @@ fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
 @Suppress("UNUSED_PARAMETER")
 fun header(pageSize: Int, records: List<RecordDef>): Header {
     val body = StringBuilder()
-    body.append("WALK 1\n")
+    body.append("WALK 2\n")
     body.append("byte_order little-endian\n")
     body.append("endian little\n")
     body.append("length_counts payload_bytes\n")
@@ -837,7 +863,10 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("escape three u32le kHz values freq, centre0, centre1; 0 means none; 5935 is 6 GHz channel 2; 5960 and 60 GHz escape\n")
     body.append("capabilities u16 length then octets; 65535 means omitted; stored in full\n")
     body.append("ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n")
-    body.append("rtt on the bssid: u8 present, then the rtt object\n")
+    body.append("rtt on the bssid is inside the range blank when ranging is set\n")
+    body.append("range_blank 109 bytes on each bssid when the scan ranging flag is set; status 0 is blank, 1 stores a distance including zero, 2 was attempted with no distance\n")
+    body.append("stray variable list after the bssids; a phone entry holds the hello hash and an ebyte entry holds a range only\n")
+    body.append("segment_block type 31, u32le segment id then 7 fixed entries, updated in place\n")
     body.append("bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n")
     for (rec in records) {
         body.append("record ").append(rec.name).append(' ').append(rec.code)
@@ -886,11 +915,9 @@ private fun writeField(out: StringBuilder, field: Field) {
 fun parseHeader(text: String): Header {
     val lines = text.split('\n')
     val first = lines.firstOrNull().orEmpty()
-    val walk = first.startsWith("WALK ")
-    val wmap = first.startsWith("WMAP ")
-    if (!walk && !wmap) error("missing WMAP")
-    val version = first.substring(5).trim().toInt()
-    val framed = walk || version >= 2
+    if (first != "WALK 2") error("missing WALK 2")
+    val version = 1
+    val framed = true
     var pageSize = 0
     var usedOffset = 0
     var pagesBegin = 0
@@ -913,7 +940,7 @@ fun parseHeader(text: String): Header {
             "byte_order", "length_counts", "checksum", "end_offset", "end_slots",
             "compact", "bytes", "list", "unknown_record", "bssid", "ssid", "rssi",
             "channel", "band", "width", "escape", "capabilities", "ies", "rtt", "bssid_tail",
-            "reserved_slot",
+            "reserved_slot", "range_blank", "stray", "segment_block",
             -> Unit
             "record" -> {
                 val name = tokens[1]

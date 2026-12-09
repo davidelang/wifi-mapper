@@ -12,7 +12,8 @@ class WalkFormatTest {
         try {
             val official = Schema.official(4096)
             assertEquals(1, official.version)
-            assertTrue(official.text.startsWith("WALK 1\n"))
+            assertTrue(official.text.startsWith("WALK 2\n"))
+            assertTrue(!official.text.startsWith("WALK 1"))
             assertTrue(!official.text.startsWith("WMAP "))
             assertTrue(official.text.contains("endian little"))
             assertTrue(official.text.contains("byte_order little-endian"))
@@ -39,6 +40,7 @@ class WalkFormatTest {
             scan["how"] = "passive"
             scan["duration_us"] = 1000L
             scan["dropped"] = 2
+            scan["ranging"] = true
             scan["bssids"] = listOf(
                 mapOf(
                     "bssid" to "aa:bb:cc:dd:ee:01",

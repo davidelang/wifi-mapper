@@ -21,6 +21,10 @@ object Engine {
     @JvmStatic external fun append(handle: Long, typeCode: Int, bag: java.nio.ByteBuffer, len: Int): Int
     @JvmStatic external fun reserveSlot(handle: Long, kind: Int, link: Int, cap: Int): Int
     @JvmStatic external fun fillSlot(handle: Long, kind: Int, link: Int, bag: java.nio.ByteBuffer, len: Int, score: Int): Int
+    @JvmStatic external fun reserveSegment(handle: Long, segmentId: Int): Int
+    @JvmStatic external fun updateSegment(handle: Long, segmentId: Int, entry: Int, packed: DoubleArray): Int
+    @JvmStatic external fun rangeBlankBytes(): Int
+    @JvmStatic external fun segmentBytes(): Int
     @JvmStatic external fun note(handle: Long, type: String, bag: java.nio.ByteBuffer, len: Int)
     @JvmStatic external fun records(handle: Long): ByteArray?
     @JvmStatic external fun pending(handle: Long): Int

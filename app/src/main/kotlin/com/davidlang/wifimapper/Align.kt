@@ -576,7 +576,7 @@ fun stretchNorthAnchored(
     }
 }
 
-/** Compass yaw drawing already applies: minus the north alignment heading, plus a finite declination. Null when this stretch is not north-anchored. */
+/** Compass yaw drawing already applies: the stored north-alignment offset, plus a finite declination. Null when this stretch is not north-anchored. */
 fun anchorYawRadians(
     lines: List<RecordedLine>,
     sourceRun: String,
@@ -592,7 +592,7 @@ fun anchorYawRadians(
             line.northAlignment?.generation == generation &&
             line.northAlignment.heading?.isFinite() == true
     }?.northAlignment?.heading ?: return null
-    return magneticYawPlusDeclination(-heading, finiteDeclinationDeg(lines, sourceRun, levelId))
+    return magneticYawPlusDeclination(heading, finiteDeclinationDeg(lines, sourceRun, levelId))
 }
 
 /** Degrees east of magnetic north, from a pose on this level. Missing or non-finite stays null, not zero. */

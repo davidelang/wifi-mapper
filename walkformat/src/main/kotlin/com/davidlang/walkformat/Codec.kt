@@ -212,6 +212,28 @@ class WalkWriter(
         return 1
     }
 
+    /** One fixed segment block. A second reserve of the same id leaves the first. */
+    fun reserveSegment(segmentId: Int) {
+        synchronized(lock) {
+            if (closed) return
+            ensureOpen()
+            val rc = Engine.reserveSegment(handle, segmentId)
+            if (rc == Engine.FULL) throw WalkFullException()
+            if (rc != Engine.OK) throw WalkEncodeException()
+        }
+    }
+
+    /** Replace one fixed entry and restamp the frame. */
+    fun updateSegment(segmentId: Int, entry: Int, packed: DoubleArray) {
+        synchronized(lock) {
+            if (closed) return
+            ensureOpen()
+            val rc = Engine.updateSegment(handle, segmentId, entry, packed)
+            if (rc == Engine.FULL) throw WalkFullException()
+            if (rc != Engine.OK) throw WalkEncodeException()
+        }
+    }
+
     /** A fixed slot. A second reserve of the same kind and link leaves the first. */
     fun reserveSlot(kind: Int, link: Int, cap: Int) {
         synchronized(lock) {
@@ -390,7 +412,7 @@ class WalkFile(val header: Header, private val rows: List<RawFrame>) {
         fun isWalk(bytes: ByteArray): Boolean {
             if (bytes.size < 8) return false
             val head = String(bytes, 0, minOf(bytes.size, 16), Charsets.UTF_8)
-            if (!head.startsWith("WMAP ") && !head.startsWith("WALK ")) return false
+            if (!head.startsWith("WALK 2")) return false
             val end = indexOf(bytes, "END-HEADER\n".toByteArray(Charsets.UTF_8))
             if (end < 0) return false
             return try {

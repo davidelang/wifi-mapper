@@ -954,6 +954,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     phoneTopUp = phoneTopUpComponent(r)
                     lastOrient = rotationVectorQuaternion(event.values)
                     recorder.noteHeading(heading)
+                    val yaw = arFix?.phoneTopYaw
+                    val top = phoneTopHeading
+                    if (yaw != null && top != null && yaw.isFinite() && top.isFinite()) {
+                        var offset = top - yaw
+                        while (offset > Math.PI) offset -= 2.0 * Math.PI
+                        while (offset < -Math.PI) offset += 2.0 * Math.PI
+                        recorder.noteCompassOffset(clocks().monoUs, offset)
+                    }
                     if (running) writeLine { recorder.addHeading(clocks(), heading, lastHeadingAccuracy) }
                     if (stepsOn) publishSteps()
                     offerAnchorSample()
@@ -1822,7 +1830,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 recorder.stageScan(
                     clocks(),
                     labelled.map { it.obs },
-                    null,
+                    snapshot(),
                     association = sample,
                     cached = cached,
                     resultsUpdated = updated,
@@ -1838,31 +1846,21 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             lastSubmittedSeq = cycle
             val uwbPeers = uwbRanger?.peerAddresses().orEmpty()
             if (uwbPeers.isNotEmpty()) recorder.armUwbProbes(uwbPeers, SystemClock.elapsedRealtimeNanos())
-            if (!waitRtt) {
-                val closedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
-                val snap = snapshot()
-                val (heading, uncertainty) = recorder.compassInWindow(windowStartUs, closedUs)
-                val reports = recorder.moduleReportsInWindow(windowStartUs, closedUs)
-                recorder.guardWrite { recorder.closeStaged(snap, heading, uncertainty, reports) }
-                val seq = writeSeq { recorder.commitStaged() }
-                if (seq == null) return
-            } else {
-                val seq = writeSeq { recorder.commitStaged() }
-                if (seq == null) return
-                if (sample.associated && !sample.ssid.isNullOrBlank()) {
-                    try {
-                        wifi?.reconnect()
-                    } catch (_: Throwable) {
-                    }
+            val waitUwb = uwbPeers.isNotEmpty()
+            if (waitRtt || waitUwb || rttHardware()) recorder.noteScanRanging()
+            if (waitRtt && sample.associated && !sample.ssid.isNullOrBlank()) {
+                try {
+                    wifi?.reconnect()
+                } catch (_: Throwable) {
                 }
-                awaitRanging(cycle, rttWaitMs)
-                val closedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
-                val snap = snapshot()
-                val (heading, uncertainty) = recorder.compassInWindow(windowStartUs, closedUs)
-                val reports = recorder.moduleReportsInWindow(windowStartUs, closedUs)
-                if (writeSeq { recorder.finishScanWindow(snap, heading, uncertainty, reports) } == null) return
-                ranging.alias(cycle, seq)
             }
+            if (waitRtt || waitUwb) awaitProbes(gen, cycle, waitRtt, waitUwb)
+            val closedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+            val (heading, uncertainty) = recorder.compassInWindow(windowStartUs, closedUs)
+            val reports = recorder.moduleReportsInWindow(windowStartUs, closedUs)
+            val seq = writeSeq { recorder.finishScanWindow(null, heading, uncertainty, reports) }
+            if (seq == null) return
+            if (waitRtt) ranging.alias(cycle, seq)
             uwbRanger?.noteRound(recorder.uwbHeard())
             main.post { refreshModuleDevices() }
             synchronized(sleepLock) { sleepLock.notifyAll() }

@@ -102,6 +102,42 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_reserveSlot(JNIEnv *
     return walk_reserve_slot(w, kind, (uint32_t)link, (uint32_t)cap);
 }
 
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_reserveSegment(JNIEnv *env, jclass cls, jlong handle, jint segment_id) {
+    Walk *w = walk_handle_get((int)handle);
+    (void)env;
+    (void)cls;
+    if (w == NULL || segment_id < 0) return WALK_ENCODE;
+    return walk_reserve_segment(w, (uint32_t)segment_id);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_updateSegment(JNIEnv *env, jclass cls, jlong handle, jint segment_id, jint entry, jdoubleArray packed) {
+    Walk *w = walk_handle_get((int)handle);
+    jdouble *fields;
+    jsize n;
+    int rc;
+    (void)cls;
+    if (w == NULL || packed == NULL || segment_id < 0) return WALK_ENCODE;
+    n = (*env)->GetArrayLength(env, packed);
+    if (n != 15) return WALK_ENCODE;
+    fields = (*env)->GetDoubleArrayElements(env, packed, NULL);
+    if (fields == NULL) return WALK_ENCODE;
+    rc = walk_update_segment_packed(w, (uint32_t)segment_id, entry, fields, (int)n);
+    (*env)->ReleaseDoubleArrayElements(env, packed, fields, JNI_ABORT);
+    return rc;
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_rangeBlankBytes(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    return walk_range_blank_bytes();
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_segmentBytes(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    return walk_segment_bytes();
+}
+
 JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_fillSlot(JNIEnv *env, jclass cls, jlong handle, jint kind, jint link, jobject bag, jint len, jint score) {
     Walk *w = walk_handle_get((int)handle);
     void *raw;

@@ -82,6 +82,10 @@ class WalkSession(
 
     fun fillSlot(kind: Int, link: Int, score: Int, values: Map<String, Any?>) = official.fillSlot(kind, link, score, values)
 
+    fun reserveSegment(segmentId: Int) = official.reserveSegment(segmentId)
+
+    fun updateSegment(segmentId: Int, entry: Int, packed: DoubleArray) = official.updateSegment(segmentId, entry, packed)
+
     /** Assembled records, including bytes not yet synced. A new list each call. */
     fun readRecords(): List<RecordedLine> {
         val rows = ArrayList<RecordedLine>()

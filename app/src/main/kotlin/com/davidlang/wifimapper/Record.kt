@@ -221,6 +221,7 @@ data class BssidObs(
     val mbssid: List<MbssidProfile>? = null,
     val mld: String? = null,
     val rtt: RttFix? = null,
+    val rangeUwb: RangeUwb? = null,
     val vendor: List<VendorIe>? = null,
     val ies: List<VendorIe>? = null,
     val apName: String? = null,
@@ -321,7 +322,7 @@ data class ArFix(
 
 /**
  * Magnetic north offset of one ARCore generation: phone-top heading minus that axis's yaw in the session.
- * Consumers subtract it. Declination is not baked in. It does not rotate poses by itself.
+ * Consumers use this value as the yaw offset and do not negate it again. Declination is not baked in.
  */
 data class NorthAlignment(
     val generation: Int,
@@ -426,9 +427,119 @@ data class LocationSnapshot(
     val stepDriftM: Double? = null,
     val gpsEastM: Double? = null,
     val gpsNorthM: Double? = null,
+    val anchorErrorM: Double? = null,
+    val arBacktrackM: Double? = null,
 ) {
     companion object
 }
+
+/** A UWB range stored in one BSSID's fixed blank. Absent angles stay absent. */
+data class RangeUwb(
+    val distanceM: Double? = null,
+    val accuracyM: Double? = null,
+    val azimuthDeg: Double? = null,
+    val azimuthAccuracyDeg: Double? = null,
+    val elevationDeg: Double? = null,
+    val elevationAccuracyDeg: Double? = null,
+) {
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+        o.putValue("distance_m", distanceM)
+        o.putValue("accuracy_m", accuracyM)
+        o.putValue("azimuth_deg", azimuthDeg)
+        o.putValue("azimuth_accuracy_deg", azimuthAccuracyDeg)
+        o.putValue("elevation_deg", elevationDeg)
+        o.putValue("elevation_accuracy_deg", elevationAccuracyDeg)
+        return o
+    }
+
+    companion object {
+        fun parse(o: JSONObject): RangeUwb = RangeUwb(
+            distanceM = o.optDoubleOrNull("distance_m"),
+            accuracyM = o.optDoubleOrNull("accuracy_m"),
+            azimuthDeg = o.optDoubleOrNull("azimuth_deg"),
+            azimuthAccuracyDeg = o.optDoubleOrNull("azimuth_accuracy_deg"),
+            elevationDeg = o.optDoubleOrNull("elevation_deg"),
+            elevationAccuracyDeg = o.optDoubleOrNull("elevation_accuracy_deg"),
+        )
+    }
+}
+
+/** A range that matched no BSSID. An ebyte entry is a distance only. A phone entry carries the hello hash. */
+data class StrayRange(
+    val source: String,
+    val distanceM: Double,
+    val accuracyM: Double? = null,
+    val azimuthDeg: Double? = null,
+    val azimuthAccuracyDeg: Double? = null,
+    val elevationDeg: Double? = null,
+    val elevationAccuracyDeg: Double? = null,
+    val compassHeadingRad: Double? = null,
+    val orientQx: Double? = null,
+    val orientQy: Double? = null,
+    val orientQz: Double? = null,
+    val orientQw: Double? = null,
+    val orientFrame: String? = null,
+    val hello: String? = null,
+) {
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+        o.put("source", source)
+        o.put("distance_m", distanceM)
+        o.putValue("accuracy_m", accuracyM)
+        o.putValue("azimuth_deg", azimuthDeg)
+        o.putValue("azimuth_accuracy_deg", azimuthAccuracyDeg)
+        o.putValue("elevation_deg", elevationDeg)
+        o.putValue("elevation_accuracy_deg", elevationAccuracyDeg)
+        o.putValue("compass_heading_rad", compassHeadingRad)
+        o.putValue("orient_qx", orientQx)
+        o.putValue("orient_qy", orientQy)
+        o.putValue("orient_qz", orientQz)
+        o.putValue("orient_qw", orientQw)
+        o.putValue("orient_frame", orientFrame)
+        o.putValue("hello", hello)
+        return o
+    }
+
+    companion object {
+        fun parse(o: JSONObject): StrayRange? {
+            val source = o.optStringOrNull("source") ?: return null
+            val distance = o.optDoubleOrNull("distance_m") ?: return null
+            return StrayRange(
+                source = source,
+                distanceM = distance,
+                accuracyM = o.optDoubleOrNull("accuracy_m"),
+                azimuthDeg = o.optDoubleOrNull("azimuth_deg"),
+                azimuthAccuracyDeg = o.optDoubleOrNull("azimuth_accuracy_deg"),
+                elevationDeg = o.optDoubleOrNull("elevation_deg"),
+                elevationAccuracyDeg = o.optDoubleOrNull("elevation_accuracy_deg"),
+                compassHeadingRad = o.optDoubleOrNull("compass_heading_rad"),
+                orientQx = o.optDoubleOrNull("orient_qx"),
+                orientQy = o.optDoubleOrNull("orient_qy"),
+                orientQz = o.optDoubleOrNull("orient_qz"),
+                orientQw = o.optDoubleOrNull("orient_qw"),
+                orientFrame = o.optStringOrNull("orient_frame"),
+                hello = o.optStringOrNull("hello"),
+            )
+        }
+    }
+}
+
+/** One fixed entry in a segment block. Status 0 was never filled. Status 1 is a stored fix, including a zero. */
+data class SegmentEntry(
+    val status: Int,
+    val x: Double,
+    val y: Double,
+    val z: Double,
+    val direction: Double,
+    val timeUs: Long,
+    val posAcc: Double? = null,
+    val dirAcc: Double? = null,
+    val arX: Double? = null,
+    val arY: Double? = null,
+    val arZ: Double? = null,
+    val arYaw: Double? = null,
+)
 
 data class ModuleReport(val address: String, val distanceM: Double) {
     fun toJson(): JSONObject = JSONObject().put("address", address).put("distance_m", distanceM)
@@ -536,6 +647,10 @@ data class RecordedLine(
     val compassHeadingRad: Double? = null,
     val compassUncertaintyRad: Double? = null,
     val moduleReports: List<ModuleReport>? = null,
+    val ranging: Boolean? = null,
+    val stray: List<StrayRange>? = null,
+    val blockBytes: Int? = null,
+    val segmentEntries: List<SegmentEntry>? = null,
 ) {
     /** RTT, the closed location, the compass, and the module report from a reserved fill. */
     fun mergedWith(fill: RecordedLine): RecordedLine {
@@ -634,8 +749,9 @@ data class RecordedLine(
             }
             o.putValue("compass_heading_rad", compassHeadingRad)
             o.putValue("compass_uncertainty_rad", compassUncertaintyRad)
-            if (!moduleReports.isNullOrEmpty()) {
-                o.put("module_report", JSONArray().apply { moduleReports.forEach { put(it.toJson()) } })
+            if (ranging == true) o.put("ranging", true)
+            if (!stray.isNullOrEmpty()) {
+                o.put("stray", JSONArray().apply { stray.forEach { put(it.toJson()) } })
             }
         }
         if (type == "level" && levelBleRecord != null) o.put("ble_record", levelBleRecord)
@@ -810,6 +926,36 @@ data class RecordedLine(
                 uncertaintyM = o.optDoubleOrNull("uncertainty_m"),
                 compassHeadingRad = if (type == "scan" || type == "scan_fill") o.optDoubleOrNull("compass_heading_rad") else null,
                 compassUncertaintyRad = if (type == "scan" || type == "scan_fill") o.optDoubleOrNull("compass_uncertainty_rad") else null,
+                ranging = if (type == "scan" && o.optBoolOrNull("ranging") == true) true else null,
+                stray = if (type == "scan" && o.has("stray")) {
+                    val arr = o.getJSONArray("stray")
+                    (0 until arr.length()).mapNotNull { StrayRange.parse(arr.getJSONObject(it)) }
+                } else {
+                    null
+                },
+                blockBytes = if (type == "segment") o.optIntOrNull("block_bytes") else null,
+                segmentEntries = if (type == "segment" && o.has("entries")) {
+                    val arr = o.getJSONArray("entries")
+                    (0 until arr.length()).map { row ->
+                        val e = arr.getJSONObject(row)
+                        SegmentEntry(
+                            status = e.optInt("status"),
+                            x = e.optDouble("x"),
+                            y = e.optDouble("y"),
+                            z = e.optDouble("z"),
+                            direction = e.optDouble("direction"),
+                            timeUs = e.optLong("time_us"),
+                            posAcc = e.optDoubleOrNull("pos_acc"),
+                            dirAcc = e.optDoubleOrNull("dir_acc"),
+                            arX = e.optDoubleOrNull("ar_x"),
+                            arY = e.optDoubleOrNull("ar_y"),
+                            arZ = e.optDoubleOrNull("ar_z"),
+                            arYaw = e.optDoubleOrNull("ar_yaw"),
+                        )
+                    }
+                } else {
+                    null
+                },
                 moduleReports = if ((type == "scan" || type == "scan_fill") && o.has("module_report")) {
                     val arr = o.getJSONArray("module_report")
                     (0 until arr.length()).mapNotNull { ModuleReport.parse(arr.getJSONObject(it)) }
@@ -1087,6 +1233,7 @@ private fun BssidObs.toJson(): JSONObject {
     }
     o.putValue("mld", mld)
     rtt?.let { o.put("rtt", it.toJson()) }
+    rangeUwb?.let { o.put("range_uwb", it.toJson()) }
     if (!vendor.isNullOrEmpty()) {
         o.put("vendor", JSONArray().apply {
             vendor.forEach { put(JSONObject().put("id", it.id).put("hex", it.hex)) }
@@ -1152,6 +1299,7 @@ private fun BssidObs.Companion.parse(o: JSONObject): BssidObs {
         mbssid = mbssid,
         mld = o.optStringOrNull("mld"),
         rtt = if (o.has("rtt")) RttFix.parse(o.getJSONObject("rtt")) else null,
+        rangeUwb = if (o.has("range_uwb")) RangeUwb.parse(o.getJSONObject("range_uwb")) else null,
         vendor = if (o.has("vendor")) {
             val arr = o.getJSONArray("vendor")
             (0 until arr.length()).map {
@@ -1694,6 +1842,8 @@ private fun LocationSnapshot.write(o: JSONObject) {
     o.putValue("step_drift_m", stepDriftM)
     o.putValue("gps_east_m", gpsEastM)
     o.putValue("gps_north_m", gpsNorthM)
+    o.putValue("anchor_error_m", anchorErrorM)
+    o.putValue("ar_backtrack_m", arBacktrackM)
 }
 
 private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true): LocationSnapshot? {
@@ -1765,6 +1915,8 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
         stepDriftM = if (pose) o.optDoubleOrNull("step_drift_m") else null,
         gpsEastM = if (pose) o.optDoubleOrNull("gps_east_m") else null,
         gpsNorthM = if (pose) o.optDoubleOrNull("gps_north_m") else null,
+        anchorErrorM = if (pose) o.optDoubleOrNull("anchor_error_m") else null,
+        arBacktrackM = if (pose) o.optDoubleOrNull("ar_backtrack_m") else null,
     )
     val empty = snap.gps == null && snap.network == null && snap.fused == null && snap.gnss == null &&
         snap.arcore == null && snap.steps == null && snap.baroHpa == null && snap.uwb == null &&
@@ -1772,6 +1924,7 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
         snap.arcoreUpdating == null && snap.stepsUpdating == null &&
         snap.heading == null && snap.headingFrame == null && snap.goodSource == null &&
         snap.stepDriftM == null && snap.gpsEastM == null && snap.gpsNorthM == null &&
+        snap.anchorErrorM == null && snap.arBacktrackM == null &&
         snap.declinationDeg == null && snap.declinationLat == null && snap.declinationLon == null &&
         snap.declinationAltM == null && snap.declinationTimeMs == null &&
         snap.declinationSource == null && snap.declinationAccuracyM == null && !snap.declinationUnknown

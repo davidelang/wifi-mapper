@@ -284,11 +284,11 @@ internal class PlaceBook {
         return magneticYawPlusDeclination(magnetic, finiteDeclinationDeg(lines, key.run, key.level))
     }
 
-    /** Minus the stored magnetic offset. A finite declination is added in [fitYaw], not here. */
+    /** The stored north-alignment offset. A finite declination is added in [fitYaw], not here. */
     private fun noteCompass(line: RecordedLine) {
         val anchor = line.northAlignment ?: return
         val heading = anchor.heading ?: return
-        compass[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = -heading
+        compass[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = heading
     }
 
     private fun placeKey(line: RecordedLine): StretchRef? {

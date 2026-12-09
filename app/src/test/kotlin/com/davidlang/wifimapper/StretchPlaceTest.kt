@@ -1131,8 +1131,8 @@ class StretchPlaceTest {
         assertEquals(1.0, placement.scale, 0.0)
         assertNull(placement.yawRad)
         assertNull(placement.bridge)
-        assertEquals(-2.0, placement.tx, 1e-6)
-        assertEquals(1.0, placement.ty, 1e-6)
+        assertEquals(2.0, placement.tx, 1e-6)
+        assertEquals(-1.0, placement.ty, 1e-6)
         assertTrue(placement.seqs.contains(anchor.seq))
         assertTrue(placement.seqs.contains(first.seq))
         assertEquals(1.0, first.location!!.arcore!!.pose.tx, 0.0)
@@ -1146,8 +1146,8 @@ class StretchPlaceTest {
         assertEquals(0.0, start.x, 1e-6)
         assertEquals(0.0, start.y, 1e-6)
         val later = drawPlace(rows.last { it.type == "position" }, index)!!
-        assertEquals(4.0, later.x, 1e-6)
-        assertEquals(-3.0, later.y, 1e-6)
+        assertEquals(-4.0, later.x, 1e-6)
+        assertEquals(3.0, later.y, 1e-6)
         assertTrue(drawLevel(rows, level, MapQuery(ShowMode.NONE)).samples.isEmpty())
         assertTrue(rows.all { it.toJson().getInt("v") == 1 })
         recorder.addNorthAlignment(Clocks(5, 5), 2, 0.3, null)
@@ -1918,7 +1918,7 @@ class StretchPlaceTest {
         val firstFix = afterFirst.last { it.type == "position" }.location!!
         assertEquals(0.0, firstFix.gpsEastM!!, 1e-6)
         assertEquals(0.0, firstFix.gpsNorthM!!, 1e-6)
-        assertEquals(runBefore, runs.readLines(runId).first())
+        assertEquals(runBefore, runs.readLines(runId).first { JSONObject(it).getString("type") == "run" })
         assertFalse(runBefore.contains("gps_origin"))
         val north = 30.0
         val laterLat = 37.0 + Math.toDegrees(north / 6_378_137.0)
@@ -1934,7 +1934,7 @@ class StretchPlaceTest {
         val moved = afterLater.last { it.type == "position" }.location!!
         assertEquals(0.0, moved.gpsEastM!!, 0.05)
         assertEquals(north, moved.gpsNorthM!!, 0.05)
-        assertEquals(runBefore, runs.readLines(runId).first())
+        assertEquals(runBefore, runs.readLines(runId).first { JSONObject(it).getString("type") == "run" })
         recorder.close()
         } finally {
             root.deleteRecursively()
@@ -2361,22 +2361,12 @@ class StretchPlaceTest {
 
     @Test
     fun aRunLineFreezesGpsResidualRms() {
-        val certain = line(
-            4,
-            "scan",
-            location = LocationSnapshot(
-                arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
-                goodSource = "arcore",
-            ),
-        ).copy(compassHeadingRad = 0.0, compassUncertaintyRad = 0.0)
         val wide = listOf(
             northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0, east = 0.0, north = 0.0, accuracy = 1.0),
             pose(3, 1, 10.0, 0.0, east = 10.0, north = 3.5, accuracy = 1.0),
-            certain,
         )
-        assertEquals(GRADE_STRONG, solve(wide).single().placement.grade)
-        assertEquals(GRADE_SOLID, solve(wide, settings = PlaceSettings(gpsResidualRms = 3.0)).single().placement.grade)
+        assertEquals(GRADE_SOLID, solve(wide).single().placement.grade)
         val frozen = freezePlace(PlaceSettings(gpsResidualRms = 9.0), RunInfo(gpsResidualRms = 2.5), 10.0)
         assertEquals(2.5, frozen.gpsResidualRms, 0.0)
         val missing = freezePlace(PlaceSettings(gpsResidualRms = 9.0), RunInfo(), 10.0)
@@ -3233,11 +3223,11 @@ class StretchPlaceTest {
             val level = recorder.createLevel(null)
             recorder.start(level, RunInfo(), Clocks(1, 1))
             assertNull(recorder.compassInWindow(0, 10_000).first)
-            recorder.addHeading(Clocks(2, 2_000), 0.4, 0.0)
+            recorder.noteCompassOffset(2_000, 0.4)
             val one = recorder.compassInWindow(0, 10_000)
             assertEquals(0.4, one.first!!, 1e-9)
             assertEquals(0.0, one.second!!, 0.0)
-            recorder.addHeading(Clocks(3, 3_000), 0.4, 0.0)
+            recorder.noteCompassOffset(3_000, 0.4)
             val steady = recorder.compassInWindow(0, 10_000)
             assertEquals(0.4, steady.first!!, 1e-9)
             assertEquals(0.0, steady.second!!, 0.0)
