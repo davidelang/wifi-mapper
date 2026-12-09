@@ -917,3 +917,8 @@
 
 - Review fix for sandbox/plans/walk-folder-files-20261209-0016-plan.md: the design doc's compare paragraph no longer describes venue import or `filesDir/venue/`. A cached folder child is rechecked by name, and Continue says the file is missing when that file has no records instead of resuming on a leftover level.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - radio roles
+
+- Approved plan: sandbox/plans/radio-roles-20261209-0016-plan.md
+- Phone UWB answers while the app is in the foreground and probes during a walk. An Ebyte module is a tag with no walk and a base during a walk.

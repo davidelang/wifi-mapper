@@ -110,6 +110,47 @@ class EbyteModuleTest {
         assertTrue(PLUG_AGAIN_MS >= 1_000L)
         assertFalse(attachAssignsOffered(moduleOpen = true))
         assertTrue(attachAssignsOffered(moduleOpen = false))
+        assertTrue(probePermissionWaits(stopped = false, openStillHeld = true))
+        assertFalse(probePermissionWaits(stopped = true, openStillHeld = true))
+        assertFalse(probePermissionWaits(stopped = false, openStillHeld = false))
+        assertFalse(probePermissionWaits(stopped = true, openStillHeld = false))
+    }
+
+    @Test
+    fun theModuleLineSaysTheWalkStoppedWhileTheModuleStaysAttached() {
+        val line = ModuleLineState()
+        line.setNeedsRestore(true)
+        line.ranging(listOf("0022"))
+        line.addFailure(moduleRestoreAgedMessage())
+        line.showWalkStopped()
+        val text = line.text()
+        assertTrue(text.contains(moduleWalkStoppedMessage()))
+        assertTrue(text.contains(moduleNeedsRestoreMessage()))
+        assertTrue(text.contains(moduleRestoreAgedMessage()))
+        assertFalse(text.isBlank())
+        assertFalse(text.contains(modulePlugMessage()))
+        line.resumeAfterStop()
+        assertTrue(line.text().contains(moduleOpenedText()))
+        assertFalse(line.text().contains(moduleWalkStoppedMessage()))
+    }
+
+    @Test
+    fun aBaseWithNoSavedProfileIsSetToTagAndInitDoesNotWriteRoleOne() {
+        val base = queryReplies(role = 1, slots = List(5) { "0000" }, rn = 5, intv = 80, source = "0001")
+        val tagged = queryReplies(role = 0, slots = List(5) { "0000" }, rn = 5, intv = 80, source = "0001")
+        val port = TimedPort(base + listOf("+OK\r\n", "+OK\r\n") + tagged + listOf("+OK\r\n"))
+        val session = ModuleSession(port, {}, nowMs = { port.now })
+        assertTrue(session.applyTagRole(0L))
+        assertTrue(port.sent.contains("AT+ROLE=0"))
+        assertFalse(port.sent.contains("AT+ROLE=1"))
+        assertFalse(port.sent.any { it.startsWith("AT+SRCADDR=") && it != "AT+SRCADDR=?" })
+        assertEquals("tag", session.lastDetail()?.label)
+
+        val already = TimedPort(tagged + listOf("+OK\r\n"))
+        val tagSession = ModuleSession(already, {}, nowMs = { already.now })
+        assertTrue(tagSession.applyTagRole(0L))
+        assertFalse(already.sent.contains("AT+ROLE=0"))
+        assertFalse(already.sent.contains("AT+ROLE=1"))
     }
 
     @Test
@@ -868,7 +909,7 @@ class EbyteModuleTest {
     }
 
     @Test
-    fun aStopAfterResetIsSentOwesRestoreAndAMissedReadBackDoesNotSetTheFlag() {
+    fun aHaltAfterResetIsSentOwesRestoreAndAMissedReadBackDoesNotSetTheFlag() {
         var cut = false
         val port = TimedPort(
             queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500) +
@@ -895,13 +936,6 @@ class EbyteModuleTest {
         noteStopRecord(memory, "usb-1", StopRestore.MISSED, nowMs = 40L)
         assertFalse(memory.needsRestore("usb-1"))
         assertNull(memory.baseAtMs("usb-1"))
-        val already = MapMemory()
-        rememberBecameBase(already, "usb-1", ok = true, resetDone = false, nowMs = 10L)
-        assertFalse(already.needsRestore("usb-1"))
-        assertNull(already.baseAtMs("usb-1"))
-        noteStopRecord(already, "usb-1", StopRestore.MISSED, nowMs = 40L)
-        assertFalse(already.needsRestore("usb-1"))
-        assertNull(already.baseAtMs("usb-1"))
 
         val early = TimedPort(queryReplies(role = 0, slots = List(5) { "0000" }, rn = 1, intv = 500))
         val earlySession = ModuleSession(early, {}, nowMs = { early.now })
@@ -1498,7 +1532,6 @@ class EbyteModuleTest {
         val profile = RestoreProfile(ModuleRole.TAG, "00A1", "0001", 5, 80)
         memory.saveProfile("usb-1", profile)
         assertEquals(RestoreAge.ABSENT, restoreAge(memory, "usb-1", 10_000L))
-        rememberBecameBase(memory, "usb-1", ok = true, resetDone = false, nowMs = 1_000L)
         assertFalse(memory.needsRestore("usb-1"))
         assertEquals(RestoreAge.ABSENT, restoreAge(memory, "usb-1", 1_000L))
         val wrong = StoredModule(ModuleRole.BASE, List(5) { "0002" }, 5, 80, "0001")
@@ -1508,14 +1541,11 @@ class EbyteModuleTest {
         assertEquals(RestoreAge.FRESH, restoreAge(memory, "usb-1", 1_000L + RESTORE_FRESH_MS - 1L))
         assertEquals(RestoreAge.AGED, restoreAge(memory, "usb-1", 1_000L + RESTORE_FRESH_MS))
         memory.saveProfile("usb-2", profile)
-        rememberBecameBase(memory, "usb-2", ok = false, resetDone = true, nowMs = 5_000L)
         assertFalse(memory.needsRestore("usb-2"))
         assertNull(memory.baseAtMs("usb-2"))
         applyRestoreRead(memory, "usb-2", wrong, ok = false, nowMs = 5_000L)
         assertTrue(memory.needsRestore("usb-2"))
         assertEquals(5_000L, memory.baseAtMs("usb-2"))
-        rememberBecameBase(memory, "", ok = true, resetDone = false, nowMs = 5_000L)
-        rememberBecameBase(memory, "usb-3", ok = false, resetDone = false, nowMs = 5_000L)
         assertFalse(memory.needsRestore("usb-3"))
         assertNull(memory.baseAtMs("usb-3"))
         val dropped = dropAgedRecords(memory, 1_000L + RESTORE_FRESH_MS)
@@ -1545,7 +1575,6 @@ class EbyteModuleTest {
         val memory = MapMemory()
         val profile = RestoreProfile(ModuleRole.TAG, "00A1", "0001", 5, 80)
         memory.saveProfile("usb-1", profile)
-        rememberBecameBase(memory, "usb-1", ok = true, resetDone = false, nowMs = 1_000L)
         memory.setNeedsRestore("usb-1", false)
         assertNull(memory.baseAtMs("usb-1"))
         assertEquals(profile, memory.profile("usb-1"))
@@ -1672,70 +1701,7 @@ class EbyteModuleTest {
     }
 
     @Test
-    fun needsRestoreFollowsOnlyARestoreReadBackThatMissesTheProfile() {
-        val memory = MapMemory()
-        val profile = RestoreProfile(ModuleRole.TAG, "0021", "0001", 5, 80)
-        memory.saveProfile("usb-1", profile)
-        val walk = StoredModule(
-            ModuleRole.BASE,
-            listOf("0002", "0003", "0002", "0003", "0002"),
-            5,
-            80,
-            "0001",
-        )
-        val finished = ConfigureResult(
-            ok = true,
-            refused = false,
-            readBack = walk,
-            label = "written",
-            anchors = listOf("0022"),
-            resetDone = true,
-        )
-        applyConfigureRecord(memory, "usb-1", finished, nowMs = 1_000L)
-        assertFalse(memory.needsRestore("usb-1"))
-        assertNull(memory.baseAtMs("usb-1"))
-
-        val missed = ConfigureResult(
-            ok = false,
-            refused = false,
-            readBack = null,
-            readBackReason = READ_BACK_NO_AT_MODE,
-            resetSent = true,
-            label = "failed",
-        )
-        applyConfigureRecord(memory, "usb-1", missed, nowMs = 1_500L)
-        assertFalse(memory.needsRestore("usb-1"))
-        applyRestoreRead(memory, "usb-1", readBack = null, ok = false, nowMs = 2_000L)
-        assertFalse(memory.needsRestore("usb-1"))
-
-        applyRestoreRead(memory, "usb-1", walk, ok = false, nowMs = 3_000L)
-        assertTrue(memory.needsRestore("usb-1"))
-        assertEquals(3_000L, memory.baseAtMs("usb-1"))
-
-        applyConfigureRecord(memory, "usb-1", finished, nowMs = 4_000L)
-        assertTrue(memory.needsRestore("usb-1"))
-        assertEquals(3_000L, memory.baseAtMs("usb-1"))
-
-        val line = ModuleLineState()
-        line.setNeedsRestore(memory.anyNeedsRestore())
-        applyConfigureDisplay(line, finished, nowMs = 4_000L)
-        assertTrue(line.text().contains(moduleNeedsRestoreMessage()))
-        assertTrue(line.text().contains("uwb0022"))
-        assertFalse(line.text().contains(modulePlugMessage()))
-
-        applyRestoreRead(memory, "usb-1", walk, ok = true, nowMs = 5_000L)
-        assertFalse(memory.needsRestore("usb-1"))
-        assertNull(memory.baseAtMs("usb-1"))
-        line.setNeedsRestore(memory.anyNeedsRestore())
-        assertFalse(line.text().contains(moduleNeedsRestoreMessage()))
-        assertTrue(line.text().contains("uwb0022"))
-    }
-
-    @Test
-    fun theModuleLineStaysWhenAMapNoteWouldHaveReplacedTheStatusLine() {
-        assertFalse(skipAlreadyAttached(savedPermittedPresent = true, otherEbytePresent = true))
-        assertTrue(skipAlreadyAttached(savedPermittedPresent = false, otherEbytePresent = true))
-        assertFalse(skipAlreadyAttached(savedPermittedPresent = false, otherEbytePresent = false))
+    fun theModuleLineKeepsNeedsRestoreBesideThePhaseSentence() {
         val line = ModuleLineState()
         line.setNeedsRestore(true)
         line.waiting(PlugPrompt.PLUG, unknownAlready = false)
@@ -1785,6 +1751,14 @@ class EbyteModuleTest {
         assertTrue(line.text().contains(moduleOwnAddressMessage()))
         line.ranging(listOf("0022"))
         assertEquals(moduleRangingText(listOf("0022")), line.text())
+        line.addFailure(moduleRestoreAgedMessage())
+        line.fail(moduleMismatchMessage())
+        line.ranging(listOf("0022"))
+        assertEquals(
+            moduleRestoreAgedMessage() + "\n" + moduleRangingText(listOf("0022")),
+            line.text(),
+        )
+        assertFalse(line.text().contains(moduleMismatchMessage()))
         line.waiting(PlugPrompt.OPEN_FAILED, unknownAlready = false)
         assertTrue(line.dismiss())
         assertEquals(modulePlugMessage(), line.text())

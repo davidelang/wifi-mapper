@@ -162,6 +162,16 @@ internal fun uwbNoRange(lastDistanceMs: Long, nowMs: Long, limitMs: Long = UWB_N
     return nowMs - lastDistanceMs >= limitMs
 }
 
+/**
+ * A hello opens a controller session only while a walk is probing.
+ * With no walk the phone answers, so two phones that are only answering do not range.
+ */
+internal fun uwbTakeController(probing: Boolean, undecided: Boolean, held: Boolean, rankLower: Boolean): Boolean =
+    probing && undecided && !held && !rankLower
+
+/** A controller advert is answered when this phone has not already chosen a role. */
+internal fun uwbTakeControlee(undecided: Boolean, held: Boolean): Boolean = undecided && !held
+
 /** API 36.1 and newer. The constant is not named: compile SDK 36 has no SCAN_TYPE_PASSIVE. */
 internal fun bleScanPassive(sdkInt: Int, sdkIntFull: Int): Boolean {
     return sdkInt >= 36 && sdkIntFull >= 3_600_001

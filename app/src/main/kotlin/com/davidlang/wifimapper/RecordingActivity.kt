@@ -185,6 +185,7 @@ class RecordingActivity : Activity() {
         }
         moduleStatus = findViewById(R.id.module_status)
         moduleStatus.setOnClickListener { onModuleLineClick() }
+        app.hub?.let { wireModule(it) }
         if (intent?.action == RecordingService.ACTION_EXIT) {
             requestExit()
         }
@@ -301,7 +302,10 @@ class RecordingActivity : Activity() {
         uwbOn.text = S("UWB ranging")
         uwbOn.visibility = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31) View.VISIBLE else View.GONE
         uwbOn.isChecked = WalkSettings.uwbRanging(this)
-        uwbOn.setOnCheckedChangeListener { _, checked -> WalkSettings.setUwbRanging(this, checked) }
+        uwbOn.setOnCheckedChangeListener { _, checked ->
+            WalkSettings.setUwbRanging(this, checked)
+            if (app.recorder.openRunId == null) app.refreshUwb()
+        }
         sendPosition.text = S("Send approximate position to the correction service")
         sendPosition.isChecked = WalkSettings.sendApproximatePosition(this)
         sendPosition.setOnCheckedChangeListener { _, checked -> WalkSettings.setSendApproximatePosition(this, checked) }
@@ -590,6 +594,8 @@ class RecordingActivity : Activity() {
         if (app.ui === onRecorded) app.ui = null
         if (app.stopAr === stopThisAr) app.stopAr = null
         if (app.hub?.onLine === onRecorded) app.hub?.onLine = null
+        app.hub?.onModuleNotice = null
+        app.hub?.onAskOwnAddress = null
         if (app.recorder.onPlaced != null) app.recorder.onPlaced = null
         super.onDestroy()
     }
@@ -748,8 +754,6 @@ class RecordingActivity : Activity() {
         } catch (_: Throwable) {
             associationAtStart(Association(associated = false))
         }
-        val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
-        val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
         val uwbAngles = uwbAngleSupport(this)
         val identity = readWifiIdentity(this)
         val sdkNow = Build.VERSION.SDK_INT
@@ -859,7 +863,7 @@ class RecordingActivity : Activity() {
             gpsOff = if (gpsOn.isChecked) null else true,
             stepsOff = if (stepsOn.isChecked) null else true,
             arcoreOff = if (arcoreOn.isChecked) null else true,
-            uwbRanging = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31 && WalkSettings.uwbRanging(this)) null else false,
+            uwbRanging = if (uwbReady(this)) null else false,
             uwbAzimuth = uwbAngles?.first,
             uwbElevation = uwbAngles?.second,
         )
@@ -896,7 +900,7 @@ class RecordingActivity : Activity() {
                 gps = gpsOn.isChecked,
                 steps = stepsOn.isChecked,
                 arcore = arcoreOn.isChecked,
-                uwb = uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31 && WalkSettings.uwbRanging(this),
+                uwb = uwbReady(this),
                 scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
                 rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
                 pauseMs = WalkSettings.pauseMs(this),
@@ -1947,13 +1951,11 @@ class RecordingActivity : Activity() {
         } catch (_: Throwable) {
             associationAtStart(Association(associated = false))
         }
-        val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
-        val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
         return SessionOptions(
             gps = gpsOn.isChecked,
             steps = stepsOn.isChecked,
             arcore = arcoreOn.isChecked,
-            uwb = uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31 && WalkSettings.uwbRanging(this),
+            uwb = uwbReady(this),
             scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
             rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
             pauseMs = WalkSettings.pauseMs(this),

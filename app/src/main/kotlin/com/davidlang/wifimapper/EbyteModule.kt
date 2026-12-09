@@ -260,7 +260,14 @@ internal fun isPlugNotice(text: String): Boolean =
 internal fun skipAlreadyAttached(savedPermittedPresent: Boolean, otherEbytePresent: Boolean): Boolean =
     !savedPermittedPresent && otherEbytePresent
 
-internal enum class ModulePhase { WAITING, OPENED, RANGING }
+/**
+ * The permission wait inside a probe of an open module.
+ * It ends when that open has ended, and when the reader has stopped.
+ */
+internal fun probePermissionWaits(stopped: Boolean, openStillHeld: Boolean): Boolean =
+    !stopped && openStillHeld
+
+internal enum class ModulePhase { WAITING, OPENED, RANGING, STOPPED }
 
 /** How a stop or a startup restore treats the needs-restore flag. */
 internal enum class StopRestore { RESTORED, DISAGREE, MISSED }
@@ -311,12 +318,29 @@ internal class ModuleLineState {
         generation += 1
     }
 
-    /** Configure matched. A no-anchor sentence is set after this, when the wait expires. */
+    /**
+     * Configure matched. A no-anchor sentence is set after this, when the wait expires.
+     * A failure that is still true stays, including an aged restore record.
+     */
     fun ranging(targets: List<String>) = synchronized(lock) {
         phase = ModulePhase.RANGING
         this.targets = targets.toList()
         skipped = false
-        failure = null
+        retainFailure(moduleRestoreAgedMessage())
+        generation += 1
+    }
+
+    /** The walk ended and the module is still attached. Warnings that are still true stay. */
+    fun showWalkStopped() = synchronized(lock) {
+        phase = ModulePhase.STOPPED
+        skipped = false
+        generation += 1
+    }
+
+    /** A new walk replaces the stopped sentence. The next configure writes the ranging line. */
+    fun resumeAfterStop() = synchronized(lock) {
+        if (phase != ModulePhase.STOPPED) return@synchronized
+        phase = ModulePhase.OPENED
         generation += 1
     }
 
@@ -374,6 +398,13 @@ internal class ModuleLineState {
         failure?.split("\n")?.contains(sentence) == true
     }
 
+    /** Drops failure sentences whose condition has cleared. [keep] stays until dismiss or its own clear. */
+    private fun retainFailure(keep: String) {
+        val current = failure ?: return
+        val parts = current.split("\n").filter { it == keep }
+        failure = parts.joinToString("\n").ifBlank { null }
+    }
+
     private fun clearSentence(sentence: String) {
         val current = failure ?: return
         if (current == sentence) {
@@ -391,6 +422,7 @@ internal class ModuleLineState {
             skipped && phase == ModulePhase.WAITING -> moduleSkippedMessage()
             phase == ModulePhase.RANGING -> moduleRangingText(targets)
             phase == ModulePhase.OPENED -> moduleOpenedText()
+            phase == ModulePhase.STOPPED -> moduleWalkStoppedMessage()
             plugAsked -> plugPromptText(prompt)
             else -> ""
         }
@@ -775,6 +807,8 @@ internal fun moduleRestoreFailedMessage(): String =
 internal fun moduleAddressPrompt(): String =
     S("Type the module's own 4-digit address.")
 
+internal fun moduleWalkStoppedMessage(): String = S("The walk stopped.")
+
 internal fun modulePlugMessage(): String =
     S("Plug the module in.")
 
@@ -1094,21 +1128,6 @@ internal fun dropAgedRecords(
 }
 
 /**
- * A finished configure does not set needs_restore and does not clear it.
- * The base time starts when a restore read-back misses the profile, not here.
- */
-@Suppress("UNUSED_PARAMETER")
-internal fun rememberBecameBase(
-    memory: ModuleMemory,
-    serial: String,
-    ok: Boolean,
-    resetDone: Boolean,
-    nowMs: Long,
-) {
-    if (serial.isEmpty() || (!ok && !resetDone)) return
-}
-
-/**
  * A distance far from the running median for that address is rejected.
  * Fewer than five accepted samples are kept, because the median is not known yet.
  * The sample is not added when it is rejected.
@@ -1260,20 +1279,6 @@ internal fun applyConfigureDisplay(
     }
     noticeFor(result)?.let { line.fail(it) }
     return ConfigureDisplay(null, replaceWatch = result.resetDone)
-}
-
-/**
- * What a configure writes on the restore record: nothing about needs_restore.
- * A read-back on this result is the walk read-back. It does not set the flag
- * and it does not clear a flag a restore read-back already set.
- */
-internal fun applyConfigureRecord(
-    memory: ModuleMemory,
-    serial: String,
-    result: ConfigureResult,
-    nowMs: Long,
-) {
-    rememberBecameBase(memory, serial, result.ok, result.resetDone, nowMs)
 }
 
 /**
@@ -1574,6 +1579,75 @@ internal class ModuleSession(
         } finally {
             giveUpAtMs = Long.MAX_VALUE
         }
+    }
+
+    /**
+     * Role 0 when the module is a base. A tag is left as it is.
+     * The saved profile is not read, and role 1 is not written.
+     */
+    fun applyTagRole(openedAtMs: Long): Boolean {
+        refused = false
+        detail = null
+        readGap = null
+        if (!enterAt(openedAtMs)) {
+            detail = failed("failed")
+            return false
+        }
+        val current = readStored(openedAtMs)
+        if (current == null) {
+            leaveAt(openedAtMs)
+            detail = failed("failed")
+            return false
+        }
+        if (current.role == ModuleRole.TAG) {
+            leaveAt(openedAtMs)
+            detail = ConfigureResult(
+                ok = true,
+                refused = false,
+                read = current,
+                label = "tag",
+            )
+            return true
+        }
+        val commands = listOf("AT+ROLE=0")
+        if (!commandsAllowed(commands)) {
+            leaveAt(openedAtMs)
+            detail = failed("failed", current)
+            return false
+        }
+        if (!writeAll(commands, openedAtMs)) {
+            detail = failed("failed", current, commands)
+            return false
+        }
+        resetAtMs = nowMs()
+        val reset = exchange("AT+RESET", openedAtMs) { it.contains("+OK") || it.contains("+ERROR") }
+        if (!okReply(reset)) {
+            if (abandon() || restoreExpired()) markGap(READ_BACK_HALTED) else markGap(READ_BACK_NO_REPLY)
+            leaveAt(openedAtMs)
+            detail = failed("failed", current, commands)
+            return false
+        }
+        val back = readBack(openedAtMs)
+        val tagged = back?.role == ModuleRole.TAG
+        if (!tagged) {
+            detail = failed(
+                "failed",
+                current,
+                commands,
+                readBack = back,
+                reason = if (back != null) READ_BACK_DIFFER else readGap,
+            ).copy(resetDone = true)
+            return false
+        }
+        detail = ConfigureResult(
+            ok = true,
+            refused = false,
+            read = current,
+            written = commands,
+            readBack = back,
+            label = "tag",
+        )
+        return true
     }
 
     private fun readBack(openedAtMs: Long): StoredModule? {
@@ -1936,6 +2010,10 @@ internal class EbyteReader(
     private var activeSerial = ""
     private var anchorWatch: AnchorWatch? = null
     private var notedStop = false
+    /** True while a walk wants this module to be a base. False sets it back to a tag. */
+    @Volatile private var walkActive = false
+    private var walkEpoch = 0
+    private var walkSettled = 0
     /** True while the startup restore is exchanging, so those lines are not a walk. */
     private var suppressRanges = false
     @Volatile private var baseLive = false
@@ -1957,7 +2035,7 @@ internal class EbyteReader(
     /**
      * Serials probed while a module was open.
      * [permittedKnown] and a later probe in this walk do not open them.
-     * [start] clears them, so the next walk may open a saved permitted serial.
+     * [beginWalk] clears them, so the next walk may open a saved permitted serial.
      */
     private val ineligibleSerials = HashSet<String>()
     /** Detach generation for a device name, so a replug after the snapshot still counts. */
@@ -2076,6 +2154,45 @@ internal class EbyteReader(
         thread = null
     }
 
+    /** A walk is active. The open module is configured as a base. A second module from the last walk may open. */
+    fun beginWalk() {
+        synchronized(noteLock) { notedStop = false }
+        synchronized(wake) {
+            ineligibleSerials.clear()
+            walkActive = true
+            wake.notifyAll()
+        }
+        moduleDevices.retry()
+        line.resumeAfterStop()
+        publishLine()
+    }
+
+    /**
+     * The walk ended. An open module is set back to a tag before this returns.
+     * The reader stays up. Stop still ends a permission wait at once.
+     */
+    fun endWalk() {
+        val epoch = synchronized(wake) {
+            if (!walkActive && walkSettled >= walkEpoch) return
+            walkActive = false
+            walkEpoch += 1
+            wake.notifyAll()
+            walkEpoch
+        }
+        val deadline = SystemClock.elapsedRealtime() + 20_000L
+        synchronized(wake) {
+            while (walkSettled < epoch && thread?.isAlive == true && SystemClock.elapsedRealtime() < deadline) {
+                val remain = deadline - SystemClock.elapsedRealtime()
+                if (remain <= 0L) return
+                try {
+                    wake.wait(remain)
+                } catch (_: InterruptedException) {
+                    return
+                }
+            }
+        }
+    }
+
     /** Tag list for the next configure. The uwb-module thread performs the write. */
     fun setDevices(devices: List<String>, id: String? = null) {
         if (id != null) setId = id
@@ -2139,6 +2256,7 @@ internal class EbyteReader(
     private fun loop() {
         var prompt = PlugPrompt.PLUG
         while (!stopped) {
+            ackIdleWalkEnd()
             val known = permittedKnown()
             if (known != null) {
                 val serial = serialOf(known)
@@ -2251,8 +2369,9 @@ internal class EbyteReader(
      * After the reader has stopped, this does not read a serial and does not request permission.
      * A serial read while a module is open is saved and stays ineligible until the next walk.
      */
-    private fun probeArrivals(): UsbDevice? {
+    private fun probeArrivals(whileOpen: (() -> Boolean)? = null): UsbDevice? {
         if (stopped) return null
+        if (whileOpen != null && !whileOpen()) return null
         if (!synchronized(wake) { plugWatch.watching() }) return null
         var chosen: UsbDevice? = null
         for (name in arrivals()) {
@@ -2264,7 +2383,7 @@ internal class EbyteReader(
             val found = ebyteNamed(name) ?: continue
             if (stopped) return chosen
             val moduleWasOpen = synchronized(wake) { moduleOpen || connection != null }
-            val read = readSerial(found) ?: continue
+            val read = readSerial(found, whileOpen) ?: continue
             val known = gate.isKnown(read)
             gate.remember(read)
             saveKnown()
@@ -2282,21 +2401,29 @@ internal class EbyteReader(
     /**
      * Probes arrivals on this thread while [device] is the open module.
      * It reads the open module and does not assign [offered].
+     * The permission wait ends when this open ends, including when [openHeld] is false,
+     * so a replug of the first module does not keep this probe.
      * The open read loop keeps transferring, applying devices, checking anchors,
      * and accepting ranges while this probe waits on a USB permission dialog.
      */
-    private fun probeWhileOpen(device: UsbDevice) {
-        while (openHeld(device)) {
+    private fun probeWhileOpen(device: UsbDevice, openId: Long) {
+        val still = { probePermissionWaits(stopped, sameOpen(device, openId)) }
+        while (still()) {
             val pause = try {
-                probeArrivals()
+                probeArrivals(still)
                 false
             } catch (_: InterruptedException) {
                 return
             } catch (_: Throwable) {
                 true
             }
-            if (!waitProbe(device, pause)) return
+            if (!waitProbe(still, pause)) return
         }
+    }
+
+    private fun sameOpen(device: UsbDevice, openId: Long): Boolean {
+        if (!openHeld(device)) return false
+        return synchronized(wake) { openSerial == openId }
     }
 
     private fun openHeld(device: UsbDevice): Boolean = synchronized(wake) {
@@ -2304,9 +2431,9 @@ internal class EbyteReader(
     }
 
     /** False when this open has ended. A failed probe waits so it cannot spin. */
-    private fun waitProbe(device: UsbDevice, pause: Boolean): Boolean {
+    private fun waitProbe(stillOpen: () -> Boolean, pause: Boolean): Boolean {
         synchronized(wake) {
-            if (stopped || offered != device || connection == null) return false
+            if (!stillOpen()) return false
             val pending = !pause &&
                 plugWatch.watching() &&
                 plugWatch.names().any { it !in plugProbed }
@@ -2318,7 +2445,7 @@ internal class EbyteReader(
                 }
             }
         }
-        return openHeld(device)
+        return stillOpen()
     }
 
     private fun markIneligible(serial: String) {
@@ -2340,16 +2467,19 @@ internal class EbyteReader(
      * does not leave the window sleeping until the deadline.
      */
     private fun awaitArrival(deadlineMs: Long): Boolean {
+        if (ackIdleWalkEnd()) return false
         synchronized(wake) {
             if (unprobedArrival()) return true
             val remain = deadlineMs - SystemClock.elapsedRealtime()
-            if (remain <= 0L || stopped) return false
+            val walkEnded = !walkActive && walkEpoch > walkSettled
+            if (remain <= 0L || stopped || walkEnded) return false
             try {
                 wake.wait(remain)
             } catch (_: InterruptedException) {
                 return false
             }
         }
+        if (ackIdleWalkEnd()) return false
         return !stopped
     }
 
@@ -2370,15 +2500,17 @@ internal class EbyteReader(
      * Permission and the serial for one device that attached during the window.
      * Null when the serial cannot be read. A saved serial is still returned.
      */
-    private fun readSerial(device: UsbDevice): String? {
+    private fun readSerial(device: UsbDevice, whileOpen: (() -> Boolean)? = null): String? {
         if (stopped) return null
+        if (whileOpen != null && !whileOpen()) return null
         val manager = usb ?: return null
         val granted = if (manager.hasPermission(device)) {
             true
         } else {
-            ensurePermission(device)
+            ensurePermission(device, whileOpen)
         }
         if (stopped) return null
+        if (whileOpen != null && !whileOpen()) return null
         val serial = if (granted) serialOf(device) else ""
         note("permission", serial.ifEmpty { null }, if (granted) "granted" else "denied")
         if (!granted) return null
@@ -2422,9 +2554,9 @@ internal class EbyteReader(
         }
     }
 
-    private fun ensurePermission(device: UsbDevice): Boolean {
+    private fun ensurePermission(device: UsbDevice, whileOpen: (() -> Boolean)? = null): Boolean {
         val manager = usb ?: return false
-        if (stopped) return false
+        if (!probePermissionWaits(stopped, whileOpen?.invoke() ?: true)) return false
         if (skipped(device.deviceName)) return false
         if (manager.hasPermission(device)) {
             synchronized(wake) { if (asked == device) asked = null }
@@ -2442,15 +2574,16 @@ internal class EbyteReader(
             }
         }
         if (start) {
-            if (stopped) {
+            if (!probePermissionWaits(stopped, whileOpen?.invoke() ?: true)) {
                 synchronized(wake) { if (asked == device) asked = null }
                 return false
             }
             requestPermission(manager, device)
         }
         val deadline = SystemClock.elapsedRealtime() + 30_000L
-        while (!stopped && !manager.hasPermission(device)) {
+        while (probePermissionWaits(stopped, whileOpen?.invoke() ?: true) && !manager.hasPermission(device)) {
             val finished = synchronized(wake) {
+                if (!probePermissionWaits(stopped, whileOpen?.invoke() ?: true)) return@synchronized true
                 val remain = deadline - SystemClock.elapsedRealtime()
                 if (permissionSettled || asked != device || remain <= 0L) {
                     true
@@ -2465,6 +2598,10 @@ internal class EbyteReader(
             }
             if (finished) break
         }
+        if (!probePermissionWaits(stopped, whileOpen?.invoke() ?: true)) {
+            synchronized(wake) { if (asked == device) asked = null }
+            return false
+        }
         val granted = !stopped && manager.hasPermission(device)
         synchronized(wake) {
             val finished = granted || permissionSettled || SystemClock.elapsedRealtime() >= deadline
@@ -2474,16 +2611,55 @@ internal class EbyteReader(
     }
 
     private fun waitUntil(deadlineMs: Long): Boolean {
+        if (ackIdleWalkEnd()) return false
         synchronized(wake) {
             val remain = deadlineMs - SystemClock.elapsedRealtime()
-            if (remain <= 0L || stopped) return false
+            val walkEnded = !walkActive && walkEpoch > walkSettled && connection == null && !moduleOpen
+            if (remain <= 0L || stopped || walkEnded) return false
             try {
                 wake.wait(remain)
             } catch (_: InterruptedException) {
                 return false
             }
         }
+        if (ackIdleWalkEnd()) return false
         return !stopped
+    }
+
+    /** When no module is open, a walk end is finished here so [endWalk] does not wait out a plug window. */
+    private fun ackIdleWalkEnd(): Boolean {
+        val epoch = synchronized(wake) {
+            if (walkActive || moduleOpen || connection != null) return false
+            if (walkSettled >= walkEpoch) return false
+            walkEpoch
+        }
+        settleWalk(epoch)
+        return true
+    }
+
+    private fun settleWalk(epoch: Int) {
+        synchronized(wake) {
+            if (walkSettled < epoch) walkSettled = epoch
+            wake.notifyAll()
+        }
+    }
+
+    /** Restore when this open owes one, then write role 0 without needing a saved profile. */
+    private fun finishWalkOnOpen(session: ModuleSession, openedAt: Long, device: UsbDevice) {
+        if (connection != null && stopOwesRestore(baseLive, resetUnacked)) {
+            restoring = true
+            try {
+                val result = session.restore(memory.profile(activeSerial), openedAt, RESTORE_LIMIT_MS)
+                noteStop(result.readBack, result.ok, result.readBackReason)
+            } finally {
+                restoring = false
+            }
+        }
+        if (connection != null) session.applyTagRole(openedAt)
+        if (synchronized(wake) { offered == device && connection != null }) {
+            line.showWalkStopped()
+            publishLine()
+        }
     }
 
     private fun showPlug(prompt: PlugPrompt) {
@@ -2610,15 +2786,21 @@ internal class EbyteReader(
                     restoring = false
                 }
             }
+            if (!walkActive) session.applyTagRole(openedAt)
             suppressRanges = false
             val openId = ++openSerial
             val buf = ByteArray(512)
-            val probe = Thread({ probeWhileOpen(device) }, "uwb-probe")
+            val probe = Thread({ probeWhileOpen(device, openId) }, "uwb-probe")
             probe.start()
             try {
                 while (!stopped && offered == device && connection != null) {
                     session.setId = setId
-                    if (moduleDevices.applyDevices(session, openedAt, openId, memory, activeSerial)) {
+                    val epoch = synchronized(wake) { if (walkActive) -1 else walkEpoch }
+                    val pending = epoch >= 0 && synchronized(wake) { epoch > walkSettled }
+                    if (pending) {
+                        finishWalkOnOpen(session, openedAt, device)
+                        settleWalk(epoch)
+                    } else if (walkActive && moduleDevices.applyDevices(session, openedAt, openId, memory, activeSerial)) {
                         val result = session.lastDetail()
                         if (result != null) handleConfigure(result)
                     }
@@ -2693,7 +2875,6 @@ internal class EbyteReader(
         if (result.askOwnAddress) onAsk()
         resetUnacked = result.resetSent
         if (result.ok || result.resetDone) baseLive = true
-        applyConfigureRecord(memory, activeSerial, result, System.currentTimeMillis())
         line.setNeedsRestore(memory.anyNeedsRestore())
         val shown = applyConfigureDisplay(line, result, SystemClock.elapsedRealtime())
         if (shown.replaceWatch) anchorWatch = shown.watch
@@ -2782,9 +2963,14 @@ private object ModulePortClaim {
  * No device, or no permission, leaves the record for the next attach.
  * This does not configure a walk and does not record ranges.
  */
-internal fun restoreFreshAtStartup(context: Context, nowMs: Long = System.currentTimeMillis()) {
+internal fun restoreFreshAtStartup(
+    context: Context,
+    nowMs: Long = System.currentTimeMillis(),
+    claimPort: Boolean = true,
+) {
     val memory = PrefsMemory(context)
     if (dropAgedRecords(memory, nowMs).isNotEmpty()) memory.markAgedNotice()
+    if (!claimPort) return
     val usb = context.getSystemService(UsbManager::class.java) ?: return
     val devices = usb.deviceList.values.filter { isEbyte(it) && usb.hasPermission(it) }
     if (devices.isEmpty()) return
