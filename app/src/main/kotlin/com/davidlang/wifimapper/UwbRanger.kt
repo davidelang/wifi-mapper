@@ -53,6 +53,92 @@ internal fun phoneWalkAddress(sessionAddress: String, helloBySession: Map<String
     return hello
 }
 
+/** One phone range held until the hello hash for its session address is known. */
+internal data class HeldPhoneRange(
+    val distanceM: Double?,
+    val azimuthDeg: Double?,
+    val elevationDeg: Double?,
+)
+
+/** Ranges whose hello hash just became known. [hello] is the walk id, not the session address. */
+internal class ReleasedPhoneRanges(
+    val session: String,
+    val hello: String,
+    val ranges: List<HeldPhoneRange>,
+)
+
+/**
+ * Hello hash of a peer, by BLE advertiser and by UWB session address.
+ * The session advert and the hello can arrive in either order. A range that arrives
+ * before the hash is held and then released with that hash. The session address is not a walk id.
+ * Every read and write takes the same lock.
+ */
+internal class PhoneHelloBook {
+    private val lock = Any()
+    private val hashByBle = HashMap<String, String>()
+    private val sessionsByBle = HashMap<String, LinkedHashSet<String>>()
+    private val hashByUwb = HashMap<String, String>()
+    private val waiting = HashMap<String, ArrayList<HeldPhoneRange>>()
+
+    /** Store the hello and release every range already held for this radio's session addresses. */
+    fun noteHello(ble: String, hash: String): List<ReleasedPhoneRanges> {
+        if (hash.isEmpty()) return emptyList()
+        synchronized(lock) {
+            hashByBle[ble] = hash
+            val sessions = sessionsByBle[ble] ?: return emptyList()
+            val released = ArrayList<ReleasedPhoneRanges>()
+            for (session in sessions) {
+                hashByUwb[session] = hash
+                val held = waiting.remove(session) ?: continue
+                if (held.isEmpty()) continue
+                released += ReleasedPhoneRanges(session, hash, held.toList())
+            }
+            return released
+        }
+    }
+
+    /** Remember this session address. A hello already seen for the radio releases ranges held for it. */
+    fun noteSession(ble: String, session: String): List<ReleasedPhoneRanges> {
+        if (session.isEmpty()) return emptyList()
+        synchronized(lock) {
+            sessionsByBle.getOrPut(ble) { LinkedHashSet() }.add(session)
+            val hash = hashByBle[ble] ?: return emptyList()
+            hashByUwb[session] = hash
+            val held = waiting.remove(session) ?: return emptyList()
+            if (held.isEmpty()) return emptyList()
+            return listOf(ReleasedPhoneRanges(session, hash, held.toList()))
+        }
+    }
+
+    /**
+     * The hello hash for [session]. A missing hash keeps [range] until [noteHello] or [noteSession].
+     * The session address is never returned in its place.
+     */
+    fun takeHash(session: String, range: HeldPhoneRange): String? {
+        synchronized(lock) {
+            val hello = phoneWalkAddress(session, hashByUwb)
+            if (hello == null) {
+                waiting.getOrPut(session) { ArrayList() }.add(range)
+                return null
+            }
+            return hello
+        }
+    }
+
+    fun isWaiting(session: String): Boolean = synchronized(lock) {
+        waiting[session]?.isNotEmpty() == true
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            hashByBle.clear()
+            sessionsByBle.clear()
+            hashByUwb.clear()
+            waiting.clear()
+        }
+    }
+}
+
 /**
  * Azimuth and elevation support from a client scope.
  * Does not call prepareSession and does not keep the scope for [UwbRanger].
@@ -120,9 +206,8 @@ class UwbRanger(
     @Volatile private var errorCloseMs = 0L
     private class UwbPeer(var misses: Int, var lastAdvertMs: Long)
     private val peers = LinkedHashMap<String, UwbPeer>()
-    /** Hello hash by the BLE advertiser, then by the session address advertised from that radio. */
-    private val hashByBle = HashMap<String, String>()
-    private val hashByUwb = HashMap<String, String>()
+    /** Hello hash by BLE advertiser and by session address. Ranges wait here until the hash is known. */
+    private val phoneIds = PhoneHelloBook()
 
     /** Peers still inside the advert window and under the miss limit. */
     fun peerAddresses(nowMs: Long = SystemClock.elapsedRealtime()): Set<String> = synchronized(peers) {
@@ -179,6 +264,7 @@ class UwbRanger(
 
     fun stop() {
         stopped = true
+        phoneIds.clear()
         rangingJob?.cancel()
         scope.cancel()
         stopBle()
@@ -244,13 +330,16 @@ class UwbRanger(
             val parsed = parse(data) ?: return
             if (parsed.role == ROLE_HELLO && parsed.hash.contentEquals(hash) && parsed.tie == tie) return
             val ble = result.device.address
+            val released = ArrayList<ReleasedPhoneRanges>()
             if (parsed.role == ROLE_HELLO && parsed.hash.isNotEmpty()) {
-                hashByBle[ble] = parsed.hash.joinToString("") { "%02x".format(it) }
+                val hello = parsed.hash.joinToString("") { "%02x".format(it) }
+                released += phoneIds.noteHello(ble, hello)
             }
             if (parsed.address.size >= 2) {
-                val known = hashByBle[ble]
-                if (known != null) hashByUwb[androidx.core.uwb.UwbAddress(parsed.address).toString()] = known
+                val session = androidx.core.uwb.UwbAddress(parsed.address).toString()
+                released += phoneIds.noteSession(ble, session)
             }
+            for (item in released) publishPhone(item)
             scope.launch { onPeer(parsed) }
         }
     }
@@ -420,6 +509,26 @@ class UwbRanger(
         refreshAdvertise(hello())
     }
 
+    /** Store each held range under its hello hash, then mark that session's probe done. */
+    private fun publishPhone(released: ReleasedPhoneRanges) {
+        for (range in released.ranges) {
+            onResult(
+                UwbSighting(
+                    address = released.hello,
+                    distanceM = range.distanceM,
+                    azimuthDeg = range.azimuthDeg,
+                    elevationDeg = range.elevationDeg,
+                ),
+            )
+        }
+        if (released.ranges.isNotEmpty()) onProbeDone(released.session)
+    }
+
+    /** A failure or disconnect ends the wait unless a range is still held for the hello hash. */
+    private fun finishProbe(sessionAddress: String) {
+        if (!phoneIds.isWaiting(sessionAddress)) onProbeDone(sessionAddress)
+    }
+
     private fun startRanging(
         session: androidx.core.uwb.UwbClientSessionScope,
         peers: List<ByteArray>,
@@ -463,24 +572,21 @@ class UwbRanger(
                             val position = result.position
                             if (position.distance != null) lastDistanceMs = SystemClock.elapsedRealtime()
                             val sessionAddress = result.device.address.toString()
-                            val address = phoneWalkAddress(sessionAddress, hashByUwb)
-                            if (address != null) {
-                                onResult(
-                                    UwbSighting(
-                                        address = address,
-                                        distanceM = position.distance?.value?.toDouble(),
-                                        azimuthDeg = position.azimuth?.value?.let(::uwbAzimuthToDegrees),
-                                        elevationDeg = position.elevation?.value?.toDouble(),
-                                    ),
-                                )
+                            val held = HeldPhoneRange(
+                                distanceM = position.distance?.value?.toDouble(),
+                                azimuthDeg = position.azimuth?.value?.let(::uwbAzimuthToDegrees),
+                                elevationDeg = position.elevation?.value?.toDouble(),
+                            )
+                            val hello = phoneIds.takeHash(sessionAddress, held)
+                            if (hello != null) {
+                                publishPhone(ReleasedPhoneRanges(sessionAddress, hello, listOf(held)))
                             }
-                            onProbeDone(sessionAddress)
                         }
-                        is RangingResult.RangingResultFailure -> onProbeDone(result.device.address.toString())
+                        is RangingResult.RangingResultFailure -> finishProbe(result.device.address.toString())
                         is RangingResult.RangingResultPeerDisconnected -> {
                             val address = result.device.address.toString()
                             noteDisconnect(address)
-                            onProbeDone(address)
+                            finishProbe(address)
                         }
                         is RangingResult.RangingResultInitialized -> Unit
                     }

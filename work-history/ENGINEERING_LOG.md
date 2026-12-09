@@ -940,3 +940,8 @@
 ## 2026-12-09 - Segment sources and reloaded ranges
 
 - Review fix for sandbox/plans/walk-file-format-20261209-0016-plan.md: the segment block records RTT, phone UWB, module UWB, a landmark, and the bridge from the previous segment. A reloaded range status of 1 still places. A phone range with no hello hash is not stored as the session address. Tracking loss does not write later fixes into segment 0.
+
+## 2026-12-09 - Stop closes the scan window
+
+- Review fix for sandbox/plans/walk-file-format-20261209-0016-plan.md: stop and close write the staged scan with the window compass and the Ebyte blanks and strays. A phone range stays held until its hello hash is known, then is stored under that hash.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

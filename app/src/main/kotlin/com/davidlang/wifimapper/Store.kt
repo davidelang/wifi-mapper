@@ -1404,9 +1404,29 @@ class WalkRecorder(
         uwbAccept = false
     }
 
-    /** The staged scan, if one is still open. Phone-UWB ranges are already their own records. */
+    /**
+     * Stop and close write the staged scan from here. The window compass and the Ebyte
+     * blanks and strays are applied first, the same close [finishScanWindow] performs.
+     * A later finish then finds the scan already written.
+     */
     @Synchronized
-    fun flushUwb(): Int = if (staged == null) 0 else commitStaged()
+    fun flushUwb(): Int {
+        val held = staged ?: return 0
+        val start = held.requestedUs
+        if (start != null) {
+            val now = try {
+                SystemClock.elapsedRealtimeNanos() / 1_000L
+            } catch (_: Throwable) {
+                0L
+            }
+            val end = maxOf(now, held.clocks.monoUs)
+            val (heading, uncertainty) = compassInWindow(start, end)
+            held.compassHeading = heading
+            held.compassUncertainty = uncertainty
+            held.reports = moduleReportsInWindow(start, end)
+        }
+        return commitStaged()
+    }
 
     /**
      * The 500 ms position tick. It re-offers what remains and removes nothing.

@@ -10,6 +10,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.charset.Charset
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class EbyteModuleTest {
     @Test
@@ -645,6 +648,66 @@ class EbyteModuleTest {
     fun aPhoneRangeWithoutAHelloHashIsNotTheSessionAddress() {
         assertNull(phoneWalkAddress("AABB", emptyMap()))
         assertEquals("0011223344556677", phoneWalkAddress("AABB", mapOf("AABB" to "0011223344556677")))
+    }
+
+    @Test
+    fun aPhoneRangeWaitsForTheHelloHashAndIsStoredUnderIt() {
+        val early = PhoneHelloBook()
+        val range = HeldPhoneRange(1.5, 10.0, -2.0)
+        assertNull(early.takeHash("AABB", range))
+        assertTrue(early.noteHello("radio", "0011223344556677").isEmpty())
+        val released = early.noteSession("radio", "AABB")
+        assertEquals("0011223344556677", released.single().hello)
+        assertNotEquals("AABB", released.single().hello)
+        assertEquals("AABB", released.single().session)
+        assertEquals(1.5, released.single().ranges.single().distanceM!!, 0.0)
+        assertEquals(10.0, released.single().ranges.single().azimuthDeg!!, 0.0)
+        assertFalse(early.isWaiting("AABB"))
+        assertEquals("0011223344556677", early.takeHash("AABB", HeldPhoneRange(2.0, null, null)))
+
+        val late = PhoneHelloBook()
+        late.noteSession("radio", "CCDD")
+        assertNull(late.takeHash("CCDD", HeldPhoneRange(4.0, 1.0, 2.0)))
+        val afterHello = late.noteHello("radio", "aabbccddeeff0011")
+        assertEquals("aabbccddeeff0011", afterHello.single().hello)
+        assertEquals(4.0, afterHello.single().ranges.single().distanceM!!, 0.0)
+        assertNotEquals("CCDD", afterHello.single().hello)
+    }
+
+    @Test
+    fun helloAndRangeMeetUnderTheLockOnce() {
+        repeat(200) {
+            val book = PhoneHelloBook()
+            val range = HeldPhoneRange(1.0, null, null)
+            val start = CountDownLatch(1)
+            val done = CountDownLatch(2)
+            val taken = AtomicReference<String?>("unset")
+            val released = AtomicReference<List<ReleasedPhoneRanges>>()
+            val taker = Thread {
+                start.await()
+                taken.set(book.takeHash("EEFF", range))
+                done.countDown()
+            }
+            val hello = Thread {
+                start.await()
+                book.noteSession("radio", "EEFF")
+                released.set(book.noteHello("radio", "aabbccddeeff0011"))
+                done.countDown()
+            }
+            taker.start()
+            hello.start()
+            start.countDown()
+            assertTrue(done.await(2, TimeUnit.SECONDS))
+            val viaTake = taken.get()
+            val viaRelease = released.get()?.singleOrNull()?.hello
+            val hits = listOf(viaTake, viaRelease).count { it == "aabbccddeeff0011" }
+            assertEquals(1, hits)
+            assertNotEquals("EEFF", viaTake)
+            if (viaRelease != null) {
+                assertEquals("aabbccddeeff0011", viaRelease)
+                assertEquals(1.0, released.get()!!.single().ranges.single().distanceM!!, 0.0)
+            }
+        }
     }
 
     @Test

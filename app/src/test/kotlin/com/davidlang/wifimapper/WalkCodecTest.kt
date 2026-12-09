@@ -858,6 +858,47 @@ class WalkCodecTest {
     }
 
     @Test
+    fun stopFlushWritesTheWindowCompassAndEbyteRangesOnce() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            h.recorder.noteCompassOffset(100L, Math.PI)
+            h.recorder.noteCompassOffset(2_000L, 0.4)
+            h.recorder.addModuleRange(Clocks(1, 500L), parseModuleLine("P0,0400,900cm,1dB")!!)
+            h.recorder.addModuleRange(Clocks(1, 3_000L), parseModuleLine("P0,0200,125cm,1dB")!!)
+            h.recorder.addModuleRange(Clocks(1, 4_000L), parseModuleLine("P0,0300,250cm,1dB")!!)
+            h.recorder.stageScan(
+                Clocks(1, 5_000_000L),
+                listOf(BssidObs("aa:aa:aa:aa:aa:02", -40, 2412, 1L, ssid = "uwb0002")),
+                null,
+                requestedUs = 1_000L,
+            )
+            h.recorder.flushUwb()
+            assertEquals(0, h.recorder.finishScanWindow(null, 1.2, 0.5, listOf(ModuleReport("ebyte:0099", 9.0))))
+            val run = h.recorder.openRunId!!
+            h.recorder.close()
+            val scans = h.runs.readLines(run).map { RecordedLine.parse(it) }.filter { it.type == "scan" }
+            assertEquals(1, scans.size)
+            val scan = scans.single()
+            assertEquals(0.4, scan.compassHeadingRad!!, 1e-6)
+            assertEquals(0.0, scan.compassUncertaintyRad!!, 1e-9)
+            val heard = scan.bssids!!.filter { it.rangeUwb?.distanceM == 1.25 }
+            assertEquals(3, heard.size)
+            assertTrue(heard.all { it.rangeUwb!!.azimuthDeg == null })
+            assertTrue(heard.all { it.ssid == "uwb0002" })
+            val stray = scan.stray!!
+            assertEquals(1, stray.size)
+            assertEquals("ebyte", stray.single().source)
+            assertEquals(2.5, stray.single().distanceM, 0.0)
+            assertTrue(scan.bssids!!.none { it.ssid == "uwb0004" || it.ssid == "uwb0099" })
+            assertTrue(stray.none { it.distanceM == 9.0 })
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun aScanLargerThanTheOldSlotStillStoresRttAndTheClosedLocation() {
         val h = harness()
         try {
