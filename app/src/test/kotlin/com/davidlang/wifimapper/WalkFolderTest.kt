@@ -115,6 +115,34 @@ class WalkFolderTest {
     }
 
     @Test
+    fun resumeOfAnEmptyFileSaysMissing() {
+        val root = TestTemp.create("wifi-folder-empty")
+        try {
+            val runs = DirectoryRuns(File(root, "runs"))
+            val catalog = LevelCatalog(File(root, "levels.json"))
+            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder.nameZone = zone
+            val level = recorder.createLevel("Atrium")
+            assertTrue(recorder.start(level, RunInfo(venueName = "Lobby"), clocks))
+            val id = recorder.openRunId!!
+            assertNotNull(recorder.levelId)
+            recorder.close()
+            assertNotNull(recorder.levelId)
+            val named = runs.file(id)
+            assertTrue(named.isFile)
+            named.writeBytes(ByteArray(0))
+            val track = runs.trackFile(id)
+            if (track.isFile) track.writeBytes(ByteArray(0))
+            assertFalse(recorder.resume(id))
+            assertTrue(recorder.fileMissing)
+            assertNull(recorder.openRunId)
+            assertEquals(0L, named.length())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun sameMinuteAndSortOrder() {
         val root = TestTemp.create("wifi-folder-sort")
         try {

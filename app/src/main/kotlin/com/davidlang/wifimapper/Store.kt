@@ -721,6 +721,12 @@ class WalkRecorder(
         val opened = runs.open(run)
         val recorded = runs.readRecorded(run)
         val existing = if (recorded.isNotEmpty()) recorded else readWalk(opened.file, opened.trackFile)
+        if (existing.isEmpty()) {
+            opened.close()
+            runs.release(run)
+            fileMissing = true
+            return false
+        }
         if (levelId == null) {
             levelId = existing.lastOrNull { it.type == "level" }?.level
         }

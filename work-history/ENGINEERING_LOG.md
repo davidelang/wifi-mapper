@@ -912,3 +912,8 @@
 - Approved plan: sandbox/plans/walk-folder-files-20261209-0016-plan.md
 - Work: walks and venue files stay in the granted folder; remove share, import, export, and private-walk migration; Continue reopens the file open in this session
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - Continue notices a missing walk file
+
+- Review fix for sandbox/plans/walk-folder-files-20261209-0016-plan.md: the design doc's compare paragraph no longer describes venue import or `filesDir/venue/`. A cached folder child is rechecked by name, and Continue says the file is missing when that file has no records instead of resuming on a leftover level.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

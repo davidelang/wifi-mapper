@@ -113,6 +113,8 @@ class SafFolder(
 ) : FolderIo {
     private class Child(val uri: Uri, val directory: Boolean)
 
+    private class FolderSnap(val children: Map<String, Child>, val fresh: Boolean)
+
     private val resolver get() = context.contentResolver
     private val childLock = Any()
     private var cached: LinkedHashMap<String, Child>? = null
@@ -121,10 +123,15 @@ class SafFolder(
 
     override fun file(name: String): File = File(display, name)
 
-    override fun exists(name: String): Boolean = snapshot(reload = false)[name] != null
+    override fun exists(name: String): Boolean {
+        val snap = snapshot(reload = false)
+        val child = snap.children[name] ?: return false
+        if (snap.fresh) return true
+        return nameStillThere(name, child.uri)
+    }
 
     override fun list(suffix: String): List<String> {
-        val loaded = snapshot(reload = true)
+        val loaded = snapshot(reload = true).children
         val out = ArrayList<String>()
         for ((name, child) in loaded) {
             if (child.directory || name.endsWith(".tmp")) continue
@@ -236,15 +243,45 @@ class SafFolder(
         }
     }
 
-    private fun childUri(name: String): Uri? = snapshot(reload = false)[name]?.uri
+    private fun childUri(name: String): Uri? = snapshot(reload = false).children[name]?.uri
 
-    private fun snapshot(reload: Boolean): Map<String, Child> {
+    private fun nameStillThere(name: String, uri: Uri): Boolean {
+        val found = try {
+            resolver.query(
+                uri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use false
+                val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                if (nameCol < 0) return@use true
+                val current = cursor.getString(nameCol)
+                current == null || current == name
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
+        if (!found) {
+            synchronized(childLock) {
+                if (cached?.get(name)?.uri == uri) cached?.remove(name)
+            }
+        }
+        return found
+    }
+
+    private fun snapshot(reload: Boolean): FolderSnap {
         synchronized(childLock) {
             if (reload) cached = null
-            cached?.let { return LinkedHashMap(it) }
+            val held = cached
+            if (held != null) return FolderSnap(LinkedHashMap(held), fresh = false)
             val loaded = queryChildren()
             cached = loaded
-            return LinkedHashMap(loaded)
+            return FolderSnap(LinkedHashMap(loaded), fresh = true)
         }
     }
 
@@ -279,7 +316,7 @@ class SafFolder(
     }
 
     private fun ensure(name: String, mime: String): Uri? {
-        snapshot(reload = false)[name]?.let { return it.uri }
+        snapshot(reload = false).children[name]?.let { return it.uri }
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, parentId)
         val created = try {
             DocumentsContract.createDocument(resolver, parent, mime, name)
