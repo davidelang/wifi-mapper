@@ -673,6 +673,7 @@ class EbyteModuleTest {
             recorder.armUwbProbes(setOf(hello, other), 4_000_000_000L)
             assertTrue(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
             assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
+            recorder.addUwb(Clocks(4, 4_000_000L), UwbSighting(address = other, distanceM = 5.0))
             recorder.armUwbProbes(setOf(other), 5_000_000_000L)
             assertEquals(4, recorder.lastAnchorOffer.size)
             assertFalse(offerHas(recorder.lastAnchorOffer, 4.0, 0.0, 3.0))
