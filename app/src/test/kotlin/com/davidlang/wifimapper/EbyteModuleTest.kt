@@ -1752,7 +1752,7 @@ class EbyteModuleTest {
         line.ranging(listOf("0022"))
         assertEquals(moduleRangingText(listOf("0022")), line.text())
         line.addFailure(moduleRestoreAgedMessage())
-        line.fail(moduleMismatchMessage())
+        line.addFailure(moduleMismatchMessage())
         line.ranging(listOf("0022"))
         assertEquals(
             moduleRestoreAgedMessage() + "\n" + moduleRangingText(listOf("0022")),
