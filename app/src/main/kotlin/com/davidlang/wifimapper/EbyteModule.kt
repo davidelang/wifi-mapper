@@ -292,6 +292,8 @@ internal class ModuleLineState {
     private var plugAsked = false
     private var targets: List<String> = emptyList()
     private var failure: String? = null
+    /** The latest configure sentence. A new one replaces it. Other warnings stay. */
+    private var configureNotice: String? = null
     private var skipped = false
     private var needsRestore = false
 
@@ -305,7 +307,10 @@ internal class ModuleLineState {
         plugAsked = true
         targets = emptyList()
         skipped = unknownAlready && prompt != PlugPrompt.OPEN_FAILED
-        if (prompt == PlugPrompt.OPEN_FAILED) failure = null
+        if (prompt == PlugPrompt.OPEN_FAILED) {
+            failure = null
+            configureNotice = null
+        }
         generation += 1
     }
 
@@ -327,6 +332,7 @@ internal class ModuleLineState {
         this.targets = targets.toList()
         skipped = false
         retainFailure(moduleRestoreAgedMessage())
+        configureNotice = null
         generation += 1
     }
 
@@ -344,9 +350,24 @@ internal class ModuleLineState {
         generation += 1
     }
 
+    /**
+     * Reports [text]. A configure sentence replaces the previous configure sentence.
+     * A warning that is still true stays, including an aged restore record and a
+     * no-anchor sentence, until that condition clears or the user dismisses it.
+     */
     fun fail(text: String) = synchronized(lock) {
-        failure = text
-        generation += 1
+        val before = failure
+        if (!stickyFailure(text)) {
+            val previous = configureNotice
+            if (previous != null && previous != text) clearSentence(previous)
+            configureNotice = text
+        }
+        when {
+            failure.isNullOrEmpty() -> failure = text
+            failure == text || failure!!.split("\n").contains(text) -> Unit
+            else -> failure = failure + "\n" + text
+        }
+        if (failure != before) generation += 1
     }
 
     fun addFailure(text: String) = synchronized(lock) {
@@ -377,6 +398,7 @@ internal class ModuleLineState {
     fun dismiss(): Boolean = synchronized(lock) {
         if (failure != null) {
             failure = null
+            configureNotice = null
             generation += 1
             return@synchronized true
         }
@@ -405,7 +427,14 @@ internal class ModuleLineState {
         failure = parts.joinToString("\n").ifBlank { null }
     }
 
+    /** An aged restore record, a no-anchor sentence, and a failed handshake stay across [fail]. */
+    private fun stickyFailure(text: String): Boolean =
+        text == moduleRestoreAgedMessage() ||
+            text == moduleNoAnchorMessage() ||
+            text == moduleHandshakeFailedMessage()
+
     private fun clearSentence(sentence: String) {
+        if (configureNotice == sentence) configureNotice = null
         val current = failure ?: return
         if (current == sentence) {
             failure = null
@@ -1258,7 +1287,8 @@ internal data class ConfigureDisplay(
 
 /**
  * A configure whose reset finished is not still ranging the previous targets.
- * A null read-back adds no failure. A real reason stays on the line.
+ * A null read-back adds no failure. A real reason stays on the line
+ * beside a warning that is still true.
  * A configure that did not reset leaves the previous ranging line and watch.
  */
 internal fun applyConfigureDisplay(

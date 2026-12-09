@@ -1765,6 +1765,70 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun aStillTrueWarningStaysAcrossNoAnchorAndARefusedConfigure() {
+        val aged = moduleRestoreAgedMessage()
+        val anchor = moduleNoAnchorMessage()
+        val none = moduleNoneMessage()
+        val version = moduleVersionMessage("7530-0-10")
+        val mismatch = moduleMismatchMessage()
+        val ranging = moduleRangingText(listOf("0022"))
+        val line = ModuleLineState()
+        line.addFailure(aged)
+        line.ranging(listOf("0022"))
+        line.fail(anchor)
+        assertEquals("$aged\n$anchor\n$ranging", line.text())
+
+        val refused = ConfigureResult(
+            ok = false,
+            refused = true,
+            reason = WalkRefuse.NONE,
+            label = "none",
+        )
+        applyConfigureDisplay(line, refused, nowMs = 1_000L)
+        assertEquals("$aged\n$anchor\n$none\n$ranging", line.text())
+
+        line.fail(version)
+        assertEquals("$aged\n$anchor\n$version\n$ranging", line.text())
+        assertFalse(line.text().contains(none))
+
+        val differ = ConfigureResult(
+            ok = false,
+            refused = false,
+            readBack = StoredModule(ModuleRole.BASE, List(5) { "0002" }, 5, 80, "0001"),
+            readBackReason = READ_BACK_DIFFER,
+            resetDone = true,
+            label = "mismatch",
+            anchors = listOf("0033"),
+        )
+        applyConfigureDisplay(line, differ, nowMs = 2_000L)
+        assertEquals("$aged\n$mismatch\n${moduleOpenedText()}", line.text())
+        assertFalse(line.text().contains(anchor))
+        assertFalse(line.text().contains(version))
+        assertFalse(line.text().contains("uwb0022"))
+
+        val written = ConfigureResult(
+            ok = true,
+            refused = false,
+            label = "written",
+            anchors = listOf("0033"),
+        )
+        applyConfigureDisplay(line, written, nowMs = 3_000L)
+        val next = moduleRangingText(listOf("0033"))
+        assertEquals("$aged\n$next", line.text())
+        assertFalse(line.text().contains(mismatch))
+        line.fail(anchor)
+        assertEquals("$aged\n$anchor\n$next", line.text())
+        assertTrue(line.dismiss())
+        assertEquals(next, line.text())
+        assertFalse(line.text().contains(aged))
+
+        val handshake = ModuleLineState()
+        handshake.addFailure(aged)
+        handshake.fail(moduleHandshakeFailedMessage())
+        assertEquals("$aged\n${moduleHandshakeFailedMessage()}", handshake.text())
+    }
+
+    @Test
     fun aFinishedResetLeavesTheOldTargetsAndDropsTheAnchorWatch() {
         val line = ModuleLineState()
         line.opened()

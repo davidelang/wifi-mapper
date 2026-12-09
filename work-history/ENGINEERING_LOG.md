@@ -922,3 +922,8 @@
 
 - Approved plan: sandbox/plans/radio-roles-20261209-0016-plan.md
 - Phone UWB answers while the app is in the foreground and probes during a walk. An Ebyte module is a tag with no walk and a base during a walk.
+
+## 2026-12-09 - Module line keeps a still-true warning
+
+- Review fix for sandbox/plans/radio-roles-20261209-0016-plan.md: a module-line failure that is still true, including an aged restore record, stays when no-anchor is reported and when a configure is refused. A new configure sentence replaces only the previous configure sentence.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
