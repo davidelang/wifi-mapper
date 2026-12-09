@@ -656,7 +656,7 @@ internal fun rangedUwb(venue: VenueMap, address: String?): Pair<Double, Double>?
     }
     if (radio != null) return radio.x to radio.y
     val entry = venue.entries.firstOrNull { row ->
-        row.kind != "planned" && row.uwb.equals(id, true) && row.x.isFinite() && row.y.isFinite()
+        row.isCurrent() && row.kind != "planned" && row.uwb.equals(id, true) && row.x.isFinite() && row.y.isFinite()
     } ?: return null
     return entry.x to entry.y
 }

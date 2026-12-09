@@ -100,6 +100,8 @@ class LevelMapActivity : Activity() {
     private var groupSsidKey = ""
     private lateinit var buildingSsidPick: Spinner
     private lateinit var buildingBox: CheckBox
+    private lateinit var marksNote: TextView
+    private lateinit var restoreRowButton: Button
     private lateinit var venuePick: Spinner
     private lateinit var venueKnown: TextView
     private var buildingBind = false
@@ -123,14 +125,18 @@ class LevelMapActivity : Activity() {
         map = findViewById(R.id.level_map)
         otherMap = findViewById(R.id.level_map_other)
         otherMap.follow = false
-        otherMap.onSample = { detail.text = formatSample(it) }
+        otherMap.onSample = {
+            detail.text = formatSample(it, WalkSettings.hiddenSsids(this), WalkSettings.hiddenBssids(this))
+        }
         levelTitle = findViewById(R.id.level_title)
         levelPick = findViewById(R.id.level_pick)
         levelPick.styleSpinnerBox()
         legend = findViewById(R.id.legend)
         detail = findViewById(R.id.detail)
         map.follow = false
-        map.onSample = { detail.text = formatSample(it) }
+        map.onSample = {
+            detail.text = formatSample(it, WalkSettings.hiddenSsids(this), WalkSettings.hiddenBssids(this))
+        }
         map.onEstimate = { detail.text = formatEstimate(it, walkRunId()) }
         otherMap.onEstimate = { detail.text = formatEstimate(it, walkRunId()) }
         map.onLayerNudge = { nudge ->
@@ -347,9 +353,9 @@ class LevelMapActivity : Activity() {
         val hiddenBssids = WalkSettings.hiddenBssids(this)
         val heard = if (mapHandle != 0L) {
             val poses = com.davidlang.walkformat.Engine.mapPoses(mapHandle, -1)
-            if (poses == null) heardChoices(lines, hiddenSsids, hiddenBssids) else heardFromPoses(decodeMappedPoses(poses), hiddenSsids, hiddenBssids)
+            if (poses == null) heardChoices(lines, emptySet(), emptySet()) else heardFromPoses(decodeMappedPoses(poses), emptySet(), emptySet())
         } else {
-            heardChoices(lines, hiddenSsids, hiddenBssids)
+            heardChoices(lines, emptySet(), emptySet())
         }
         showFilterSections(
             this,
@@ -360,6 +366,7 @@ class LevelMapActivity : Activity() {
             WalkSettings.walkSpacingM(this),
             hiddenSsids,
             hiddenBssids,
+            onHide = { if (ready) render() },
         ) { next ->
             walkFilter = next
             WalkSettings.setLiveContentionTint(this, next.contention)
@@ -534,9 +541,10 @@ class LevelMapActivity : Activity() {
     }
 
     private fun query(): MapQuery {
+        val (hiddenSsids, hiddenBssids) = WalkSettings.hiddenForDisplay(this)
         return walkFilter.toMapQuery(
-            WalkSettings.hiddenSsids(this),
-            WalkSettings.hiddenBssids(this),
+            hiddenSsids,
+            hiddenBssids,
             span,
             mapLines(),
             WalkSettings.walkSpacingM(this),
@@ -740,7 +748,12 @@ class LevelMapActivity : Activity() {
             persistMarks()
         }
         parent.addView(buildingBox)
+        marksNote = caption("")
+        parent.addView(marksNote)
         parent.addView(button(S("Save building radios")) { saveBuilding() }.apply { stylePrimary() })
+        restoreRowButton = button(S("Restore a replaced row")) { chooseRestore() }
+        restoreRowButton.visibility = View.GONE
+        parent.addView(restoreRowButton)
         parent.addView(button(S("Re-solve with current settings")) { resolveWithCurrentSettings() })
         parent.addView(button(S("Save placement")) { saveOpenedPlacement() }.apply { stylePrimary() })
         setGesture(map.gesture)
@@ -973,13 +986,14 @@ class LevelMapActivity : Activity() {
         } else {
             scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
         }
+        val placed = filters.copy(hiddenSsids = emptySet(), hiddenBssids = emptySet())
         return ssidGroupFit(
             lines,
             movingLines,
             level,
             movingLevel,
-            filters,
-            filters.copy(fromUtcMs = null, toUtcMs = null),
+            placed,
+            placed.copy(fromUtcMs = null, toUtcMs = null),
             ssidRoles,
             if (onThisLevel) similarity else Similarity.IDENTITY,
             locked,
@@ -994,11 +1008,9 @@ class LevelMapActivity : Activity() {
 
     private fun syncGroupSsids() {
         if (!this::groupSsidPick.isInitialized) return
-        val hiddenSsids = WalkSettings.hiddenSsids(this)
-        val hiddenBssids = WalkSettings.hiddenBssids(this)
         val names = LinkedHashSet<String>()
-        names.addAll(heardChoices(lines, hiddenSsids, hiddenBssids).ssids)
-        if (movingLines.isNotEmpty()) names.addAll(heardChoices(movingLines, hiddenSsids, hiddenBssids).ssids)
+        names.addAll(heardChoices(lines, emptySet(), emptySet()).ssids)
+        if (movingLines.isNotEmpty()) names.addAll(heardChoices(movingLines, emptySet(), emptySet()).ssids)
         val list = names.toList()
         val key = list.joinToString("\u0000")
         if (key == groupSsidKey) return
@@ -1384,8 +1396,6 @@ class LevelMapActivity : Activity() {
             mode = ShowMode.STRONGEST,
             fromUtcMs = filters.fromUtcMs,
             toUtcMs = filters.toUtcMs,
-            hiddenSsids = filters.hiddenSsids,
-            hiddenBssids = filters.hiddenBssids,
         )
     }
 
@@ -1649,6 +1659,7 @@ class LevelMapActivity : Activity() {
         }
         venueMissing = missing
         showVenueDuplicate(map, missing)
+        refreshVenueChrome()
         if (selectedStretch == null) {
             similarity = venueSimByLevel[level] ?: Similarity.IDENTITY
             if (this::moveEast.isInitialized) writeMoveFields()
@@ -1660,6 +1671,25 @@ class LevelMapActivity : Activity() {
         val row = venueRows.getOrNull(venuePick.selectedItemPosition)
         val doc = (row as? VenueRow.File)?.doc
         if (doc?.id == venuePickId) return
+        if (unsavedVenue()) {
+            warnUnsaved(
+                onSave = {
+                    saveBuilding { wrote ->
+                        if (wrote) commitVenuePick(level, doc) else revertVenueSpinner()
+                    }
+                },
+                onDiscard = {
+                    dropUnsaved()
+                    commitVenuePick(level, doc)
+                },
+                onCancel = { revertVenueSpinner() },
+            )
+            return
+        }
+        commitVenuePick(level, doc)
+    }
+
+    private fun commitVenuePick(level: String, doc: VenueDoc?) {
         venueMissing = false
         venuePickId = doc?.id
         val map = doc?.map ?: VenueMap.empty()
@@ -1669,9 +1699,108 @@ class LevelMapActivity : Activity() {
         buildingSsidKey = ""
         venueSimByLevel.remove(level)
         if (selectedStretch == null) similarity = Similarity.IDENTITY
+        if (this::venuePick.isInitialized) {
+            val index = if (doc == null) {
+                venueRows.indexOfFirst { it is VenueRow.None }
+            } else {
+                venueRows.indexOfFirst { it is VenueRow.File && it.doc.id == doc.id }
+            }
+            if (index >= 0) {
+                venueBind = true
+                venuePick.setSelection(index)
+                venueBind = false
+            }
+        }
         venueKnown.text = unplacedVenueNote(map.radios)
         showVenueDuplicate(map, false)
+        refreshVenueChrome()
         render()
+    }
+
+    private fun revertVenueSpinner() {
+        if (!this::venuePick.isInitialized) return
+        val index = venueRows.indexOfFirst { it is VenueRow.File && it.doc.id == venuePickId }
+            .let { found -> if (found >= 0) found else venueRows.indexOfFirst { it is VenueRow.None } }
+        venueBind = true
+        if (index >= 0) venuePick.setSelection(index)
+        venueBind = false
+    }
+
+    override fun onBackPressed() {
+        if (!unsavedVenue()) {
+            super.onBackPressed()
+            return
+        }
+        warnUnsaved(
+            onSave = {
+                saveBuilding { wrote ->
+                    if (wrote) onBackPressed()
+                }
+            },
+            onDiscard = {
+                dropUnsaved()
+                onBackPressed()
+            },
+            onCancel = {},
+        )
+    }
+
+    private fun warnUnsaved(onSave: () -> Unit, onDiscard: () -> Unit, onCancel: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setMessage(S("Building marks are not saved."))
+            .setPositiveButton(S("Save")) { _, _ -> onSave() }
+            .setNeutralButton(S("Discard")) { _, _ -> onDiscard() }
+            .setNegativeButton(S("Cancel")) { _, _ -> onCancel() }
+            .show()
+    }
+
+    private fun storedVenueMap(): VenueMap = selectedVenueDoc()?.map ?: VenueMap.empty()
+
+    private fun unsavedVenue(): Boolean {
+        if (markedSsids != storedVenueMap().ssids.toSet()) return true
+        val level = selectedLevel() ?: return false
+        val open = venueByLevel[level] ?: return false
+        return open.entries != storedVenueMap().entries
+    }
+
+    private fun dropUnsaved() {
+        val level = selectedLevel() ?: return
+        val map = storedVenueMap()
+        venueByLevel[level] = map
+        markedSsids.clear()
+        markedSsids.addAll(map.ssids)
+        buildingSsidKey = ""
+        refreshVenueChrome()
+        syncBuildingBox()
+    }
+
+    private fun refreshVenueChrome() {
+        if (this::marksNote.isInitialized) {
+            marksNote.text = if (unsavedVenue()) S("Building marks are not saved.") else ""
+        }
+        if (!this::restoreRowButton.isInitialized) return
+        val level = selectedLevel()
+        val any = level?.let { venueByLevel[it] }?.entries?.any { !it.isCurrent() } == true
+        restoreRowButton.visibility = if (any) View.VISIBLE else View.GONE
+    }
+
+    private fun chooseRestore() {
+        val level = selectedLevel() ?: return
+        val map = venueByLevel[level] ?: return
+        val rows = map.entries.filter { !it.isCurrent() }
+        if (rows.isEmpty()) return
+        val labels = rows.map { venueEntryLabel(it) }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(S("Restore a replaced row"))
+            .setItems(labels) { _, which ->
+                val id = rows[which].id
+                val next = map.entries.map { if (it.id == id) restoreVenueEntry(it) else it }
+                venueByLevel[level] = map.copy(entries = next)
+                refreshVenueChrome()
+                render()
+            }
+            .setNegativeButton(S("Cancel"), null)
+            .show()
     }
 
     private fun venueNoticeShowing(): Boolean =
@@ -1694,19 +1823,18 @@ class LevelMapActivity : Activity() {
     }
 
     private fun persistMarks() {
-        if (!needRecordingFolder(this)) return
-        val level = selectedLevel() ?: return
-        val doc = selectedVenueDoc() ?: return
-        val current = venueByLevel[level] ?: doc.map
-        val next = current.copy(ssids = markedSsids.toList())
-        if (!writeVenue(doc, next) && this::residualView.isInitialized) {
-            residualView.text = S("Could not save the building radios.")
-        }
+        refreshVenueChrome()
     }
 
-    private fun saveBuilding() {
-        if (!needRecordingFolder(this)) return
-        val level = selectedLevel() ?: return
+    private fun saveBuilding(after: ((Boolean) -> Unit)? = null) {
+        if (!needRecordingFolder(this)) {
+            after?.invoke(false)
+            return
+        }
+        val level = selectedLevel() ?: run {
+            after?.invoke(false)
+            return
+        }
         val saveQuery = MapQuery(mode = ShowMode.STRONGEST)
         val (plain, _) = openWalk(level, saveQuery, false, CONTENTION_FLOOR_DBM, CONTENTION_MARGIN_DB)
         val place = WalkSettings.placeSettings(this)
@@ -1723,36 +1851,75 @@ class LevelMapActivity : Activity() {
             unknownZM = place.unknownZM,
         )
         val doc = selectedVenueDoc()
-        val existing = doc?.map ?: VenueMap.empty()
+        val fileMap = doc?.map ?: VenueMap.empty()
+        val openEntries = if (doc != null) venueByLevel[level]?.entries ?: fileMap.entries else fileMap.entries
+        val existing = fileMap.copy(entries = openEntries)
         val kept = mergeVenueFloors(
             existing,
             keepUnplacedAnchors(keepUnplacedRadios(venueWithKeptBle(built.map, existing), existing), existing),
             level,
             WalkConstants.DISPLAY_MERGE_M,
         )
-        val wrote = if (doc == null) {
-            try {
-                val created = VenueFiles.create(
-                    venueDir(),
-                    level,
-                    S("Saved"),
-                    "saved",
-                    System.currentTimeMillis(),
-                    UUID.randomUUID().toString(),
-                    kept,
-                )
-                rememberVenue(created)
-                true
-            } catch (_: Exception) {
-                false
-            }
-        } else {
-            writeVenue(doc, kept)
+        if (doc == null) {
+            val wrote = createVenueFile(level, S("Saved"), kept)
+            finishVenueSave(wrote, kept, built)
+            after?.invoke(wrote)
+            return
         }
+        val edits = venueEdits(fileMap.entries, kept.entries)
+        if (edits.isEmpty()) {
+            val wrote = writeVenue(doc, kept)
+            finishVenueSave(wrote, kept, built)
+            after?.invoke(wrote)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(S("Save building radios"))
+            .setMessage(edits.joinToString("\n") { venueEditLine(it) })
+            .setPositiveButton(S("Save")) { _, _ ->
+                val wrote = writeVenue(doc, kept)
+                finishVenueSave(wrote, kept, built)
+                after?.invoke(wrote)
+            }
+            .setNeutralButton(S("Save as new version")) { _, _ ->
+                val wrote = createVenueFile(level, versionName(doc), kept)
+                finishVenueSave(wrote, kept, built)
+                after?.invoke(wrote)
+            }
+            .setNegativeButton(S("Cancel")) { _, _ -> after?.invoke(false) }
+            .show()
+    }
+
+    private fun versionName(doc: VenueDoc): String {
+        val base = doc.name.ifEmpty { S("Saved") }
+        return S("%1\$s, new version", base)
+    }
+
+    private fun createVenueFile(level: String, name: String, map: VenueMap): Boolean {
+        return try {
+            val created = VenueFiles.create(
+                venueDir(),
+                level,
+                name,
+                "saved",
+                System.currentTimeMillis(),
+                UUID.randomUUID().toString(),
+                map,
+            )
+            rememberVenue(created)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun finishVenueSave(wrote: Boolean, kept: VenueMap, built: VenueBuilt) {
+        if (!this::residualView.isInitialized) return
         if (!wrote) {
             residualView.text = S("Could not save the building radios.")
             return
         }
+        refreshVenueChrome()
         residualView.text = when {
             kept.duplicate || sameKindDuplicate(kept.entries) -> venueDuplicateNotice()
             built.omitted.isEmpty() -> S("Saved for this level.")
@@ -1776,6 +1943,7 @@ class LevelMapActivity : Activity() {
         venueRows = venueMapRows(venueDocs)
         venuePickId = saved.id
         venueByLevel[saved.level] = saved.map
+        refreshVenueChrome()
         if (this::venueKnown.isInitialized) venueKnown.text = unplacedVenueNote(saved.map.radios)
         if (!this::venuePick.isInitialized) return
         val labels = ArrayList(venueRows.map { venueRowLabel(it) })
@@ -1891,14 +2059,13 @@ class LevelMapActivity : Activity() {
     private fun syncBuildingSsids() {
         if (!this::buildingSsidPick.isInitialized) return
         val level = selectedLevel() ?: return
-        val hidden = WalkSettings.hiddenSsids(this)
         val names = LinkedHashSet<String>()
         for (ssid in markedSsids) if (ssid.isNotEmpty()) names += ssid
         for (line in lines) {
             if (line.level != level) continue
             for (obs in line.bssids.orEmpty()) {
                 val ssid = obs.ssid ?: continue
-                if (ssid.isEmpty() || ssid in hidden) continue
+                if (ssid.isEmpty()) continue
                 names += ssid
             }
         }
@@ -1906,6 +2073,7 @@ class LevelMapActivity : Activity() {
         val key = level + "\u0000" + list.joinToString("\u0000")
         if (key == buildingSsidKey) {
             syncBuildingBox()
+            refreshVenueChrome()
             return
         }
         buildingSsidKey = key
@@ -1916,6 +2084,7 @@ class LevelMapActivity : Activity() {
         if (keep >= 0) buildingSsidPick.setSelection(keep)
         buildingBind = false
         syncBuildingBox()
+        refreshVenueChrome()
     }
 
     private fun syncBuildingBox() {

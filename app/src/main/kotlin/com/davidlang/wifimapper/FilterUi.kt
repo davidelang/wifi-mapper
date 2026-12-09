@@ -70,6 +70,7 @@ fun showFilterSections(
     spacingM: Double,
     hiddenSsids: Set<String>,
     hiddenBssids: Set<String>,
+    onHide: () -> Unit = {},
     onApply: (WalkFilter) -> Unit,
 ) {
     val pad = (16 * activity.resources.displayMetrics.density).toInt()
@@ -86,6 +87,14 @@ fun showFilterSections(
             .setView(layout)
             .setNegativeButton(S("Close"), null)
             .create()
+        val hide = CheckBox(activity)
+        hide.text = S("Hide radios on the map")
+        hide.isChecked = WalkSettings.hideOnMap(activity)
+        hide.setOnCheckedChangeListener { _, checked ->
+            WalkSettings.setHideOnMap(activity, checked)
+            onHide()
+        }
+        layout.addView(hide)
         layout.addView(sectionButton(activity, S("Signal")) {
             dialog.dismiss()
             openSignal(activity, heard, filter, lines, spacingM, hiddenSsids, hiddenBssids, onApply) { openList() }
@@ -115,7 +124,10 @@ private fun openSignal(
     onBack: () -> Unit,
 ) {
     val layout = paddedColumn(activity)
-    val catalog = apCatalog(lines, hiddenSsids, hiddenBssids, spacingM)
+    val applyHide = WalkSettings.hideOnMap(activity)
+    val catalogSsids = if (applyHide) hiddenSsids else emptySet()
+    val catalogBssids = if (applyHide) hiddenBssids else emptySet()
+    val catalog = apCatalog(lines, catalogSsids, catalogBssids, spacingM)
     val names = LinkedHashSet<String>()
     names.addAll(heard.ssids)
     names.addAll(filter.ssids)
@@ -123,7 +135,9 @@ private fun openSignal(
     addPicker(activity, layout, S("SSID"), ssidBoxes)
     for (name in names) {
         if (name.isBlank()) continue
-        ssidBoxes += check(activity, layout, name, name, name in filter.ssids)
+        val hidden = name in hiddenSsids
+        if (applyHide && hidden && name !in filter.ssids) continue
+        ssidBoxes += check(activity, layout, hiddenLabel(name, hidden), name, name in filter.ssids)
     }
     val apBoxes = ArrayList<CheckBox>()
     addPicker(activity, layout, S("AP"), apBoxes)
@@ -132,7 +146,8 @@ private fun openSignal(
         val rep = firm.radios.firstOrNull { !it.ssid.isNullOrEmpty() } ?: firm.radios.firstOrNull()
         val base = if (rep == null) firm.key else radioLabel(rep)
         val title = if (firm.radios.size > 1) S("%1\$s (%2\$d radios)", base, firm.radios.size) else base
-        apBoxes += check(activity, layout, title, id, id in filter.aps)
+        val repHidden = rep != null && radioHidden(rep, hiddenSsids, hiddenBssids)
+        apBoxes += check(activity, layout, hiddenLabel(title, repHidden), id, id in filter.aps)
         if (firm.radios.isEmpty()) continue
         val children = LinearLayout(activity)
         children.orientation = LinearLayout.VERTICAL
@@ -142,8 +157,10 @@ private fun openSignal(
             val mac = realMac(radio.bssid) ?: continue
             val childId = radioPickId(mac)
             val picked = childId in filter.aps
+            val hidden = radioHidden(radio, hiddenSsids, hiddenBssids)
+            if (applyHide && hidden && !picked) continue
             if (picked) anyChild = true
-            val box = check(activity, children, radioLabel(radio), childId, picked)
+            val box = check(activity, children, hiddenLabel(radioLabel(radio), hidden), childId, picked)
             childBoxes += box
             apBoxes += box
         }
@@ -194,6 +211,16 @@ private fun openSignal(
             bands = checkedTags(bandBoxes),
         ))
     }
+}
+
+private fun hiddenLabel(label: String, hidden: Boolean): String {
+    if (!hidden) return label
+    return S("%1\$s, hidden", label)
+}
+
+private fun radioHidden(radio: HeardRadio, hiddenSsids: Set<String>, hiddenBssids: Set<String>): Boolean {
+    if (radio.ssid != null && radio.ssid in hiddenSsids) return true
+    return hiddenBssids.any { it.equals(radio.bssid, ignoreCase = true) }
 }
 
 private fun firmText(firm: FirmAp?): String {

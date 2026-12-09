@@ -48,6 +48,8 @@ data class VenueEntry(
     val accuracyM: Double? = null,
     val observations: List<VenueObservation> = emptyList(),
     val otherFloor: Boolean = false,
+    val supersededBy: String = "",
+    val supersededMs: Long = 0L,
 )
 
 data class VenueFold(val entries: List<VenueEntry>, val duplicate: Boolean)
@@ -91,9 +93,18 @@ fun venueMatchKey(entry: VenueEntry): String {
     return "id:" + entry.id
 }
 
+fun VenueEntry.isCurrent(): Boolean = supersededBy.isEmpty()
+
+/** Clears the replacement mark. The row is drawn and used again. */
+fun restoreVenueEntry(entry: VenueEntry): VenueEntry {
+    if (entry.isCurrent() && entry.supersededMs == 0L) return entry
+    return entry.copy(supersededBy = "", supersededMs = 0L)
+}
+
 fun sameKindDuplicate(entries: List<VenueEntry>): Boolean {
     val seen = HashSet<String>()
     for (entry in entries) {
+        if (!entry.isCurrent()) continue
         val key = entry.kind + "\u0000" + venueMatchKey(entry)
         if (!seen.add(key)) return true
     }
@@ -166,11 +177,12 @@ private fun firmMacs(entry: VenueEntry): Set<String> {
  * Two entries that share a BSSID are left as they are.
  * After the update, [venueMatchKey] matches the incoming key.
  */
-private fun alignFirmEntries(entries: List<VenueEntry>, incoming: VenueEntry): List<VenueEntry>? {
+private fun alignFirmEntries(entries: List<VenueEntry>, incoming: VenueEntry, nowMs: Long): List<VenueEntry>? {
     val want = firmMacs(incoming)
     if (want.isEmpty()) return null
     val groups = LinkedHashMap<Set<String>, MutableList<Int>>()
     entries.forEachIndexed { index, entry ->
+        if (!entry.isCurrent()) return@forEachIndexed
         val set = firmMacs(entry)
         if (set.isEmpty() || !want.containsAll(set)) return@forEachIndexed
         groups.getOrPut(set) { ArrayList() }.add(index)
@@ -182,7 +194,7 @@ private fun alignFirmEntries(entries: List<VenueEntry>, incoming: VenueEntry): L
     if (maxima.isEmpty()) return null
     if (maxima.size > 1) {
         if (!disjointFirmSets(maxima)) return null
-        return collapseDisjointFirmEntries(entries, groups, maxima, incoming)
+        return collapseDisjointFirmEntries(entries, groups, maxima, incoming, nowMs)
     }
     val indexes = groups.getValue(maxima[0]).toSet()
     val key = venueMatchKey(incoming)
@@ -205,54 +217,97 @@ private fun disjointFirmSets(sets: List<Set<String>>): Boolean {
 
 /**
  * Separate stored radios that this firm set now joins.
- * One entry keeps the sightings. The other stored radios are removed.
+ * One entry keeps the sightings. Each other joined row stays, marked superseded.
+ * A surveyed pin is not marked in favor of an estimated or planned row.
+ * Rows farther apart than [PIN_AGREE_M], or on a different map, are not joined.
  */
 private fun collapseDisjointFirmEntries(
     entries: List<VenueEntry>,
     groups: Map<Set<String>, MutableList<Int>>,
     maxima: List<Set<String>>,
     incoming: VenueEntry,
+    nowMs: Long,
 ): List<VenueEntry>? {
     val bssid = realMac(incoming.bssid) ?: return null
-    val indexes = maxima.flatMap { groups.getValue(it) }
-    if (indexes.isEmpty()) return null
-    val keep = indexes.minWith(compareBy<Int> { entries[it].sigmaH }.thenBy { it })
-    val kept = entries[keep]
+    val indexes = maxima.flatMap { groups.getValue(it) }.filter { entries[it].isCurrent() }
+    if (indexes.size < 2) return null
+    val byMap = indexes.groupBy { entries[it].mapId }
+    var chosen: List<Int>? = null
+    for ((mapId, group) in byMap) {
+        if (incoming.mapId.isNotEmpty() && mapId != incoming.mapId) continue
+        if (group.size < 2) continue
+        chosen = group
+        break
+    }
+    val candidates = chosen ?: return null
+    val keep = candidates.minWith(compareBy<Int> { entries[it].sigmaH }.thenBy { it })
+    val keeper = entries[keep]
+    val join = candidates.filter { index ->
+        if (index == keep) return@filter true
+        val row = entries[index]
+        if (hypot(row.x - keeper.x, row.y - keeper.y) > PIN_AGREE_M) return@filter false
+        if (row.kind == "surveyed" && !replacesSurveyed(keeper.kind, incoming.kind)) return@filter false
+        true
+    }
+    if (join.size < 2) return null
     val observations = ArrayList<VenueObservation>()
-    observations += kept.observations
+    observations += keeper.observations
     val ssids = ArrayList<String>()
-    for (name in kept.ssids) if (name !in ssids) ssids += name
-    for (index in indexes) {
+    for (name in keeper.ssids) if (name !in ssids) ssids += name
+    for (index in join) {
         if (index == keep) continue
         val row = entries[index]
         observations += row.observations
         for (name in row.ssids) if (name !in ssids) ssids += name
     }
-    val updated = kept.copy(
+    val updated = keeper.copy(
         bssid = bssid,
         members = incoming.members,
         observations = observations,
         ssids = ssids,
     )
-    val drop = indexes.toSet()
-    val out = ArrayList<VenueEntry>(entries.size - drop.size + 1)
+    val drop = join.filter { it != keep }.toSet()
+    val whenMs = replacementMs(incoming, nowMs)
+    val out = ArrayList<VenueEntry>(entries.size)
     entries.forEachIndexed { index, entry ->
         when (index) {
             keep -> out += updated
-            in drop -> Unit
+            in drop -> out += entry.copy(supersededBy = keeper.id, supersededMs = whenMs)
             else -> out += entry
         }
     }
     return out
 }
 
-/** A real position replaces one planned record. A planned row does not sit beside that real position. */
-fun foldVenueEntry(entries: List<VenueEntry>, incoming: VenueEntry, mergeM: Double): VenueFold {
+/** A surveyed pin stays when the row that would replace it is estimated or planned. */
+private fun replacesSurveyed(keeperKind: String, incomingKind: String): Boolean {
+    if (keeperKind == "estimated" || keeperKind == "planned") return false
+    if (incomingKind == "estimated" || incomingKind == "planned") return false
+    return true
+}
+
+private fun replacementMs(incoming: VenueEntry, nowMs: Long): Long {
+    if (incoming.timeMs != 0L) return incoming.timeMs
+    val observed = incoming.observations.lastOrNull { it.timeMs != 0L }?.timeMs
+    if (observed != null) return observed
+    return nowMs
+}
+
+/**
+ * A real position marks one planned record superseded and keeps that planned row.
+ * A planned row does not sit beside that real position as a current mark.
+ */
+fun foldVenueEntry(
+    entries: List<VenueEntry>,
+    incoming: VenueEntry,
+    mergeM: Double,
+    nowMs: Long = System.currentTimeMillis(),
+): VenueFold {
     val key = venueMatchKey(incoming)
-    val same = entries.filter { venueMatchKey(it) == key }
+    val same = entries.filter { it.isCurrent() && venueMatchKey(it) == key }
     if (same.isEmpty()) {
-        val aligned = alignFirmEntries(entries, incoming)
-        if (aligned != null) return foldVenueEntry(aligned, incoming, mergeM)
+        val aligned = alignFirmEntries(entries, incoming, nowMs)
+        if (aligned != null) return foldVenueEntry(aligned, incoming, mergeM, nowMs)
     }
     if (incoming.kind == "planned" && same.any { it.kind != "planned" }) {
         return VenueFold(entries, sameKindDuplicate(entries))
@@ -260,17 +315,19 @@ fun foldVenueEntry(entries: List<VenueEntry>, incoming: VenueEntry, mergeM: Doub
     if (incoming.kind != "planned") {
         val planned = same.firstOrNull { it.kind == "planned" }
         if (planned != null) {
-            val replaced = withObservation(incoming).copy(id = planned.id, name = incoming.name.ifEmpty { planned.name })
-            val out = ArrayList<VenueEntry>(entries.size)
+            val whenMs = replacementMs(incoming, nowMs)
+            val kept = withObservation(incoming)
+            val out = ArrayList<VenueEntry>(entries.size + 1)
             var done = false
             for (row in entries) {
-                if (!done && row.id == planned.id && row.kind == "planned" && venueMatchKey(row) == key) {
-                    out += replaced
+                if (!done && row.id == planned.id && row.kind == "planned" && row.isCurrent() && venueMatchKey(row) == key) {
+                    out += row.copy(supersededBy = kept.id, supersededMs = whenMs)
                     done = true
                 } else {
                     out += row
                 }
             }
+            out += kept
             return VenueFold(out, sameKindDuplicate(out))
         }
     }
@@ -283,14 +340,14 @@ fun foldVenueEntry(entries: List<VenueEntry>, incoming: VenueEntry, mergeM: Doub
         val tighter = sameKind.minBy { it.sigmaH }
         val updated = applySticky(tighter, incoming, mergeM)
         val out = entries.map { row ->
-            if (row.id == tighter.id && row.kind == tighter.kind && venueMatchKey(row) == key) updated else row
+            if (row.id == tighter.id && row.isCurrent() && row.kind == tighter.kind && venueMatchKey(row) == key) updated else row
         }
         return VenueFold(out, true)
     }
     val one = sameKind[0]
     val updated = applySticky(one, incoming, mergeM)
     val out = entries.map { row ->
-        if (row.id == one.id && row.kind == one.kind && venueMatchKey(row) == key) updated else row
+        if (row.id == one.id && row.isCurrent() && row.kind == one.kind && venueMatchKey(row) == key) updated else row
     }
     return VenueFold(out, sameKindDuplicate(out))
 }
@@ -314,7 +371,7 @@ fun mergeVenueFloors(existing: VenueMap, built: VenueMap, mapId: String, mergeM:
  * Z is not a reason to keep a second mark. Another floor is kept and flagged.
  */
 fun visibleEntries(entries: List<VenueEntry>, mergeM: Double, floorId: String?): List<VenueEntry> {
-    val rows = entries.filter { it.kind != "planned" }
+    val rows = entries.filter { it.kind != "planned" && it.isCurrent() }
     val kept = ArrayList<VenueEntry>()
     fun take(row: VenueEntry) {
         val key = venueMatchKey(row)
@@ -345,6 +402,7 @@ private fun preferAnchor(row: VenueEntry, prev: VenueEntry): Boolean {
 fun anchorPoints(entries: List<VenueEntry>, floorId: String?): List<VenueAnchor> {
     val best = LinkedHashMap<String, VenueEntry>()
     for (row in entries) {
+        if (!row.isCurrent()) continue
         if (row.kind == "planned") continue
         if (row.method == "gps") continue
         val isAnchor = row.nfc.isNotEmpty() || row.qr.isNotEmpty() || (row.bssid.isEmpty() && row.ble.isEmpty() && row.uwb.isEmpty() && (row.id.isNotEmpty() || row.name.isNotEmpty()))
@@ -377,6 +435,7 @@ fun anchorPoints(entries: List<VenueEntry>, floorId: String?): List<VenueAnchor>
 fun anchorRadios(entries: List<VenueEntry>, floorId: String?): List<VenueRadio> {
     val best = LinkedHashMap<String, VenueEntry>()
     for (row in entries) {
+        if (!row.isCurrent()) continue
         if (row.kind == "planned") continue
         val bssid = realMac(row.bssid) ?: continue
         val key = venueMatchKey(row)
@@ -405,6 +464,7 @@ fun anchorRadios(entries: List<VenueEntry>, floorId: String?): List<VenueRadio> 
 fun gpsEntriesOf(entries: List<VenueEntry>): List<VenueGps> {
     val out = ArrayList<VenueGps>()
     for (entry in entries) {
+        if (!entry.isCurrent()) continue
         if (entry.kind != "surveyed" || entry.method != "gps") continue
         val lat = entry.lat ?: continue
         val lon = entry.lon ?: continue
@@ -412,6 +472,45 @@ fun gpsEntriesOf(entries: List<VenueEntry>): List<VenueGps> {
         out += VenueGps(entry.timeMs, lat, lon, accuracy, entry.x, entry.y)
     }
     return out
+}
+
+fun venueEntryLabel(entry: VenueEntry): String {
+    if (entry.name.isNotEmpty()) return entry.name
+    if (entry.bssid.isNotEmpty()) return entry.bssid
+    if (entry.uwb.isNotEmpty()) return entry.uwb
+    if (entry.nfc.isNotEmpty()) return entry.nfc
+    if (entry.qr.isNotEmpty()) return entry.qr
+    return entry.id
+}
+
+enum class VenueEditKind { MEMBERS, MOVED, SUPERSEDED, RESTORED }
+
+data class VenueEdit(val kind: VenueEditKind, val label: String, val other: String = "")
+
+/** Changes beyond new rows. An empty list is a save that only adds. */
+fun venueEdits(before: List<VenueEntry>, after: List<VenueEntry>): List<VenueEdit> {
+    val prior = before.associateBy { it.id }
+    val out = ArrayList<VenueEdit>()
+    for (row in after) {
+        val old = prior[row.id] ?: continue
+        if (firmMacs(old) != firmMacs(row)) out += VenueEdit(VenueEditKind.MEMBERS, venueEntryLabel(row))
+        if (old.x != row.x || old.y != row.y) out += VenueEdit(VenueEditKind.MOVED, venueEntryLabel(row))
+        if (old.supersededBy.isEmpty() && row.supersededBy.isNotEmpty()) {
+            val other = after.firstOrNull { it.id == row.supersededBy }?.let { venueEntryLabel(it) } ?: row.supersededBy
+            out += VenueEdit(VenueEditKind.SUPERSEDED, venueEntryLabel(row), other)
+        }
+        if (old.supersededBy.isNotEmpty() && row.supersededBy.isEmpty()) {
+            out += VenueEdit(VenueEditKind.RESTORED, venueEntryLabel(row))
+        }
+    }
+    return out
+}
+
+fun venueEditLine(edit: VenueEdit): String = when (edit.kind) {
+    VenueEditKind.MEMBERS -> S("%1\$s members changed", edit.label)
+    VenueEditKind.MOVED -> S("%1\$s moved", edit.label)
+    VenueEditKind.SUPERSEDED -> S("%1\$s replaced by %2\$s", edit.label, edit.other)
+    VenueEditKind.RESTORED -> S("%1\$s restored", edit.label)
 }
 
 fun VenueMap.projected(floorId: String?, mergeM: Double = WalkConstants.DISPLAY_MERGE_M): VenueMap {
@@ -509,6 +608,10 @@ fun entryToJson(entry: VenueEntry): JSONObject {
         obs.put(item)
     }
     o.put("observations", obs)
+    if (entry.supersededBy.isNotEmpty()) {
+        o.put("superseded_by", entry.supersededBy)
+        o.put("superseded_ms", entry.supersededMs)
+    }
     return o
 }
 
@@ -580,6 +683,8 @@ fun parseVenueEntry(row: JSONObject): VenueEntry? {
         lon = row.optDoubleOrNull("lon"),
         accuracyM = row.optDoubleOrNull("accuracy_m"),
         observations = observations,
+        supersededBy = row.optStringOrNull("superseded_by").orEmpty(),
+        supersededMs = row.optLongOrNull("superseded_ms") ?: 0L,
     )
 }
 

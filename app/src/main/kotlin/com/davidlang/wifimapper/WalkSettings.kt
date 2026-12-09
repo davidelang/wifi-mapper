@@ -81,8 +81,15 @@ object WalkSettings {
 
     fun setUwbTimeoutMs(context: Context, value: Long) = putLong(context, "uwb_timeout_ms", value)
 
-    /** Meters between samples that should still meet. Not stored in the walk file. */
-    fun walkSpacingM(context: Context): Double = positive(context, "walk_spacing_m", 8.0)
+    /**
+     * Meters between samples that should still meet. Not stored in the walk file.
+     * A stored 0 stays 0. Two scans at one point are not two spots.
+     */
+    fun walkSpacingM(context: Context): Double {
+        val stored = prefs(context).getString("walk_spacing_m", null)?.toDoubleOrNull()
+        if (stored == null || !stored.isFinite() || stored < 0.0) return 8.0
+        return stored
+    }
 
     fun setWalkSpacingM(context: Context, meters: Double) = putPositive(context, "walk_spacing_m", meters)
 
@@ -607,6 +614,19 @@ object WalkSettings {
         prefs(context).edit().putBoolean(CONTENTION_TINT, enabled).apply()
     }
 
+    /** Display filter for the hidden lists. Off leaves the lists in place. */
+    fun hideOnMap(context: Context): Boolean = prefs(context).getBoolean(HIDE_ON_MAP, true)
+
+    fun setHideOnMap(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(HIDE_ON_MAP, enabled).apply()
+    }
+
+    /** Hidden lists when the display filter is on. Empty when it is off. */
+    fun hiddenForDisplay(context: Context): Pair<Set<String>, Set<String>> {
+        if (!hideOnMap(context)) return emptySet<String>() to emptySet()
+        return hiddenSsids(context) to hiddenBssids(context)
+    }
+
     fun hiddenSsids(context: Context): Set<String> = stringSet(context, HIDDEN_SSIDS)
 
     fun hiddenBssids(context: Context): Set<String> = stringSet(context, HIDDEN_BSSIDS)
@@ -752,4 +772,5 @@ object WalkSettings {
     private const val CONTENTION_FLOOR = "contention_floor_dbm"
     private const val CONTENTION_MARGIN = "contention_margin_db"
     private const val CONTENTION_TINT = "contention_tint"
+    private const val HIDE_ON_MAP = "hide_on_map"
 }

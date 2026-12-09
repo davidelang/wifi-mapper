@@ -255,6 +255,17 @@ private fun packCoverage(rgb: IntArray): Int {
 fun diskRadiusM(spacingM: Double): Float = (spacingM / 2.0).toFloat()
 
 /**
+ * Closest pinch, as a multiple of the fit scale.
+ * Three blob diameters across the narrower side. Fit stays reachable when the walk is already closer.
+ */
+fun maxPinchIn(narrowPx: Float, fitPxPerM: Float, spacingM: Double): Float {
+    val diameter = spacingM.toFloat()
+    if (narrowPx < 2f || !(fitPxPerM > 0f) || !(diameter > 0f)) return 1f
+    val across = narrowPx / (fitPxPerM * 3f * diameter)
+    return if (across < 1f) 1f else across
+}
+
+/**
  * The signal a coverage disk paints. An empty SSID, BSSID, or band does not become [ShowMode.NONE].
  * [ShowMode.NONE] is only the mode a caller asks for.
  */

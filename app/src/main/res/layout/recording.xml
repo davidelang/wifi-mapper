@@ -897,6 +897,11 @@
                             android:layout_marginTop="8dp" />
 
                         <CheckBox
+                            android:id="@+id/hide_on_map"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
+
+                        <CheckBox
                             android:id="@+id/nfc_locations"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content" />

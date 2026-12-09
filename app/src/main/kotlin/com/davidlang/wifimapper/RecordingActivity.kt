@@ -1658,12 +1658,15 @@ class RecordingActivity : Activity() {
             setOnCheckedChangeListener { _, checked ->
                 WalkSettings.setLiveContentionTint(this@RecordingActivity, checked)
                 walkFilter = walkFilter.copy(contention = checked)
-                if (app.recorder.openRunId == null && app.shownRunId != null) {
-                    frozenDrawing = null
-                    refresh()
-                } else {
-                    refreshMap()
-                }
+                redrawLiveMap()
+            }
+        }
+        findViewById<CheckBox>(R.id.hide_on_map).apply {
+            text = S("Hide radios on the map")
+            isChecked = WalkSettings.hideOnMap(this@RecordingActivity)
+            setOnCheckedChangeListener { _, checked ->
+                WalkSettings.setHideOnMap(this@RecordingActivity, checked)
+                redrawLiveMap()
             }
         }
         coverageBar = findViewById(R.id.coverage_bar)
@@ -1752,7 +1755,7 @@ class RecordingActivity : Activity() {
         followButton.text = if (following) S("Following") else S("Follow")
         mapView.onSample = {
             mapDetail.visibility = View.VISIBLE
-            mapDetail.text = formatSample(it)
+            mapDetail.text = formatSample(it, WalkSettings.hiddenSsids(this), WalkSettings.hiddenBssids(this))
         }
         mapView.onNavigated = {
             following = false
@@ -1769,17 +1772,27 @@ class RecordingActivity : Activity() {
         }
     }
 
+    private fun redrawLiveMap() {
+        if (app.recorder.openRunId == null && app.shownRunId != null) {
+            frozenDrawing = null
+            refresh()
+        } else {
+            refreshMap()
+        }
+    }
+
     private fun openCriteria() {
         val lines = filterLines()
         showFilterSections(
             this,
-            heard,
+            heardChoices(lines, emptySet(), emptySet()),
             filterSpan(),
             walkFilter,
             lines,
             WalkSettings.walkSpacingM(this),
             WalkSettings.hiddenSsids(this),
             WalkSettings.hiddenBssids(this),
+            onHide = { redrawLiveMap() },
         ) { next ->
             walkFilter = next
             WalkSettings.setLiveContentionTint(this, next.contention)
@@ -1826,8 +1839,7 @@ class RecordingActivity : Activity() {
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
         val spacingM = WalkSettings.walkSpacingM(this)
-        val hiddenSsids = WalkSettings.hiddenSsids(this)
-        val hiddenBssids = WalkSettings.hiddenBssids(this)
+        val (hiddenSsids, hiddenBssids) = WalkSettings.hiddenForDisplay(this)
         updateLegend(thresholds)
         if (tintOn && walkFilter.ssids.isNotEmpty()) {
             mapLegend.text = contentionLegend()
@@ -1982,9 +1994,10 @@ class RecordingActivity : Activity() {
         } catch (_: Throwable) {
             return LevelDrawing.EMPTY
         }
+        val (hiddenSsids, hiddenBssids) = WalkSettings.hiddenForDisplay(this)
         val query = walkFilter.toMapQuery(
-            WalkSettings.hiddenSsids(this),
-            WalkSettings.hiddenBssids(this),
+            hiddenSsids,
+            hiddenBssids,
             timeSpan(lines, level),
             lines,
             WalkSettings.walkSpacingM(this),
@@ -2555,6 +2568,7 @@ class RecordingActivity : Activity() {
         findViewById<TextView>(R.id.startup_title)?.text = S("Some checks failed.")
         findViewById<Button>(R.id.startup_continue)?.text = S("Continue")
         findViewById<CheckBox>(R.id.contention_tint)?.text = S("Contention warning")
+        findViewById<CheckBox>(R.id.hide_on_map)?.text = S("Hide radios on the map")
         wireDrawer()
     }
 

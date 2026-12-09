@@ -60,6 +60,9 @@ class ApFilterTest {
         assertTrue(firm.apBssids.contains(member))
         val one = WalkFilter(aps = setOf(radioPickId(host))).toMapQuery(emptySet(), emptySet(), null, lines, 8.0)
         assertEquals(setOf(host), one.apBssids)
+        val firmHidden = WalkFilter(aps = setOf(firmPickId(key))).toMapQuery(setOf("lobby"), emptySet(), null, lines, 8.0)
+        assertTrue(firmHidden.apBssids.contains(host))
+        assertTrue(firmHidden.apBssids.contains(member))
     }
 
     @Test
@@ -88,14 +91,17 @@ class ApFilterTest {
         )
         val other = radioEntry("c", "cc:cc:cc:cc:cc:03")
         val incoming = radioEntry("new", "aa:aa:aa:aa:aa:01", listOf("bb:bb:bb:bb:bb:02"))
-        val updated = foldVenueEntry(listOf(a, b, other), incoming, 0.3)
-        assertEquals(2, updated.entries.size)
+        val updated = foldVenueEntry(listOf(a, b, other), incoming, 0.3, 42L)
+        assertEquals(3, updated.entries.size)
         assertEquals("a", updated.entries[0].id)
         assertEquals(venueMatchKey(incoming), venueMatchKey(updated.entries[0]))
         assertTrue(updated.entries[0].observations.any { it.source == "from-a" })
         assertTrue(updated.entries[0].observations.any { it.source == "from-b" })
         assertEquals(listOf("lobby", "guest"), updated.entries[0].ssids)
-        assertEquals("c", updated.entries[1].id)
+        assertEquals("b", updated.entries[1].id)
+        assertEquals("a", updated.entries[1].supersededBy)
+        assertEquals(42L, updated.entries[1].supersededMs)
+        assertEquals("c", updated.entries[2].id)
         val sharedLeft = radioEntry("left", "aa:aa:aa:aa:aa:01", listOf("bb:bb:bb:bb:bb:02"))
         val sharedRight = radioEntry("right", "aa:aa:aa:aa:aa:01", listOf("cc:cc:cc:cc:cc:03"))
         val wider = radioEntry("wider", "aa:aa:aa:aa:aa:01", listOf("bb:bb:bb:bb:bb:02", "cc:cc:cc:cc:cc:03"))
@@ -103,6 +109,32 @@ class ApFilterTest {
         assertEquals(3, kept.entries.size)
         assertEquals(venueMatchKey(sharedLeft), venueMatchKey(kept.entries[0]))
         assertEquals(venueMatchKey(sharedRight), venueMatchKey(kept.entries[1]))
+    }
+
+    @Test
+    fun aSurveyedPinIsNotReplacedByAnEstimateAndAFarOrOtherFloorPinStays() {
+        val pin = radioEntry("pin", "aa:aa:aa:aa:aa:01").copy(kind = "surveyed", x = 0.0, sigmaH = 1.0, nfc = "04:aa", name = "Door")
+        val estimate = radioEntry("est", "bb:bb:bb:bb:bb:02").copy(kind = "estimated", x = 0.2, sigmaH = 0.2)
+        val incoming = radioEntry("new", "aa:aa:aa:aa:aa:01", listOf("bb:bb:bb:bb:bb:02")).copy(kind = "estimated", x = 0.1, sigmaH = 0.3)
+        val folded = foldVenueEntry(listOf(pin, estimate), incoming, 0.3, 4L)
+        val keptPin = folded.entries.single { it.id == "pin" }
+        assertTrue(keptPin.supersededBy.isEmpty())
+        assertEquals("Door", keptPin.name)
+        assertEquals("04:aa", keptPin.nfc)
+        val left = radioEntry("left", "aa:aa:aa:aa:aa:01").copy(x = 0.0)
+        val right = radioEntry("right", "bb:bb:bb:bb:bb:02").copy(x = PIN_AGREE_M + 0.1)
+        val join = radioEntry("join", "aa:aa:aa:aa:aa:01", listOf("bb:bb:bb:bb:bb:02"))
+        val apart = foldVenueEntry(listOf(left, right), join, 0.3, 4L)
+        assertTrue(apart.entries.filter { it.id == "left" || it.id == "right" }.all { it.supersededBy.isEmpty() })
+        val upstairs = right.copy(id = "up", mapId = "M", x = 0.0)
+        val floors = foldVenueEntry(listOf(left, upstairs), join.copy(mapId = "L"), 0.3, 4L)
+        assertTrue(floors.entries.single { it.id == "up" }.supersededBy.isEmpty())
+        val close = right.copy(x = 1.0)
+        val joined = foldVenueEntry(listOf(left, close), join.copy(timeMs = 8L), 0.3, 9L)
+        val dropped = joined.entries.single { it.supersededBy.isNotEmpty() }
+        assertEquals("right", dropped.id)
+        assertEquals("left", dropped.supersededBy)
+        assertEquals(8L, dropped.supersededMs)
     }
 
     @Test
@@ -156,6 +188,18 @@ class ApFilterTest {
         assertTrue(unplaced.guesses.isEmpty())
         val stranger = apCatalog(correlated(20, 2.0, other = "11:22:33:44:55:66"), emptySet(), emptySet(), 1.0)
         assertTrue(stranger.guesses.isEmpty())
+        val lines = correlated(20, 2.0)
+        val guessId = apCatalog(lines, emptySet(), emptySet(), 1.0).guesses[0].id
+        val close = WalkFilter(aps = setOf(guessId)).toMapQuery(emptySet(), emptySet(), null, lines, 1.0)
+        assertFalse(close.apBssids.isEmpty())
+        val wide = WalkFilter(aps = setOf(guessId)).toMapQuery(emptySet(), emptySet(), null, lines, 100.0)
+        assertTrue(wide.apBssids.isEmpty())
+        val hidden = WalkFilter(aps = setOf(guessId)).toMapQuery(setOf("lobby"), emptySet(), null, lines, 1.0)
+        assertTrue(hidden.apBssids.isEmpty())
+        val piled = apCatalog(correlated(20, 0.0), emptySet(), emptySet(), 0.0)
+        assertFalse(piled.guesses.any { it.ready })
+        val separated = apCatalog(correlated(20, 2.0), emptySet(), emptySet(), 0.0)
+        assertTrue(separated.guesses.any { it.ready })
         val named = correlated(20, 2.0, other = "11:22:33:44:55:66", apName = "Lobby")
         val byName = apCatalog(named, emptySet(), emptySet(), 1.0)
         assertEquals(1, byName.guesses.size)

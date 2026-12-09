@@ -234,7 +234,6 @@ private fun contentionUsing(
     )
     val present = ArrayList<Presence>()
     for (obs in observations) {
-        if (hiddenObs(obs, hiddenSsids, hiddenBssids)) continue
         val mac = realMac(obs.bssid) ?: continue
         val spans = spectrumSpans(obs)
         if (spans.isEmpty() && !isTwenty(obs)) continue

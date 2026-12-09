@@ -120,6 +120,49 @@ internal fun apCatalog(
     return ApCatalog(firms, guesses)
 }
 
+private data class CatalogCacheKey(
+    val walk: Int,
+    val count: Int,
+    val hiddenSsids: List<String>,
+    val hiddenBssids: List<String>,
+    val spacingM: Double,
+)
+
+private var catalogCacheKey: CatalogCacheKey? = null
+private var catalogCache: ApCatalog? = null
+
+/** The catalog for this walk and line count. A new scan, a hidden list, or the spacing drops it. */
+internal fun catalogFor(
+    lines: List<RecordedLine>,
+    hiddenSsids: Set<String>,
+    hiddenBssids: Set<String>,
+    spacingM: Double,
+): ApCatalog {
+    val key = CatalogCacheKey(
+        walkStamp(lines),
+        lines.size,
+        hiddenSsids.sorted(),
+        hiddenBssids.map { it.lowercase() }.sorted(),
+        spacingM,
+    )
+    val cached = catalogCache
+    if (catalogCacheKey == key && cached != null) return cached
+    val built = apCatalog(lines, hiddenSsids, hiddenBssids, spacingM)
+    catalogCacheKey = key
+    catalogCache = built
+    return built
+}
+
+/** Run, line count, and the latest scan. A new scan line changes it. */
+private fun walkStamp(lines: List<RecordedLine>): Int {
+    var hash = lines.firstOrNull()?.run?.hashCode() ?: 0
+    val last = lines.lastOrNull { it.type == "scan" }
+    hash = 31 * hash + (last?.seq ?: 0)
+    hash = 31 * hash + (last?.bssids?.lastOrNull()?.bssid?.hashCode() ?: 0)
+    hash = 31 * hash + lines.size
+    return hash
+}
+
 /** BSSIDs that pass the picked AP rows. An unresolved pick matches nothing. */
 internal fun resolveApBssids(
     picks: Set<String>,
@@ -130,8 +173,8 @@ internal fun resolveApBssids(
 ): Set<String> {
     if (picks.isEmpty()) return emptySet()
     val groups = radioIndex(lines)
-    val guesses = apCatalog(lines, hiddenSsids, hiddenBssids, spacingM).guesses.associateBy { it.id }
     val out = HashSet<String>()
+    val guessPicks = ArrayList<String>()
     for (pick in picks) {
         when {
             pick.startsWith("firm:") -> {
@@ -142,12 +185,15 @@ internal fun resolveApBssids(
                 val mac = realMac(pick.removePrefix("radio:")) ?: continue
                 out += mac
             }
-            pick.startsWith("guess:") -> {
-                val row = guesses[pick] ?: continue
-                if (!row.ready) continue
-                out += row.macs
-            }
+            pick.startsWith("guess:") -> guessPicks += pick
         }
+    }
+    if (guessPicks.isEmpty()) return out
+    val guesses = catalogFor(lines, hiddenSsids, hiddenBssids, spacingM).guesses.associateBy { it.id }
+    for (pick in guessPicks) {
+        val row = guesses[pick] ?: continue
+        if (!row.ready) continue
+        out += row.macs
     }
     return out
 }
@@ -281,11 +327,11 @@ private fun spotsOf(left: GroupAcc, right: GroupAcc, ids: List<String>): List<Pa
 }
 
 private fun farEnough(spots: List<Pair<Double, Double>>, spacingM: Double): Boolean {
-    if (spots.size < GUESS_MIN_SPOTS || !spacingM.isFinite()) return false
+    if (spots.size < GUESS_MIN_SPOTS || !spacingM.isFinite() || spacingM < 0.0) return false
     for (i in spots.indices) {
         for (j in i + 1 until spots.size) {
             val gap = hypot(spots[i].first - spots[j].first, spots[i].second - spots[j].second)
-            if (gap >= spacingM) return true
+            if (gap > 0.0 && gap >= spacingM) return true
         }
     }
     return false

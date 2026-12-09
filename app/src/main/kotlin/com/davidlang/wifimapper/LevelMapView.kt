@@ -62,6 +62,7 @@ class LevelMapView @JvmOverloads constructor(
     private var markLast = true
     private var phone: Pair<Double, Double>? = null
     private var userScale = 1f
+    private var fitScale = 1f
     private var panX = 0f
     private var panY = 0f
     private var lastX = 0f
@@ -693,6 +694,9 @@ class LevelMapView @JvmOverloads constructor(
             val sy = max(spanY, 0.5)
             min((width - pad * 2) / sx, (height - pad * 2) / sy).toFloat()
         }
+        fitScale = fit
+        val cap = maxPinchIn(min(width, height).toFloat(), fit, WalkSettings.walkSpacingM(context))
+        if (userScale > cap) userScale = cap
         val scale = fit * userScale
         val last = pathTail(drawing)
         return if (follow && last != null) {
@@ -736,7 +740,8 @@ class LevelMapView @JvmOverloads constructor(
         }
 
         override fun onScale(detector: ScaleGestureDetector): Boolean {
-            userScale = (userScale * detector.scaleFactor).coerceIn(0.25f, 20f)
+            val cap = maxPinchIn(min(width, height).toFloat(), fitScale, WalkSettings.walkSpacingM(context))
+            userScale = (userScale * detector.scaleFactor).coerceIn(0.25f, cap)
             invalidate()
             return true
         }

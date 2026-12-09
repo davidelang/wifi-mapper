@@ -895,3 +895,9 @@
 
 - Review fix for sandbox/plans/wifi-map-filters-20261207-2112-plan.md: a colocated pair already saved as two radios becomes that one venue entry, and an open recording's map filter still sees mbssid, mld, rnr, and ap_name.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-09 - Venue save review, hide filter, and zoom
+
+- Approved plan: sandbox/plans/venue-map-review-20261209-0016-plan.md
+- Work: a venue file changes only on Save, a joined or replaced row stays marked superseded, hiding a radio is a display filter, and pinch-in stops at three blob diameters.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

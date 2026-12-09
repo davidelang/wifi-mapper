@@ -662,6 +662,7 @@ internal fun usableAnchors(entries: Iterable<VenueEntry>, ownHex: String? = null
     val own = ownHex?.uppercase()
     val out = ArrayList<String>()
     for (entry in entries) {
+        if (!entry.isCurrent()) continue
         val uwb = entry.uwb.trim()
         if (!uwb.startsWith("ebyte:")) continue
         val hex = deviceHex(uwb) ?: continue
