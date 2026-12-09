@@ -90,6 +90,63 @@ class LevelMapTest {
     }
 
     @Test
+    fun hiddenRadioDropsWalkAndVenuePins() {
+        val lobby = "aa:aa:aa:aa:aa:01"
+        val guest = "bb:bb:bb:bb:bb:02"
+        val lines = listOf(
+            line(1, steps = step(1, 1.0, 2.0), bssids = listOf(obs(lobby, -40, 2412, ssid = "lobby"))),
+            pinLine(2, 1.0, 2.0, lobby),
+            line(3, steps = step(3, 4.0, 5.0), bssids = listOf(obs(guest, -40, 2412, ssid = "guest"))),
+            pinLine(4, 4.0, 5.0, guest),
+        )
+        val open = MapQuery(ShowMode.STRONGEST)
+        assertEquals(listOf(lobby, guest), drawLevel(lines, "L", open).pins.map { it.bssid })
+        val bySsid = drawLevel(lines, "L", open.copy(hiddenSsids = setOf("lobby")))
+        assertEquals(listOf(guest), bySsid.pins.map { it.bssid })
+        val byBssid = drawLevel(lines, "L", open.copy(hiddenBssids = setOf("BB:BB:BB:BB:BB:02")))
+        assertEquals(listOf(lobby), byBssid.pins.map { it.bssid })
+        val lobbyPin = VenueEntry(
+            id = "lobby",
+            mapId = "L",
+            x = 1.0,
+            y = 2.0,
+            sigmaH = 1.0,
+            kind = "measured",
+            bssid = lobby,
+            ssids = listOf("lobby"),
+        )
+        val guestPin = VenueEntry(
+            id = "guest",
+            mapId = "L",
+            x = 4.0,
+            y = 5.0,
+            sigmaH = 1.0,
+            kind = "estimated",
+            bssid = guest,
+            ssids = listOf("guest"),
+        )
+        val venue = VenueMap(emptyList(), emptyList(), emptyList(), entries = listOf(lobbyPin, guestPin))
+        val shown = placeVenue(LevelDrawing.EMPTY, venue, Similarity.IDENTITY, "L")
+        assertEquals(listOf(lobby), shown.pins.map { it.bssid })
+        assertEquals(listOf(guest), shown.estimates.map { it.bssid })
+        val hideLobby = placeVenue(LevelDrawing.EMPTY, venue, Similarity.IDENTITY, "L", hiddenSsids = setOf("lobby"))
+        assertTrue(hideLobby.pins.isEmpty())
+        assertEquals(listOf(guest), hideLobby.estimates.map { it.bssid })
+        val hideGuest = placeVenue(LevelDrawing.EMPTY, venue, Similarity.IDENTITY, "L", hiddenSsids = setOf("guest"))
+        assertEquals(listOf(lobby), hideGuest.pins.map { it.bssid })
+        assertTrue(hideGuest.estimates.isEmpty())
+        val hideMac = placeVenue(
+            LevelDrawing.EMPTY,
+            venue,
+            Similarity.IDENTITY,
+            "L",
+            hiddenBssids = setOf("AA:AA:AA:AA:AA:01"),
+        )
+        assertTrue(hideMac.pins.isEmpty())
+        assertEquals(listOf(guest), hideMac.estimates.map { it.bssid })
+    }
+
+    @Test
     fun arcorePointUsesTxTz() {
         val scan = line(1, ar = tracking(4, 2.5, 8.0, 1.5), steps = StepSample(1L, 0.0, 0.7, 4.0, 6.0))
         val drawing = drawLevel(listOf(scan), "L", MapQuery(ShowMode.NONE))

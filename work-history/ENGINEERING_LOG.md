@@ -901,3 +901,8 @@
 - Approved plan: sandbox/plans/venue-map-review-20261209-0016-plan.md
 - Work: a venue file changes only on Save, a joined or replaced row stays marked superseded, hiding a radio is a display filter, and pinch-in stops at three blob diameters.
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-09 - Hide filter pins and unsaved venue marks
+
+- Review fix for sandbox/plans/venue-map-review-20261209-0016-plan.md: a hidden SSID or BSSID is left out of walk and venue pins, two stored rows farther apart than PIN_AGREE_M are not joined through a nearer keeper, and dismissing a venue dialog or switching level no longer drops unsaved marks or leaves Save aimed at the other file.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

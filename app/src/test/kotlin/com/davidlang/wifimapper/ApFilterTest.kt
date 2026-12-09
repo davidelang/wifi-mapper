@@ -138,6 +138,27 @@ class ApFilterTest {
     }
 
     @Test
+    fun rowsOnOppositeSidesOfTheKeeperAreNotBothJoined() {
+        val keeper = radioEntry("keep", "aa:aa:aa:aa:aa:01").copy(x = 0.0, y = 0.0, sigmaH = 0.2)
+        val left = radioEntry("left", "bb:bb:bb:bb:bb:02").copy(x = -1.5, y = 0.0, sigmaH = 1.0)
+        val right = radioEntry("right", "cc:cc:cc:cc:cc:03").copy(x = 1.5, y = 0.0, sigmaH = 1.0)
+        val incoming = radioEntry(
+            "join",
+            "aa:aa:aa:aa:aa:01",
+            listOf("bb:bb:bb:bb:bb:02", "cc:cc:cc:cc:cc:03"),
+        ).copy(x = 0.0, y = 0.0)
+        val folded = foldVenueEntry(listOf(keeper, left, right), incoming, 0.3, 4L)
+        val leftRow = folded.entries.single { it.id == "left" }
+        val rightRow = folded.entries.single { it.id == "right" }
+        assertTrue(leftRow.supersededBy.isEmpty() || rightRow.supersededBy.isEmpty())
+        val nearLeft = left.copy(id = "near-left", x = -0.5)
+        val nearRight = right.copy(id = "near-right", x = 0.5)
+        val close = foldVenueEntry(listOf(keeper, nearLeft, nearRight), incoming, 0.3, 4L)
+        assertEquals("keep", close.entries.single { it.id == "near-left" }.supersededBy)
+        assertEquals("keep", close.entries.single { it.id == "near-right" }.supersededBy)
+    }
+
+    @Test
     fun saveKeepsARadioTheDisplayFilterWouldHide() {
         val host = "aa:aa:aa:aa:aa:01"
         val named = "bb:bb:bb:bb:bb:02"

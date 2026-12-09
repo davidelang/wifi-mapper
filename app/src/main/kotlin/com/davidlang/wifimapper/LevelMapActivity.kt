@@ -106,6 +106,9 @@ class LevelMapActivity : Activity() {
     private lateinit var venueKnown: TextView
     private var buildingBind = false
     private var venueBind = false
+    private var levelBind = false
+    private var levelHold = false
+    private var stayLevel: String? = null
     private var buildingSsidKey = ""
     private val markedSsids = LinkedHashSet<String>()
     private val venueByLevel = HashMap<String, VenueMap>()
@@ -339,7 +342,7 @@ class LevelMapActivity : Activity() {
         }
         levelPick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (ready) render()
+                if (ready && !levelBind) render()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -442,7 +445,7 @@ class LevelMapActivity : Activity() {
             }
         }
         syncStretches()
-        val level = selectedLevel()
+        val level = levelToDraw(selectedLevel())
         val thresholds = WalkSettings.thresholds(this)
         paintLegend(compareMode = null, tintContention = false, placing = false)
         if (level == null) {
@@ -1371,7 +1374,14 @@ class LevelMapActivity : Activity() {
         val venue = venueByLevel[level]
         if (venueSim != null && venue != null && venue.hasPlaces()) {
             val raw = presentWalk(mapLines(), level, filters, contention, floorDbm, marginDb, useStoredMap = false)
-            return raw.under(venueSim) to placeVenue(raw, venue, venueSim, level)
+            return raw.under(venueSim) to placeVenue(
+                raw,
+                venue,
+                venueSim,
+                level,
+                filters.hiddenSsids,
+                filters.hiddenBssids,
+            )
         }
         val stored = presentWalk(
             mapLines(),
@@ -1746,25 +1756,80 @@ class LevelMapActivity : Activity() {
     }
 
     private fun warnUnsaved(onSave: () -> Unit, onDiscard: () -> Unit, onCancel: () -> Unit) {
+        var settled = false
+        fun once(block: () -> Unit) {
+            if (settled) return
+            settled = true
+            block()
+        }
         AlertDialog.Builder(this)
             .setMessage(S("Building marks are not saved."))
-            .setPositiveButton(S("Save")) { _, _ -> onSave() }
-            .setNeutralButton(S("Discard")) { _, _ -> onDiscard() }
-            .setNegativeButton(S("Cancel")) { _, _ -> onCancel() }
+            .setPositiveButton(S("Save")) { _, _ -> once(onSave) }
+            .setNeutralButton(S("Discard")) { _, _ -> once(onDiscard) }
+            .setNegativeButton(S("Cancel")) { _, _ -> once(onCancel) }
+            .setOnCancelListener { once(onCancel) }
             .show()
+    }
+
+    private fun levelToDraw(picked: String?): String? {
+        val stay = stayLevel
+        if (stay != null) {
+            if (picked == stay) stayLevel = null
+            return stay
+        }
+        val open = venueLevel
+        if (picked == null || open == null || picked == open || !unsavedOnLevel(open)) return picked
+        if (!levelHold) {
+            levelHold = true
+            warnUnsaved(
+                onSave = {
+                    saveBuilding { wrote ->
+                        levelHold = false
+                        if (!wrote) {
+                            stayLevel = open
+                            revertLevel(open)
+                        }
+                        render()
+                    }
+                },
+                onDiscard = {
+                    levelHold = false
+                    dropUnsaved()
+                    render()
+                },
+                onCancel = {
+                    levelHold = false
+                    stayLevel = open
+                    revertLevel(open)
+                    render()
+                },
+            )
+        }
+        return open
+    }
+
+    private fun revertLevel(levelId: String) {
+        if (!this::levelPick.isInitialized) return
+        val index = levels.indexOfFirst { it.id == levelId }
+        if (index < 0 || levelPick.selectedItemPosition == index) return
+        levelBind = true
+        levelPick.setSelection(index)
+        levelBind = false
     }
 
     private fun storedVenueMap(): VenueMap = selectedVenueDoc()?.map ?: VenueMap.empty()
 
-    private fun unsavedVenue(): Boolean {
+    private fun unsavedVenue(): Boolean = unsavedOnLevel(venueLevel ?: selectedLevel())
+
+    private fun unsavedOnLevel(level: String?): Boolean {
         if (markedSsids != storedVenueMap().ssids.toSet()) return true
-        val level = selectedLevel() ?: return false
+        if (level == null) return false
         val open = venueByLevel[level] ?: return false
         return open.entries != storedVenueMap().entries
     }
 
     private fun dropUnsaved() {
-        val level = selectedLevel() ?: return
+        val level = venueLevel ?: selectedLevel() ?: return
         val map = storedVenueMap()
         venueByLevel[level] = map
         markedSsids.clear()
@@ -1831,7 +1896,7 @@ class LevelMapActivity : Activity() {
             after?.invoke(false)
             return
         }
-        val level = selectedLevel() ?: run {
+        val level = venueLevel ?: selectedLevel() ?: run {
             after?.invoke(false)
             return
         }
@@ -1873,20 +1938,27 @@ class LevelMapActivity : Activity() {
             after?.invoke(wrote)
             return
         }
+        var settled = false
+        fun report(wrote: Boolean) {
+            if (settled) return
+            settled = true
+            after?.invoke(wrote)
+        }
         AlertDialog.Builder(this)
             .setTitle(S("Save building radios"))
             .setMessage(edits.joinToString("\n") { venueEditLine(it) })
             .setPositiveButton(S("Save")) { _, _ ->
                 val wrote = writeVenue(doc, kept)
                 finishVenueSave(wrote, kept, built)
-                after?.invoke(wrote)
+                report(wrote)
             }
             .setNeutralButton(S("Save as new version")) { _, _ ->
                 val wrote = createVenueFile(level, versionName(doc), kept)
                 finishVenueSave(wrote, kept, built)
-                after?.invoke(wrote)
+                report(wrote)
             }
-            .setNegativeButton(S("Cancel")) { _, _ -> after?.invoke(false) }
+            .setNegativeButton(S("Cancel")) { _, _ -> report(false) }
+            .setOnCancelListener { report(false) }
             .show()
     }
 
@@ -2393,6 +2465,7 @@ class LevelMapActivity : Activity() {
 
     private fun showStretchLevel(choice: StretchChoice) {
         stretchBind = true
+        levelBind = true
         if (choice.walk == WalkSide.MOVING) {
             val index = movingLevels.indexOfFirst { it.id == choice.key.levelId }
             if (index >= 0 && movingLevelPick.selectedItemPosition != index) movingLevelPick.setSelection(index)
@@ -2401,6 +2474,7 @@ class LevelMapActivity : Activity() {
             val index = levels.indexOfFirst { it.id == choice.key.levelId }
             if (index >= 0 && levelPick.selectedItemPosition != index) levelPick.setSelection(index)
         }
+        levelBind = false
         stretchBind = false
     }
 

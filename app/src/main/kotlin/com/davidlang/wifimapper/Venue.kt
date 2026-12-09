@@ -1156,8 +1156,16 @@ fun venueFit(
  * [similarity] null leaves the walk untouched, so saved x/y are not drawn and are not path points.
  * A saved pin is that radio's position: the walk estimate for it is dropped.
  * A saved estimate is drawn in the reference frame and does not move a walk pin.
+ * [hiddenSsids] and [hiddenBssids] leave those radios out of the drawn pins. Empty sets draw every radio.
  */
-fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?, floorId: String? = null): LevelDrawing {
+fun placeVenue(
+    walk: LevelDrawing,
+    venue: VenueMap,
+    similarity: Similarity?,
+    floorId: String? = null,
+    hiddenSsids: Set<String> = emptySet(),
+    hiddenBssids: Set<String> = emptySet(),
+): LevelDrawing {
     if (similarity == null) return walk
     val shown = if (venue.entries.isEmpty()) venue else venue.projected(floorId)
     val moved = walk.under(similarity)
@@ -1171,12 +1179,21 @@ fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?, flo
     for (estimate in moved.estimates) {
         val mac = realMac(estimate.bssid)
         if (mac != null && mac in covered) continue
+        val name = estimate.ssid
+        if (hiddenVenueRadio(estimate.bssid, if (name.isNullOrEmpty()) emptyList() else listOf(name), hiddenSsids, hiddenBssids)) {
+            continue
+        }
         estimates += estimate
     }
-    val pins = ArrayList(moved.pins)
+    val pins = ArrayList<ApPin>()
+    for (pin in moved.pins) {
+        if (hiddenVenueRadio(pin.bssid, emptyList(), hiddenSsids, hiddenBssids)) continue
+        pins += pin
+    }
     if (venue.entries.isNotEmpty()) {
         for (entry in shown.entries) {
             val bssid = realMac(entry.bssid) ?: continue
+            if (hiddenVenueRadio(bssid, entry.ssids, hiddenSsids, hiddenBssids)) continue
             if (entry.kind == "estimated") {
                 estimates += RadioEstimate(
                     bssid = bssid,
@@ -1197,6 +1214,7 @@ fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?, flo
     }
     for (radio in shown.radios) {
         if (!radio.placed) continue
+        if (hiddenVenueRadio(radio.bssid, radio.ssids, hiddenSsids, hiddenBssids)) continue
         if (radio.estimate) {
             estimates += RadioEstimate(
                 bssid = radio.bssid,
@@ -1214,6 +1232,19 @@ fun placeVenue(walk: LevelDrawing, venue: VenueMap, similarity: Similarity?, flo
         }
     }
     return moved.copy(pins = pins, estimates = estimates)
+}
+
+/** A venue radio the display filter leaves off the map. An empty hide list hides nothing. */
+private fun hiddenVenueRadio(
+    bssid: String,
+    ssids: List<String>,
+    hiddenSsids: Set<String>,
+    hiddenBssids: Set<String>,
+): Boolean {
+    if (hiddenSsids.isEmpty() && hiddenBssids.isEmpty()) return false
+    if (ssids.any { it in hiddenSsids }) return true
+    val mac = realMac(bssid) ?: return false
+    return hiddenBssids.any { realMac(it) == mac }
 }
 
 private fun pinsDisagree(pins: List<ApPin>): Boolean {

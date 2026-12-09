@@ -219,7 +219,9 @@ private fun disjointFirmSets(sets: List<Set<String>>): Boolean {
  * Separate stored radios that this firm set now joins.
  * One entry keeps the sightings. Each other joined row stays, marked superseded.
  * A surveyed pin is not marked in favor of an estimated or planned row.
- * Rows farther apart than [PIN_AGREE_M], or on a different map, are not joined.
+ * A row joins only when it is within [PIN_AGREE_M] of every row already joined,
+ * so two stored rows farther apart than that are not both joined.
+ * A different map is not joined.
  */
 private fun collapseDisjointFirmEntries(
     entries: List<VenueEntry>,
@@ -242,12 +244,20 @@ private fun collapseDisjointFirmEntries(
     val candidates = chosen ?: return null
     val keep = candidates.minWith(compareBy<Int> { entries[it].sigmaH }.thenBy { it })
     val keeper = entries[keep]
-    val join = candidates.filter { index ->
-        if (index == keep) return@filter true
+    val ranked = candidates.filter { it != keep }.sortedBy { index ->
         val row = entries[index]
-        if (hypot(row.x - keeper.x, row.y - keeper.y) > PIN_AGREE_M) return@filter false
-        if (row.kind == "surveyed" && !replacesSurveyed(keeper.kind, incoming.kind)) return@filter false
-        true
+        hypot(row.x - keeper.x, row.y - keeper.y)
+    }
+    val join = ArrayList<Int>()
+    join += keep
+    for (index in ranked) {
+        val row = entries[index]
+        if (row.kind == "surveyed" && !replacesSurveyed(keeper.kind, incoming.kind)) continue
+        val apart = join.any { other ->
+            val keptRow = entries[other]
+            hypot(row.x - keptRow.x, row.y - keptRow.y) > PIN_AGREE_M
+        }
+        if (!apart) join += index
     }
     if (join.size < 2) return null
     val observations = ArrayList<VenueObservation>()

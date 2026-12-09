@@ -863,6 +863,7 @@ internal fun lldpCaption(chassis: String?, port: String?, system: String?): Stri
  * LLDP text comes from the mark or from an lldp line with the same BSSID on this level.
  * An lldp line that only has mark_seq still fills the mark with that seq.
  * The latest non-blank chassis, port, and system name win.
+ * A BSSID on the hidden list, or one heard under a hidden SSID, is left out.
  */
 internal fun apPins(
     lines: List<RecordedLine>,
@@ -870,6 +871,7 @@ internal fun apPins(
     query: MapQuery,
     index: PlacementIndex? = null,
 ): List<ApPin> {
+    val hiddenMacs = macsHiddenOnMap(lines, query.hiddenSsids, query.hiddenBssids)
     val pins = ArrayList<ApPin>()
     for (mark in lines) {
         if (mark.level != levelId || mark.type != "mark") continue
@@ -908,9 +910,30 @@ internal fun apPins(
                 systemAt = i
             }
         }
+        if (realMac(bssid) in hiddenMacs) continue
         pins += ApPin(placed.x, placed.y, bssid, lldpCaption(chassis, port, system), placed.key, sourceRunOf(mark))
     }
     return pins
+}
+
+/** BSSIDs the display filter leaves off the map. An empty hide list hides nothing. */
+private fun macsHiddenOnMap(
+    lines: List<RecordedLine>,
+    hiddenSsids: Set<String>,
+    hiddenBssids: Set<String>,
+): Set<String> {
+    if (hiddenSsids.isEmpty() && hiddenBssids.isEmpty()) return emptySet()
+    val macs = HashSet<String>()
+    for (hidden in hiddenBssids) realMac(hidden)?.let { macs += it }
+    if (hiddenSsids.isEmpty()) return macs
+    for (line in lines) {
+        for (obs in line.bssids.orEmpty()) {
+            val name = obs.ssid
+            if (name.isNullOrEmpty() || name !in hiddenSsids) continue
+            realMac(obs.bssid)?.let { macs += it }
+        }
+    }
+    return macs
 }
 
 private fun indexOf(lines: List<RecordedLine>, line: RecordedLine): Int {
