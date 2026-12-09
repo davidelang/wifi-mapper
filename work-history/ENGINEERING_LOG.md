@@ -936,3 +936,7 @@
 
 - Continuing sandbox/plans/walk-file-format-20261209-0016-plan.md after the stopped executor
 - The scan stays open until RTT and phone UWB finish, a phone range that matches a heard BSSID goes in that section, and the format and design docs describe WALK 2
+
+## 2026-12-09 - Segment sources and reloaded ranges
+
+- Review fix for sandbox/plans/walk-file-format-20261209-0016-plan.md: the segment block records RTT, phone UWB, module UWB, a landmark, and the bridge from the previous segment. A reloaded range status of 1 still places. A phone range with no hello hash is not stored as the session address. Tracking loss does not write later fixes into segment 0.
