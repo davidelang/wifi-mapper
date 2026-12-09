@@ -2092,6 +2092,41 @@ class LevelMapTest {
         )
     }
 
+    @Test
+    fun aReloadedRangeCodeKeepsTheFilledDistance() {
+        val strong = obs("aa:aa:aa:aa:aa:01", -40, 2412, ssid = "lobby")
+        val left = line(1, steps = step(1, 0.0, 0.0), bssids = listOf(strong))
+        val right = line(2, steps = step(2, 10.0, 0.0), bssids = listOf(strong))
+        val query = MapQuery(ShowMode.STRONGEST)
+        val rangeLeft = rttLine(3, 1, "aa:aa:aa:aa:aa:01", 5.0).copy(rtt = RttFix(status = "1", distanceM = 5.0))
+        val rangeRight = rttLine(4, 2, "aa:aa:aa:aa:aa:01", 5.0).copy(rtt = RttFix(status = "1", distanceM = 5.0))
+        val ranged = radioEstimates(listOf(left, right, rangeLeft, rangeRight), "L", query, emptyList(), useStoredMap = true).single()
+        assertFalse(ranged.rssiOnly)
+        assertEquals(5.0, ranged.samples.first().ranges.single().distanceM, 0.0)
+        val onScan = line(
+            1,
+            steps = step(1, 0.0, 0.0),
+            bssids = listOf(strong.copy(rtt = RttFix(status = "1", distanceM = 4.0))),
+        )
+        val fromBlank = radioEstimates(listOf(onScan), "L", query, emptyList(), useStoredMap = true).single()
+        assertEquals(4.0, fromBlank.samples.single().ranges.single().distanceM, 0.0)
+        val attempted = line(
+            1,
+            steps = step(1, 0.0, 0.0),
+            bssids = listOf(strong.copy(rtt = RttFix(status = "2"))),
+        )
+        val dropped = radioEstimates(listOf(attempted), "L", query, emptyList(), useStoredMap = true).single()
+        assertTrue(dropped.samples.single().ranges.isEmpty())
+        val coded = line(1, bssids = listOf(strong.copy(rtt = RttFix(status = "1", distanceM = 4.0))))
+        val book = PlaceBook()
+        book.note(listOf(coded))
+        assertFalse(book.canFast(listOf(coded), emptyMap()))
+        val missed = line(1, bssids = listOf(strong.copy(rtt = RttFix(status = "2"))))
+        val open = PlaceBook()
+        open.note(listOf(missed))
+        assertTrue(open.canFast(listOf(missed), emptyMap()))
+    }
+
     private fun rttLine(seq: Int, scanSeq: Int, bssid: String, distance: Double): RecordedLine {
         return line(seq).copy(
             type = "rtt",

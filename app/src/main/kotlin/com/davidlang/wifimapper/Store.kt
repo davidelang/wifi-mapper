@@ -902,11 +902,13 @@ class WalkRecorder(
         if (moduleStray.isNotEmpty()) held.stray.addAll(moduleStray)
         val backtrack = currentSegmentId?.let { placementAccuracyM(it) }?.takeIf { it.isFinite() }
         val pose = held.location?.copy(uwb = null, anchorErrorM = gpsAnchorLimit(), arBacktrackM = backtrack)
+        val storedLocation = stopMean(pose)
+        noteFilledRtt(held.clocks, held.bssids, storedLocation, held.compassHeading)
         val written = append(
             "scan",
             held.clocks,
             bssids = held.bssids,
-            location = stopMean(pose),
+            location = storedLocation,
             promptFlag = promptOpen,
             association = held.association,
             cached = held.cached,
@@ -1066,7 +1068,7 @@ class WalkRecorder(
         )
         if (heading != null && heading.isFinite()) {
             updateSegmentEntry(
-                1,
+                SEG_COMPASS,
                 0.0,
                 0.0,
                 0.0,
@@ -1115,7 +1117,7 @@ class WalkRecorder(
         timeUs: Long,
         ar: ArFix?,
     ) {
-        val id = currentSegmentId ?: 0
+        val id = segmentToUpdate() ?: return
         val pose = ar?.pose
         val acc = posAcc?.takeIf { it.isFinite() }
         val dacc = dirAcc?.takeIf { it.isFinite() }
@@ -1150,12 +1152,13 @@ class WalkRecorder(
         while (offsetRing.size > 4000) offsetRing.removeFirst()
     }
 
-    /** The ARCore generation that is tracking now. Null when tracking is lost. A new generation reserves a segment block. */
+    /**
+     * The ARCore generation that is tracking now. Null when tracking is lost.
+     * A new generation reserves a segment block. Loss does not send later fixes to segment 0.
+     */
     @Synchronized
     fun noteLiveSegment(generation: Int?) {
-        val previous = currentSegmentId
-        currentSegmentId = generation
-        if (generation != null && generation != previous) session?.reserveSegment(generation)
+        adoptSegmentId(generation)
     }
 
     fun latestPosition(): RecordedLine? = synchronized(this) { trail.lastOrNull() }
@@ -1258,6 +1261,10 @@ class WalkRecorder(
     @Synchronized
     fun noteRtt(clocks: Clocks, bssid: String, fix: RttFix, location: LocationSnapshot?, scanSeq: Int? = null) {
         check(session != null) { "no open run" }
+        val distance = fix.distanceM
+        if (rttFilled(fix.status) && distance != null && distance.isFinite()) {
+            noteRangeSegment(SEG_RTT, clocks, location, location?.heading)
+        }
         val held = staged
         if (held != null && (scanSeq == null || scanSeq == held.seq)) {
             mergeRttOnto(held.bssids, bssid, fix)
@@ -1347,6 +1354,10 @@ class WalkRecorder(
             held.ranging = true
         }
         val written = append("uwb", clocks, uwbResult = sighting)
+        if (distance != null && distance.isFinite()) {
+            val azimuth = sighting.azimuthDeg?.takeIf { it.isFinite() }?.let { Math.toRadians(it) }
+            noteRangeSegment(SEG_PHONE, clocks, null, azimuth)
+        }
         offerAnchorPose(null, listOf(sighting), null, clocks.monoUs * 1_000L)
         return written
     }
@@ -1411,6 +1422,8 @@ class WalkRecorder(
     fun addModuleRange(clocks: Clocks, range: ModuleRange): Int {
         check(session != null) { "no open run" }
         val written = append("uwb_range", clocks, moduleRange = range)
+        val meters = range.distanceM
+        if (meters != null && meters.isFinite()) noteRangeSegment(SEG_MODULE, clocks, null, null)
         offerAnchorPose(null, null, listOf(range), clocks.monoUs * 1_000L)
         val address = range.address
         val distance = range.distanceM
@@ -2049,7 +2062,7 @@ class WalkRecorder(
                 val bearing = line.location?.gps?.bearingDeg
                 val dir = if (bearing != null && bearing.isFinite()) Math.toRadians(bearing) else 0.0
                 updateSegmentEntry(
-                    0,
+                    SEG_GPS,
                     east,
                     north,
                     line.location?.gps?.altitudeM ?: 0.0,
@@ -2061,6 +2074,7 @@ class WalkRecorder(
                 )
             }
         }
+        if (type == "mark") noteLandmark(clocks, line.location)
         pendingStop = null
         val graded = if (type == "scan") {
             val known = book.gradeOf(line)
@@ -2553,8 +2567,20 @@ class WalkRecorder(
     /** ARCore generation that is tracking. Copied onto records at append. Not rewritten later. */
     private var currentSegmentId: Int? = null
 
+    /** True after a generation has been current. Loss then leaves segment 0 alone. */
+    private var hadLiveSegment = false
+
+    /** Last generation that was current, kept across tracking loss for the next bridge. */
+    private var lastSegmentId: Int? = null
+
+    /** Last tracking pose, used as the previous-segment bridge when a new generation starts. */
+    private var lastTrackingPose: ArFix? = null
+
     private fun resetSegment() {
         currentSegmentId = null
+        hadLiveSegment = false
+        lastSegmentId = null
+        lastTrackingPose = null
         uwbRoundPeers = emptySet()
         uwbSighted.clear()
         uwbRoundDrop.clear()
@@ -2575,9 +2601,134 @@ class WalkRecorder(
     private fun liveSegment(type: String, location: LocationSnapshot?, adopt: Boolean = true): Int? {
         if (adopt && (type == "position" || type == "breadcrumb")) {
             val ar = location?.arcore
-            if (ar != null) currentSegmentId = if (ar.tracking == "TRACKING") ar.generation else null
+            if (ar != null) {
+                if (ar.tracking == "TRACKING") adoptSegmentId(ar.generation) else adoptSegmentId(null)
+            }
         }
+        val ar = location?.arcore
+        if (ar != null && ar.tracking == "TRACKING" && ar.generation == currentSegmentId) lastTrackingPose = ar
         return if (type in SEGMENT_TYPES) currentSegmentId else null
+    }
+
+    /** Segment 0 is the walk-start block. After a generation has been current, loss writes nothing. */
+    private fun segmentToUpdate(): Int? {
+        currentSegmentId?.let { return it }
+        if (hadLiveSegment) return null
+        return 0
+    }
+
+    private fun adoptSegmentId(generation: Int?) {
+        val previous = currentSegmentId
+        if (generation != null && generation != previous) session?.reserveSegment(generation)
+        if (previous != null) lastSegmentId = previous
+        currentSegmentId = generation
+        if (generation != null) hadLiveSegment = true
+        if (generation != null && generation != previous) {
+            val fromId = previous ?: lastSegmentId
+            if (fromId != null && fromId != generation) writeSegmentBridge(fromId)
+        }
+    }
+
+    /** Relative offset and turn from the previous segment, stored on the segment that just opened. */
+    private fun writeSegmentBridge(previousId: Int) {
+        val from = lastTrackingPose ?: return
+        if (from.generation != previousId || from.tracking != "TRACKING") return
+        val pose = from.pose
+        val yaw = from.phoneTopYaw?.takeIf { it.isFinite() }
+        val acc = placementAccuracyM(previousId).takeIf { it.isFinite() }
+        val time = trail.lastOrNull()?.clocks?.monoUs ?: 0L
+        updateSegmentEntry(
+            SEG_BRIDGE,
+            pose.tx,
+            pose.ty,
+            pose.tz,
+            acc,
+            yaw ?: 0.0,
+            null,
+            time,
+            from,
+        )
+    }
+
+    private data class SegmentPose(
+        val x: Double,
+        val y: Double,
+        val z: Double,
+        val posAcc: Double?,
+        val ar: ArFix?,
+    )
+
+    /** A position already on the snapshot. GPS east/north, then steps, then a tracking pose. */
+    private fun segmentPose(location: LocationSnapshot?): SegmentPose? {
+        if (location == null) return null
+        val ar = location.arcore?.takeIf { it.tracking == "TRACKING" }
+        val east = location.gpsEastM
+        val north = location.gpsNorthM
+        if (east != null && north != null && east.isFinite() && north.isFinite()) {
+            val alt = location.gps?.altitudeM?.takeIf { it.isFinite() } ?: 0.0
+            val acc = location.gps?.accuracyM?.takeIf { it.isFinite() && it >= 0.0 }
+            return SegmentPose(east, north, alt, acc, ar)
+        }
+        val steps = location.steps
+        if (steps != null && steps.x.isFinite() && steps.y.isFinite()) {
+            val acc = location.stepDriftM?.takeIf { it.isFinite() && it >= 0.0 }
+            return SegmentPose(steps.x, steps.y, 0.0, acc, ar)
+        }
+        if (ar != null && ar.pose.tx.isFinite() && ar.pose.tz.isFinite()) {
+            val acc = placementAccuracyM(ar.generation).takeIf { it.isFinite() }
+            return SegmentPose(ar.pose.tx, -ar.pose.tz, ar.pose.ty, acc, ar)
+        }
+        return null
+    }
+
+    private fun latestSegmentPose(): SegmentPose? = segmentPose(trail.lastOrNull()?.location)
+
+    /** Latest phone position for one range source. A missing position leaves that entry blank. */
+    private fun noteRangeSegment(entry: Int, clocks: Clocks, location: LocationSnapshot?, direction: Double?) {
+        val pose = segmentPose(location) ?: latestSegmentPose() ?: return
+        val dir = direction?.takeIf { it.isFinite() }
+        updateSegmentEntry(
+            entry,
+            pose.x,
+            pose.y,
+            pose.z,
+            pose.posAcc,
+            dir ?: 0.0,
+            null,
+            clocks.monoUs,
+            pose.ar ?: trail.lastOrNull()?.location?.arcore,
+        )
+    }
+
+    private fun noteFilledRtt(
+        clocks: Clocks,
+        bssids: List<BssidObs>,
+        location: LocationSnapshot?,
+        direction: Double?,
+    ) {
+        val filled = bssids.any { obs ->
+            val distance = obs.rtt?.distanceM
+            rttFilled(obs.rtt?.status) && distance != null && distance.isFinite()
+        }
+        if (!filled || segmentPose(location) == null) return
+        noteRangeSegment(SEG_RTT, clocks, location, direction)
+    }
+
+    /** The mark's own position. The ARCore pose on the entry is the offset back to the segment start. */
+    private fun noteLandmark(clocks: Clocks, location: LocationSnapshot?) {
+        val pose = segmentPose(location) ?: return
+        val dir = location?.heading?.takeIf { it.isFinite() }
+        updateSegmentEntry(
+            SEG_MARK,
+            pose.x,
+            pose.y,
+            pose.z,
+            pose.posAcc,
+            dir ?: 0.0,
+            null,
+            clocks.monoUs,
+            pose.ar ?: trail.lastOrNull()?.location?.arcore,
+        )
     }
 
     private fun clearAnchorSources() {
@@ -2698,6 +2849,14 @@ class WalkRecorder(
         com.davidlang.walkformat.Engine.offerAnchorPose(raw)
     }
 }
+
+private const val SEG_GPS = 0
+private const val SEG_COMPASS = 1
+private const val SEG_RTT = 2
+private const val SEG_PHONE = 3
+private const val SEG_MODULE = 4
+private const val SEG_MARK = 5
+private const val SEG_BRIDGE = 6
 
 private val SEGMENT_TYPES = setOf(
     "position",

@@ -985,12 +985,17 @@ private fun rangeResidual(stations: List<Station>, x: Double, y: Double): Double
     return sqrt(sum / stations.size.toDouble())
 }
 
-private fun rttStation(line: RecordedLine, useStoredMap: Boolean, index: PlacementIndex?): Placed? {
-    if (line.type != "rtt") return null
-    val fix = line.rtt ?: return null
-    if (fix.status != "success") return null
+/** A stored distance. Status "1" is the range-blank code for a filled fix, including zero. */
+private fun filledRttDistance(fix: RttFix?): Double? {
+    if (fix == null || !rttFilled(fix.status)) return null
     val distance = fix.distanceM ?: return null
     if (!distance.isFinite() || distance < 0.0) return null
+    return distance
+}
+
+private fun rttStation(line: RecordedLine, useStoredMap: Boolean, index: PlacementIndex?): Placed? {
+    if (line.type != "rtt") return null
+    if (filledRttDistance(line.rtt) == null) return null
     if (realMac(line.rttBssid) == null) return null
     return if (useStoredMap) drawPlace(line, index) else placeSample(line)
 }
@@ -1002,16 +1007,24 @@ private fun rangesByScan(
     index: PlacementIndex?,
 ): Map<SourceSeq, List<UsedRange>> {
     val out = HashMap<SourceSeq, MutableList<UsedRange>>()
+    val separate = lines.any { it.type == "rtt" }
     for (line in lines) {
         if (line.type != "rtt") continue
         if (rttStation(line, useStoredMap, index) != null) continue
         val scanSeq = line.scanSeq ?: continue
-        val fix = line.rtt ?: continue
-        if (fix.status != "success") continue
-        val distance = fix.distanceM ?: continue
-        if (!distance.isFinite() || distance < 0.0) continue
+        val distance = filledRttDistance(line.rtt) ?: continue
         val mac = realMac(line.rttBssid) ?: continue
         out.getOrPut(SourceSeq(sourceRunOf(line), scanSeq)) { ArrayList() }.add(UsedRange(line.seq, mac, distance))
+    }
+    if (!separate) {
+        for (line in lines) {
+            if (line.type != "scan") continue
+            for (obs in line.bssids.orEmpty()) {
+                val distance = filledRttDistance(obs.rtt) ?: continue
+                val mac = realMac(obs.bssid) ?: continue
+                out.getOrPut(sourceSeqOf(line)) { ArrayList() }.add(UsedRange(line.seq, mac, distance))
+            }
+        }
     }
     return out
 }

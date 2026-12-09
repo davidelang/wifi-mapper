@@ -54,8 +54,8 @@ internal class PlaceBook {
             levels.add(line.level)
             noteCompass(line)
             if (line.type == "uwb" && line.uwbResult?.distanceM != null) ranges = true
-            if (line.type == "rtt" && line.rtt?.status == "success" && line.rtt?.distanceM != null) ranges = true
-            if (line.type == "scan" && line.bssids.orEmpty().any { it.rtt?.status == "success" && it.rtt?.distanceM != null }) {
+            if (line.type == "rtt" && rttFilled(line.rtt?.status) && line.rtt?.distanceM != null) ranges = true
+            if (line.type == "scan" && line.bssids.orEmpty().any { rttFilled(it.rtt?.status) && it.rtt?.distanceM != null }) {
                 ranges = true
             }
             if (line.type == "scan" && line.location?.uwb.orEmpty().any { it.distanceM != null }) ranges = true

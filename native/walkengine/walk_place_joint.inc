@@ -306,7 +306,8 @@ static std::optional<Placed> uwb_local(const Line &line, const vector<Line> &lin
 
 static std::optional<string> usable_rtt_bssid(const Line &line, const Settings &settings) {
     if (line.type != "rtt" || !line.rtt.ok) return std::nullopt;
-    if (!ieq(line.rtt.status, "success")) return std::nullopt;
+    /* "1" is a reloaded range blank that stored a distance, including zero. */
+    if (!ieq(line.rtt.status, "success") && line.rtt.status != "1") return std::nullopt;
     if (!line.rtt.dist.ok || !line.rtt.stddev.ok || !line.rtt.successes) return std::nullopt;
     double distance = line.rtt.dist.v;
     double stddev = line.rtt.stddev.v;

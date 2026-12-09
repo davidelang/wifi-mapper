@@ -44,6 +44,16 @@ internal fun deviceHelloHash(deviceId: String): String {
 }
 
 /**
+ * Walk id for one phone range: the hello hash learned for this session address.
+ * A missing hash is not replaced with the session address.
+ */
+internal fun phoneWalkAddress(sessionAddress: String, helloBySession: Map<String, String>): String? {
+    val hello = helloBySession[sessionAddress] ?: return null
+    if (hello.isEmpty()) return null
+    return hello
+}
+
+/**
  * Azimuth and elevation support from a client scope.
  * Does not call prepareSession and does not keep the scope for [UwbRanger].
  * No radio, an unavailable service, or a thrown read returns null. It does not report false.
@@ -453,15 +463,17 @@ class UwbRanger(
                             val position = result.position
                             if (position.distance != null) lastDistanceMs = SystemClock.elapsedRealtime()
                             val sessionAddress = result.device.address.toString()
-                            val address = hashByUwb[sessionAddress] ?: sessionAddress
-                            onResult(
-                                UwbSighting(
-                                    address = address,
-                                    distanceM = position.distance?.value?.toDouble(),
-                                    azimuthDeg = position.azimuth?.value?.let(::uwbAzimuthToDegrees),
-                                    elevationDeg = position.elevation?.value?.toDouble(),
-                                ),
-                            )
+                            val address = phoneWalkAddress(sessionAddress, hashByUwb)
+                            if (address != null) {
+                                onResult(
+                                    UwbSighting(
+                                        address = address,
+                                        distanceM = position.distance?.value?.toDouble(),
+                                        azimuthDeg = position.azimuth?.value?.let(::uwbAzimuthToDegrees),
+                                        elevationDeg = position.elevation?.value?.toDouble(),
+                                    ),
+                                )
+                            }
                             onProbeDone(sessionAddress)
                         }
                         is RangingResult.RangingResultFailure -> onProbeDone(result.device.address.toString())

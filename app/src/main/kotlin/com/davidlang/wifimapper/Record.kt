@@ -194,6 +194,13 @@ data class RttFix(
     companion object
 }
 
+/**
+ * A filled range distance. "success" is the live radio status.
+ * "1" is the range-blank code reloaded from the file, including a fix at zero.
+ * "2" was attempted and has no distance.
+ */
+internal fun rttFilled(status: String?): Boolean = status == "success" || status == "1"
+
 /** Map and live summary copy. Information elements stay in the walk file. */
 internal fun retainedForMap(line: RecordedLine): RecordedLine {
     if (line.type != "scan") return line

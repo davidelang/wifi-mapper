@@ -642,6 +642,101 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun aPhoneRangeWithoutAHelloHashIsNotTheSessionAddress() {
+        assertNull(phoneWalkAddress("AABB", emptyMap()))
+        assertEquals("0011223344556677", phoneWalkAddress("AABB", mapOf("AABB" to "0011223344556677")))
+    }
+
+    @Test
+    fun segmentEntriesFollowEachSourceAndLossLeavesTheStartBlock() {
+        val root = TestTemp.create("segment-sources")
+        try {
+            val origin = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 1_000L)
+            val later = origin.copy(lat = 37.001, timeMs = 2_000L)
+            val afterLoss = origin.copy(lat = 37.002, timeMs = 3_000L)
+            val north = localMeters(later.lat, later.lon, origin.lat, origin.lon).second
+            val pose = ArPose(1.5, 0.2, -3.0, 0.0, 0.0, 0.0, 1.0)
+            val tracking = LocationSnapshot(
+                arcore = ArFix("TRACKING", 40, pose, phoneTopYaw = 0.4),
+                goodSource = "arcore",
+            )
+            val recorder = anchoredRecorder(root)
+            recorder.addGpsFix(Clocks(2, 2_000L), LocationSnapshot(gps = origin))
+            recorder.addPosition(Clocks(3, 3_000L), tracking)
+            recorder.addGpsFix(Clocks(4, 4_000L), LocationSnapshot(gps = later))
+            recorder.addNorthAlignment(Clocks(5, 5_000L), 40, 0.25, 0.01)
+            val steps = LocationSnapshot(steps = StepSample(1L, null, 0.7, 6.0, 7.0))
+            recorder.stageScan(Clocks(6, 6_000L), listOf(BssidObs("aa:aa:aa:aa:aa:01", -40, 2412, 1L)), steps)
+            recorder.noteScanRanging()
+            recorder.noteRtt(
+                Clocks(7, 7_000L),
+                "aa:aa:aa:aa:aa:01",
+                RttFix(status = "success", distanceM = 2.5, distanceStddevM = 0.2),
+                steps,
+            )
+            recorder.commitStaged()
+            recorder.addUwb(
+                Clocks(8, 8_000L),
+                UwbSighting(address = "0011223344556677", distanceM = 3.0, azimuthDeg = 12.0),
+            )
+            recorder.addModuleRange(Clocks(9, 9_000L), parseModuleLine("P0,0200,400cm,1dB")!!)
+            recorder.addMark(
+                Clocks(10, 10_000L),
+                "door",
+                LocationSnapshot(steps = StepSample(2L, null, 0.7, 8.0, 9.0), heading = 0.55),
+            )
+            val next = LocationSnapshot(
+                arcore = ArFix("TRACKING", 41, ArPose(0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0), phoneTopYaw = 1.2),
+                goodSource = "arcore",
+            )
+            recorder.addPosition(Clocks(11, 11_000L), next)
+            recorder.addPosition(Clocks(12, 12_000L), LocationSnapshot(arcore = ArFix("STOPPED", 41, pose)))
+            recorder.noteLiveSegment(null)
+            recorder.addGpsFix(Clocks(13, 13_000L), LocationSnapshot(gps = afterLoss))
+            val blocks = recorder.recordedLines().filter { it.type == "segment" }
+            val start = blocks.first { it.segmentId == 0 }.segmentEntries!!
+            val live = blocks.first { it.segmentId == 40 }.segmentEntries!!
+            val restarted = blocks.first { it.segmentId == 41 }.segmentEntries!!
+            assertEquals(1, start[0].status)
+            assertEquals(0.0, start[0].x, 1e-6)
+            assertEquals(0.0, start[0].y, 1e-6)
+            assertEquals(4.0, start[0].posAcc!!, 0.0)
+            assertTrue(start.drop(1).all { it.status == 0 })
+            assertEquals(1, live[0].status)
+            assertEquals(north, live[0].y, 1e-4)
+            assertEquals(1, live[1].status)
+            assertEquals(0.25, live[1].direction, 1e-9)
+            assertEquals(0.01, live[1].dirAcc!!, 0.0)
+            assertEquals(1, live[2].status)
+            assertEquals(6.0, live[2].x, 1e-6)
+            assertEquals(7.0, live[2].y, 1e-6)
+            assertEquals(1, live[3].status)
+            assertEquals(1.5, live[3].x, 1e-6)
+            assertEquals(3.0, live[3].y, 1e-6)
+            assertEquals(0.2, live[3].z, 1e-6)
+            assertEquals(Math.toRadians(12.0), live[3].direction, 1e-9)
+            assertEquals(1, live[4].status)
+            assertEquals(1.5, live[4].x, 1e-6)
+            assertEquals(3.0, live[4].y, 1e-6)
+            assertNull(live[4].dirAcc)
+            assertEquals(1, live[5].status)
+            assertEquals(8.0, live[5].x, 1e-6)
+            assertEquals(9.0, live[5].y, 1e-6)
+            assertEquals(0.55, live[5].direction, 1e-9)
+            assertEquals(1, restarted[6].status)
+            assertEquals(1.5, restarted[6].x, 1e-6)
+            assertEquals(0.2, restarted[6].y, 1e-6)
+            assertEquals(-3.0, restarted[6].z, 1e-6)
+            assertEquals(0.4, restarted[6].direction, 1e-9)
+            assertEquals(0.0, start[0].y, 1e-6)
+            assertEquals(north, live[0].y, 1e-4)
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun anEbyteRangeStaysUntilALaterReportPassesIt() {
         val firstRoot = TestTemp.create("ebyte-loop")
         val secondRoot = TestTemp.create("ebyte-loop-again")
