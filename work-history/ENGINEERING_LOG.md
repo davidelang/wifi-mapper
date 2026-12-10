@@ -1023,3 +1023,20 @@
 - Approved plan: sandbox/plans/heading-readback-20261210-1002-plan.md
 - Work: one heading sample round-trips with the magnetic heading in radians and declination beside it
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Clean stale walk tests
+
+- Approved plan: sandbox/plans/clean-stale-walk-tests-20261210-1052-plan.md
+- Work: drop the three tests that do not check a current behavior, and point the placer at a segment direction heading in radians
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Finish clean stale walk tests
+
+- Continuing sandbox/plans/clean-stale-walk-tests-20261210-1052-plan.md after the first session left the segment-heading placer change uncommitted
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Write the record docs
+
+- Approved plan: sandbox/plans/format-doc-records-20261210-1104-plan.md
+- Work: install the walk and track record notes into the format doc and the design doc so those docs are the record description
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
