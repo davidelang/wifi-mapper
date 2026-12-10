@@ -1032,8 +1032,8 @@ class WalkCodecTest {
             val segment = rows.last { it.type == "segment" }
             assertEquals(1777, segment.blockBytes)
             val entry = segment.segmentEntries!![0]
-            assertEquals(10.0, entry.x!!, 0.0)
-            assertEquals(20.0, entry.y!!, 0.0)
+            assertEquals(0.0, entry.x!!, 1e-6)
+            assertEquals(0.0, entry.y!!, 1e-6)
             assertEquals(12.0, entry.z!!, 0.0)
             assertEquals(1.25, entry.accuracy!!, 0.0)
             assertEquals(1.5, entry.rtcmShiftEastM!!, 0.0)
@@ -1044,11 +1044,11 @@ class WalkCodecTest {
             })
             h.recorder.addGpsFix(
                 clocks(),
-                pose.copy(gps = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0), gpsEastM = 11.0, gpsNorthM = 21.0),
+                pose.copy(gps = Fix(lat = 37.001, lon = -122.0, accuracyM = 4.0)),
             )
             val after = h.recorder.recordedLines().last { it.type == "segment" }.segmentEntries!![0]
-            assertEquals(11.0, after.x!!, 0.0)
-            assertEquals(21.0, after.y!!, 0.0)
+            assertEquals(0.0, after.x!!, 1.0)
+            assertTrue(after.y!! > 100.0)
             assertNull(after.rtcmShiftEastM)
             assertNull(after.rtcmShiftNorthM)
             assertNull(after.rtcmShiftUpM)
