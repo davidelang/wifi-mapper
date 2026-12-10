@@ -1040,3 +1040,9 @@
 - Approved plan: sandbox/plans/format-doc-records-20261210-1104-plan.md
 - Work: install the walk and track record notes into the format doc and the design doc so those docs are the record description
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Position stores no delta
+
+- Approved plan: sandbox/plans/position-omits-delta-20261210-1104-plan.md
+- Work: a position record keeps the ARCore pose and its uncertainty, and does not store the change since the previous pose
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

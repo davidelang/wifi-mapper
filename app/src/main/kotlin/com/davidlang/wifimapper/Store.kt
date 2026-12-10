@@ -476,7 +476,6 @@ class WalkRecorder(
     private var walkGpsDifferential = false
     private var declinationDeg: Double? = null
     private var poseCumulativeM: Double? = null
-    private var pendingDelta: Breadcrumb? = null
     private var gpsSlotLat: Double? = null
     private var gpsSlotLon: Double? = null
     private var gpsSlotTime: Long? = null
@@ -1057,8 +1056,6 @@ class WalkRecorder(
     ): Int {
         check(session != null) { "no open run" }
         if (uncertaintyM != null && uncertaintyM.isFinite()) poseCumulativeM = uncertaintyM
-        val delta = pendingDelta
-        pendingDelta = null
         if (location?.steps != null) {
             append("steps", clocks, location = LocationSnapshot(steps = location.steps), adoptSegment = adoptSegment)
         }
@@ -1081,15 +1078,13 @@ class WalkRecorder(
             location = location,
             uncertaintyM = uncertaintyM,
             adoptSegment = adoptSegment,
-            breadcrumb = delta,
         )
     }
 
-    /** Net change since the previous pose in this segment. It rides on the next position. */
+    /** The change since the previous pose is not stored. Two positions already contain it. */
     @Synchronized
     fun addBreadcrumb(clocks: Clocks, breadcrumb: Breadcrumb): Int {
         check(session != null) { "no open run" }
-        pendingDelta = breadcrumb
         return 0
     }
 
@@ -2176,7 +2171,6 @@ class WalkRecorder(
         sourceRun: String? = null,
         markSource: String? = null,
         nfcUid: String? = null,
-        breadcrumb: Breadcrumb? = null,
         uncertaintyM: Double? = null,
         compassHeadingRad: Double? = null,
         compassUncertaintyRad: Double? = null,
@@ -2289,7 +2283,6 @@ class WalkRecorder(
             how = if (type == "scan") how else null,
             durationUs = if (type == "scan") durationUs else null,
             dropped = if (type == "scan") dropped else null,
-            breadcrumb = if (type == "breadcrumb") breadcrumb else null,
             segmentId = segmentStamp,
             uncertaintyM = if (type == "position") uncertaintyM else null,
             compassHeadingRad = if (type == "scan") compassHeadingRad else null,
@@ -2343,13 +2336,6 @@ class WalkRecorder(
         if (type == "scan") rememberFirmLinks(graded.seq, graded.bssids)
         val extras = LinkedHashMap<String, Any>()
         stopExtras?.let { extras.putAll(it) }
-        if (type == "position" && breadcrumb != null) {
-            extras["dx"] = breadcrumb.dxM
-            extras["dy"] = breadcrumb.dyM
-            extras["dz"] = breadcrumb.dzM
-            extras["yaw"] = breadcrumb.headingChangeRad
-            extras["gap"] = breadcrumb.elapsedNs / 1_000_000L
-        }
         if (type != "placement" && type != "placement_save" && type != "placement_error") {
             session.append(graded, extras)
         }
@@ -2892,7 +2878,6 @@ class WalkRecorder(
             gpsSlotErrs = emptyList()
             dirSlotSet = false
             dirSlotErr = null
-            pendingDelta = null
             copyHeldGps(generation, pose, requirePose = false)
         } else if (gpsPosePending && generation != null && generation == previous) {
             copyHeldGps(generation, pose, requirePose = true)

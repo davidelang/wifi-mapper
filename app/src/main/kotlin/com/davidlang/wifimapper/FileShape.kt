@@ -226,11 +226,6 @@ internal object FileShape {
             "insufficient_features" -> out["failure"] = 3
             else -> if (src["tracking"] != null) out["failure"] = 0
         }
-        src["dx"]?.let { out["dx"] = it }
-        src["dy"]?.let { out["dy"] = it }
-        src["dz"]?.let { out["dz"] = it }
-        doubleOf(src["yaw"])?.let { out["yaw"] = Math.toDegrees(it) }
-        src["gap"]?.let { out["gap"] = it }
         return out
     }
 
@@ -541,24 +536,16 @@ internal object FileShape {
     }
 
     private fun inflatePosition(row: MutableMap<String, Any?>) {
-        val yawDeg = doubleOf(row["yaw"])
-        val dx = doubleOf(row["dx"])
-        val dy = doubleOf(row["dy"])
-        val dz = doubleOf(row["dz"])
-        val gap = longOf(row["gap"])
-        if (dx != null || dy != null || dz != null || yawDeg != null || gap != null) {
-            row["dx_m"] = dx ?: 0.0
-            row["dy_m"] = dy ?: 0.0
-            row["dz_m"] = dz ?: 0.0
-            row["heading_change_rad"] = if (yawDeg != null) Math.toRadians(yawDeg) else 0.0
-            row["elapsed_ns"] = (gap ?: 0L) * 1_000_000L
-        }
+        row.remove("dx")
+        row.remove("dy")
+        row.remove("dz")
+        row.remove("yaw")
+        row.remove("gap")
         val pose = LinkedHashMap<String, Any?>()
         for (key in listOf("tx", "ty", "tz", "qx", "qy", "qz", "qw")) row[key]?.let { pose[key] = it }
         row["tracking"]?.let { pose["tracking"] = it }
         arcoreOf(pose, intOf(row["segment_id"]))?.let { row["arcore"] = it }
         doubleOf(row["uncertainty"])?.let { row["uncertainty_m"] = it }
-        if (yawDeg != null) row["yaw"] = Math.toRadians(yawDeg)
     }
 
     private fun inflateStepsRecord(row: MutableMap<String, Any?>) {

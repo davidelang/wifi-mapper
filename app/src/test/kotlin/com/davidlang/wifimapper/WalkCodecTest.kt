@@ -1,6 +1,7 @@
 package com.davidlang.wifimapper
 
 import android.net.wifi.rtt.RangingResultCallback
+import com.davidlang.walkformat.WalkFile
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -1655,6 +1656,52 @@ class WalkCodecTest {
         assertEquals(37.0, gps.lat!!, 1e-5)
         assertEquals(-122.0, gps.lon!!, 1e-5)
         assertFalse(h.recorder.positionLost())
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun positionAfterAPoseChangeKeepsThePoseAndOmitsTheDelta() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            val pose = ArPose(1.25, -0.5, 2.0, 0.0, 0.0, 0.0, 1.0)
+            val crumb = Breadcrumb(0.4, 0.2, 0.1, 0.3, 50_000_000L, 0.05)
+            h.recorder.addBreadcrumb(clocks(mono = 6_000_000L), crumb)
+            h.recorder.addPosition(
+                clocks(mono = 7_000_000L),
+                LocationSnapshot(arcore = ArFix("TRACKING", 3, pose)),
+                uncertaintyM = 1.5,
+            )
+            val runId = h.recorder.openRunId!!
+            val lines = h.recorder.recordedLines()
+            assertTrue(lines.none { it.type == "breadcrumb" })
+            val position = lines.last { it.type == "position" }
+            val got = position.location!!.arcore!!.pose
+            assertEquals(pose.tx, got.tx, 1e-6)
+            assertEquals(pose.ty, got.ty, 1e-6)
+            assertEquals(pose.tz, got.tz, 1e-6)
+            assertEquals(pose.qx, got.qx, 1e-6)
+            assertEquals(pose.qy, got.qy, 1e-6)
+            assertEquals(pose.qz, got.qz, 1e-6)
+            assertEquals(pose.qw, got.qw, 1e-6)
+            assertEquals(1.5, position.uncertaintyM!!, 1e-6)
+            assertNull(position.breadcrumb)
+            val text = position.text()
+            for (key in listOf("dx", "dy", "dz", "yaw", "gap")) {
+                assertFalse(text.contains("\"$key\""))
+            }
+            h.recorder.syncToDisk()
+            val raw = WalkFile.open(h.runs.trackFile(runId)).frames().last { it.type == "position" }.map
+            assertEquals(pose.tx, (raw["tx"] as Number).toDouble(), 1e-6)
+            assertEquals(pose.ty, (raw["ty"] as Number).toDouble(), 1e-6)
+            assertEquals(pose.tz, (raw["tz"] as Number).toDouble(), 1e-6)
+            assertEquals(1.5, (raw["uncertainty"] as Number).toDouble(), 1e-6)
+            for (key in listOf("dx", "dy", "dz", "yaw", "gap")) {
+                assertFalse(raw.containsKey(key))
+            }
         } finally {
             h.root.deleteRecursively()
         }
