@@ -110,9 +110,9 @@ class AtApTest {
         )
         val written = marks(h)
         assertEquals("rtt", written[0].getString("rank"))
-        assertEquals("6", written[0].getJSONArray("candidates").getJSONObject(0).getString("band"))
+        assertFalse(written[0].has("candidates"))
         assertEquals("rssi", written[1].getString("rank"))
-        assertEquals("6", written[1].getJSONArray("candidates").getJSONObject(1).getString("band"))
+        assertFalse(written[1].has("candidates"))
         assertEquals("rtt", RecordedLine.parse(written[0].toString()).rank)
         assertEquals("rssi", RecordedLine.parse(written[1].toString()).rank)
         } finally {
@@ -503,21 +503,16 @@ class AtApTest {
         h.recorder.venueForLevel = { box }
         h.recorder.start(here, RunInfo(), clocks())
         val accepted = storedBeacon(h, "north-ap|5|door|4,2,L1|1")
-        assertEquals("north-ap", accepted.getString("ap_name"))
-        assertEquals("custom", accepted.getString("ap_name_source"))
-        assertEquals("5", accepted.getString("beacon_radio"))
-        assertEquals("door", accepted.getString("beacon_label"))
-        assertEquals(4.0, accepted.getDouble("beacon_x"), 0.0)
-        assertEquals(2.0, accepted.getDouble("beacon_y"), 0.0)
-        assertEquals("L1", accepted.getString("beacon_floor"))
-        assertEquals("1", accepted.getString("beacon_version"))
-        assertEquals("4,2,L1", accepted.getString("beacon_position"))
-        assertFalse(accepted.has("beacon_position_reason"))
-        assertFalse(containsJsonNull(accepted))
-        val round = RecordedLine.parse(scanText(h)).bssids!!.single()
-        assertEquals("north-ap", round.apName)
-        assertEquals(4.0, round.beaconX!!, 0.0)
-        assertNull(round.beaconPositionReason)
+        assertEquals("north-ap", accepted.apName)
+        assertEquals("custom", accepted.apNameSource)
+        assertEquals("5", accepted.beaconRadio)
+        assertEquals("door", accepted.beaconLabel)
+        assertEquals(4.0, accepted.beaconX!!, 0.0)
+        assertEquals(2.0, accepted.beaconY!!, 0.0)
+        assertEquals("L1", accepted.beaconFloor)
+        assertEquals("1", accepted.beaconVersion)
+        assertEquals("4,2,L1", accepted.beaconPosition)
+        assertNull(accepted.beaconPositionReason)
 
         val withCisco = parseInformationElements(
             "aa:aa:aa:aa:aa:01",
@@ -525,50 +520,50 @@ class AtApTest {
         )
         h.recorder.addScan(clocks(), listOf(beaconObs(withCisco)), null)
         val stillCustom = storedBeacon(h, null)
-        assertEquals("north-ap", stillCustom.getString("ap_name"))
-        assertEquals("custom", stillCustom.getString("ap_name_source"))
+        assertEquals("north-ap", stillCustom.apName)
+        assertEquals("custom", stillCustom.apNameSource)
 
         val blank = storedBeacon(h, "north-ap|5|door||1")
-        assertEquals("empty", blank.getString("beacon_position_reason"))
-        assertFalse(blank.has("beacon_x"))
-        assertFalse(blank.has("beacon_y"))
-        assertFalse(blank.has("beacon_position"))
-        assertEquals("north-ap", blank.getString("ap_name"))
-        assertEquals("5", blank.getString("beacon_radio"))
+        assertEquals("empty", blank.beaconPositionReason)
+        assertNull(blank.beaconX)
+        assertNull(blank.beaconY)
+        assertNull(blank.beaconPosition)
+        assertEquals("north-ap", blank.apName)
+        assertEquals("5", blank.beaconRadio)
 
         val zero = storedBeacon(h, "north-ap|5|door|0,0|1")
-        assertEquals("zero", zero.getString("beacon_position_reason"))
-        assertEquals(0.0, zero.getDouble("beacon_x"), 0.0)
-        assertEquals(0.0, zero.getDouble("beacon_y"), 0.0)
+        assertEquals("zero", zero.beaconPositionReason)
+        assertEquals(0.0, zero.beaconX!!, 0.0)
+        assertEquals(0.0, zero.beaconY!!, 0.0)
         val zeroFloor = storedBeacon(h, "north-ap|5|door|0,0,0|1")
-        assertEquals("zero", zeroFloor.getString("beacon_position_reason"))
-        assertEquals(0.0, zeroFloor.getDouble("beacon_x"), 0.0)
+        assertEquals("zero", zeroFloor.beaconPositionReason)
+        assertEquals(0.0, zeroFloor.beaconX!!, 0.0)
 
         val outside = storedBeacon(h, "north-ap|5|door|11,2,L1|1")
-        assertEquals("out_of_bounds", outside.getString("beacon_position_reason"))
-        assertEquals(11.0, outside.getDouble("beacon_x"), 0.0)
-        assertEquals(2.0, outside.getDouble("beacon_y"), 0.0)
+        assertEquals("out_of_bounds", outside.beaconPositionReason)
+        assertEquals(11.0, outside.beaconX!!, 0.0)
+        assertEquals(2.0, outside.beaconY!!, 0.0)
 
         val edge = storedBeacon(h, "north-ap|5|door|10,10,L1|1")
-        assertFalse(edge.has("beacon_position_reason"))
-        assertEquals(10.0, edge.getDouble("beacon_x"), 0.0)
+        assertNull(edge.beaconPositionReason)
+        assertEquals(10.0, edge.beaconX!!, 0.0)
 
         val byId = storedBeacon(h, "north-ap|5|door|4,2,$here|1")
-        assertFalse(byId.has("beacon_position_reason"))
-        assertEquals(here, byId.getString("beacon_floor"))
+        assertNull(byId.beaconPositionReason)
+        assertEquals(here, byId.beaconFloor)
 
         val unknown = storedBeacon(h, "north-ap|5|door|4,2,nope|1")
-        assertEquals("unknown_floor", unknown.getString("beacon_position_reason"))
-        assertEquals(4.0, unknown.getDouble("beacon_x"), 0.0)
+        assertEquals("unknown_floor", unknown.beaconPositionReason)
+        assertEquals(4.0, unknown.beaconX!!, 0.0)
         val otherLevel = storedBeacon(h, "north-ap|5|door|4,2,Elsewhere|1")
-        assertEquals("unknown_floor", otherLevel.getString("beacon_position_reason"))
+        assertEquals("unknown_floor", otherLevel.beaconPositionReason)
         val otherId = storedBeacon(h, "north-ap|5|door|4,2,$other|1")
-        assertEquals("unknown_floor", otherId.getString("beacon_position_reason"))
+        assertEquals("unknown_floor", otherId.beaconPositionReason)
 
         h.recorder.venueForLevel = { VenueMap.empty() }
         val open = storedBeacon(h, "north-ap|5|door|100,100,L1|1")
-        assertFalse(open.has("beacon_position_reason"))
-        assertEquals(100.0, open.getDouble("beacon_x"), 0.0)
+        assertNull(open.beaconPositionReason)
+        assertEquals(100.0, open.beaconX!!, 0.0)
 
         h.recorder.venueForLevel = {
             VenueMap(
@@ -578,7 +573,7 @@ class AtApTest {
             )
         }
         val unplaced = storedBeacon(h, "north-ap|5|door|100,100,L1|1")
-        assertFalse(unplaced.has("beacon_position_reason"))
+        assertNull(unplaced.beaconPositionReason)
 
         val old = RecordedLine.parse(
             """{"v":1,"seq":1,"type":"scan","device":"d","run":"r","level":"L","utc_ms":1,"mono_us":1,"bssids":[{"bssid":"aa:aa:aa:aa:aa:01","rssi":-40,"freq_mhz":2412,"heard_us":1}]}""",
@@ -626,12 +621,17 @@ class AtApTest {
         )
     }
 
-    private fun storedBeacon(h: Harness, text: String?): JSONObject {
+    private fun storedBeacon(h: Harness, text: String?): BssidObs {
         if (text != null) {
             val parsed = parseInformationElements("aa:aa:aa:aa:aa:01", listOf(221 to customBody(text)))
             h.recorder.addScan(clocks(), listOf(beaconObs(parsed)), null)
         }
-        return JSONObject(scanText(h)).getJSONArray("bssids").getJSONObject(0)
+        val file = JSONObject(scanText(h)).getJSONArray("bssids").getJSONObject(0)
+        assertEquals("aa:aa:aa:aa:aa:01", file.getString("bssid"))
+        assertFalse(file.has("ap_name"))
+        assertFalse(file.has("beacon_x"))
+        assertFalse(file.has("beacon_position_reason"))
+        return h.recorder.latestScan.single { it.bssid == "aa:aa:aa:aa:aa:01" }
     }
 
     private fun scanText(h: Harness): String {

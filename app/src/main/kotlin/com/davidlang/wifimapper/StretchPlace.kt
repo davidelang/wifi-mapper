@@ -506,7 +506,7 @@ private fun placementsFromSegments(lines: List<RecordedLine>): Map<StretchRef, S
         if (line.run.isNotEmpty() && id !in runBySeg) runBySeg[id] = line.run
         if (line.level.isNotEmpty() && id !in levelBySeg) levelBySeg[id] = line.level
     }
-    val order = intArrayOf(0, 6, 5, 2, 3, 4, 8, 7)
+    val order = intArrayOf(0, 4, 5, 6, 7, 8, 2)
     val out = LinkedHashMap<StretchRef, StretchPlacement>()
     for (line in lines) {
         if (line.type != "segment") continue
@@ -531,18 +531,25 @@ private fun placementsFromSegments(lines: List<RecordedLine>): Map<StretchRef, S
             0 -> GRADE_SOLID
             else -> GRADE_WEAK
         }
+        val originLat = lines.firstOrNull { it.gpsOriginLat != null }?.gpsOriginLat
+        val originLon = lines.firstOrNull { it.gpsOriginLon != null }?.gpsOriginLon
+        val local = if (entry.kind == "gps" && entry.lat != null && entry.lon != null && originLat != null && originLon != null) {
+            localMeters(entry.lat, entry.lon, originLat, originLon)
+        } else {
+            null
+        }
         out[StretchRef(run, level, frame)] = StretchPlacement(
             version = 1,
             frame = frame,
             grade = grade,
-            tx = entry.x ?: 0.0,
-            ty = entry.y ?: 0.0,
+            tx = local?.first ?: entry.x ?: 0.0,
+            ty = local?.second ?: entry.y ?: 0.0,
             scale = 1.0,
             yawRad = compass?.azimuth?.takeIf { it.isFinite() },
             accuracyM = entry.accuracy,
             fieldUt = compass?.fieldUt,
             headingSpreadRad = compass?.headingSpread,
-            bridge = if (source == 7) true else null,
+            bridge = null,
         )
     }
     return out

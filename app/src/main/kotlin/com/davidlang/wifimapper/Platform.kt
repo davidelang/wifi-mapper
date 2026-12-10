@@ -1499,6 +1499,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val heading = lastHeading
         val place = chooseDeclinationPlace(base.gps, freshNetworkFix(), lastKnownFix(), venueFix())
         val declination = if (place != null) geomagneticDeclination(place) else null
+        recorder.noteDeclination(declination?.first)
         return base.copy(
             heading = heading,
             headingFrame = if (heading != null) "magnetic" else null,
@@ -1691,7 +1692,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val snap = trailSnapshot()
         publishPose(snap)
         val stored = positionTickRecord(snap) ?: return
-        writeLine { recorder.addPosition(clocks(), stored) }
+        writeLine { recorder.addSteps(clocks(), stored) }
     }
 
     /** Fresh sources only. A stale source is already absent from [snap] and adds no pose. Fields 6–9 are the location row. */

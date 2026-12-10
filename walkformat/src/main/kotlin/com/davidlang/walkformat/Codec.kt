@@ -193,11 +193,7 @@ class WalkWriter(
 
     fun append(type: String, values: Map<String, Any?>): Int {
         val rec = header.byName[type] ?: throw WalkEncodeException()
-        val cleaned = LinkedHashMap<String, Any?>()
-        for ((key, value) in values) {
-            if (key == "type" || value == null) continue
-            cleaned[key] = value
-        }
+        val cleaned = keepKnown(rec.fields, values)
         val rc = synchronized(lock) {
             if (closed) {
                 lateAppends += 1
@@ -208,7 +204,7 @@ class WalkWriter(
             Engine.append(handle, rec.code, scratch, n)
         }
         if (rc == Engine.FULL) throw WalkFullException()
-        if (rc != Engine.OK) throw WalkEncodeException()
+        if (rc != Engine.OK) throw WalkEncodeException("append " + type + " rc=" + rc)
         return 1
     }
 
@@ -358,12 +354,39 @@ class WalkWriter(
         }
         if (opened < 0) {
             val code = (-opened).toInt()
+            val detail = "walk open " + code + " " + file.name + " header=" + header.text.length +
+                " bytes=" + (if (file.isFile) file.length() else -1L)
             if (code == Engine.FULL) throw WalkFullException()
-            if (code == Engine.ENCODE) throw WalkEncodeException()
-            error("walk open " + code)
+            if (code == Engine.ENCODE) throw WalkEncodeException(detail)
+            error(detail)
         }
         handle = opened
     }
+}
+
+private fun keepKnown(fields: List<Field>, values: Map<String, Any?>): LinkedHashMap<String, Any?> {
+    val known = HashMap<String, Field>(fields.size)
+    for (field in fields) known[field.name] = field
+    val out = LinkedHashMap<String, Any?>()
+    for ((key, value) in values) {
+        if (value == null || key == "type") continue
+        val field = known[key] ?: continue
+        out[key] = when {
+            field.type == "object" && value is Map<*, *> -> keepKnown(field.kids, stringMap(value))
+            field.type == "list" && field.unit == "object" && value is List<*> ->
+                value.mapNotNull { item ->
+                    if (item is Map<*, *>) keepKnown(field.kids, stringMap(item)) else null
+                }
+            else -> value
+        }
+    }
+    return out
+}
+
+private fun stringMap(value: Map<*, *>): Map<String, Any?> {
+    val out = LinkedHashMap<String, Any?>()
+    for ((key, item) in value) if (key != null && item != null) out[key.toString()] = item
+    return out
 }
 
 fun decodePages(header: Header, pages: List<PageView>): List<RawFrame> {

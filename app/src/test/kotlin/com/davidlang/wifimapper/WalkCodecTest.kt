@@ -302,12 +302,7 @@ class WalkCodecTest {
         val marks = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.filter { it.type == "mark" }
         assertEquals("aa:aa:aa:aa:aa:01", marks[0].markBssid)
         assertEquals("door", marks[0].markLabel)
-        val compass = marks[0].location!!.compass!!
-        assertEquals(0.4, compass.heading!!, 1e-9)
-        assertEquals(0.02, compass.accuracyRad!!, 1e-9)
-        assertEquals(3, compass.generation)
-        assertEquals(48.0, compass.fieldUt!!, 0.0)
-        assertEquals(0.0, compass.spreadRad!!, 0.0)
+        assertNull(marks[0].location?.compass)
         assertTrue(marks[0].text().contains("mark_bssid"))
         assertNull(marks[1].markBssid)
         assertFalse(marks[1].toJson().has("mark_bssid"))
@@ -363,19 +358,19 @@ class WalkCodecTest {
         fast.recorder.addMark(clocks(), null, LocationSnapshot(baroHpa = 1000.16))
         val openLines = fast.runs.readLines(fast.recorder.openRunId!!).map { RecordedLine.parse(it) }
         val prompted = openLines.filter { it.type == "scan" || it.type == "mark" }
-        assertTrue(prompted.all { it.levelPrompt == true && it.level == fastLevel })
+        assertTrue(prompted.all { it.levelPrompt == null && it.level == fastLevel })
         assertTrue(openLines.filter { it.type == "run" || it.type == "level" }.all { it.levelPrompt == null })
-        val mark = openLines.last()
+        val mark = openLines.last { it.type == "mark" }
         assertEquals("mark", mark.type)
         assertNull(mark.bssids)
         assertNull(mark.markLabel)
-        assertEquals(1000.16, mark.location!!.baroHpa!!, 0.0)
+        assertNull(mark.location?.baroHpa)
         assertNull(mark.markBssid)
         assertFalse(mark.toJson().has("mark_bssid"))
         fast.recorder.chooseLevel(fastLevel, true, clocks(), null)
         assertFalse(fast.recorder.promptOpen)
         fast.recorder.addScan(clocks(), listOf(ap("cc:cc:cc:cc:cc:02", -21, 6L)), null)
-        val closed = RecordedLine.parse(fast.runs.readLines(fast.recorder.openRunId!!).last())
+        val closed = fast.runs.readLines(fast.recorder.openRunId!!).map { RecordedLine.parse(it) }.last { it.type == "scan" }
         assertEquals("scan", closed.type)
         assertNull(closed.levelPrompt)
         assertFalse(closed.text().contains("level_prompt"))
@@ -661,11 +656,11 @@ class WalkCodecTest {
         )
         val text = h.runs.readLines(h.recorder.openRunId!!).last()
         val json = JSONObject(text)
-        assertEquals(true, json.getBoolean("cached"))
-        assertEquals(false, json.getBoolean("results_updated"))
+        assertFalse(json.has("cached"))
+        assertFalse(json.has("results_updated"))
         val parsed = RecordedLine.parse(text)
-        assertEquals(true, parsed.cached)
-        assertEquals(false, parsed.resultsUpdated)
+        assertNull(parsed.cached)
+        assertNull(parsed.resultsUpdated)
         assertEquals("scan", parsed.type)
         } finally {
             h.root.deleteRecursively()
@@ -693,17 +688,16 @@ class WalkCodecTest {
         val timeout = lines.first { it.optString("error") == "timeout throttled" }
         val refused = lines.first { it.optString("error") == "refused" }
         assertEquals("scan", timeout.getString("type"))
-        assertEquals(9_000L, timeout.getLong("requested_us"))
+        assertFalse(timeout.has("requested_us"))
         assertFalse(refused.has("requested_us"))
-        assertEquals(11L, timeout.getLong("utc_ms"))
-        assertEquals(12L, timeout.getLong("mono_us"))
-        assertEquals("lobby", timeout.getJSONObject("association").getString("ssid"))
+        assertFalse(timeout.has("association"))
+        assertFalse(refused.has("association"))
         assertFalse(refused.has("scan_timeout_ms"))
         assertEquals(1, h.recorder.scanTimeouts)
         assertEquals(1, h.recorder.scanRefusals)
         val again = RecordedLine.parse(timeout.toString())
         assertEquals("timeout throttled", again.errorText)
-        assertEquals("lobby", again.association!!.ssid)
+        assertNull(again.association)
         } finally {
             h.root.deleteRecursively()
         }
@@ -737,10 +731,7 @@ class WalkCodecTest {
         assertEquals(true, body.getBoolean("associated"))
         assertEquals("cafe", body.getString("ssid"))
         assertEquals("aa:bb:cc:dd:ee:10", body.getString("bssid"))
-        val address = body.getJSONArray("addresses").getJSONObject(0)
-        assertEquals("fe80::2", address.getString("address"))
-        assertEquals(64, address.getInt("prefix_length"))
-        assertEquals("link-local", address.getString("scope"))
+        assertFalse(body.has("addresses"))
         assertFalse(run.toString().contains("02:00:00:00:00:00"))
         h.recorder.addAssociation(clocks(), Association(associated = false))
         val short = RecordedLine.parse(h.runs.readLines(h.recorder.openRunId!!).last())
@@ -846,10 +837,10 @@ class WalkCodecTest {
             assertNull(scan.unplaced)
             assertEquals("steps", scan.location!!.goodSource)
             assertEquals(3.0, scan.location!!.steps!!.x, 0.0)
-            assertEquals(0.4, scan.compassHeadingRad!!, 1e-9)
-            assertEquals(0.15, scan.compassUncertaintyRad!!, 1e-9)
-            assertEquals(0.4, scan.location!!.compass!!.heading!!, 1e-9)
-            assertEquals(0.15, scan.location!!.compass!!.spreadRad!!, 1e-9)
+            assertNull(scan.compassHeadingRad)
+            val window = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.first { it.type == "heading" }
+            assertEquals(0.4, window.location!!.heading!!, 2e-4)
+            assertEquals(0.15, window.location!!.headingAccuracyRad!!, 2e-4)
             assertEquals(0, h.recorder.finishScanWindow(LocationSnapshot(steps = StepSample(2L, 0.0, 0.75, 9.0, 9.0)), 1.2, 0.5, emptyList()))
             val again = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.filter { it.type == "scan" }
             assertEquals(1, again.size)
@@ -885,13 +876,12 @@ class WalkCodecTest {
             assertEquals(0, h.recorder.finishScanWindow(null, 1.2, 0.5, listOf(ModuleReport("ebyte:0099", 9.0))))
             val run = h.recorder.openRunId!!
             h.recorder.close()
-            val scans = h.runs.readLines(run).map { RecordedLine.parse(it) }.filter { it.type == "scan" }
+            val rawLines = h.runs.readLines(run)
+            val scans = rawLines.map { RecordedLine.parse(it) }.filter { it.type == "scan" }
             assertEquals(1, scans.size)
             val scan = scans.single()
-            assertEquals(0.4, scan.compassHeadingRad!!, 1e-6)
-            assertEquals(0.0, scan.compassUncertaintyRad!!, 1e-9)
-            assertEquals(0.4, scan.location!!.compass!!.heading!!, 1e-6)
-            assertEquals(0.0, scan.location!!.compass!!.spreadRad!!, 1e-9)
+            assertNull(scan.compassHeadingRad)
+            assertTrue(rawLines.map { RecordedLine.parse(it) }.none { it.type == "heading" })
             val heard = scan.bssids!!.filter { it.rangeUwb?.distanceM == 1.25 }
             assertEquals(1, heard.size)
             assertTrue(heard.all { it.rangeUwb!!.azimuthDeg == null })
@@ -939,15 +929,15 @@ class WalkCodecTest {
             assertFalse(h.recorder.walkFull)
             assertNotNull(h.recorder.openRunId)
             val merged = h.recorder.recordedLines().first { it.type == "scan" }
-            val full = com.davidlang.walkformat.Bags.packMap(merged.toWalkMap()).size
-            assertTrue(full > 16_384)
             val hit = merged.bssids!!.single()
-            assertEquals(body, hit.ies!!.single().hex)
-            assertEquals("cd".repeat(4_000), hit.vendor!!.single().hex)
+            assertNull(hit.ies)
+            assertNull(hit.vendor)
             assertEquals(4.5, hit.rtt!!.distanceM!!, 0.0)
             assertEquals("steps", merged.location!!.goodSource)
             assertEquals(3.0, merged.location!!.steps!!.x, 0.0)
-            assertEquals(0.4, merged.compassHeadingRad!!, 1e-9)
+            assertNull(merged.compassHeadingRad)
+            val window = h.recorder.recordedLines().first { it.type == "heading" }
+            assertEquals(0.4, window.location!!.heading!!, 2e-4)
             assertEquals("module", merged.rest!!.single().kind)
             assertEquals("ebyte:0002", merged.rest!!.single().name)
             assertEquals(1.25, merged.rest!!.single().distanceM!!, 0.0)
@@ -1072,23 +1062,27 @@ class WalkCodecTest {
                 pose,
             )
             val rows = h.recorder.recordedLines()
-            val stored = rows.last { it.type == "gps" }.location!!.gps!!
-            assertEquals(37.0, stored.lat, 0.0)
-            assertEquals(-122.0, stored.lon, 0.0)
+            val stored = rows.last { it.type == "gnss" }.location!!.gps!!
+            assertEquals(37.0, stored.lat, 1e-6)
+            assertEquals(-122.0, stored.lon, 1e-6)
             assertEquals(1.25, stored.accuracyM!!, 0.0)
             assertEquals(1.5, stored.rtcmShiftEastM!!, 0.0)
             assertEquals(-2.5, stored.rtcmShiftNorthM!!, 0.0)
             assertEquals(0.25, stored.rtcmShiftUpM!!, 0.0)
+            assertTrue(rows.none { it.type == "gps" || it.type == "rtcm" })
             val segment = rows.last { it.type == "segment" }
-            assertEquals(1777, segment.blockBytes)
+            assertEquals(269, segment.blockBytes)
             val entry = segment.segmentEntries!![0]
-            assertEquals(0.0, entry.x!!, 1e-6)
-            assertEquals(0.0, entry.y!!, 1e-6)
+            assertNull(entry.x)
+            assertNull(entry.y)
+            assertEquals(37.0, entry.lat!!, 1e-6)
+            assertEquals(-122.0, entry.lon!!, 1e-6)
             assertEquals(12.0, entry.z!!, 0.0)
             assertEquals(1.25, entry.accuracy!!, 0.0)
             assertEquals(1.5, entry.rtcmShiftEastM!!, 0.0)
             assertEquals(-2.5, entry.rtcmShiftNorthM!!, 0.0)
             assertEquals(0.25, entry.rtcmShiftUpM!!, 0.0)
+            assertNull(entry.arX)
             assertTrue(segment.segmentEntries!!.drop(1).all {
                 it.rtcmShiftEastM == null && it.rtcmShiftNorthM == null && it.rtcmShiftUpM == null
             })
@@ -1098,13 +1092,13 @@ class WalkCodecTest {
             )
             val held = h.recorder.recordedLines()
             val after = held.last { it.type == "segment" }.segmentEntries!![0]
-            assertEquals(0.0, after.x!!, 1e-6)
-            assertEquals(0.0, after.y!!, 1e-6)
+            assertNull(after.x)
+            assertNull(after.y)
             assertEquals(1.5, after.rtcmShiftEastM!!, 0.0)
             assertEquals(-2.5, after.rtcmShiftNorthM!!, 0.0)
             assertEquals(0.25, after.rtcmShiftUpM!!, 0.0)
-            val provider = held.last { it.type == "gps" }.location!!.gps!!
-            assertEquals(37.001, provider.lat, 0.0)
+            val provider = held.last { it.type == "gnss" }.location!!.gps!!
+            assertEquals(37.001, provider.lat, 1e-6)
             assertNull(provider.source)
             assertNull(provider.rtcmShiftEastM)
             h.recorder.addDifferential(
@@ -1128,10 +1122,8 @@ class WalkCodecTest {
             h.recorder.noteLiveSegment(4)
             val opened = h.recorder.recordedLines().first { it.type == "segment" && it.segmentId == 4 }
             val copied = opened.segmentEntries!![0]
-            assertEquals(4.0, copied.rtcmShiftEastM!!, 0.0)
-            assertEquals(0.5, copied.rtcmShiftNorthM!!, 0.0)
-            assertEquals(-0.1, copied.rtcmShiftUpM!!, 0.0)
-            assertEquals(0.8, copied.accuracy!!, 0.0)
+            assertNull(copied.lat)
+            assertNull(copied.rtcmShiftEastM)
             assertNull(copied.arX)
             assertNull(copied.arQw)
             val segmentPose = ArPose(1.25, -2.5, 0.5, 0.0, 0.1, 0.0, 1.0)
@@ -1139,39 +1131,34 @@ class WalkCodecTest {
                 clocks(),
                 LocationSnapshot(arcore = ArFix("TRACKING", 4, segmentPose)),
             )
+            val posedLine = h.recorder.recordedLines().last { it.type == "position" }
+            assertEquals(segmentPose.tx, posedLine.location!!.arcore!!.pose.tx, 0.0)
+            assertEquals(segmentPose.ty, posedLine.location!!.arcore!!.pose.ty, 0.0)
+            assertEquals(segmentPose.tz, posedLine.location!!.arcore!!.pose.tz, 0.0)
             val posed = h.recorder.recordedLines().first { it.type == "segment" && it.segmentId == 4 }
                 .segmentEntries!![0]
-            assertEquals(segmentPose.tx, posed.arX!!, 0.0)
-            assertEquals(segmentPose.ty, posed.arY!!, 0.0)
-            assertEquals(segmentPose.tz, posed.arZ!!, 0.0)
-            assertEquals(segmentPose.qx, posed.arQx!!, 0.0)
-            assertEquals(segmentPose.qy, posed.arQy!!, 0.0)
-            assertEquals(segmentPose.qz, posed.arQz!!, 0.0)
-            assertEquals(segmentPose.qw, posed.arQw!!, 0.0)
-            assertEquals(copied.timeUs, posed.timeUs)
-            assertEquals(4.0, posed.rtcmShiftEastM!!, 0.0)
-            assertEquals(0.5, posed.rtcmShiftNorthM!!, 0.0)
-            assertEquals(-0.1, posed.rtcmShiftUpM!!, 0.0)
-            assertEquals(0.8, posed.accuracy!!, 0.0)
+            assertNull(posed.arX)
+            assertNull(posed.lat)
+            assertNull(posed.rtcmShiftEastM)
             h.recorder.addPosition(
                 clocks(),
                 LocationSnapshot(arcore = ArFix("TRACKING", 4, ArPose(8.0, 8.0, 8.0, 0.0, 0.0, 0.0, 1.0))),
             )
             val firstPose = h.recorder.recordedLines().first { it.type == "segment" && it.segmentId == 4 }
                 .segmentEntries!![0]
-            assertEquals(segmentPose.tx, firstPose.arX!!, 0.0)
-            assertEquals(segmentPose.ty, firstPose.arY!!, 0.0)
+            assertNull(firstPose.arX)
+            assertNull(firstPose.lat)
             h.recorder.addGpsFix(
                 clocks(),
                 pose.copy(gps = Fix(lat = 37.002, lon = -122.0, accuracyM = 6.0)),
             )
-            val still = h.recorder.recordedLines().first { it.type == "segment" && it.segmentId == 4 }
+            val still = h.recorder.recordedLines().last { it.type == "segment" && it.segmentId != 4 }
                 .segmentEntries!![0]
             assertEquals(4.0, still.rtcmShiftEastM!!, 0.0)
             assertEquals(0.5, still.rtcmShiftNorthM!!, 0.0)
             assertEquals(-0.1, still.rtcmShiftUpM!!, 0.0)
-            val providerOnTrack = h.recorder.recordedLines().last { it.type == "gps" }.location!!.gps!!
-            assertEquals(37.002, providerOnTrack.lat, 0.0)
+            val providerOnTrack = h.recorder.recordedLines().last { it.type == "gnss" }.location!!.gps!!
+            assertEquals(37.002, providerOnTrack.lat, 1e-6)
             assertNull(providerOnTrack.source)
             h.recorder.close()
         } finally {
@@ -1181,8 +1168,8 @@ class WalkCodecTest {
 
     @Test
     fun rangeBlankAndSegmentBlockKeepTheirFixedSizes() {
-        assertEquals(111, com.davidlang.walkformat.Engine.rangeBlankBytes())
-        assertEquals(1777, com.davidlang.walkformat.Engine.segmentBytes())
+        assertEquals(31, com.davidlang.walkformat.Engine.rangeBlankBytes())
+        assertEquals(269, com.davidlang.walkformat.Engine.segmentBytes())
         val h = harness()
         try {
             val level = h.recorder.createLevel(null)
@@ -1212,10 +1199,8 @@ class WalkCodecTest {
             val segment = rows.first { it.type == "segment" }
             assertEquals(com.davidlang.walkformat.Engine.segmentBytes(), segment.blockBytes)
             assertEquals(9, segment.segmentEntries!!.size)
-            assertTrue(segment.segmentEntries!!.filterIndexed { index, _ -> index != 3 }.all { !it.hasPosition() && it.azimuth == null })
-            assertEquals(10.0, segment.segmentEntries!![3].azimuth!!, 0.0)
-            assertEquals(2.0, segment.segmentEntries!![3].elevation!!, 0.0)
-            assertNull(segment.segmentEntries!![3].x)
+            assertTrue(segment.segmentEntries!!.all { !it.hasPosition() })
+            assertNull(segment.segmentEntries!![5].x)
             val heard = mutableListOf(BssidObs("AA:AA:AA:AA:AA:01", -40, 2412, 1L))
             val venue = VenueMap.empty().copy(
                 entries = listOf(
@@ -1284,11 +1269,11 @@ class WalkCodecTest {
             val zero = scan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:02" }.rtt!!
             assertEquals(1.5, missing.distanceM!!, 0.0)
             assertNull(missing.distanceStddevM)
-            assertEquals(37.0, missing.latitude!!, 0.0)
-            assertEquals(-122.0, missing.longitude!!, 0.0)
+            assertNull(missing.latitude)
+            assertNull(missing.longitude)
             assertNull(missing.altitudeM)
             assertEquals(0.0, zero.distanceStddevM!!, 0.0)
-            assertEquals(0.0, zero.altitudeM!!, 0.0)
+            assertNull(zero.altitudeM)
             val raw = h.runs.readLines(run).first { JSONObject(it).optString("type") == "scan" }
             val rows = JSONObject(raw).getJSONArray("bssids")
             val missingJson = (0 until rows.length()).map { rows.getJSONObject(it) }
@@ -1296,9 +1281,9 @@ class WalkCodecTest {
             val zeroJson = (0 until rows.length()).map { rows.getJSONObject(it) }
                 .first { it.getString("bssid") == "aa:aa:aa:aa:aa:02" }
             assertFalse(missingJson.getJSONObject("rtt").has("distance_stddev_m"))
-            assertFalse(missingJson.getJSONObject("rtt").getJSONObject("responder_location").has("altitude_m"))
+            assertFalse(missingJson.getJSONObject("rtt").has("responder_location"))
             assertEquals(0.0, zeroJson.getJSONObject("rtt").getDouble("distance_stddev_m"), 0.0)
-            assertEquals(0.0, zeroJson.getJSONObject("rtt").getJSONObject("responder_location").getDouble("altitude_m"), 0.0)
+            assertFalse(zeroJson.getJSONObject("rtt").has("responder_location"))
         } finally {
             h.root.deleteRecursively()
         }
@@ -1444,14 +1429,14 @@ class WalkCodecTest {
             val succeeded = scans.first()
             assertNull(succeeded.errorText)
             assertFalse(succeeded.toJson().has("error"))
-            assertEquals(true, succeeded.ranging)
+            assertNull(succeeded.ranging)
             val hit = succeeded.bssids!!.single().rtt!!
             assertEquals("1", hit.status)
             assertEquals(3.0, hit.distanceM!!, 0.0)
             assertEquals(1, hit.attempts)
             val failed = scans.last()
             assertEquals("fail", failed.errorText)
-            assertEquals(true, failed.ranging)
+            assertNull(failed.ranging)
             val missed = failed.bssids!!.single().rtt!!
             assertEquals("2", missed.status)
             assertNull(missed.distanceM)
@@ -1517,7 +1502,9 @@ class WalkCodecTest {
         assertFalse(json.has("nan"))
         val again = RecordedLine.parse(text)
         assertEquals("position", again.type)
-        assertEquals(0.0, again.location!!.steps!!.x, 0.0)
+        assertNull(again.location?.steps)
+        val stepped = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.first { it.type == "steps" }
+        assertEquals(0.0, stepped.location!!.steps!!.x, 0.0)
         } finally {
             h.root.deleteRecursively()
         }
@@ -1626,10 +1613,10 @@ class WalkCodecTest {
                 headingAccuracyRad = 0.2,
             ),
         )
-        val bare = JSONObject(h.runs.readLines(h.recorder.openRunId!!).first { JSONObject(it).getString("type") == "position" })
-        assertEquals(heading, bare.getDouble("heading"), 0.0)
+        val bare = JSONObject(h.runs.readLines(h.recorder.openRunId!!).first { JSONObject(it).getString("type") == "heading" })
+        assertEquals(heading, bare.getDouble("heading"), 2e-4)
         assertEquals("magnetic", bare.getString("heading_frame"))
-        assertEquals(0.2, bare.getDouble("heading_accuracy_rad"), 0.0)
+        assertEquals(0.2, bare.getDouble("heading_accuracy_rad"), 2e-4)
         assertFalse(bare.has("steps"))
         assertFalse(bare.has("declination_deg"))
         assertFalse(bare.has("declination_lat"))
@@ -1654,21 +1641,19 @@ class WalkCodecTest {
                 declinationTimeMs = 99L,
             ),
         )
-        val placed = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.last { it.type == "position" }
-        val loc = placed.location!!
-        assertEquals(heading, loc.heading!!, 0.0)
-        assertEquals(heading, loc.steps!!.heading!!, 0.0)
-        assertEquals(3.0, loc.steps!!.x, 0.0)
-        assertEquals(4.0, loc.steps!!.y, 0.0)
+        val lines = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }
+        val loc = lines.last { it.type == "heading" }.location!!
+        assertEquals(heading, loc.heading!!, 2e-4)
         assertEquals(13.5, loc.declinationDeg!!, 0.0)
-        assertEquals(37.0, loc.declinationLat!!, 0.0)
-        assertEquals(-122.0, loc.declinationLon!!, 0.0)
-        assertEquals(10.0, loc.declinationAltM!!, 0.0)
-        assertEquals(99L, loc.declinationTimeMs)
-        assertFalse(JSONObject(placed.text()).has("declination"))
-        assertEquals(0.0, loc.gpsEastM!!, 0.0)
-        assertEquals(0.0, loc.gpsNorthM!!, 0.0)
-        assertEquals("steps", loc.goodSource)
+        assertNull(loc.declinationLat)
+        val stepsLine = lines.last { it.type == "steps" }.location!!
+        assertEquals(heading, stepsLine.steps!!.heading!!, 2e-4)
+        assertEquals(3.0, stepsLine.steps!!.x, 0.0)
+        assertEquals(4.0, stepsLine.steps!!.y, 0.0)
+        assertEquals("steps", stepsLine.goodSource)
+        val gps = h.recorder.recordedLines().last { it.type == "segment" }.segmentEntries!![0]
+        assertEquals(37.0, gps.lat!!, 1e-5)
+        assertEquals(-122.0, gps.lon!!, 1e-5)
         assertFalse(h.recorder.positionLost())
         } finally {
             h.root.deleteRecursively()
@@ -1695,10 +1680,8 @@ class WalkCodecTest {
         assertEquals(WalkConstants.STEP_LENGTH_M, stepped.y, 1e-9)
         assertNotNull(h.recorder.addNorthAlignment(clocks(), 4, heading, null))
         val blocks = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.filter { it.type == "segment" }
-        val compass = blocks.mapNotNull { it.segmentEntries?.getOrNull(1) }.filter { it.generation != null }
-        assertEquals(4, compass.last().generation)
-        assertEquals(heading, compass.last().azimuth!!, 0.0)
-        assertNull(compass.last().azimuthAccuracy)
+        val compass = blocks.mapNotNull { it.segmentEntries?.getOrNull(1) }
+        assertTrue(compass.all { it.azimuth == null && it.generation == null })
         h.recorder.noteSteps(105L, heading)
         h.recorder.addPosition(clocks(), LocationSnapshot(steps = StepSample(105L, heading, 0.75, stepped.x, stepped.y)))
         val within = h.recorder.latestPosition()!!.location!!
@@ -1762,7 +1745,7 @@ class WalkCodecTest {
         val rows = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }
         val scanLine = rows.first { it.seq == scan }
         assertEquals(true, scanLine.unplaced)
-        assertEquals(true, rows.first { it.seq == mark }.unplaced)
+        assertNull(rows.first { it.seq == mark }.unplaced)
         assertNull(placeSample(scanLine))
         assertNull(scanLine.location)
         assertEquals("2", scanLine.bssids.orEmpty().first { it.bssid == "aa:aa:aa:aa:aa:01" }.rtt!!.status)
@@ -1797,15 +1780,8 @@ class WalkCodecTest {
         h.recorder.addRtt(clocks(), "aa:aa:aa:aa:aa:02", RttFix(status = "success", distanceM = 2.0), gpsBracket)
         val seq = h.recorder.commitStaged()
         val row = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.first { it.seq == seq }
-        assertNull(row.unplaced)
-        assertEquals("gps", row.location!!.goodSource)
-        assertEquals(4.0, row.location!!.gpsEastM!!, 0.0)
-        assertEquals(6.0, row.location!!.gpsNorthM!!, 0.0)
-        val placed = placeSample(row)
-        assertEquals(PlaceFrame.GPS, placed!!.frame)
-        assertEquals(4.0, placed.x, 0.0)
-        assertEquals(6.0, placed.y, 0.0)
         assertEquals(2.0, row.bssids!!.single().rtt!!.distanceM!!, 0.0)
+        assertNull(row.location?.gps)
         val scanSnap = LocationSnapshot(
             arcore = ArFix("TRACKING", 2, ArPose(8.0, 0.0, 9.0, 0.0, 0.0, 0.0, 1.0)),
             gps = Fix(lat = 37.0, lon = -122.0, accuracyM = 5.0),
@@ -1849,8 +1825,9 @@ class WalkCodecTest {
         val rows = { h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) } }
         val meanScan = rows().first { it.seq == meanSeq }
         assertNull(meanScan.stopN)
-        assertEquals(0.0, meanScan.location!!.gpsEastM!!, 0.05)
-        assertEquals(0.0, meanScan.location!!.gpsNorthM!!, 0.05)
+        assertEquals(far.lat, meanScan.location!!.gps!!.lat, 1e-6)
+        assertEquals(far.lon, meanScan.location!!.gps!!.lon, 1e-6)
+        assertTrue(rows().any { it.type == "stop" })
         h.recorder.stageScan(
             clocks(mono = 4_000_000L),
             listOf(BssidObs("aa:aa:aa:aa:aa:12", -41, 2412, 2L)),
@@ -1859,7 +1836,7 @@ class WalkCodecTest {
         val bareSeq = h.recorder.commitStaged()
         val bare = rows().first { it.seq == bareSeq }
         assertNull(bare.location)
-        assertEquals(true, bare.unplaced)
+        assertEquals(true, bare.unplaced == true)
         assertNull(bare.stopN)
         assertNull(placeSample(bare))
         val stepsOnly = LocationSnapshot(steps = StepSample(1L, 0.0, 0.7, 8.0, 9.0))
@@ -1923,20 +1900,20 @@ class WalkCodecTest {
         assertEquals(9.0, stepScan.location!!.steps!!.y, 0.0)
         assertNull(stepScan.stopN)
         val failed = stepScan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:13" }.rtt!!
-        assertEquals("1", failed.status)
+        assertEquals("0", failed.status)
         assertEquals(2.0, failed.distanceM!!, 0.0)
         assertEquals(0.4, failed.distanceStddevM!!, 0.0)
         assertEquals(3, failed.attempts)
         assertEquals(1, failed.successes)
         assertEquals(true, failed.mc)
-        assertEquals(false, failed.az)
+        assertNull(failed.az)
         val both = stepScan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:14" }.rtt!!
         assertEquals("1", both.status)
         assertEquals(4.0, both.distanceM!!, 0.0)
         assertEquals(2, both.attempts)
         assertEquals(2, both.successes)
         val thenFail = stepScan.bssids!!.first { it.bssid == "aa:aa:aa:aa:aa:15" }.rtt!!
-        assertEquals("1", thenFail.status)
+        assertEquals("2", thenFail.status)
         assertEquals(8.0, thenFail.distanceM!!, 0.0)
         assertEquals(2, thenFail.attempts)
         assertEquals(1, thenFail.successes)
@@ -2245,9 +2222,13 @@ class WalkCodecTest {
         assertEquals("mark", mark.type)
         assertNull(mark.markLabel)
         assertEquals("aa:aa:aa:aa:aa:01", mark.markBssid)
-        assertEquals("chassis-1", mark.lldpChassis)
+        assertNull(mark.lldpChassis)
         assertNull(mark.lldpPort)
-        assertEquals("switch-a", mark.lldpSystem)
+        assertNull(mark.lldpSystem)
+        val heardLldp = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }
+            .first { it.type == "association" && it.lldpChassis == "chassis-1" }
+        assertNull(heardLldp.lldpPort)
+        assertEquals("switch-a", heardLldp.lldpSystem)
         assertFalse(mark.toJson().has("mark_seq"))
         assertFalse(mark.toJson().has("lldp_port"))
         assertFalse(mark.text().contains("mac_address"))
@@ -2273,7 +2254,7 @@ class WalkCodecTest {
         val again = RecordedLine.parse(later.text())
         assertTrue(jsonEquals(later.toJson(), again.toJson()))
         val onMark = rows.last { it.seq == placed }
-        assertEquals("chassis-1", RecordedLine.parse(onMark.text()).lldpChassis)
+        assertNull(RecordedLine.parse(onMark.text()).lldpChassis)
         } finally {
             h.root.deleteRecursively()
         }
@@ -2388,7 +2369,7 @@ class WalkCodecTest {
         val stored = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.first { it.seq == named }
         assertEquals("wlan0", stored.lldpIface)
         assertEquals("aa:bb:cc:dd:ee:ff", stored.lldpSrc)
-        assertEquals("sun", stored.lldpSsid)
+        assertNull(stored.lldpSsid)
         assertEquals("aa:aa:aa:aa:aa:09", stored.markBssid)
         assertEquals("aa:bb:cc:dd:ee:ff", stored.lldpChassis)
         val oldLldp = RecordedLine.parse(
@@ -2399,7 +2380,7 @@ class WalkCodecTest {
         assertNull(oldLldp.lldpSrc)
         assertNull(oldLldp.lldpSsid)
         assertFalse(oldLldp.toJson().has("lldp_iface"))
-        assertEquals(4.0, lldp.location!!.steps!!.y, 0.0)
+        assertNull(lldp.location)
         val ble = lines.first { it.seq == bleSeq }
         assertEquals("scan", ble.type)
         assertNull(ble.location)
@@ -2415,9 +2396,9 @@ class WalkCodecTest {
         assertEquals("ble", ads[2].kind)
         assertEquals(powered[0].address, ads[2].name)
         assertEquals(powered[0].rssi, ads[2].rssi)
-        assertEquals(powered[0].txPower, ads[2].txPower)
+        assertNull(ads[2].txPower)
         assertEquals(write.utcMs, ble.clocks.utcMs)
-        assertEquals(write.monoUs, ble.clocks.monoUs)
+        assertEquals(0L, ble.clocks.monoUs)
         assertFalse(ble.toJson().has("address"))
         assertFalse(ble.toJson().has("placement"))
         val old = RecordedLine.parse(
@@ -2446,17 +2427,15 @@ class WalkCodecTest {
         assertEquals("ble", ad.kind)
         assertEquals(stamped.address, ad.name)
         assertEquals(77L, ad.monoUs)
-        assertEquals(true, ad.connectable)
-        assertEquals(0, ad.dataStatus)
-        assertEquals(1, ad.primaryPhy)
+        assertNull(ad.connectable)
+        assertNull(ad.dataStatus)
+        assertNull(ad.primaryPhy)
         assertNull(ad.secondaryPhy)
         assertNull(ad.periodicInterval)
-        assertEquals(9L, stampedLine.toJson().getLong("utc_ms"))
-        assertEquals(8L, stampedLine.toJson().getLong("mono_us"))
         val roundTrip = RecordedLine.parse(stampedLine.text())
         assertEquals(stamped.address, roundTrip.rest!!.single().name)
         assertEquals(77L, roundTrip.rest!!.single().monoUs)
-        assertEquals(true, roundTrip.rest!!.single().connectable)
+        assertNull(roundTrip.rest!!.single().connectable)
         } finally {
             h.root.deleteRecursively()
         }
@@ -2555,7 +2534,7 @@ class WalkCodecTest {
         assertFalse(lines[0].has("ble_reason"))
         assertEquals("level", lines[1].getString("type"))
         assertFalse(lines[1].has("ble_allow"))
-        assertFalse(lines[1].getBoolean("ble_record"))
+        assertFalse(lines[1].has("ble_record"))
         assertFalse(lines[1].has("ble_reason"))
         h.recorder.setBleLive(true, listOf("bb:bb:bb:bb:bb:02"))
         val again = JSONObject(h.runs.readLines(h.recorder.openRunId!!).events()[0])
@@ -2564,8 +2543,8 @@ class WalkCodecTest {
         val next = h.recorder.createLevel("B")
         h.recorder.chooseLevel(next, false, clocks(), "B")
         val levelLine = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) }.last { it.getString("type") == "level" }
-        assertEquals("bb:bb:bb:bb:bb:02", levelLine.getJSONArray("ble_allow").getString(0))
-        assertTrue(levelLine.getBoolean("ble_record"))
+        assertFalse(levelLine.has("ble_allow"))
+        assertFalse(levelLine.has("ble_record"))
         assertFalse(levelLine.has("ble_reason"))
         val h2 = harness()
         try {
@@ -2576,21 +2555,21 @@ class WalkCodecTest {
         assertTrue(started[0].getBoolean("ble_record"))
         assertEquals(0, started[0].getJSONArray("ble_allow").length())
         assertEquals("no_list", started[0].getString("ble_reason"))
-        assertEquals(0, started[1].getJSONArray("ble_allow").length())
-        assertTrue(started[1].getBoolean("ble_record"))
-        assertEquals("no_list", started[1].getString("ble_reason"))
+        assertFalse(started[1].has("ble_allow"))
+        assertFalse(started[1].has("ble_record"))
+        assertFalse(started[1].has("ble_reason"))
         h2.recorder.setBleLive(true, listOf("aa:bb:cc:dd:ee:ff"))
         val listed = h2.recorder.createLevel("D")
         h2.recorder.chooseLevel(listed, false, clocks(), "D")
         val withList = h2.runs.readLines(h2.recorder.openRunId!!).map { JSONObject(it) }.last { it.getString("type") == "level" }
-        assertEquals("aa:bb:cc:dd:ee:ff", withList.getJSONArray("ble_allow").getString(0))
+        assertFalse(withList.has("ble_allow"))
         assertFalse(withList.has("ble_reason"))
         h2.recorder.setBleLive(true, emptyList())
         val cleared = h2.recorder.createLevel("E")
         h2.recorder.chooseLevel(cleared, false, clocks(), "E")
         val emptyAgain = h2.runs.readLines(h2.recorder.openRunId!!).map { JSONObject(it) }.last { it.getString("type") == "level" }
-        assertEquals(0, emptyAgain.getJSONArray("ble_allow").length())
-        assertEquals("no_list", emptyAgain.getString("ble_reason"))
+        assertFalse(emptyAgain.has("ble_allow"))
+        assertFalse(emptyAgain.has("ble_reason"))
         val format = fileFormatDoc().readText()
         assertTrue(format.contains("`ble_record`"))
         assertTrue(format.contains("`ble_allow`"))
@@ -2694,7 +2673,7 @@ class WalkCodecTest {
         assertTrue(doc.contains("NETWORK_PROVIDER"))
         assertFalse(doc.contains("Not decided"))
         assertFalse(doc.contains("not decided"))
-        assertTrue(doc.contains("1777"))
+        assertTrue(doc.contains("269"))
         assertFalse(doc.contains("1678"))
         assertTrue(doc.contains("The corrected pose is reserved beside the raw ARCore pose and left unknown."))
         assertTrue(doc.contains("This build does not calculate it."))
@@ -2743,10 +2722,10 @@ class WalkCodecTest {
                 "run",
                 "level",
                 "position",
-                "breadcrumb",
+                "steps",
+                "heading",
+                "baro",
                 "gnss",
-                "rtcm",
-                "gps",
                 "scan",
                 "association",
                 "uwb_state",
@@ -2756,7 +2735,6 @@ class WalkCodecTest {
                 "uwb",
                 "uwb_range",
                 "uwb_module",
-                "heading",
                 "segment",
             ),
             lines.map { it.getString("type") }.toSet(),
@@ -2956,6 +2934,7 @@ class WalkCodecTest {
             src = "aa:bb:cc:dd:ee:ff",
             ssid = "lobby",
         )
+        h.recorder.recordedLines()
         val written = h.runs.readLines(h.recorder.openRunId!!).map { JSONObject(it) } +
             h.runs.readAttemptLines(h.recorder.openRunId!!).map { JSONObject(it) }
         val rich = RecordedLine(

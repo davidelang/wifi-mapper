@@ -468,7 +468,42 @@ static int pose_xy(const Val *scan, double *x, double *y, char *frame, int cap) 
         copy_cap(frame, cap, "gps");
         return 1;
     }
+    {
+        const Val *steps = val_map_get(scan, "steps");
+        if (steps != NULL && steps->tag == BAG_MAP && val_map_get(steps, "x") != NULL) {
+            *x = vf64(val_map_get(steps, "x"));
+            *y = vf64(val_map_get(steps, "y"));
+            copy_cap(frame, cap, "steps");
+            return 1;
+        }
+    }
+    {
+        const Val *pose = val_map_get(scan, "pose");
+        if (pose == NULL) pose = val_map_get(scan, "arcore");
+        if (pose != NULL && pose->tag == BAG_MAP && val_map_get(pose, "pose") != NULL) pose = val_map_get(pose, "pose");
+        if (pose != NULL && pose->tag == BAG_MAP && val_map_get(pose, "tx") != NULL) {
+            *x = vf64(val_map_get(pose, "tx"));
+            *y = -vf64(val_map_get(pose, "tz"));
+            snprintf(frame, (size_t)cap, "ar:%d", vint(val_map_get(scan, "segment_id"), 0));
+            return 1;
+        }
+    }
     return 0;
+}
+
+static int freq_from_obs(const Val *obs) {
+    int mhz = vint(val_map_get(obs, "freq_mhz"), 0);
+    int band;
+    int off;
+    static const int base[4] = {2400, 4900, 5925, 56000};
+    if (mhz != 0) return mhz;
+    mhz = vint(val_map_get(obs, "freq_khz"), 0) / 1000;
+    if (mhz != 0) return mhz;
+    band = vint(val_map_get(obs, "band"), -1);
+    off = vint(val_map_get(obs, "freq"), -1);
+    if (off < 0) off = vint(val_map_get(obs, "off"), -1);
+    if (band < 0 || band > 3 || off < 0 || off >= 65535) return 0;
+    return base[band] + off;
 }
 
 static int capture_scan(WalkRead *r, const Val *scan) {
@@ -500,8 +535,7 @@ static int capture_scan(WalkRead *r, const Val *scan) {
             MapPose one = row;
             if (obs == NULL || obs->tag != BAG_MAP) continue;
             one.rssi = vint(val_map_get(obs, "rssi"), 0);
-            one.freq = vint(val_map_get(obs, "freq_mhz"), 0);
-            if (one.freq == 0) one.freq = vint(val_map_get(obs, "freq_khz"), 0) / 1000;
+            one.freq = freq_from_obs(obs);
             copy_cap(one.bssid, (int)sizeof(one.bssid), vstr(val_map_get(obs, "bssid")));
             copy_cap(one.ssid, (int)sizeof(one.ssid), vstr(val_map_get(obs, "ssid")));
             if (add_pose(r, &one) != 0) return -1;
@@ -835,12 +869,6 @@ static Val *seg_str(const char *s) {
     return n;
 }
 
-static double seg_f64_at(const uint8_t *p) {
-    double d;
-    memcpy(&d, p, 8);
-    return d;
-}
-
 static int seg_add(Val *parent, Val *child) {
     Val **next;
     if (parent == NULL || child == NULL) return -1;
@@ -851,11 +879,220 @@ static int seg_add(Val *parent, Val *child) {
     return 0;
 }
 
-static int64_t seg_i64_at(const uint8_t *p) {
-    uint64_t v = 0;
+static const int SEG_LEN[SEGMENT_ENTRIES] = {60, 7, 18, 20, 32, 32, 32, 32, 32};
+static const int SEG_OFF[SEGMENT_ENTRIES] = {0, 60, 67, 85, 105, 137, 169, 201, 233};
+
+static void put_le32(uint8_t *p, int32_t v) {
+    uint32_t u = (uint32_t)v;
+    p[0] = (uint8_t)u;
+    p[1] = (uint8_t)(u >> 8);
+    p[2] = (uint8_t)(u >> 16);
+    p[3] = (uint8_t)(u >> 24);
+}
+
+static void put_le16(uint8_t *p, int16_t v) {
+    uint16_t u = (uint16_t)v;
+    p[0] = (uint8_t)u;
+    p[1] = (uint8_t)(u >> 8);
+}
+
+static int32_t get_le32(const uint8_t *p) {
+    return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
+}
+
+static int16_t get_le16(const uint8_t *p) {
+    return (int16_t)(p[0] | (p[1] << 8));
+}
+
+static int finite_num(double v) { return v == v; }
+
+static int32_t cm_of(double meters) {
+    double c;
+    if (!finite_num(meters)) return (int32_t)0x80000000;
+    c = meters * 100.0;
+    if (c >= 0) c += 0.5;
+    else c -= 0.5;
+    if (c > 2147483647.0 || c < -2147483647.0) return (int32_t)0x80000000;
+    return (int32_t)c;
+}
+
+static int32_t cmu_of(double meters) {
+    int32_t v;
+    if (!finite_num(meters) || meters < 0) return -1;
+    v = cm_of(meters);
+    if (v < 0) return -1;
+    return v;
+}
+
+static int32_t ll_of(double deg) {
+    double c;
+    if (!finite_num(deg)) return 2147483647;
+    c = deg * 1e7;
+    if (c >= 0) c += 0.5;
+    else c -= 0.5;
+    if (c > 1800000000.0 || c < -1800000000.0) return 2147483647;
+    return (int32_t)c;
+}
+
+static int16_t cdeg_of(double deg) {
+    double c;
+    if (!finite_num(deg)) return (int16_t)0x8000;
+    while (deg > 180.0) deg -= 360.0;
+    while (deg < -180.0) deg += 360.0;
+    c = deg * 100.0;
+    if (c >= 0) c += 0.5;
+    else c -= 0.5;
+    if (c > 18000.0 || c < -18000.0) return (int16_t)0x8000;
+    return (int16_t)c;
+}
+
+static int16_t cdegu_of(double deg) {
+    double c;
+    if (!finite_num(deg) || deg < 0) return (int16_t)0x8000;
+    c = deg * 100.0 + 0.5;
+    if (c > 18000.0) return (int16_t)0x8000;
+    return (int16_t)c;
+}
+
+static int32_t dt_of(double ms) {
+    if (!finite_num(ms)) return (int32_t)0x80000000;
+    if (ms >= 0) ms += 0.5;
+    else ms -= 0.5;
+    if (ms > 2147483647.0 || ms < -2147483647.0) return (int32_t)0x80000000;
+    return (int32_t)ms;
+}
+
+static void fill_unknown_entry(uint8_t *ent, int kind) {
     int i;
-    for (i = 0; i < 8; i++) v |= (uint64_t)p[i] << (8 * i);
-    return (int64_t)v;
+    memset(ent, 0, (size_t)SEG_LEN[kind]);
+    if (kind == 0) {
+        put_le32(ent + 0, 2147483647);
+        put_le32(ent + 4, 2147483647);
+        put_le32(ent + 8, (int32_t)0x80000000);
+        for (i = 0; i < 4; i++) put_le32(ent + 12 + i * 4, -1);
+        for (i = 0; i < 6; i++) put_le32(ent + 28 + i * 4, (int32_t)0x80000000);
+        put_le32(ent + 52, -1);
+        put_le32(ent + 56, (int32_t)0x80000000);
+    } else if (kind == 1) {
+        put_le16(ent + 0, (int16_t)0x8000);
+        put_le16(ent + 2, (int16_t)0x8000);
+        put_le16(ent + 4, (int16_t)0x8000);
+        ent[6] = 0;
+    } else if (kind == 2) {
+        put_le32(ent + 0, (int32_t)0x80000000);
+        put_le32(ent + 4, (int32_t)0x80000000);
+        put_le16(ent + 8, (int16_t)0x8000);
+        put_le32(ent + 10, -1);
+        put_le32(ent + 14, -1);
+    } else if (kind == 3) {
+        put_le32(ent + 0, (int32_t)0x80000000);
+        put_le32(ent + 4, (int32_t)0x80000000);
+        put_le32(ent + 8, (int32_t)0x80000000);
+        put_le16(ent + 12, (int16_t)0x8000);
+        put_le16(ent + 14, (int16_t)0x8000);
+        put_le32(ent + 16, -1);
+    } else {
+        put_le32(ent + 0, (int32_t)0x80000000);
+        put_le32(ent + 4, (int32_t)0x80000000);
+        put_le32(ent + 8, (int32_t)0x80000000);
+        for (i = 0; i < 5; i++) put_le32(ent + 12 + i * 4, -1);
+    }
+}
+
+static int put_cm_val(Val *row, const char *key, int32_t raw) {
+    if (raw == (int32_t)0x80000000) return 0;
+    return val_put(row, key, seg_f64((double)raw / 100.0));
+}
+
+static int put_cmu_val(Val *row, const char *key, int32_t raw) {
+    if (raw < 0) return 0;
+    return val_put(row, key, seg_f64((double)raw / 100.0));
+}
+
+static int put_ll_val(Val *row, const char *key, int32_t raw) {
+    if (raw == 2147483647) return 0;
+    return val_put(row, key, seg_f64((double)raw / 1e7));
+}
+
+static int put_cdeg_val(Val *row, const char *key, int16_t raw) {
+    if (raw == (int16_t)0x8000) return 0;
+    return val_put(row, key, seg_f64((double)raw / 100.0));
+}
+
+static int decode_entry(Val *list, const uint8_t *ent, int kind) {
+    Val *row = val_new(BAG_MAP);
+    const char *name = kind == 0 ? "gps" : kind == 1 ? "direction" : kind == 2 ? "steps" : kind == 3 ? "bridge" :
+        kind == 4 ? "rtt" : kind == 5 ? "phone_uwb" : kind == 6 ? "module_uwb" : kind == 7 ? "anchor" : "composite";
+    if (row == NULL) return -1;
+    if (val_put(row, "kind", seg_str(name)) != 0) {
+        val_free(row);
+        return -1;
+    }
+    if (kind == 0) {
+        if (put_ll_val(row, "lat", get_le32(ent)) != 0 || put_ll_val(row, "lon", get_le32(ent + 4)) != 0 ||
+            put_cm_val(row, "alt", get_le32(ent + 8)) != 0 || put_cmu_val(row, "err_east", get_le32(ent + 12)) != 0 ||
+            put_cmu_val(row, "err_north", get_le32(ent + 16)) != 0 || put_cmu_val(row, "err_up", get_le32(ent + 20)) != 0 ||
+            put_cmu_val(row, "err_horizontal", get_le32(ent + 24)) != 0 ||
+            put_cm_val(row, "shift_east", get_le32(ent + 28)) != 0 || put_cm_val(row, "shift_north", get_le32(ent + 32)) != 0 ||
+            put_cm_val(row, "shift_up", get_le32(ent + 36)) != 0 || put_cm_val(row, "shift_err_east", get_le32(ent + 40)) != 0 ||
+            put_cm_val(row, "shift_err_north", get_le32(ent + 44)) != 0 || put_cm_val(row, "shift_err_up", get_le32(ent + 48)) != 0 ||
+            put_cmu_val(row, "projection_err", get_le32(ent + 52)) != 0) {
+            val_free(row);
+            return -1;
+        }
+        if (get_le32(ent + 56) != (int32_t)0x80000000 && val_put(row, "time", seg_i64(get_le32(ent + 56))) != 0) {
+            val_free(row);
+            return -1;
+        }
+    } else if (kind == 1) {
+        if (put_cdeg_val(row, "heading", get_le16(ent)) != 0 || put_cdeg_val(row, "err", get_le16(ent + 2)) != 0) {
+            val_free(row);
+            return -1;
+        }
+        if (get_le16(ent + 4) != (int16_t)0x8000 && val_put(row, "field_ut", seg_f64((double)get_le16(ent + 4))) != 0) {
+            val_free(row);
+            return -1;
+        }
+        if (ent[6] != 0 && val_put(row, "source", seg_i32(ent[6])) != 0) {
+            val_free(row);
+            return -1;
+        }
+        if (get_le16(ent) != (int16_t)0x8000) {
+            double rad = (double)get_le16(ent) / 100.0 * 3.141592653589793 / 180.0;
+            if (val_put(row, "azimuth", seg_f64(rad)) != 0) {
+                val_free(row);
+                return -1;
+            }
+        }
+    } else if (kind == 2) {
+        if (put_cm_val(row, "x", get_le32(ent)) != 0 || put_cm_val(row, "y", get_le32(ent + 4)) != 0 ||
+            put_cdeg_val(row, "heading", get_le16(ent + 8)) != 0 || put_cmu_val(row, "err", get_le32(ent + 10)) != 0 ||
+            put_cmu_val(row, "projection_err", get_le32(ent + 14)) != 0) {
+            val_free(row);
+            return -1;
+        }
+    } else if (kind == 3) {
+        if (put_cm_val(row, "tx", get_le32(ent)) != 0 || put_cm_val(row, "ty", get_le32(ent + 4)) != 0 ||
+            put_cm_val(row, "tz", get_le32(ent + 8)) != 0 || put_cdeg_val(row, "yaw", get_le16(ent + 12)) != 0 ||
+            put_cdeg_val(row, "yaw_err", get_le16(ent + 14)) != 0 || put_cmu_val(row, "err", get_le32(ent + 16)) != 0) {
+            val_free(row);
+            return -1;
+        }
+    } else {
+        if (put_cm_val(row, "x", get_le32(ent)) != 0 || put_cm_val(row, "y", get_le32(ent + 4)) != 0 ||
+            put_cm_val(row, "z", get_le32(ent + 8)) != 0 || put_cmu_val(row, "err_east", get_le32(ent + 12)) != 0 ||
+            put_cmu_val(row, "err_north", get_le32(ent + 16)) != 0 || put_cmu_val(row, "err_up", get_le32(ent + 20)) != 0 ||
+            put_cmu_val(row, "err_horizontal", get_le32(ent + 24)) != 0 ||
+            put_cmu_val(row, "projection_err", get_le32(ent + 28)) != 0) {
+            val_free(row);
+            return -1;
+        }
+    }
+    if (seg_add(list, row) != 0) {
+        val_free(row);
+        return -1;
+    }
+    return 0;
 }
 
 static int emit_segment(Buf *bags, const uint8_t *frame, int frame_len, int *count) {
@@ -888,69 +1125,7 @@ static int emit_segment(Buf *bags, const uint8_t *frame, int frame_len, int *cou
         return -1;
     }
     for (e = 0; e < SEGMENT_ENTRIES; e++) {
-        const uint8_t *ent = payload + 4 + e * SEGMENT_ENTRY_BYTES;
-        Val *row = val_new(BAG_MAP);
-        int32_t generation;
-        if (row == NULL) {
-            val_free(map);
-            val_free(list);
-            return -1;
-        }
-        /* A clear flag omits the number. A stored 0 is a known zero. */
-        if ((ent[0] && val_put(row, "x", seg_f64(seg_f64_at(ent + 1))) != 0) ||
-            (ent[9] && val_put(row, "y", seg_f64(seg_f64_at(ent + 10))) != 0) ||
-            (ent[18] && val_put(row, "z", seg_f64(seg_f64_at(ent + 19))) != 0) ||
-            (ent[27] && val_put(row, "accuracy", seg_f64(seg_f64_at(ent + 28))) != 0) ||
-            (ent[36] && val_put(row, "azimuth", seg_f64(seg_f64_at(ent + 37))) != 0) ||
-            (ent[45] && val_put(row, "azimuth_accuracy", seg_f64(seg_f64_at(ent + 46))) != 0) ||
-            (ent[54] && val_put(row, "elevation", seg_f64(seg_f64_at(ent + 55))) != 0) ||
-            (ent[63] && val_put(row, "elevation_accuracy", seg_f64(seg_f64_at(ent + 64))) != 0) ||
-            (ent[72] && val_put(row, "time_us", seg_i64(seg_i64_at(ent + 73))) != 0)) {
-            val_free(row);
-            val_free(map);
-            val_free(list);
-            return -1;
-        }
-        if (ent[81] && (val_put(row, "ar_x", seg_f64(seg_f64_at(ent + 82))) != 0 ||
-                           val_put(row, "ar_y", seg_f64(seg_f64_at(ent + 90))) != 0 ||
-                           val_put(row, "ar_z", seg_f64(seg_f64_at(ent + 98))) != 0 ||
-                           val_put(row, "ar_qx", seg_f64(seg_f64_at(ent + 106))) != 0 ||
-                           val_put(row, "ar_qy", seg_f64(seg_f64_at(ent + 114))) != 0 ||
-                           val_put(row, "ar_qz", seg_f64(seg_f64_at(ent + 122))) != 0 ||
-                           val_put(row, "ar_qw", seg_f64(seg_f64_at(ent + 130))) != 0)) {
-            val_free(row);
-            val_free(map);
-            val_free(list);
-            return -1;
-        }
-        if ((ent[138] && val_put(row, "ar_error", seg_f64(seg_f64_at(ent + 139))) != 0)) {
-            val_free(row);
-            val_free(map);
-            val_free(list);
-            return -1;
-        }
-        if (ent[147]) {
-            generation = (int32_t)((uint32_t)ent[148] | ((uint32_t)ent[149] << 8) | ((uint32_t)ent[150] << 16) |
-                                   ((uint32_t)ent[151] << 24));
-            if (val_put(row, "generation", seg_i32(generation)) != 0) {
-                val_free(row);
-                val_free(map);
-                val_free(list);
-                return -1;
-            }
-        }
-        if ((ent[152] && val_put(row, "field_ut", seg_f64(seg_f64_at(ent + 153))) != 0) ||
-            (ent[161] && val_put(row, "heading_spread", seg_f64(seg_f64_at(ent + 162))) != 0) ||
-            (ent[170] && val_put(row, "rtcm_shift_east_m", seg_f64(seg_f64_at(ent + 171))) != 0) ||
-            (ent[179] && val_put(row, "rtcm_shift_north_m", seg_f64(seg_f64_at(ent + 180))) != 0) ||
-            (ent[188] && val_put(row, "rtcm_shift_up_m", seg_f64(seg_f64_at(ent + 189))) != 0)) {
-            val_free(row);
-            val_free(map);
-            val_free(list);
-            return -1;
-        }
-        if (seg_add(list, row) != 0) {
-            val_free(row);
+        if (decode_entry(list, payload + 4 + SEG_OFF[e], e) != 0) {
             val_free(map);
             val_free(list);
             return -1;
@@ -1013,6 +1188,10 @@ static int write_segment_frame(Walk *w, uint32_t segment_id) {
     frame[4] = (uint8_t)SEGMENT_CODE;
     frame[5] = (uint8_t)(SEGMENT_CODE >> 8);
     wu32(frame + 6, segment_id);
+    {
+        int e;
+        for (e = 0; e < SEGMENT_ENTRIES; e++) fill_unknown_entry(frame + 6 + 4 + SEG_OFF[e], e);
+    }
     restamp_frame(frame);
     __sync_synchronize();
     publish(w, w->end + frame_len);
@@ -1021,84 +1200,59 @@ static int write_segment_frame(Walk *w, uint32_t segment_id) {
     return WALK_OK;
 }
 
-int walk_range_blank_bytes(void) { return RANGE_BLANK_BYTES; }
+int walk_range_blank_bytes(void) { return RANGE_SLOT_BYTES; }
 
 int walk_segment_bytes(void) { return SEGMENT_BYTES; }
 
-/* NaN is unknown. A known 0 is stored as 0 with the flag set, the same bytes on a later fill. */
-static int num_known(double v) { return v == v; }
-
-static int put_flag_f64(uint8_t *ent, int at, double v) {
-    int known = num_known(v);
-    ent[at] = (uint8_t)(known ? 1 : 0);
-    if (known) memcpy(ent + at + 1, &v, 8);
-    return at + 9;
-}
-
-static int put_flag_i64(uint8_t *ent, int at, double v) {
-    int known = num_known(v);
-    int i;
-    ent[at] = (uint8_t)(known ? 1 : 0);
-    if (known) {
-        int64_t t = (int64_t)v;
-        for (i = 0; i < 8; i++) ent[at + 1 + i] = (uint8_t)((uint64_t)t >> (8 * i));
+/* NaN is unknown. A stored 0 is a real zero. */
+static void pack_entry(uint8_t *ent, int entry, const double *f) {
+    fill_unknown_entry(ent, entry);
+    if (entry == 0) {
+        put_le32(ent + 0, ll_of(f[0]));
+        put_le32(ent + 4, ll_of(f[1]));
+        put_le32(ent + 8, cm_of(f[2]));
+        put_le32(ent + 12, cmu_of(f[3]));
+        put_le32(ent + 16, cmu_of(f[4]));
+        put_le32(ent + 20, cmu_of(f[5]));
+        put_le32(ent + 24, cmu_of(f[6]));
+        put_le32(ent + 28, cm_of(f[7]));
+        put_le32(ent + 32, cm_of(f[8]));
+        put_le32(ent + 36, cm_of(f[9]));
+        put_le32(ent + 40, cm_of(f[10]));
+        put_le32(ent + 44, cm_of(f[11]));
+        put_le32(ent + 48, cm_of(f[12]));
+        put_le32(ent + 52, cmu_of(f[13]));
+        put_le32(ent + 56, dt_of(f[14]));
+    } else if (entry == 1) {
+        put_le16(ent + 0, cdeg_of(f[0]));
+        put_le16(ent + 2, cdegu_of(f[1]));
+        if (finite_num(f[2])) put_le16(ent + 4, (int16_t)(f[2] >= 0 ? f[2] + 0.5 : f[2] - 0.5));
+        if (finite_num(f[3]) && f[3] >= 0 && f[3] <= 255) ent[6] = (uint8_t)(f[3] + 0.5);
+    } else if (entry == 2) {
+        put_le32(ent + 0, cm_of(f[0]));
+        put_le32(ent + 4, cm_of(f[1]));
+        put_le16(ent + 8, cdeg_of(f[2]));
+        put_le32(ent + 10, cmu_of(f[3]));
+        put_le32(ent + 14, cmu_of(f[4]));
+    } else if (entry == 3) {
+        /* Bridge stays unknown. */
+    } else {
+        put_le32(ent + 0, cm_of(f[0]));
+        put_le32(ent + 4, cm_of(f[1]));
+        put_le32(ent + 8, cm_of(f[2]));
+        put_le32(ent + 12, cmu_of(f[3]));
+        put_le32(ent + 16, cmu_of(f[4]));
+        put_le32(ent + 20, cmu_of(f[5]));
+        put_le32(ent + 24, cmu_of(f[6]));
+        put_le32(ent + 28, cmu_of(f[7]));
     }
-    return at + 9;
-}
-
-static int put_flag_i32(uint8_t *ent, int at, double v) {
-    int known = num_known(v);
-    int i;
-    ent[at] = (uint8_t)(known ? 1 : 0);
-    if (known) {
-        uint32_t g = (uint32_t)(int32_t)v;
-        for (i = 0; i < 4; i++) ent[at + 1 + i] = (uint8_t)(g >> (8 * i));
-    }
-    return at + 5;
-}
-
-static int put_pose(uint8_t *ent, int at, const double *f) {
-    int known = num_known(f[9]);
-    int k;
-    ent[at] = (uint8_t)(known ? 1 : 0);
-    at += 1;
-    for (k = 0; k < 7; k++) {
-        double v = 0.0;
-        if (known && num_known(f[9 + k])) v = f[9 + k];
-        memcpy(ent + at, &v, 8);
-        at += 8;
-    }
-    return at;
-}
-
-static void pack_entry(uint8_t *ent, const double *f) {
-    int at = 0;
-    memset(ent, 0, SEGMENT_ENTRY_BYTES);
-    at = put_flag_f64(ent, at, f[0]);
-    at = put_flag_f64(ent, at, f[1]);
-    at = put_flag_f64(ent, at, f[2]);
-    at = put_flag_f64(ent, at, f[3]);
-    at = put_flag_f64(ent, at, f[4]);
-    at = put_flag_f64(ent, at, f[5]);
-    at = put_flag_f64(ent, at, f[6]);
-    at = put_flag_f64(ent, at, f[7]);
-    at = put_flag_i64(ent, at, f[8]);
-    at = put_pose(ent, at, f);
-    at = put_flag_f64(ent, at, f[16]);
-    at = put_flag_i32(ent, at, f[17]);
-    at = put_flag_f64(ent, at, f[18]);
-    at = put_flag_f64(ent, at, f[19]);
-    at = put_flag_f64(ent, at, f[20]);
-    at = put_flag_f64(ent, at, f[21]);
-    at = put_flag_f64(ent, at, f[22]);
-    (void)at;
 }
 
 int walk_update_segment_packed(Walk *w, uint32_t segment_id, int entry, const double *fields, int n) {
-    uint8_t ent[SEGMENT_ENTRY_BYTES];
-    if (fields == NULL || n != SEG_PACKED) return WALK_ENCODE;
-    pack_entry(ent, fields);
-    return walk_update_segment(w, segment_id, entry, ent, SEGMENT_ENTRY_BYTES);
+    uint8_t ent[60];
+    if (fields == NULL || n != SEG_PACKED || entry < 0 || entry >= SEGMENT_ENTRIES) return WALK_ENCODE;
+    pack_entry(ent, entry, fields);
+    return walk_update_segment(w, segment_id, entry, ent, SEG_LEN[entry]);
 }
 
 int walk_reserve_segment(Walk *w, uint32_t segment_id) {
@@ -1116,7 +1270,7 @@ int walk_reserve_segment(Walk *w, uint32_t segment_id) {
 
 int walk_update_segment(Walk *w, uint32_t segment_id, int entry, const uint8_t *fixed_entry, int entry_len) {
     uint8_t *frame;
-    if (w == NULL || fixed_entry == NULL || entry < 0 || entry >= SEGMENT_ENTRIES || entry_len != SEGMENT_ENTRY_BYTES) {
+    if (w == NULL || fixed_entry == NULL || entry < 0 || entry >= SEGMENT_ENTRIES || entry_len != SEG_LEN[entry]) {
         return WALK_ENCODE;
     }
     pthread_mutex_lock(&w->lock);
@@ -1133,7 +1287,7 @@ int walk_update_segment(Walk *w, uint32_t segment_id, int entry, const uint8_t *
         pthread_mutex_unlock(&w->lock);
         return WALK_ENCODE;
     }
-    memcpy(frame + 6 + 4 + entry * SEGMENT_ENTRY_BYTES, fixed_entry, (size_t)SEGMENT_ENTRY_BYTES);
+    memcpy(frame + 6 + 4 + SEG_OFF[entry], fixed_entry, (size_t)SEG_LEN[entry]);
     __sync_synchronize();
     restamp_frame(frame);
     pthread_mutex_unlock(&w->lock);

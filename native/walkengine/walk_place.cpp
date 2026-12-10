@@ -373,6 +373,14 @@ static Obs load_obs(const Val *m) {
     bool hk = false;
     o.rssi = (int)geti(m, "rssi", &hk);
     o.freq = (int)geti(m, "freq_mhz", &hk);
+    if (o.freq == 0) {
+        bool hb = false;
+        bool ho = false;
+        int64_t band = geti(m, "band", &hb);
+        int64_t off = geti(m, "freq", &ho);
+        static const int base[4] = {2400, 4900, 5925, 56000};
+        if (hb && ho && band >= 0 && band <= 3 && off >= 0 && off < 65535) o.freq = base[band] + (int)off;
+    }
     o.heard = geti(m, "heard_us", &hk);
     o.out_of_plan = getb(m, "out_of_plan");
     o.beacon_x = getd(m, "beacon_x");

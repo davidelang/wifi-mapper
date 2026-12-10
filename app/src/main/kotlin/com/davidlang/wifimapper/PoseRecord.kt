@@ -204,6 +204,7 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
 
     private fun breadcrumb(sample: PoseSample): BreadcrumbSample? {
         val held = origin ?: return null
+        if (held.generation != sample.generation) return null
         val elapsed = sample.timeNs - held.timeNs
         val dx = sample.x - held.x
         val dy = sample.y - held.y

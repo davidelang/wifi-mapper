@@ -145,28 +145,31 @@ class GnssCorrectionTest {
         recorder.start(level, RunInfo(gnssMeasurements = false), Clocks(1L, 1L))
         val password = "caster-secret"
         recorder.addRtcm(Clocks(received, 2L, leap), received, age, "aa", null, "gps")
-        recorder.addRtcm(Clocks(received, 3L, leap), received, null, "bb", null, "none")
+        recorder.addRtcm(Clocks(received + 1_000L, 3L, leap), received + 1_000L, null, "bb", null, "none")
+        recorder.recordedLines()
         val lines = runs.readLines(recorder.openRunId!!)
         val aged = lines.first { it.contains("\"payload_hex\":\"aa\"") }
         val plain = lines.first { it.contains("\"payload_hex\":\"bb\"") }
+        assertTrue(aged.contains("\"type\":\"gnss\""))
         assertTrue(aged.contains("\"age_ms\":$age"))
-        assertTrue(aged.contains("\"gga\":\"gps\""))
+        assertTrue(aged.contains("\"gga\":\"rounded\""))
         assertFalse(aged.contains("\"age_ms\":0"))
         assertFalse(plain.contains("age_ms"))
         assertTrue(plain.contains("\"gga\":\"none\""))
         assertFalse(aged.contains(password))
         assertFalse(plain.contains(password))
+        assertTrue(lines.none { it.contains("\"type\":\"rtcm\"") || it.contains("\"type\":\"gps\"") })
         assertEquals(age, RecordedLine.parse(aged).rtcmAgeMs)
-        assertEquals("gps", RecordedLine.parse(aged).rtcmGga)
+        assertEquals("rounded", RecordedLine.parse(aged).rtcmGga)
         assertNull(RecordedLine.parse(plain).rtcmAgeMs)
         assertEquals("none", RecordedLine.parse(plain).rtcmGga)
         recorder.addDifferential(
-            Clocks(received, 4L, leap),
+            Clocks(received + 2_000L, 4L, leap),
             Fix(lat = 1.0, lon = 2.0, accuracyM = 1.0, source = "differential"),
             LocationSnapshot(),
         )
-        val gps = runs.readLines(recorder.openRunId!!).map { RecordedLine.parse(it) }.last { it.type == "gps" }
-        assertEquals("bb", gps.payloadHex)
+        val gps = recorder.recordedLines().last { it.type == "gnss" }
+        assertNull(gps.payloadHex)
         assertEquals("differential", gps.location!!.gps!!.source)
         } finally {
             root.deleteRecursively()
@@ -278,9 +281,10 @@ class GnssCorrectionTest {
         val level = recorder.createLevel("Floor")
         recorder.start(level, RunInfo(gnssMeasurements = false), Clocks(1L, 1L))
         recorder.addRtcm(Clocks(2L, 2L), 2L, 0L, "01020304", null)
+        recorder.recordedLines()
         val lines = runs.readLines(recorder.openRunId!!)
-        assertTrue(lines.any { it.contains("\"type\":\"rtcm\"") && it.contains("01020304") })
-        assertTrue(lines.none { it.contains("\"type\":\"gps\"") })
+        assertTrue(lines.any { it.contains("\"type\":\"gnss\"") && it.contains("01020304") })
+        assertTrue(lines.none { it.contains("\"type\":\"gps\"") || it.contains("\"type\":\"rtcm\"") })
         val run = lines.first { it.contains("\"type\":\"run\"") }
         assertTrue(run.contains("\"gnss_measurements\":false"))
         assertFalse(run.contains("\"gnss\""))

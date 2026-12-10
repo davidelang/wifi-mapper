@@ -474,6 +474,25 @@ class WalkRecorder(
     private var staged: StagedScan? = null
     private var lastRtcmHex: String? = null
     private var walkGpsDifferential = false
+    private var declinationDeg: Double? = null
+    private var poseCumulativeM: Double? = null
+    private var pendingDelta: Breadcrumb? = null
+    private var gpsSlotLat: Double? = null
+    private var gpsSlotLon: Double? = null
+    private var gpsSlotTime: Long? = null
+    private var gpsSlotErrs: List<Double?> = emptyList()
+    private var dirSlotSet = false
+    private var dirSlotErr: Double? = null
+    private var gnssSecond: Long = Long.MIN_VALUE
+    private var gnssFix: Fix? = null
+    private var gnssMeas: GnssFix? = null
+    private var gnssPayload: String? = null
+    private var gnssPayloadUsed: String? = null
+    private var gnssAge: Long? = null
+    private var gnssError: String? = null
+    private var gnssGga: String? = null
+    private var gnssClocks: Clocks? = null
+    private var stopExtras: Map<String, Any>? = null
     /** Last code-differential fix written on a segment GPS entry. Copied when a new segment is reserved. */
     private var heldDifferential: HeldGps? = null
     /** That copy landed before this segment's tracking pose. The next pose of this generation fills it. */
@@ -855,6 +874,8 @@ class WalkRecorder(
     fun onPressure(tSeconds: Double, hpa: Double): Boolean {
         if (session == null) return false
         lastPressure = tSeconds to hpa
+        val clocks = Clocks((tSeconds * 1000.0).toLong(), (tSeconds * 1_000_000.0).toLong(), null)
+        append("baro", clocks, location = LocationSnapshot(baroHpa = hpa))
         val opened = prompt.sample(tSeconds, hpa)
         if (opened) promptOpen = true
         return opened
@@ -968,6 +989,18 @@ class WalkRecorder(
             rest = held.rest,
             errorText = held.errorText,
         )
+        val windowHeading = held.compassHeading
+        if (windowHeading != null && windowHeading.isFinite()) {
+            append(
+                "heading",
+                held.clocks,
+                location = LocationSnapshot(
+                    heading = windowHeading,
+                    headingFrame = "magnetic",
+                    headingAccuracyRad = held.compassUncertainty,
+                ),
+            )
+        }
         val elapsed = try {
             SystemClock.elapsedRealtime()
         } catch (_: Throwable) {
@@ -1023,20 +1056,48 @@ class WalkRecorder(
         adoptSegment: Boolean = true,
     ): Int {
         check(session != null) { "no open run" }
+        if (uncertaintyM != null && uncertaintyM.isFinite()) poseCumulativeM = uncertaintyM
+        val delta = pendingDelta
+        pendingDelta = null
+        if (location?.steps != null) {
+            append("steps", clocks, location = LocationSnapshot(steps = location.steps), adoptSegment = adoptSegment)
+        }
+        val heading = location?.heading
+        if (heading != null && heading.isFinite()) {
+            append(
+                "heading",
+                clocks,
+                location = LocationSnapshot(
+                    heading = heading,
+                    headingFrame = location.headingFrame ?: "magnetic",
+                    headingAccuracyRad = location.headingAccuracyRad,
+                    declinationDeg = location.declinationDeg,
+                ),
+            )
+        }
         return append(
             "position",
             clocks,
             location = location,
             uncertaintyM = uncertaintyM,
             adoptSegment = adoptSegment,
+            breadcrumb = delta,
         )
     }
 
-    /** Net change since the previous record. Not an absolute pose. */
+    /** Net change since the previous pose in this segment. It rides on the next position. */
     @Synchronized
     fun addBreadcrumb(clocks: Clocks, breadcrumb: Breadcrumb): Int {
         check(session != null) { "no open run" }
-        return append("breadcrumb", clocks, breadcrumb = breadcrumb)
+        pendingDelta = breadcrumb
+        return 0
+    }
+
+    /** The step path. Magnetic x and y, not rotated to true north. */
+    @Synchronized
+    fun addSteps(clocks: Clocks, location: LocationSnapshot): Int {
+        check(session != null) { "no open run" }
+        return append("steps", clocks, location = location)
     }
 
     /** One GPS provider fix. The record holds that fix and not an ARCore pose. */
@@ -1058,14 +1119,26 @@ class WalkRecorder(
             goodSource = null,
             stepDriftM = null,
         )
-        return append("gps", clocks, location = only)
+        val fix = only.gps ?: return 0
+        if (gnssFix?.source == "differential" && fix.source != "differential") return 0
+        holdGnss(clocks)
+        gnssFix = fix
+        val east = only.gpsEastM
+        val north = only.gpsNorthM
+        if (east != null && north != null && (fix.source == "differential" || !walkGpsDifferential)) {
+            writeMeasuredFix(SEG_GPS, east, north, fix, null, clocks.monoUs)
+            if (fix.source == "differential") walkGpsDifferential = true
+        }
+        return 1
     }
 
     /** One GNSS epoch. Azimuth and elevation stay off the line. */
     @Synchronized
     fun addGnss(clocks: Clocks, fix: GnssFix): Int {
         check(session != null) { "no open run" }
-        return append("gnss", clocks, location = LocationSnapshot(gnss = fix))
+        holdGnss(clocks)
+        gnssMeas = fix
+        return 1
     }
 
     /** One RTCM message, or one refusal. The password is not a field. */
@@ -1079,23 +1152,66 @@ class WalkRecorder(
         gga: String? = null,
     ): Int {
         check(session != null) { "no open run" }
-        if (!payloadHex.isNullOrEmpty()) lastRtcmHex = payloadHex
-        return append(
-            "rtcm",
+        holdGnss(clocks)
+        if (!payloadHex.isNullOrEmpty()) {
+            lastRtcmHex = payloadHex
+            if (payloadHex != gnssPayloadUsed) gnssPayload = payloadHex
+        }
+        gnssAge = ageMs
+        gnssError = error
+        gnssGga = gga
+        return 1
+    }
+
+    private fun holdGnss(clocks: Clocks) {
+        val sec = clocks.utcMs / 1000L
+        if (gnssSecond != Long.MIN_VALUE && sec != gnssSecond) flushGnss()
+        gnssSecond = sec
+        gnssClocks = clocks
+    }
+
+    private fun flushGnss() {
+        val clocks = gnssClocks
+        if (clocks == null || (gnssFix == null && gnssMeas == null && gnssPayload == null && gnssError == null)) {
+            gnssSecond = Long.MIN_VALUE
+            return
+        }
+        append(
+            "gnss",
             clocks,
-            rtcmReceivedMs = receivedMs,
-            rtcmAgeMs = ageMs,
-            payloadHex = payloadHex,
-            rtcmError = error,
-            rtcmGga = gga,
+            location = LocationSnapshot(gps = gnssFix, gnss = gnssMeas),
+            payloadHex = gnssPayload,
+            rtcmAgeMs = gnssAge,
+            rtcmError = gnssError,
+            rtcmGga = gnssGga,
         )
+        if (gnssPayload != null) gnssPayloadUsed = gnssPayload
+        gnssPayload = null
+        gnssFix = null
+        gnssMeas = null
+        gnssError = null
+        gnssSecond = Long.MIN_VALUE
+    }
+
+    @Synchronized
+    fun noteDeclination(degrees: Double?) {
+        if (degrees != null && degrees.isFinite()) declinationDeg = degrees
     }
 
     /** A code-differential GPS fix. The Android fix on position lines is left as it is. */
     @Synchronized
     fun addDifferential(clocks: Clocks, fix: Fix, pose: LocationSnapshot): Int {
         check(session != null) { "no open run" }
-        return append("gps", clocks, location = pose.copy(gps = fix, gnss = null), payloadHex = lastRtcmHex)
+        holdGnss(clocks)
+        gnssFix = fix
+        val east = pose.gpsEastM
+        val north = pose.gpsNorthM
+        if (east != null && north != null) {
+            writeMeasuredFix(SEG_GPS, east, north, fix, null, clocks.monoUs)
+            walkGpsDifferential = true
+        }
+        if (lastRtcmHex != null && lastRtcmHex != gnssPayloadUsed) gnssPayload = lastRtcmHex
+        return 1
     }
 
     /** One magnetic north alignment for this ARCore generation. A repeat generation writes nothing. */
@@ -1103,6 +1219,7 @@ class WalkRecorder(
     fun addNorthAlignment(clocks: Clocks, generation: Int, heading: Double?, headingAccuracyRad: Double?): Int? {
         check(session != null) { "no open run" }
         if (northAlignmentGeneration == generation) return null
+        adoptSegmentId(generation)
         val source = if (northAlignmentGeneration == null) "start" else "magnetic"
         northAlignmentGeneration = generation
         val field = fieldUt?.takeIf { it.isFinite() }
@@ -1125,17 +1242,21 @@ class WalkRecorder(
                 ),
             )
         }
-        updateSegmentEntry(
-            SEG_COMPASS,
-            segPack(
-                azimuth = heading?.takeIf { it.isFinite() },
-                azimuthAccuracy = headingAccuracyRad?.takeIf { it.isFinite() },
-                timeUs = clocks.monoUs,
-                generation = generation,
-                fieldUt = field,
-                spread = spread,
-            ),
-        )
+        val decl = declinationDeg
+        val trueDeg = if (heading != null && heading.isFinite() && decl != null && decl.isFinite()) {
+            var deg = Math.toDegrees(heading) + decl
+            while (deg > 180.0) deg -= 360.0
+            while (deg < -180.0) deg += 360.0
+            deg
+        } else {
+            null
+        }
+        val errDeg = headingAccuracyRad?.takeIf { it.isFinite() }?.let { Math.toDegrees(it) }
+        if (trueDeg != null && (!dirSlotSet || (errDeg != null && dirSlotErr != null && errDeg < dirSlotErr!!))) {
+            dirSlotSet = true
+            dirSlotErr = errDeg
+            updateSegmentEntry(SEG_DIRECTION, segDirection(trueDeg, errDeg, field, 1.0))
+        }
         return generation
     }
 
@@ -1233,12 +1354,14 @@ class WalkRecorder(
      */
     @Synchronized
     fun compassInWindow(startUs: Long, endUs: Long): Pair<Double?, Double?> {
+        val declDeg = declinationDeg ?: return null to null
         val samples = ArrayList<Double>()
-        for ((us, value) in offsetRing) {
+        for ((us, value) in headingRing) {
             if (us in startUs..endUs) samples += value
         }
         if (samples.isEmpty()) return null to null
-        return circularMeanRadians(samples) to (headingSpread(samples) ?: 0.0)
+        val mean = (circularMeanRadians(samples) ?: return null to null) + Math.toRadians(declDeg)
+        return mean to (headingSpread(samples) ?: 0.0)
     }
 
     /** One report per non-anchor address heard in the window. The distance is the median. */
@@ -1422,18 +1545,6 @@ class WalkRecorder(
             held.ranging = true
         }
         val written = append("uwb", clocks, uwbResult = sighting)
-        if (distance != null && distance.isFinite() &&
-            (sighting.azimuthDeg?.isFinite() == true || sighting.elevationDeg?.isFinite() == true)
-        ) {
-            updateSegmentEntry(
-                SEG_PHONE,
-                segPack(
-                    azimuth = sighting.azimuthDeg?.takeIf { it.isFinite() },
-                    elevation = sighting.elevationDeg?.takeIf { it.isFinite() },
-                    timeUs = clocks.monoUs,
-                ),
-            )
-        }
         offerAnchorPose(null, listOf(sighting), null, clocks.monoUs * 1_000L)
         return written
     }
@@ -1571,6 +1682,16 @@ class WalkRecorder(
         val bssid = trimmed?.takeUnless { it.equals(REDACTED_BSSID, ignoreCase = true) }
         val id = lldp?.stored()
         markNotes += MarkNote(clean ?: "", bssid, markSource)
+        if (id != null) {
+            append(
+                "association",
+                clocks,
+                markBssid = bssid,
+                lldpChassis = id.chassis,
+                lldpPort = id.port,
+                lldpSystem = id.system,
+            )
+        }
         return append(
             "mark",
             clocks,
@@ -1652,13 +1773,19 @@ class WalkRecorder(
 
     /** Lines already appended for the open run. A new list each call. Does not sync. */
     fun recordedLines(): List<RecordedLine> {
-        val open = synchronized(this) { session } ?: return emptyList()
+        val open = synchronized(this) {
+            flushGnss()
+            session
+        } ?: return emptyList()
         return open.readRecords()
     }
 
     /** Published draw state plus a fresh snapshot of the official file and the track. */
     fun liveWalk(): LiveWalk {
-        val open = synchronized(this) { session }
+        val open = synchronized(this) {
+            flushGnss()
+            session
+        }
         val lines = open?.readRecords() ?: emptyList()
         val place = publishedPlace
         return LiveWalk(lines, place.index, place.drawn)
@@ -1733,7 +1860,7 @@ class WalkRecorder(
         return try {
             block()
             true
-        } catch (_: com.davidlang.walkformat.WalkFullException) {
+        } catch (full: com.davidlang.walkformat.WalkFullException) {
             noteWalkFull()
             onFileFull?.invoke()
             false
@@ -1909,6 +2036,7 @@ class WalkRecorder(
             if (session != null) {
                 guardWrite { finishRtt() }
                 guardWrite { flushUwb() }
+                guardWrite { flushGnss() }
             }
         }
         val drawn = try {
@@ -2214,6 +2342,14 @@ class WalkRecorder(
         appendedSinceLog += 1
         if (type == "scan") rememberFirmLinks(graded.seq, graded.bssids)
         val extras = LinkedHashMap<String, Any>()
+        stopExtras?.let { extras.putAll(it) }
+        if (type == "position" && breadcrumb != null) {
+            extras["dx"] = breadcrumb.dxM
+            extras["dy"] = breadcrumb.dyM
+            extras["dz"] = breadcrumb.dzM
+            extras["yaw"] = breadcrumb.headingChangeRad
+            extras["gap"] = breadcrumb.elapsedNs / 1_000_000L
+        }
         if (type != "placement" && type != "placement_save" && type != "placement_error") {
             session.append(graded, extras)
         }
@@ -2291,30 +2427,28 @@ class WalkRecorder(
             out,
         )
         if (rc != com.davidlang.walkformat.Engine.OK || out[11] == 0.0) return location
-        val gps = location?.gps ?: return location
-        val east = out[0]
-        val north = out[1]
-        val differential = out[10] != 0.0
-        val source = when {
-            differential -> "differential"
-            (info?.stopCorrSource ?: "estimated") == "time" -> "time"
-            else -> "estimated"
+        val latLon = if (origin != null) metersToLatLon(out[0], out[1], origin.lat, origin.lon) else null
+        if (latLon != null) {
+            val extras = LinkedHashMap<String, Any>()
+            extras["lat"] = latLon.first
+            extras["lon"] = latLon.second
+            if (out[9] != 0.0) extras["alt"] = out[2]
+            extras["err_horizontal"] = out[3]
+            if (out[9] != 0.0) extras["err_up"] = out[4]
+            extras["claimed_horizontal"] = out[3]
+            if (out[9] != 0.0) extras["claimed_up"] = out[4]
+            extras["source"] = 1
+            extras["inputs"] = stopRun.map { it.seq }
+            extras["n"] = out[5].toInt()
+            extras["n_eff"] = out[6]
+            extras["rho"] = out[7]
+            extras["method"] = if (estimated == 0) 1 else 2
+            extras["corr_time"] = ((info?.gpsCorrTimeS ?: 30.0) * 1000.0).toInt()
+            stopExtras = extras
+            append("stop", stopRun.last().clocks)
+            stopExtras = null
         }
-        pendingStop = StopFold(out[5].toInt(), out[6], out[7], source, out[8])
-        val latLon = if (origin != null) metersToLatLon(east, north, origin.lat, origin.lon) else null
-        val mean = if (latLon != null) {
-            gps.copy(
-                lat = latLon.first,
-                lon = latLon.second,
-                accuracyM = out[3],
-                altitudeM = if (out[9] != 0.0) out[2] else gps.altitudeM,
-                verticalAccuracyM = if (out[9] != 0.0) out[4] else gps.verticalAccuracyM,
-                source = if (differential) "differential" else gps.source,
-            )
-        } else {
-            gps
-        }
-        return location.copy(gps = mean, gpsEastM = east, gpsNorthM = north)
+        return location
     }
 
     private fun noteLldp(line: RecordedLine) {
@@ -2752,8 +2886,13 @@ class WalkRecorder(
         if (generation != null) hadLiveSegment = true
         val opened = generation != null && generation != previous
         if (opened) {
-            val fromId = previous ?: lastSegmentId
-            if (fromId != null && fromId != generation) writeSegmentBridge(fromId)
+            gpsSlotLat = null
+            gpsSlotLon = null
+            gpsSlotTime = null
+            gpsSlotErrs = emptyList()
+            dirSlotSet = false
+            dirSlotErr = null
+            pendingDelta = null
             copyHeldGps(generation, pose, requirePose = false)
         } else if (gpsPosePending && generation != null && generation == previous) {
             copyHeldGps(generation, pose, requirePose = true)
@@ -2776,44 +2915,51 @@ class WalkRecorder(
         gpsPosePending = ar == null
     }
 
-    /** Relative offset and turn from the previous segment, stored on the segment that just opened. */
-    private fun writeSegmentBridge(previousId: Int) {
-        val from = lastTrackingPose ?: return
-        if (from.generation != previousId || from.tracking != "TRACKING") return
-        val pose = from.pose
-        val yaw = from.phoneTopYaw?.takeIf { it.isFinite() }
-        val time = trail.lastOrNull()?.clocks?.monoUs
+    private fun writeMeasuredFix(entry: Int, east: Double, north: Double, fix: Fix, ar: ArFix?, timeUs: Long) {
+        if (entry != SEG_GPS) return
+        val errs = listOf(fix.accuracyM, null, null)
+        val same = gpsSlotTime == fix.timeMs && gpsSlotLat == fix.lat && gpsSlotLon == fix.lon
+        val better = gpsSlotLat == null || (same && gpsSlotErrs.getOrNull(0) == null && fix.accuracyM != null) ||
+            errorsSmaller(errs, gpsSlotErrs)
+        if (!better && !same) return
+        if (!same && gpsSlotLat != null && !errorsSmaller(errs, gpsSlotErrs)) return
+        gpsSlotLat = fix.lat
+        gpsSlotLon = fix.lon
+        gpsSlotTime = fix.timeMs
+        gpsSlotErrs = errs
+        val t0 = openRunUtc()
+        val dt = if (fix.timeMs != null && t0 != null) (fix.timeMs - t0).toDouble() else Double.NaN
         updateSegmentEntry(
-            SEG_BRIDGE,
-            segPack(
-                x = pose.tx,
-                y = pose.ty,
-                z = pose.tz,
-                azimuth = yaw,
-                timeUs = time,
-                ar = from,
+            SEG_GPS,
+            segGps(
+                lat = fix.lat,
+                lon = fix.lon,
+                alt = fix.altitudeM,
+                errHoriz = fix.accuracyM,
+                errUp = fix.verticalAccuracyM,
+                shiftEast = if (fix.source == "differential") fix.rtcmShiftEastM else null,
+                shiftNorth = if (fix.source == "differential") fix.rtcmShiftNorthM else null,
+                shiftUp = if (fix.source == "differential") fix.rtcmShiftUpM else null,
+                projection = poseCumulativeM,
+                timeMs = dt,
             ),
         )
     }
 
-    private fun writeMeasuredFix(entry: Int, east: Double, north: Double, fix: Fix, ar: ArFix?, timeUs: Long) {
-        updateSegmentEntry(
-            entry,
-            segPack(
-                x = east,
-                y = north,
-                z = fix.altitudeM?.takeIf { it.isFinite() },
-                accuracy = fix.accuracyM?.takeIf { it.isFinite() },
-                azimuth = fix.bearingDeg?.takeIf { it.isFinite() },
-                azimuthAccuracy = fix.bearingAccuracyDeg?.takeIf { it.isFinite() },
-                timeUs = timeUs,
-                ar = ar?.takeIf { it.tracking == "TRACKING" },
-                rtcmShiftEastM = if (fix.source == "differential") fix.rtcmShiftEastM else null,
-                rtcmShiftNorthM = if (fix.source == "differential") fix.rtcmShiftNorthM else null,
-                rtcmShiftUpM = if (fix.source == "differential") fix.rtcmShiftUpM else null,
-            ),
-        )
+    private fun errorsSmaller(next: List<Double?>, stored: List<Double?>): Boolean {
+        if (next.isEmpty() || stored.isEmpty()) return false
+        var any = false
+        for (i in next.indices) {
+            val n = next[i]
+            val s = stored.getOrNull(i)
+            if (n == null) continue
+            if (s == null || !(n < s)) return false
+            any = true
+        }
+        return any
     }
+
+    private fun openRunUtc(): Long? = trail.firstOrNull { it.type == "run" }?.clocks?.utcMs
 
     /** A phone that has left this round drops out of the live offer. */
     @Synchronized
@@ -2947,60 +3093,38 @@ class WalkRecorder(
 }
 
 private const val SEG_GPS = 0
-private const val SEG_COMPASS = 1
-private const val SEG_PHONE = 3
-private const val SEG_BRIDGE = 7
+private const val SEG_DIRECTION = 1
+private const val SEG_STEPS = 2
+private const val SEG_BRIDGE = 3
+private const val SEG_PHONE = 5
 
-/** One segment entry. NaN is unknown. A finite value, including 0, is known. */
-private fun segPack(
-    x: Double? = null,
-    y: Double? = null,
-    z: Double? = null,
-    accuracy: Double? = null,
-    azimuth: Double? = null,
-    azimuthAccuracy: Double? = null,
-    elevation: Double? = null,
-    elevationAccuracy: Double? = null,
-    timeUs: Long? = null,
-    ar: ArFix? = null,
-    arError: Double? = null,
-    generation: Int? = null,
-    fieldUt: Double? = null,
-    spread: Double? = null,
-    rtcmShiftEastM: Double? = null,
-    rtcmShiftNorthM: Double? = null,
-    rtcmShiftUpM: Double? = null,
-): DoubleArray {
-    fun known(v: Double?) = v != null && v.isFinite()
-    val out = DoubleArray(23) { Double.NaN }
-    if (known(x)) out[0] = x!!
-    if (known(y)) out[1] = y!!
-    if (known(z)) out[2] = z!!
-    if (known(accuracy)) out[3] = accuracy!!
-    if (known(azimuth)) out[4] = azimuth!!
-    if (known(azimuthAccuracy)) out[5] = azimuthAccuracy!!
-    if (known(elevation)) out[6] = elevation!!
-    if (known(elevationAccuracy)) out[7] = elevationAccuracy!!
-    if (timeUs != null) out[8] = timeUs.toDouble()
-    val pose = ar?.pose
-    if (pose != null && pose.tx.isFinite()) {
-        out[9] = pose.tx
-        out[10] = pose.ty
-        out[11] = pose.tz
-        out[12] = pose.qx
-        out[13] = pose.qy
-        out[14] = pose.qz
-        out[15] = pose.qw
+/** Sixteen packed numbers. NaN is unknown. A finite value, including 0, is known. */
+private fun segSlots(vararg values: Double?): DoubleArray {
+    val out = DoubleArray(16) { Double.NaN }
+    for (i in values.indices) {
+        val v = values[i]
+        if (i < 16 && v != null && v.isFinite()) out[i] = v
     }
-    if (known(arError)) out[16] = arError!!
-    if (generation != null) out[17] = generation.toDouble()
-    if (known(fieldUt)) out[18] = fieldUt!!
-    if (known(spread)) out[19] = spread!!
-    if (known(rtcmShiftEastM)) out[20] = rtcmShiftEastM!!
-    if (known(rtcmShiftNorthM)) out[21] = rtcmShiftNorthM!!
-    if (known(rtcmShiftUpM)) out[22] = rtcmShiftUpM!!
     return out
 }
+
+private fun segGps(
+    lat: Double,
+    lon: Double,
+    alt: Double?,
+    errHoriz: Double?,
+    errUp: Double?,
+    shiftEast: Double?,
+    shiftNorth: Double?,
+    shiftUp: Double?,
+    projection: Double?,
+    timeMs: Double,
+): DoubleArray = segSlots(
+    lat, lon, alt, null, null, errUp, errHoriz, shiftEast, shiftNorth, shiftUp, null, null, null, projection, timeMs,
+)
+
+private fun segDirection(headingDeg: Double, errDeg: Double?, fieldUt: Double?, source: Double): DoubleArray =
+    segSlots(headingDeg, errDeg, fieldUt, source)
 
 private val SEGMENT_TYPES = setOf(
     "position",

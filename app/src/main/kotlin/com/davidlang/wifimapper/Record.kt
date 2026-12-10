@@ -612,6 +612,9 @@ data class SampleRest(
 
 /** One fixed entry in a segment-start block. A null number was never filled. A stored 0 is a real zero. */
 data class SegmentEntry(
+    val kind: String? = null,
+    val lat: Double? = null,
+    val lon: Double? = null,
     val x: Double? = null,
     val y: Double? = null,
     val z: Double? = null,
@@ -636,7 +639,11 @@ data class SegmentEntry(
     val rtcmShiftNorthM: Double? = null,
     val rtcmShiftUpM: Double? = null,
 ) {
-    fun hasPosition(): Boolean = x != null || y != null || z != null
+    fun hasPosition(): Boolean = when (kind) {
+        "gps" -> lat != null && lon != null
+        "direction", "bridge", null -> x != null || y != null || z != null
+        else -> x != null || y != null || z != null
+    }
 }
 
 data class ModuleReport(val address: String, val distanceM: Double) {
@@ -870,14 +877,14 @@ data class RecordedLine(
             posStart.write(child)
             o.put("pos_start", child)
         }
-        if (type == "rtcm" || type == "gps") {
+        if (type == "rtcm" || type == "gps" || type == "gnss") {
             o.putValue("received_ms", rtcmReceivedMs)
             o.putValue("age_ms", rtcmAgeMs)
             o.putValue("payload_hex", payloadHex)
             o.putValue("error", rtcmError)
             o.putValue("gga", rtcmGga)
         }
-        if (type == "breadcrumb" && breadcrumb != null) breadcrumb.write(o)
+        if ((type == "breadcrumb" || type == "position") && breadcrumb != null) breadcrumb.write(o)
         o.putValue("segment_id", segmentId)
         o.putValue("uncertainty_m", uncertaintyM)
         if (type == "segment" && segmentEntries != null) {
@@ -1002,11 +1009,11 @@ data class RecordedLine(
                     null
                 },
                 posStart = if (o.has("pos_start")) LocationSnapshot.parse(o.getJSONObject("pos_start"), true) else null,
-                rtcmReceivedMs = if (type == "rtcm" || type == "gps") o.optLongOrNull("received_ms") else null,
-                rtcmAgeMs = if (type == "rtcm" || type == "gps") o.optLongOrNull("age_ms") else null,
-                payloadHex = if (type == "rtcm" || type == "gps") o.optStringOrNull("payload_hex") else null,
-                rtcmError = if (type == "rtcm" || type == "gps") o.optStringOrNull("error") else null,
-                rtcmGga = if (type == "rtcm" || type == "gps") o.optStringOrNull("gga") else null,
+                rtcmReceivedMs = if (type == "rtcm" || type == "gps" || type == "gnss") o.optLongOrNull("received_ms") else null,
+                rtcmAgeMs = if (type == "rtcm" || type == "gps" || type == "gnss") o.optLongOrNull("age_ms") else null,
+                payloadHex = if (type == "rtcm" || type == "gps" || type == "gnss") o.optStringOrNull("payload_hex") else null,
+                rtcmError = if (type == "rtcm" || type == "gps" || type == "gnss") o.optStringOrNull("error") else null,
+                rtcmGga = if (type == "rtcm" || type == "gps" || type == "gnss") o.optStringOrNull("gga") else null,
                 venueId = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_id") else null,
                 venueName = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_name") else null,
                 venueSavedMs = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optLongOrNull("venue_saved_ms") else null,
@@ -1029,7 +1036,7 @@ data class RecordedLine(
                 how = if (type == "scan") o.optStringOrNull("how") else null,
                 durationUs = if (type == "scan") o.optLongOrNull("duration_us") else null,
                 dropped = if (type == "scan") o.optIntOrNull("dropped") else null,
-                breadcrumb = if (type == "breadcrumb") Breadcrumb.parse(o) else null,
+                breadcrumb = if (type == "breadcrumb" || (type == "position" && o.has("dx_m"))) Breadcrumb.parse(o) else null,
                 segmentId = o.optIntOrNull("segment_id"),
                 uncertaintyM = o.optDoubleOrNull("uncertainty_m"),
                 compassHeadingRad = if (type == "scan" || type == "scan_fill") o.optDoubleOrNull("compass_heading_rad") else null,
@@ -1047,12 +1054,17 @@ data class RecordedLine(
                     (0 until arr.length()).map { row ->
                         val e = arr.getJSONObject(row)
                         SegmentEntry(
+                            kind = e.optStringOrNull("kind"),
+                            lat = e.optDoubleOrNull("lat"),
+                            lon = e.optDoubleOrNull("lon"),
                             x = e.optDoubleOrNull("x"),
                             y = e.optDoubleOrNull("y"),
-                            z = e.optDoubleOrNull("z"),
-                            accuracy = e.optDoubleOrNull("accuracy"),
+                            z = e.optDoubleOrNull("z") ?: e.optDoubleOrNull("alt"),
+                            accuracy = e.optDoubleOrNull("accuracy") ?: e.optDoubleOrNull("err_horizontal"),
                             azimuth = e.optDoubleOrNull("azimuth"),
-                            azimuthAccuracy = e.optDoubleOrNull("azimuth_accuracy"),
+                            azimuthAccuracy = e.optDoubleOrNull("azimuth_accuracy") ?: e.optDoubleOrNull("err"),
+                            generation = e.optIntOrNull("generation")
+                                ?: if (e.optString("kind") == "direction" && e.has("azimuth")) o.optIntOrNull("segment_id") else null,
                             elevation = e.optDoubleOrNull("elevation"),
                             elevationAccuracy = e.optDoubleOrNull("elevation_accuracy"),
                             timeUs = e.optLongOrNull("time_us"),
@@ -1064,12 +1076,11 @@ data class RecordedLine(
                             arQz = e.optDoubleOrNull("ar_qz"),
                             arQw = e.optDoubleOrNull("ar_qw"),
                             arError = e.optDoubleOrNull("ar_error"),
-                            generation = e.optIntOrNull("generation"),
                             fieldUt = e.optDoubleOrNull("field_ut"),
                             headingSpread = e.optDoubleOrNull("heading_spread"),
-                            rtcmShiftEastM = e.optDoubleOrNull("rtcm_shift_east_m"),
-                            rtcmShiftNorthM = e.optDoubleOrNull("rtcm_shift_north_m"),
-                            rtcmShiftUpM = e.optDoubleOrNull("rtcm_shift_up_m"),
+                            rtcmShiftEastM = e.optDoubleOrNull("rtcm_shift_east_m") ?: e.optDoubleOrNull("shift_east"),
+                            rtcmShiftNorthM = e.optDoubleOrNull("rtcm_shift_north_m") ?: e.optDoubleOrNull("shift_north"),
+                            rtcmShiftUpM = e.optDoubleOrNull("rtcm_shift_up_m") ?: e.optDoubleOrNull("shift_up"),
                         )
                     }
                 } else {

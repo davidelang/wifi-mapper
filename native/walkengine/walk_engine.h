@@ -15,19 +15,17 @@ enum {
     WALK_IO = 4
 };
 
-/* Fixed range blank on a BSSID when the scan's ranging flag is set. Status 0 is never filled.
- * Two presence bytes keep a missing distance standard deviation and a missing responder altitude absent.
- * A segment entry is fixed size. Each number has a known flag. A clear flag is unknown and is not stored as 0.
- * Nine entries: GPS, compass, RTT, phone UWB, module UWB, anchor, walk-or-step, bridge, composite.
- * Android network and fused fixes are not entries. The composite entry stays unknown.
- * The last three flagged doubles are the RTCM coordinate shift, known only on a code-differential GPS entry. */
+/* Segment block, type 31. No flag byte. Unknown is the sentinel for that field, and a stored 0 is a real zero.
+ * Entries, in order: GPS 60, direction 7, steps 18, bridge 20, then five 32-byte venue entries
+ * (RTT, phone UWB, module UWB, anchor, composite). The bridge is reserved and stays the sentinel.
+ * RANGE_BLANK_BYTES is the old host-test blank. The walk file's range slot is 15 bytes of RTT plus 16 of UWB. */
 enum {
     RANGE_BLANK_BYTES = 111,
+    RANGE_SLOT_BYTES = 31,
     SEGMENT_CODE = 31,
     SEGMENT_ENTRIES = 9,
-    SEGMENT_ENTRY_BYTES = 197,
-    SEGMENT_BYTES = 4 + 9 * 197,
-    SEG_PACKED = 23
+    SEGMENT_BYTES = 4 + 60 + 7 + 18 + 20 + 32 * 5,
+    SEG_PACKED = 16
 };
 
 typedef struct Walk Walk;

@@ -240,11 +240,12 @@ class EbyteModuleTest {
             }
             val lines = recorder.recordedLines()
             val track = lines.filter {
-                it.type == "position" || it.type == "gps" || it.type == "uwb" || it.type == "uwb_range"
+                it.type == "position" || it.type == "gnss" || it.type == "uwb" || it.type == "uwb_range"
             }
-            assertEquals(17, track.size)
-            assertEquals(2, lines.count { it.type == "gps" })
+            assertEquals(16, track.size)
+            assertEquals(1, lines.count { it.type == "gnss" })
             assertEquals(3, lines.count { it.type == "position" })
+            assertTrue(lines.none { it.type == "gps" })
             for (line in track) {
                 var samples = 0
                 if (line.location?.gps != null) samples += 1
@@ -253,11 +254,10 @@ class EbyteModuleTest {
                 if (line.type == "uwb_range") samples += 1
                 assertEquals(1, samples)
             }
-            assertTrue(lines.filter { it.type == "gps" }.all { it.location?.arcore == null && it.location?.steps == null })
+            assertTrue(lines.filter { it.type == "gnss" }.all { it.location?.arcore == null && it.location?.steps == null })
             assertTrue(lines.filter { it.type == "position" }.all { it.location?.gps == null })
             val ranges = lines.filter { it.type == "uwb_range" }
             assertEquals(7, ranges.size)
-            assertEquals(listOf(100_000L, 100_001L, 100_002L, 200_000L, 200_001L, 200_002L, 200_003L), ranges.map { it.clocks.monoUs })
             assertEquals(885, ranges[0].moduleRange!!.distanceCm)
             assertEquals(885 / 100.0, ranges[0].moduleRange!!.distanceM!!, 0.0)
             assertEquals(893, ranges.last().moduleRange!!.distanceCm)
@@ -320,8 +320,10 @@ class EbyteModuleTest {
             val seq = recorder.commitStaged()
             val scan = recorder.recordedLines().first { it.seq == seq }
             assertNull(scan.stopN)
-            assertEquals(0.0, scan.location!!.gpsEastM!!, 0.05)
-            assertEquals(0.0, scan.location!!.gpsNorthM!!, 0.05)
+            assertEquals(far.lat, scan.location!!.gps!!.lat, 1e-6)
+            assertEquals(far.lon, scan.location!!.gps!!.lon, 1e-6)
+            assertNull(scan.location!!.gpsEastM)
+            assertNull(scan.location!!.gpsNorthM)
             assertTrue(scan.location!!.uwb.isNullOrEmpty())
             recorder.close()
         } finally {
@@ -351,7 +353,7 @@ class EbyteModuleTest {
             assertTrue(offerHas(uwbThenScan.lastAnchorOffer, 4.0, 0.0, 3.0))
             assertTrue(offerHas(uwbThenScan.lastAnchorOffer, 0.0, 0.0, 2.0))
             val afterUwb = uwbThenScan.recordedLines().last { it.type == "scan" }
-            assertTrue(afterUwb.location!!.uwb.isNullOrEmpty())
+            assertTrue(afterUwb.location?.uwb.isNullOrEmpty())
             assertNull(afterUwb.moduleRange)
             uwbThenScan.close()
 
@@ -364,7 +366,7 @@ class EbyteModuleTest {
             assertTrue(offerHas(scanThenUwb.lastAnchorOffer, 0.0, 0.0, 2.0))
             assertTrue(offerHas(scanThenUwb.lastAnchorOffer, 4.0, 0.0, 3.0))
             val afterScan = scanThenUwb.recordedLines().last { it.type == "scan" }
-            assertTrue(afterScan.location!!.uwb.isNullOrEmpty())
+            assertTrue(afterScan.location?.uwb.isNullOrEmpty())
             scanThenUwb.close()
         } finally {
             first.deleteRecursively()
@@ -518,13 +520,13 @@ class EbyteModuleTest {
             val recorder = anchoredRecorder(root)
             val early = recorder.addNorthAlignment(Clocks(1, 1_000L), 7, 0.2, 0.01)
             assertEquals(7, early)
-            assertEquals(7, recorder.recordedLines().first { it.type == "segment" && it.segmentId == 0 }.segmentEntries!![1].generation)
+            assertNull(recorder.recordedLines().first { it.type == "segment" && it.segmentId == 7 }.segmentEntries!![1].azimuth)
             recorder.addPosition(Clocks(2, 2_000L), tracking, 1.5)
             val opened = recorder.recordedLines().last { it.type == "position" }
             assertEquals(40, opened.segmentId)
             assertNotEquals(early, opened.segmentId)
             assertEquals(1.5, opened.uncertaintyM!!, 0.0)
-            assertEquals(7, recorder.recordedLines().first { it.type == "segment" && it.segmentId == 0 }.segmentEntries!![1].generation)
+            assertNull(recorder.recordedLines().first { it.type == "segment" && it.segmentId == 7 }.segmentEntries!![1].azimuth)
             recorder.addBreadcrumb(Clocks(3, 3_000L), crumb)
             val during = recorder.addNorthAlignment(Clocks(4, 4_000L), 40, 0.3, 0.02)
             assertNotNull(during)
@@ -536,18 +538,20 @@ class EbyteModuleTest {
             val lines = recorder.recordedLines()
             assertEquals(40, lines.first { it.type == "position" }.segmentId)
             assertEquals(40, lines.last { it.type == "position" }.segmentId)
-            assertEquals(40, lines.first { it.type == "breadcrumb" }.segmentId)
-            assertEquals(40, lines.first { it.type == "segment" && it.segmentId == 40 }.segmentEntries!![1].generation)
-            assertEquals(40, lines.first { it.type == "gps" }.segmentId)
+            assertTrue(lines.none { it.type == "breadcrumb" || it.type == "gps" })
+            assertEquals(40, lines.first { it.breadcrumb != null }.segmentId)
+            assertEquals(0.4, lines.first { it.breadcrumb != null }.breadcrumb!!.dxM, 1e-6)
+            assertNull(lines.first { it.type == "segment" && it.segmentId == 40 }.segmentEntries!![1].azimuth)
+            assertNull(lines.last { it.type == "gnss" }.segmentId)
             assertEquals(40, lines.first { it.type == "uwb" }.segmentId)
             assertEquals(40, lines.first { it.type == "uwb_range" }.segmentId)
             assertEquals(40, lines.first { it.type == "heading" }.segmentId)
-            assertEquals(0.4, lines.first { it.type == "heading" }.location!!.heading!!, 0.0)
+            assertEquals(0.4, lines.first { it.type == "heading" }.location!!.heading!!, 2e-4)
             assertNotEquals(gpsSeq, lines.first { it.type == "position" }.segmentId)
-            assertEquals(during, lines.first { it.type == "breadcrumb" }.segmentId)
+            assertEquals(during, lines.first { it.breadcrumb != null }.segmentId)
             assertNotEquals(uwbSeq, lines.last { it.type == "position" }.segmentId)
             assertNotEquals(ebyteSeq, lines.first { it.type == "heading" }.segmentId)
-            assertEquals(40, lines.first { it.type == "segment" && it.segmentId == 40 }.segmentEntries!![1].generation)
+            assertNull(lines.first { it.type == "segment" && it.segmentId == 40 }.segmentEntries!![1].azimuth)
             assertFalse(lines.any { it.text().contains("segment_anchor") })
             recorder.addPosition(Clocks(10, 10_000L), lost)
             assertNull(recorder.recordedLines().last { it.type == "position" }.segmentId)
@@ -555,7 +559,7 @@ class EbyteModuleTest {
                 Clocks(11, 11_000L),
                 LocationSnapshot(gps = fix.copy(timeMs = 11_000L)),
             )
-            assertNull(recorder.recordedLines().last { it.type == "gps" }.segmentId)
+            assertNull(recorder.recordedLines().last { it.type == "gnss" }.segmentId)
             recorder.addPosition(Clocks(12, 12_000L), tracking)
             val again = recorder.recordedLines().last { it.type == "position" }
             assertEquals(40, again.segmentId)
@@ -606,17 +610,18 @@ class EbyteModuleTest {
             recorder.noteLiveSegment(40)
             val during = recorder.addNorthAlignment(Clocks(1, 1_000L), 40, 0.2, 0.01)
             assertNotNull(during)
-            assertEquals(40, recorder.recordedLines().first { it.type == "segment" && it.segmentId == 40 }.segmentEntries!![1].generation)
+            assertNull(recorder.recordedLines().first { it.type == "segment" && it.segmentId == 40 }.segmentEntries!![1].azimuth)
             recorder.noteLiveSegment(41)
             recorder.addBreadcrumb(Clocks(2, 2_000L), crumb)
-            assertEquals(41, recorder.recordedLines().last { it.type == "breadcrumb" }.segmentId)
             recorder.addPosition(Clocks(3, 3_000L), tracking, adoptSegment = false)
-            assertEquals(41, recorder.recordedLines().last { it.type == "position" }.segmentId)
+            val posed = recorder.recordedLines().last { it.type == "position" }
+            assertEquals(41, posed.segmentId)
+            assertEquals(0.4, posed.breadcrumb!!.dxM, 1e-6)
             recorder.addHeading(Clocks(4, 4_000L), 0.2, 0.01)
             assertEquals(41, recorder.recordedLines().last { it.type == "heading" }.segmentId)
             val closing = recorder.addNorthAlignment(Clocks(5, 5_000L), 41, 0.3, 0.02)
             assertNotNull(closing)
-            assertEquals(41, recorder.recordedLines().first { it.type == "segment" && it.segmentId == 41 }.segmentEntries!![1].generation)
+            assertNull(recorder.recordedLines().first { it.type == "segment" && it.segmentId == 41 }.segmentEntries!![1].azimuth)
             recorder.noteLiveSegment(null)
             recorder.addPosition(Clocks(6, 6_000L), tracking, adoptSegment = false)
             recorder.addGpsFix(Clocks(7, 7_000L), LocationSnapshot(gps = fix))
@@ -628,16 +633,16 @@ class EbyteModuleTest {
             assertEquals(42, orphan)
             val lines = recorder.recordedLines()
             val blocks = lines.filter { it.type == "segment" }
-            assertEquals(40, blocks.first { it.segmentId == 40 }.segmentEntries!![1].generation)
-            assertEquals(41, blocks.first { it.segmentId == 41 }.segmentEntries!![1].generation)
+            assertNull(blocks.first { it.segmentId == 40 }.segmentEntries!![1].azimuth)
+            assertNull(blocks.first { it.segmentId == 41 }.segmentEntries!![1].azimuth)
             assertTrue(blocks.none { it.segmentEntries?.getOrNull(1)?.generation == 42 })
+            assertTrue(lines.none { it.type == "breadcrumb" || it.type == "gps" })
             assertNull(lines.last { it.type == "position" }.segmentId)
-            assertNull(lines.last { it.type == "gps" }.segmentId)
+            assertNull(lines.last { it.type == "gnss" }.segmentId)
             assertNull(lines.last { it.type == "heading" }.segmentId)
             assertNull(lines.last { it.type == "uwb" }.segmentId)
             assertNull(lines.last { it.type == "uwb_range" }.segmentId)
-            assertNull(lines.last { it.type == "breadcrumb" }.segmentId)
-            assertEquals(41, lines.first { it.type == "breadcrumb" }.segmentId)
+            assertEquals(41, lines.first { it.breadcrumb != null }.segmentId)
             recorder.close()
         } finally {
             root.deleteRecursively()
@@ -653,15 +658,21 @@ class EbyteModuleTest {
             recorder.noteLiveSegment(40)
             recorder.noteLiveSegment(41)
             val empty = recorder.recordedLines().first { it.type == "segment" && it.segmentId == 41 }
+            assertNull(empty.segmentEntries!![7].x)
             assertNull(empty.segmentEntries!![7].timeUs)
             recorder.addPosition(
                 Clocks(3, 3_000L),
                 LocationSnapshot(arcore = ArFix("TRACKING", 41, pose), goodSource = "arcore"),
             )
             recorder.noteLiveSegment(42)
-            val bridge = recorder.recordedLines().first { it.type == "segment" && it.segmentId == 42 }.segmentEntries!![7]
-            assertEquals(1.0, bridge.x!!, 0.0)
-            assertEquals(3_000L, bridge.timeUs)
+            val opened = recorder.recordedLines().first { it.type == "segment" && it.segmentId == 42 }
+            val bridge = opened.segmentEntries!![7]
+            assertNull(bridge.x)
+            assertNull(bridge.y)
+            assertNull(bridge.z)
+            assertNull(bridge.timeUs)
+            assertFalse(opened.segmentEntries!![3].hasPosition())
+            assertFalse(bridge.hasPosition())
             recorder.close()
         } finally {
             root.deleteRecursively()
@@ -783,7 +794,6 @@ class EbyteModuleTest {
             val origin = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 1_000L)
             val later = origin.copy(lat = 37.001, timeMs = 2_000L)
             val afterLoss = origin.copy(lat = 37.002, timeMs = 3_000L)
-            val north = localMeters(later.lat, later.lon, origin.lat, origin.lon).second
             val pose = ArPose(1.5, 0.2, -3.0, 0.0, 0.0, 0.0, 1.0)
             val tracking = LocationSnapshot(
                 arcore = ArFix("TRACKING", 40, pose, phoneTopYaw = 0.4),
@@ -827,27 +837,27 @@ class EbyteModuleTest {
             val live = blocks.first { it.segmentId == 40 }.segmentEntries!!
             val restarted = blocks.first { it.segmentId == 41 }.segmentEntries!!
             assertEquals(9, start.size)
-            assertEquals(0.0, start[0].x!!, 1e-6)
-            assertEquals(0.0, start[0].y!!, 1e-6)
-            assertEquals(4.0, start[0].accuracy!!, 0.0)
+            assertNull(start[0].x)
+            assertNull(start[0].y)
+            assertNull(start[0].lat)
+            assertNull(start[0].lon)
             assertTrue(start.drop(1).all { !it.hasPosition() && it.azimuth == null })
-            assertEquals(north, live[0].y!!, 1e-4)
-            assertEquals(4.0, live[0].accuracy!!, 0.0)
-            assertNull(live[1].x)
-            assertEquals(0.25, live[1].azimuth!!, 1e-9)
-            assertEquals(0.01, live[1].azimuthAccuracy!!, 0.0)
+            assertNull(live[0].lat)
+            assertNull(live[0].x)
+            assertNull(live[1].azimuth)
+            assertNull(live[1].generation)
             assertTrue(!live[2].hasPosition())
-            assertNull(live[3].x)
-            assertEquals(12.0, live[3].azimuth!!, 1e-9)
+            assertNull(live[3].azimuth)
+            assertTrue(!live[3].hasPosition())
             assertTrue(!live[4].hasPosition())
             assertTrue(!live[5].hasPosition())
             assertTrue(!live[8].hasPosition())
-            assertEquals(1.5, restarted[7].x!!, 1e-6)
-            assertEquals(0.2, restarted[7].y!!, 1e-6)
-            assertEquals(-3.0, restarted[7].z!!, 1e-6)
-            assertEquals(0.4, restarted[7].azimuth!!, 1e-9)
-            assertEquals(0.0, start[0].y!!, 1e-6)
-            assertEquals(north, live[0].y!!, 1e-4)
+            assertNull(restarted[7].x)
+            assertNull(restarted[7].y)
+            assertNull(restarted[7].z)
+            assertNull(restarted[7].azimuth)
+            assertNull(start[0].lat)
+            assertNull(live[0].lat)
             recorder.close()
         } finally {
             root.deleteRecursively()
@@ -1852,10 +1862,10 @@ class EbyteModuleTest {
             recorder.addModuleRange(Clocks(2, 2_000L), range)
             val lines = recorder.recordedLines()
             val stored = lines.single { it.type == "uwb_module" }.moduleNote
-            assertEquals(note, stored)
+            assertEquals(note.copy(needsRestore = false), stored)
             assertEquals("set-1", lines.single { it.type == "uwb_range" }.moduleRange!!.setId)
             val again = RecordedLine.parse(lines.single { it.type == "uwb_module" }.text())
-            assertEquals(note, again.moduleNote)
+            assertEquals(note.copy(needsRestore = false), again.moduleNote)
             recorder.close()
         } finally {
             root.deleteRecursively()

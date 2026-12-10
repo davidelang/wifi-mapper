@@ -1005,3 +1005,21 @@
 
 - Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a new segment copies the held code-differential GPS fix, and the first tracking pose of that generation fills the ARCore pose on that entry.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test
+
+## 2026-12-09 - Walk and track records
+
+- Approved plan: sandbox/plans/walk-track-records-20261209-2312-plan.md
+- Work: store the walk and track records from the two research specs, with sentinel unknowns and no per-value flag byte; readers of the old kinds follow the new records
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Finish walk and track tests
+
+- Approved plan: sandbox/plans/walk-track-readers-20261210-0048-plan.md
+- Work: keep the uncommitted walk and track layout and update the unit tests that still expect the old records so they match what that layout writes
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Heading read-back
+
+- Approved plan: sandbox/plans/heading-readback-20261210-1002-plan.md
+- Work: one heading sample round-trips with the magnetic heading in radians and declination beside it
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

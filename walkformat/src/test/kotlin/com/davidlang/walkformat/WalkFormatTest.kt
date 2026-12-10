@@ -37,20 +37,19 @@ class WalkFormatTest {
                 seq += 1
             }
             val scan = identity("scan", seq)
+            scan["t"] = 0
+            scan["segment_id"] = 1
             val big = "ab".repeat(3000)
-            scan["how"] = "passive"
-            scan["duration_us"] = 1000L
-            scan["dropped"] = 2
-            scan["ranging"] = true
             scan["bssids"] = listOf(
                 mapOf(
                     "bssid" to "aa:bb:cc:dd:ee:01",
                     "rssi" to -40,
-                    "freq_mhz" to 2412,
-                    "heard_us" to 10L,
-                    "punct_bitmap" to 3,
-                    "ies" to listOf(mapOf("id" to 0, "hex" to big)),
-                    "rtt" to mapOf("status" to "ok", "via_bssid" to "aa:bb:cc:dd:ee:02"),
+                    "band" to 0,
+                    "freq" to 12,
+                    "ssid" to big,
+                    "channel" to 1,
+                    "width" to 1,
+                    "rtt" to mapOf("status" to 1, "distance_m" to 2.5),
                 ),
             )
             writer.append("scan", scan)
@@ -67,37 +66,29 @@ class WalkFormatTest {
             val scans = decoded.filter { it.type == "scan" }
             assertEquals(1, scans.size)
             val radio = (scans[0].map["bssids"] as List<*>)[0] as Map<*, *>
-            val ies = radio["ies"] as List<*>
-            val hex = (ies.single() as Map<*, *>)["hex"]
-            assertEquals(big, hex)
-            assertTrue((ies.single() as Map<*, *>).containsKey("cont").not())
-            assertEquals("passive", scans[0].map["how"])
-            assertEquals(2, (scans[0].map["dropped"] as Number).toInt())
-            assertEquals(3, (radio["punct_bitmap"] as Number).toInt())
-            assertEquals("aa:bb:cc:dd:ee:02", (radio["rtt"] as Map<*, *>)["via_bssid"])
-            assertTrue(scans[0].map.containsKey("cont").not())
+            assertEquals(big, radio["ssid"])
+            assertEquals(1, (radio["rtt"] as Map<*, *>)["status"])
+            assertTrue(scans[0].map.containsKey("how").not())
             val trackFile = File(dir, "walk.track")
             val track = WalkWriter(trackFile, Schema.track(4096))
-            val position = identity("position", 1)
-            position["gps"] = mapOf("lat" to 1.5, "lon" to 2.5, "time_ms" to 9L)
+            val position = trackId(1)
+            position["tx"] = 1.5
             position["segment_id"] = 4
             track.append("position", position)
-            track.append("gps", identity("gps", 2))
-            track.append("gnss", identity("gnss", 3).also { it["gnss"] = mapOf("time_nanos" to 4L) })
-            track.append("uwb", identity("uwb", 4).also {
-                it["address"] = "aa:bb"
-                it["distance_m"] = 1.25
-            })
-            track.append("uwb_range", identity("uwb_range", 5).also {
+            track.append("steps", trackId(2).also { it["x"] = 3.0; it["segment_id"] = 4 })
+            track.append("heading", trackId(3).also { it["heading"] = 12.0; it["segment_id"] = 4 })
+            track.append("baro", trackId(4).also { it["pressure"] = 1013.25 })
+            track.append("gnss", trackId(5).also { it["time_nanos"] = 4L })
+            track.append("uwb", trackId(6).also { it["address"] = "0011223344556677"; it["distance"] = 1.25 })
+            track.append("uwb_range", trackId(7).also {
                 it["raw"] = "P0,0200,885cm,2dB"
-                it["qual"] = "ok"
-                it["address"] = "ebyte:0002"
-                it["distance_cm"] = 885
-                it["distance_m"] = 8.85
+                it["qual"] = 1
+                it["address"] = "0002"
+                it["distance"] = 8.85
                 it["stale"] = true
                 it["set_id"] = "set-1"
             })
-            track.append("uwb_module", identity("uwb_module", 7).also {
+            track.append("uwb_module", trackId(8).also {
                 it["phase"] = "start"
                 it["serial"] = "usb-1"
                 it["version"] = "7530-0-11"
@@ -105,39 +96,22 @@ class WalkFormatTest {
                 it["profile_saved"] = true
                 it["set_id"] = "set-1"
             })
-            track.append("breadcrumb", identity("breadcrumb", 6).also {
-                it["dx_m"] = 1.25
-                it["dy_m"] = 0.0
-                it["dz_m"] = -0.5
-                it["heading_change_rad"] = 0.1
-                it["elapsed_ns"] = 5_000_000_000L
-                it["uncertainty_m"] = 0.25
-                it["segment_id"] = 4
-            })
-            track.append("heading", identity("heading", 8).also {
-                it["heading"] = 0.4
-                it["heading_frame"] = "magnetic"
-                it["heading_accuracy_rad"] = 0.01
-                it["segment_id"] = 4
-            })
+            track.append("stop", trackId(9).also { it["lat"] = 1.5; it["source"] = 1 })
             track.sync()
             val tracked = track.readMaps()
             track.close()
             assertEquals(
-                listOf("position", "gps", "gnss", "uwb", "uwb_range", "uwb_module", "breadcrumb", "heading"),
+                listOf("position", "steps", "heading", "baro", "gnss", "uwb", "uwb_range", "uwb_module", "stop"),
                 tracked.map { it.type },
             )
-            assertEquals(1.5, ((tracked[0].map["gps"] as Map<*, *>)["lat"]))
-            assertEquals(1.25, tracked[3].map["distance_m"])
-            assertEquals(885, (tracked[4].map["distance_cm"] as Number).toInt())
-            assertEquals(8.85, tracked[4].map["distance_m"])
-            assertEquals("set-1", tracked[4].map["set_id"])
-            assertEquals("start", tracked[5].map["phase"])
-            assertEquals(1.25, tracked[6].map["dx_m"])
+            assertEquals(1.5, tracked[0].map["tx"])
+            assertEquals(1.25, tracked[5].map["distance"])
+            assertEquals(8.85, tracked[6].map["distance"])
+            assertEquals("set-1", tracked[6].map["set_id"])
+            assertEquals("start", tracked[7].map["phase"])
             assertEquals(4, (tracked[0].map["segment_id"] as Number).toInt())
-            assertEquals(4, (tracked[6].map["segment_id"] as Number).toInt())
-            assertEquals(0.4, tracked[7].map["heading"])
-            assertEquals(4, (tracked[7].map["segment_id"] as Number).toInt())
+            assertEquals(12.0, tracked[2].map["heading"])
+            assertEquals(1.5, tracked[8].map["lat"])
             val torn = corruptLastRecord(file.readBytes())
             val damaged = File(dir, "torn.wm")
             damaged.writeBytes(torn)
@@ -153,29 +127,13 @@ class WalkFormatTest {
     @Test
     fun scanFieldOrderMatchesTheFormatDoc() {
         val names = WalkKind.Scan.schemaFields().map { it.name }
-        val header = listOf(
-            "v", "seq", "device", "run", "level", "utc_ms", "mono_us", "gps_utc_offset_s", "level_prompt", "segment_id",
+        assertEquals(
+            listOf("v", "seq", "device", "run", "level", "t", "segment_id", "pose", "corrected", "gps", "direction", "steps", "pressure_hpa", "bssids", "rest", "error"),
+            names,
         )
-        assertEquals(header, names.take(header.size))
-        assertEquals("how", names[header.size])
-        val sample = listOf(
-            "how", "duration_us", "dropped", "requested_us", "cached", "results_updated", "ranging",
-            "compass_heading_rad", "compass_uncertainty_rad", "association",
-        )
-        val how = names.indexOf("how")
-        assertEquals(sample, names.subList(how, how + sample.size))
-        assertEquals("gps_updating", names[names.indexOf("association") + 1])
-        val tail = listOf("unplaced", "source_run", "map_x", "map_y", "bssids", "rest", "error")
-        val composite = names.indexOf("composite_position")
-        assertEquals(tail, names.subList(composite + 1, composite + 1 + tail.size))
-        assertEquals(names.size, composite + 1 + tail.size)
         assertEquals("error", names.last())
         assertFalse(names.contains("gnss"))
-        assertFalse(names.contains("grade"))
-        assertFalse(names.contains("yaw_rad"))
-        assertFalse(names.contains("scan_seq"))
-        assertFalse(names.contains("compass_generation"))
-        assertTrue(TrackKind.Gnss.schemaFields().any { it.name == "gnss" })
+        assertTrue(TrackKind.Gnss.schemaFields().any { it.name == "sats" })
     }
 
     @Test
@@ -203,9 +161,12 @@ class WalkFormatTest {
             "device" to "phone",
             "run" to "run-1",
             "level" to "L",
-            "utc_ms" to seq.toLong(),
-            "mono_us" to seq.toLong() * 1000L,
+            "t" to seq,
         )
+    }
+
+    private fun trackId(seq: Int): LinkedHashMap<String, Any?> {
+        return linkedMapOf("seq" to seq, "t" to seq, "segment_id" to 0)
     }
 
     private fun corruptLastRecord(bytes: ByteArray): ByteArray {

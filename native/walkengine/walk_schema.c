@@ -273,6 +273,10 @@ int schema_parse(const char *text, int len, Schema **out) {
             }
             rec.name = dup_str(tok.t[1]);
             rec.code = atoi(tok.t[2]);
+            if (at < tok.n && (strcmp(tok.t[at], "fixed") == 0 || strcmp(tok.t[at], "omit") == 0)) {
+                rec.fixed = strcmp(tok.t[at], "fixed") == 0;
+                at++;
+            }
             if (parse_fields(tok.t, tok.n, &at, &fields, &nfields) != 0) {
                 tokens_free(&tok);
                 schema_free(s);

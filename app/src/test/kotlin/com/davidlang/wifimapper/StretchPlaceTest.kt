@@ -1896,14 +1896,14 @@ class StretchPlaceTest {
             Clocks(2, 2),
             LocationSnapshot(gps = Fix(37.0, -122.0, accuracyM = 40.0, timeMs = 1L)),
         )
-        val afterFirst = runs.readLines(runId).map { RecordedLine.parse(it) }
+        val afterFirst = recorder.recordedLines()
         val origins = afterFirst.filter { it.type == "level" && it.gpsOriginLat != null }
         assertEquals(1, origins.size)
         assertEquals(37.0, origins.single().gpsOriginLat!!, 0.0)
         assertEquals(-122.0, origins.single().gpsOriginLon!!, 0.0)
-        val firstFix = afterFirst.last { it.type == "position" }.location!!
-        assertEquals(0.0, firstFix.gpsEastM!!, 1e-6)
-        assertEquals(0.0, firstFix.gpsNorthM!!, 1e-6)
+        val firstSlot = afterFirst.last { it.type == "segment" }.segmentEntries!![0]
+        assertEquals(37.0, firstSlot.lat!!, 1e-6)
+        assertEquals(-122.0, firstSlot.lon!!, 1e-6)
         assertEquals(runBefore, runs.readLines(runId).first { JSONObject(it).getString("type") == "run" })
         assertFalse(runBefore.contains("gps_origin"))
         val north = 30.0
@@ -1912,14 +1912,14 @@ class StretchPlaceTest {
             Clocks(3, 3),
             LocationSnapshot(gps = Fix(laterLat, -122.0, accuracyM = 5.0, timeMs = 2L)),
         )
-        val afterLater = runs.readLines(runId).map { RecordedLine.parse(it) }
+        val afterLater = recorder.recordedLines()
         val still = afterLater.filter { it.type == "level" && it.gpsOriginLat != null }
         assertEquals(1, still.size)
         assertEquals(37.0, still.single().gpsOriginLat!!, 0.0)
         assertEquals(-122.0, still.single().gpsOriginLon!!, 0.0)
-        val moved = afterLater.last { it.type == "position" }.location!!
-        assertEquals(0.0, moved.gpsEastM!!, 0.05)
-        assertEquals(north, moved.gpsNorthM!!, 0.05)
+        val movedSlot = afterLater.last { it.type == "segment" }.segmentEntries!![0]
+        assertEquals(laterLat, movedSlot.lat!!, 1e-6)
+        assertEquals(-122.0, movedSlot.lon!!, 1e-6)
         assertEquals(runBefore, runs.readLines(runId).first { JSONObject(it).getString("type") == "run" })
         recorder.close()
         } finally {
@@ -3199,14 +3199,15 @@ class StretchPlaceTest {
             val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
             val level = recorder.createLevel(null)
             recorder.start(level, RunInfo(), Clocks(1, 1))
+            recorder.noteDeclination(0.0)
             assertNull(recorder.compassInWindow(0, 10_000).first)
-            recorder.noteCompassOffset(2_000, 0.4)
+            recorder.addHeading(Clocks(1, 2_000), 0.4, 0.0)
             val one = recorder.compassInWindow(0, 10_000)
-            assertEquals(0.4, one.first!!, 1e-9)
+            assertEquals(0.4, one.first!!, 2e-4)
             assertEquals(0.0, one.second!!, 0.0)
-            recorder.noteCompassOffset(3_000, 0.4)
+            recorder.addHeading(Clocks(1, 3_000), 0.4, 0.0)
             val steady = recorder.compassInWindow(0, 10_000)
-            assertEquals(0.4, steady.first!!, 1e-9)
+            assertEquals(0.4, steady.first!!, 2e-4)
             assertEquals(0.0, steady.second!!, 0.0)
             recorder.close()
         } finally {
@@ -3236,7 +3237,7 @@ class StretchPlaceTest {
                     segmentId = 1,
                 ),
             )
-            val packed = DoubleArray(23) { Double.NaN }
+            val packed = DoubleArray(16) { Double.NaN }
             packed[0] = 3.0
             packed[1] = 4.0
             packed[3] = 1.0

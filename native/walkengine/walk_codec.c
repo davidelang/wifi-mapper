@@ -207,10 +207,11 @@ static int val_add_kid(Val *parent, Val *child) {
     return 0;
 }
 
-static int encode_fields(const Field *fields, int nfields, const Val *map, Buf *b);
-static int decode_fields(const Field *fields, int nfields, const uint8_t *p, int n, int *io, Val **out);
+static int encode_fields(const Field *fields, int nfields, const Val *map, Buf *b, int fixed);
+static int decode_fields(const Field *fields, int nfields, const uint8_t *p, int n, int *io, Val **out, int fixed);
 
-static int encode_one(const Field *field, const Val *value, Buf *b);
+static int encode_one(const Field *field, const Val *value, Buf *b, int fixed);
+static int decode_one(const Field *field, const uint8_t *p, int n, int *io, Val **out, int fixed);
 
 static const char *const BSSID_PREFIX[] = {
     "bssid", "rssi", "freq_mhz", "ssid", "channel_width", "center_freq0_mhz", "center_freq1_mhz",
@@ -256,7 +257,10 @@ static int reject_unknown(const Field *fields, int nfields, const Val *map) {
         if (map->kids[i] == NULL || map->kids[i]->tag != BAG_STR || map->kids[i]->s == NULL) return -1;
         key = map->kids[i]->s;
         if (strcmp(key, "type") == 0) continue;
-        if (!field_known(fields, nfields, key)) return -1;
+        if (!field_known(fields, nfields, key)) {
+            fprintf(stderr, "ENCODE FAIL unknown key %s\n", key);
+            return -1;
+        }
     }
     return 0;
 }
@@ -294,11 +298,245 @@ static int encode_bytes(const Field *field, const Val *value, Buf *b) {
     }
 }
 
-static int encode_one(const Field *field, const Val *value, Buf *b) {
+static int named_type(const char *t, const char *name) { return strcmp(t, name) == 0; }
+
+static int finite_d(double v) { return v == v && v < 1e300 && v > -1e300; }
+
+static int64_t iround(double v) {
+    if (v >= 0) return (int64_t)(v + 0.5);
+    return (int64_t)(v - 0.5);
+}
+
+static double wrap180(double deg) {
+    while (deg > 180.0) deg -= 360.0;
+    while (deg < -180.0) deg += 360.0;
+    return deg;
+}
+
+static int put_i64(Buf *b, int64_t v) {
+    uint8_t raw[8];
+    int i;
+    for (i = 0; i < 8; i++) raw[i] = (uint8_t)((uint64_t)v >> (8 * i));
+    return buf_bytes(b, raw, 8);
+}
+
+static int take_i64(const uint8_t *p, int n, int *io, int64_t *out) {
+    uint64_t v = 0;
+    int i;
+    if (*io > n || 8 > n - *io) return -1;
+    for (i = 0; i < 8; i++) v |= (uint64_t)p[*io + i] << (8 * i);
+    *io += 8;
+    *out = (int64_t)v;
+    return 0;
+}
+
+/* Storage types from the walk research spec. The bag value is in the unit named on the field.
+ * fixed records write a sentinel when the value is absent. Write-once records omit the field instead. */
+static int sentinel_type(const char *t) {
+    return named_type(t, "ll") || named_type(t, "cm") || named_type(t, "cmu") || named_type(t, "cdeg") ||
+           named_type(t, "cdegu") || named_type(t, "q") || named_type(t, "ut") || named_type(t, "hpa") ||
+           named_type(t, "ms") || named_type(t, "dt") || named_type(t, "rssi") || named_type(t, "off") ||
+           named_type(t, "mac") || named_type(t, "text") || named_type(t, "blob") || named_type(t, "ns") ||
+           named_type(t, "ps") || named_type(t, "cm64") || named_type(t, "mm64") || named_type(t, "mmu") ||
+           named_type(t, "hz") || named_type(t, "cdb") || named_type(t, "cms") || named_type(t, "cms16") ||
+           named_type(t, "milli") || named_type(t, "centi") || named_type(t, "sec") || named_type(t, "u16u") ||
+           named_type(t, "b8") || named_type(t, "b2");
+}
+
+static int write_sentinel(const Field *field, Buf *b) {
+    const char *t = field->type;
+    uint8_t ff[8];
+    int i;
+    if (named_type(t, "ll") || named_type(t, "q")) return buf_u32(b, 2147483647u);
+    if (named_type(t, "cm") || named_type(t, "dt") || named_type(t, "cms") || named_type(t, "i32") || named_type(t, "sec")) {
+        return buf_u32(b, 0x80000000u);
+    }
+    if (named_type(t, "cmu") || named_type(t, "mmu") || named_type(t, "hpa")) return buf_u32(b, 0xffffffffu);
+    if (named_type(t, "cdeg") || named_type(t, "cdegu") || named_type(t, "ut") || named_type(t, "cdb") ||
+        named_type(t, "cms16") || named_type(t, "milli") || named_type(t, "centi")) {
+        return buf_u16(b, 0x8000u);
+    }
+    if (named_type(t, "rssi") || named_type(t, "i8")) return buf_u8(b, 0x80u);
+    if (named_type(t, "off") || named_type(t, "u16u")) return buf_u16(b, 65535u);
+    if (named_type(t, "u8")) return buf_u8(b, 0);
+    if (named_type(t, "u16")) return buf_u16(b, 0);
+    if (named_type(t, "u32") || named_type(t, "hz")) return buf_u32(b, 0);
+    if (named_type(t, "mac")) {
+        memset(ff, 0xff, 6);
+        return buf_bytes(b, ff, 6);
+    }
+    if (named_type(t, "b8")) {
+        memset(ff, 0xff, 8);
+        return buf_bytes(b, ff, 8);
+    }
+    if (named_type(t, "b2")) {
+        memset(ff, 0xff, 2);
+        return buf_bytes(b, ff, 2);
+    }
+    if (named_type(t, "text") || named_type(t, "blob")) return buf_u32(b, 0xffffffffu);
+    if (named_type(t, "ms")) return put_i64(b, -1);
+    if (named_type(t, "ns") || named_type(t, "ps") || named_type(t, "cm64") || named_type(t, "mm64")) {
+        return put_i64(b, (int64_t)((uint64_t)1 << 63));
+    }
+    (void)i;
+    return -1;
+}
+
+static int encode_text(const Val *value, Buf *b) {
+    const char *text = as_str(value);
+    int n;
+    if (text == NULL) return -1;
+    n = (int)strlen(text);
+    if (buf_u32(b, (uint32_t)n) != 0) return -1;
+    return buf_bytes(b, text, n);
+}
+
+static int encode_blob(const Val *value, Buf *b) {
+    const char *text = as_str(value);
+    uint8_t *raw = NULL;
+    int n = 0;
+    int rc;
+    if (text == NULL) return -1;
+    if (hex_decode(text, &raw, &n) != 0) return -1;
+    rc = buf_u32(b, (uint32_t)n);
+    if (rc == 0) rc = buf_bytes(b, raw, n);
+    free(raw);
+    return rc;
+}
+
+static int encode_mac(const Val *value, Buf *b, int n) {
+    uint8_t tmp[32];
+    uint8_t mac[8];
+    const char *text = as_str(value);
+    int got = 0;
+    int i;
+    memset(mac, 0xff, sizeof(mac));
+    if (text != NULL) {
+        for (i = 0; text[i] && got < (int)sizeof(tmp); i++) {
+            int hi, lo;
+            if (text[i] == ':' || text[i] == '-') continue;
+            hi = hex_nibble(text[i]);
+            if (hi < 0) continue;
+            lo = hex_nibble(text[i + 1]);
+            if (lo < 0) continue;
+            tmp[got++] = (uint8_t)((hi << 4) | lo);
+            i++;
+        }
+        if (got >= n) memcpy(mac, tmp + got - n, (size_t)n);
+    }
+    return buf_bytes(b, mac, n);
+}
+
+static int encode_scalar(const Field *field, const Val *value, Buf *b) {
+    const char *t = field->type;
     int ok = 0;
+    double d;
+    int64_t n;
+    if (named_type(t, "text")) return encode_text(value, b);
+    if (named_type(t, "blob")) return encode_blob(value, b);
+    if (named_type(t, "mac")) return encode_mac(value, b, 6);
+    if (named_type(t, "b8")) return encode_mac(value, b, 8);
+    if (named_type(t, "b2")) return encode_mac(value, b, 2);
+    if (named_type(t, "u8") || named_type(t, "rssi") || named_type(t, "i8")) {
+        if (strcmp(field->unit, "bool") == 0) n = val_truth(value) ? 1 : 0;
+        else n = as_i64(value, &ok);
+        if (strcmp(field->unit, "bool") != 0 && !ok) return -1;
+        return buf_u8(b, (unsigned)(n & 0xff));
+    }
+    d = as_f64(value, &ok);
+    if (!ok || !finite_d(d)) return write_sentinel(field, b);
+    if (named_type(t, "ll")) {
+        int64_t v = iround(d * 1e7);
+        if (v > 1800000000 || v < -1800000000) return write_sentinel(field, b);
+        return buf_u32(b, (uint32_t)(int32_t)v);
+    }
+    if (named_type(t, "cm") || named_type(t, "cms")) {
+        int64_t v = iround(named_type(t, "cm") ? d * 100.0 : d * 100.0);
+        if (v > 2147483647LL || v < -2147483647LL) return write_sentinel(field, b);
+        return buf_u32(b, (uint32_t)(int32_t)v);
+    }
+    if (named_type(t, "cmu")) {
+        int64_t v;
+        if (d < 0) return write_sentinel(field, b);
+        v = iround(d * 100.0);
+        if (v > 2147483647LL) return write_sentinel(field, b);
+        return buf_u32(b, (uint32_t)(int32_t)v);
+    }
+    if (named_type(t, "mmu")) {
+        int64_t v;
+        if (d < 0) return write_sentinel(field, b);
+        v = iround(d * 1000.0);
+        if (v > 2147483647LL) return write_sentinel(field, b);
+        return buf_u32(b, (uint32_t)(int32_t)v);
+    }
+    if (named_type(t, "cdeg")) {
+        int64_t v = iround(wrap180(d) * 100.0);
+        if (v > 18000 || v < -18000) return write_sentinel(field, b);
+        return buf_u16(b, (unsigned)(int16_t)v);
+    }
+    if (named_type(t, "cdegu")) {
+        int64_t v;
+        if (d < 0) return write_sentinel(field, b);
+        v = iround(d * 100.0);
+        if (v > 18000) return write_sentinel(field, b);
+        return buf_u16(b, (unsigned)v);
+    }
+    if (named_type(t, "q")) {
+        int64_t v = iround(d * 1e7);
+        if (v > 15000000 || v < -15000000) return write_sentinel(field, b);
+        return buf_u32(b, (uint32_t)(int32_t)v);
+    }
+    if (named_type(t, "ut") || named_type(t, "cdb") || named_type(t, "cms16") || named_type(t, "milli") || named_type(t, "centi")) {
+        double scale = named_type(t, "ut") ? 1.0 : (named_type(t, "centi") ? 100.0 : (named_type(t, "milli") ? 1000.0 : 100.0));
+        int64_t v = iround(d * scale);
+        if (named_type(t, "ut")) v = iround(d);
+        if (v > 32767 || v < -32767) return write_sentinel(field, b);
+        return buf_u16(b, (unsigned)(int16_t)v);
+    }
+    if (named_type(t, "hpa")) {
+        int64_t v;
+        if (d < 0) return write_sentinel(field, b);
+        v = iround(d * 100.0);
+        if (v > 2147483647LL) return write_sentinel(field, b);
+        return buf_u32(b, (uint32_t)(int32_t)v);
+    }
+    if (named_type(t, "ms") || named_type(t, "ns") || named_type(t, "ps") || named_type(t, "cm64") || named_type(t, "mm64")) {
+        int64_t v = as_i64(value, &ok);
+        if (!ok) v = iround(d);
+        if (named_type(t, "cm64")) v = iround(d * 100.0);
+        if (named_type(t, "mm64")) v = iround(d * 1000.0);
+        return put_i64(b, v);
+    }
+    if (named_type(t, "dt") || named_type(t, "sec") || named_type(t, "i32")) {
+        int64_t v = named_type(t, "sec") ? iround(d * 1000.0) : as_i64(value, &ok);
+        if (!named_type(t, "sec") && !ok) v = iround(d);
+        if (v > 2147483647LL || v < -2147483647LL) return write_sentinel(field, b);
+        return buf_u32(b, (uint32_t)(int32_t)v);
+    }
+    if (named_type(t, "off") || named_type(t, "u16u") || named_type(t, "u16")) {
+        int64_t v = as_i64(value, &ok);
+        if (!ok || v < 0 || v > 65535) return write_sentinel(field, b);
+        return buf_u16(b, (unsigned)v);
+    }
+    if (named_type(t, "hz") || named_type(t, "u32")) {
+        int64_t v = as_i64(value, &ok);
+        if (!ok || v < 0 || v > 4294967295LL) return -1;
+        return buf_u32(b, (uint32_t)v);
+    }
+    return -1;
+}
+
+static int encode_one(const Field *field, const Val *value, Buf *b, int fixed) {
+    int ok = 0;
+    if (value == NULL) {
+        if (!fixed) return -1;
+        if (strcmp(field->type, "object") == 0) return encode_fields(field->kids, field->nkids, NULL, b, 1);
+        if (strcmp(field->type, "list") == 0) return buf_u32(b, 0);
+        return write_sentinel(field, b);
+    }
     if (strcmp(field->type, "object") == 0) {
         if (value->tag != BAG_MAP) return -1;
-        return encode_fields(field->kids, field->nkids, value, b);
+        return encode_fields(field->kids, field->nkids, value, b, fixed);
     }
     if (strcmp(field->type, "list") == 0) {
         int i;
@@ -307,16 +545,17 @@ static int encode_one(const Field *field, const Val *value, Buf *b) {
         if (strcmp(field->unit, "object") == 0) {
             for (i = 0; i < value->nkids; i++) {
                 if (value->kids[i]->tag != BAG_MAP) return -1;
-                if (encode_fields(field->kids, field->nkids, value->kids[i], b) != 0) return -1;
+                if (encode_fields(field->kids, field->nkids, value->kids[i], b, fixed) != 0) return -1;
             }
             return 0;
         }
         if (field->nkids != 1) return -1;
         for (i = 0; i < value->nkids; i++) {
-            if (encode_one(&field->kids[0], value->kids[i], b) != 0) return -1;
+            if (encode_one(&field->kids[0], value->kids[i], b, fixed) != 0) return -1;
         }
         return 0;
     }
+    if (sentinel_type(field->type)) return encode_scalar(field, value, b);
     if (strcmp(field->type, "u8") == 0 || strcmp(field->type, "i8") == 0) {
         int64_t n;
         if (strcmp(field->unit, "bool") == 0) n = val_truth(value) ? 1 : 0;
@@ -575,14 +814,96 @@ static int encode_bssid(const Field *fields, int nfields, const Val *map, Buf *b
         if (compact_name(fields[ti].name)) continue;
         child = val_map_get(map, fields[ti].name);
         if (child == NULL) continue;
-        if (encode_one(&fields[ti], child, b) != 0) return -1;
+        if (encode_one(&fields[ti], child, b, 0) != 0) return -1;
     }
     return 0;
 }
 
-static int encode_fields(const Field *fields, int nfields, const Val *map, Buf *b) {
+static int encode_named(const Val *map, const char *name, const char *type, const char *unit, Buf *b) {
+    Field f;
+    const Val *v = map == NULL ? NULL : val_map_get(map, name);
+    memset(&f, 0, sizeof(f));
+    f.type = (char *)type;
+    f.unit = (char *)unit;
+    if (v == NULL) return write_sentinel(&f, b);
+    return encode_scalar(&f, v, b);
+}
+
+static int encode_uwb_slot(const Val *map, Buf *b) {
+    if (encode_named(map, "distance_m", "cmu", "m", b) != 0) return -1;
+    if (encode_named(map, "accuracy_m", "cmu", "m", b) != 0) return -1;
+    if (encode_named(map, "azimuth", "cdeg", "deg", b) != 0) return -1;
+    if (encode_named(map, "elevation", "cdeg", "deg", b) != 0) return -1;
+    if (encode_named(map, "azimuth_err", "cdegu", "deg", b) != 0) return -1;
+    return encode_named(map, "elevation_err", "cdegu", "deg", b);
+}
+
+static int rest_kind(const Val *item) {
+    int ok = 0;
+    int kind = 0;
+    const char *name;
+    const Val *v = val_map_get(item, "kind");
+    if (v == NULL) return 0;
+    kind = (int)as_i64(v, &ok);
+    if (ok) return kind;
+    name = as_str(v);
+    if (name == NULL) return 0;
+    if (strcmp(name, "phone") == 0) return 1;
+    if (strcmp(name, "module") == 0) return 2;
+    if (strcmp(name, "ble") == 0) return 3;
+    if (strcmp(name, "nan") == 0) return 4;
+    return 0;
+}
+
+/* kind, name, then the slot for that kind. A phone or module range uses the UWB slot. */
+static int encode_rest(const Val *list, Buf *b) {
+    int i;
+    if (list == NULL) return buf_u32(b, 0);
+    if (list->tag != BAG_LIST) return -1;
+    if (buf_u32(b, (uint32_t)list->nkids) != 0) return -1;
+    for (i = 0; i < list->nkids; i++) {
+        const Val *item = list->kids[i];
+        const Val *slot;
+        int kind;
+        if (item == NULL || item->tag != BAG_MAP) return -1;
+        kind = rest_kind(item);
+        if (buf_u8(b, (unsigned)kind) != 0) return -1;
+        if (encode_named(item, "name", "text", "text", b) != 0) return -1;
+        slot = val_map_get(item, "uwb");
+        if (slot == NULL) slot = item;
+        if (kind == 1 || kind == 2) {
+            if (encode_uwb_slot(slot, b) != 0) return -1;
+        } else if (kind == 4) {
+            if (encode_named(item, "distance_m", "cmu", "m", b) != 0) return -1;
+            if (encode_named(item, "rssi", "rssi", "dbm", b) != 0) return -1;
+        } else if (kind == 3) {
+            if (encode_named(item, "rssi", "rssi", "dbm", b) != 0) return -1;
+            if (encode_named(item, "adv", "text", "text", b) != 0) return -1;
+            if (encode_named(item, "t", "dt", "ms", b) != 0) return -1;
+        }
+    }
+    return 0;
+}
+
+static int encode_fields(const Field *fields, int nfields, const Val *map, Buf *b, int fixed) {
     uint8_t bits[128];
     int i;
+    if (fixed) {
+        if (map != NULL && map->tag != BAG_MAP) return -1;
+        if (map != NULL && reject_unknown(fields, nfields, map) != 0) return -1;
+        for (i = 0; i < nfields; i++) {
+            const Val *child = map == NULL ? NULL : val_map_get(map, fields[i].name);
+            if (strcmp(fields[i].name, "rest") == 0 && strcmp(fields[i].type, "list") == 0) {
+                if (encode_rest(child, b) != 0) return -1;
+                continue;
+            }
+            if (encode_one(&fields[i], child, b, 1) != 0) {
+                fprintf(stderr, "ENCODE FAIL fixed %s type %s\n", fields[i].name, fields[i].type);
+                return -1;
+            }
+        }
+        return 0;
+    }
     if (map->tag != BAG_MAP) return -1;
     if (reject_unknown(fields, nfields, map) != 0) return -1;
     if ((nfields + 7) / 8 > (int)sizeof(bits)) return -1;
@@ -594,7 +915,8 @@ static int encode_fields(const Field *fields, int nfields, const Val *map, Buf *
     for (i = 0; i < nfields; i++) {
         const Val *child = val_map_get(map, fields[i].name);
         if (child == NULL) continue;
-        if (strcmp(fields[i].name, "bssids") == 0 && strcmp(fields[i].type, "list") == 0) {
+        if (strcmp(fields[i].name, "bssids") == 0 && strcmp(fields[i].type, "list") == 0 &&
+            prefix_matches(fields[i].kids, fields[i].nkids)) {
             int k;
             int ranging = val_truth(val_map_get(map, "ranging"));
             if (child->tag != BAG_LIST) return -1;
@@ -604,7 +926,14 @@ static int encode_fields(const Field *fields, int nfields, const Val *map, Buf *
             }
             continue;
         }
-        if (encode_one(&fields[i], child, b) != 0) return -1;
+        if (strcmp(fields[i].name, "rest") == 0 && strcmp(fields[i].type, "list") == 0) {
+            if (encode_rest(child, b) != 0) return -1;
+            continue;
+        }
+        if (encode_one(&fields[i], child, b, 0) != 0) {
+            fprintf(stderr, "ENCODE FAIL omit %s type %s\n", fields[i].name, fields[i].type);
+            return -1;
+        }
     }
     return 0;
 }
@@ -633,14 +962,337 @@ static int take_bytes(const uint8_t *p, int n, int *io, int len, uint8_t **out) 
     return 0;
 }
 
-static int decode_one(const Field *field, const uint8_t *p, int n, int *io, Val **out);
+static int read_i32(const uint8_t *p, int n, int *io, int32_t *out) {
+    int ok = 1;
+    uint32_t v = take_u32(p, n, io, &ok);
+    if (!ok) return -1;
+    *out = (int32_t)v;
+    return 0;
+}
+
+static int read_i16(const uint8_t *p, int n, int *io, int16_t *out) {
+    if (*io > n || 2 > n - *io) return -1;
+    *out = (int16_t)(p[*io] | (p[*io + 1] << 8));
+    *io += 2;
+    return 0;
+}
+
+static Val *str_owned(char *s) {
+    Val *v;
+    if (s == NULL) return NULL;
+    v = val_new(BAG_STR);
+    if (v == NULL) {
+        free(s);
+        return NULL;
+    }
+    v->s = s;
+    return v;
+}
+
+static char *hex_raw(const uint8_t *p, int n) {
+    char *s = (char *)malloc((size_t)n * 2 + 1);
+    int i;
+    if (s == NULL) return NULL;
+    for (i = 0; i < n; i++) sprintf(s + i * 2, "%02x", p[i]);
+    s[n * 2] = 0;
+    return s;
+}
+
+static int all_ff(const uint8_t *p, int n) {
+    int i;
+    for (i = 0; i < n; i++) if (p[i] != 0xff) return 0;
+    return 1;
+}
+
+/* 0 stored, 1 unknown sentinel when drop is set, -1 error. */
+static int decode_scalar(const Field *field, const uint8_t *p, int n, int *io, Val **out, int drop) {
+    const char *t = field->type;
+    int32_t i32 = 0;
+    int16_t i16 = 0;
+    int64_t i64v = 0;
+    *out = NULL;
+    if (named_type(t, "text") || named_type(t, "blob")) {
+        int ok = 1;
+        uint32_t len = take_u32(p, n, io, &ok);
+        uint8_t *raw = NULL;
+        if (!ok) return -1;
+        if (len == 0xffffffffu) return drop ? 1 : -1;
+        if (take_bytes(p, n, io, (int)len, &raw) != 0) return -1;
+        if (named_type(t, "blob")) {
+            char *hex = hex_encode(raw, (int)len);
+            free(raw);
+            *out = str_owned(hex);
+        } else {
+            char *text = (char *)malloc((size_t)len + 1);
+            if (text == NULL) {
+                free(raw);
+                return -1;
+            }
+            memcpy(text, raw, len);
+            text[len] = 0;
+            free(raw);
+            *out = str_owned(text);
+        }
+        return *out == NULL ? -1 : 0;
+    }
+    if (named_type(t, "mac") || named_type(t, "b8") || named_type(t, "b2")) {
+        int nb = named_type(t, "b8") ? 8 : (named_type(t, "b2") ? 2 : 6);
+        if (*io > n || nb > n - *io) return -1;
+        if (drop && all_ff(p + *io, nb)) {
+            *io += nb;
+            return 1;
+        }
+        if (nb == 6) *out = str_owned(mac_text(p + *io));
+        else *out = str_owned(hex_raw(p + *io, nb));
+        *io += nb;
+        return *out == NULL ? -1 : 0;
+    }
+    if (named_type(t, "off") || named_type(t, "u16u")) {
+        if (read_i16(p, n, io, &i16) != 0) return -1;
+        if (drop && (uint16_t)i16 == 65535u) return 1;
+        *out = val_i32((int)(uint16_t)i16);
+        return *out == NULL ? -1 : 0;
+    }
+    if (named_type(t, "hz")) {
+        int ok = 1;
+        uint32_t v = take_u32(p, n, io, &ok);
+        if (!ok) return -1;
+        if (drop && v == 0) return 1;
+        *out = v <= 2147483647u ? val_i32((int64_t)v) : val_i64((int64_t)v);
+        return *out == NULL ? -1 : 0;
+    }
+    if (named_type(t, "ll") || named_type(t, "q") || named_type(t, "cm") || named_type(t, "cmu") || named_type(t, "mmu") ||
+        named_type(t, "hpa") || named_type(t, "dt") || named_type(t, "sec") || named_type(t, "cms")) {
+        if (read_i32(p, n, io, &i32) != 0) return -1;
+        if (named_type(t, "ll")) {
+            if (drop && i32 == 2147483647) return 1;
+            *out = val_f64((double)i32 / 1e7);
+        } else if (named_type(t, "q")) {
+            if (drop && (i32 == 2147483647 || i32 > 15000000 || i32 < -15000000)) return 1;
+            *out = val_f64((double)i32 / 1e7);
+        } else if (named_type(t, "cm") || named_type(t, "cms")) {
+            if (drop && i32 == (int32_t)0x80000000) return 1;
+            *out = val_f64((double)i32 / 100.0);
+        } else if (named_type(t, "cmu")) {
+            if (drop && i32 < 0) return 1;
+            *out = val_f64((double)i32 / 100.0);
+        } else if (named_type(t, "mmu")) {
+            if (drop && i32 < 0) return 1;
+            *out = val_f64((double)i32 / 1000.0);
+        } else if (named_type(t, "hpa")) {
+            if (drop && i32 < 0) return 1;
+            *out = val_f64((double)i32 / 100.0);
+        } else if (named_type(t, "sec")) {
+            if (drop && i32 == (int32_t)0x80000000) return 1;
+            *out = val_f64((double)i32 / 1000.0);
+        } else {
+            if (drop && i32 == (int32_t)0x80000000) return 1;
+            *out = val_i32(i32);
+        }
+        return *out == NULL ? -1 : 0;
+    }
+    if (named_type(t, "cdeg") || named_type(t, "cdegu") || named_type(t, "ut") || named_type(t, "cdb") ||
+        named_type(t, "cms16") || named_type(t, "milli") || named_type(t, "centi")) {
+        if (read_i16(p, n, io, &i16) != 0) return -1;
+        if (named_type(t, "ut")) {
+            if (drop && i16 == (int16_t)0x8000) return 1;
+            *out = val_f64((double)i16);
+        } else if (named_type(t, "cdeg") || named_type(t, "cdegu")) {
+            if (drop && (named_type(t, "cdeg") ? i16 == (int16_t)0x8000 : i16 < 0)) return 1;
+            *out = val_f64((double)i16 / 100.0);
+        } else if (named_type(t, "milli")) {
+            if (drop && i16 == (int16_t)0x8000) return 1;
+            *out = val_f64((double)i16 / 1000.0);
+        } else {
+            if (drop && i16 == (int16_t)0x8000) return 1;
+            *out = val_f64((double)i16 / 100.0);
+        }
+        return *out == NULL ? -1 : 0;
+    }
+    if (named_type(t, "rssi")) {
+        int v;
+        if (*io >= n) return -1;
+        v = (int8_t)p[(*io)++];
+        if (drop && v == -128) return 1;
+        *out = val_i32(v);
+        return *out == NULL ? -1 : 0;
+    }
+    if (named_type(t, "ms") || named_type(t, "ns") || named_type(t, "ps") || named_type(t, "cm64") || named_type(t, "mm64")) {
+        if (take_i64(p, n, io, &i64v) != 0) return -1;
+        if (named_type(t, "ms")) {
+            if (drop && i64v == -1) return 1;
+            *out = val_i64(i64v);
+        } else if (named_type(t, "cm64")) {
+            if (drop && i64v == (int64_t)((uint64_t)1 << 63)) return 1;
+            *out = val_f64((double)i64v / 100.0);
+        } else if (named_type(t, "mm64")) {
+            if (drop && i64v == (int64_t)((uint64_t)1 << 63)) return 1;
+            *out = val_f64((double)i64v / 1000.0);
+        } else {
+            if (drop && i64v == (int64_t)((uint64_t)1 << 63)) return 1;
+            *out = val_i64(i64v);
+        }
+        return *out == NULL ? -1 : 0;
+    }
+    return -1;
+}
+
+static int put_opt(Val *map, const char *key, Val *v) {
+    if (v == NULL) return 0;
+    return map_put(map, key, v);
+}
+
+static int decode_uwb_slot(const uint8_t *p, int n, int *io, Val *map) {
+    Field f;
+    Val *v = NULL;
+    int rc;
+    memset(&f, 0, sizeof(f));
+    f.type = (char *)"cmu";
+    rc = decode_scalar(&f, p, n, io, &v, 1);
+    if (rc < 0 || (rc == 0 && put_opt(map, "distance_m", v) != 0)) return -1;
+    rc = decode_scalar(&f, p, n, io, &v, 1);
+    if (rc < 0 || (rc == 0 && put_opt(map, "accuracy_m", v) != 0)) return -1;
+    f.type = (char *)"cdeg";
+    rc = decode_scalar(&f, p, n, io, &v, 1);
+    if (rc < 0 || (rc == 0 && put_opt(map, "azimuth", v) != 0)) return -1;
+    rc = decode_scalar(&f, p, n, io, &v, 1);
+    if (rc < 0 || (rc == 0 && put_opt(map, "elevation", v) != 0)) return -1;
+    f.type = (char *)"cdegu";
+    rc = decode_scalar(&f, p, n, io, &v, 1);
+    if (rc < 0 || (rc == 0 && put_opt(map, "azimuth_err", v) != 0)) return -1;
+    rc = decode_scalar(&f, p, n, io, &v, 1);
+    if (rc < 0 || (rc == 0 && put_opt(map, "elevation_err", v) != 0)) return -1;
+    return 0;
+}
+
+static int decode_rest(const uint8_t *p, int n, int *io, Val **out) {
+    int ok = 1;
+    uint32_t count = take_u32(p, n, io, &ok);
+    uint32_t i;
+    Val *list;
+    Field text;
+    if (!ok) return -1;
+    list = val_new(BAG_LIST);
+    if (list == NULL) return -1;
+    memset(&text, 0, sizeof(text));
+    text.type = (char *)"text";
+    for (i = 0; i < count; i++) {
+        Val *item = val_new(BAG_MAP);
+        Val *name = NULL;
+        int kind;
+        int rc;
+        if (item == NULL || *io >= n) {
+            val_free(item);
+            val_free(list);
+            return -1;
+        }
+        kind = p[(*io)++];
+        if (map_put(item, "kind", val_i32(kind)) != 0) {
+            val_free(item);
+            val_free(list);
+            return -1;
+        }
+        rc = decode_scalar(&text, p, n, io, &name, 1);
+        if (rc < 0 || (rc == 0 && put_opt(item, "name", name) != 0)) {
+            val_free(item);
+            val_free(list);
+            return -1;
+        }
+        if (kind == 1 || kind == 2) {
+            Val *slot = val_new(BAG_MAP);
+            if (slot == NULL || decode_uwb_slot(p, n, io, slot) != 0 || map_put(item, "uwb", slot) != 0) {
+                val_free(slot);
+                val_free(item);
+                val_free(list);
+                return -1;
+            }
+        } else if (kind == 4) {
+            Field f;
+            Val *v = NULL;
+            memset(&f, 0, sizeof(f));
+            f.type = (char *)"cmu";
+            rc = decode_scalar(&f, p, n, io, &v, 1);
+            if (rc < 0 || (rc == 0 && put_opt(item, "distance_m", v) != 0)) {
+                val_free(item);
+                val_free(list);
+                return -1;
+            }
+            f.type = (char *)"rssi";
+            rc = decode_scalar(&f, p, n, io, &v, 1);
+            if (rc < 0 || (rc == 0 && put_opt(item, "rssi", v) != 0)) {
+                val_free(item);
+                val_free(list);
+                return -1;
+            }
+        } else if (kind == 3) {
+            Field f;
+            Val *v = NULL;
+            memset(&f, 0, sizeof(f));
+            f.type = (char *)"rssi";
+            rc = decode_scalar(&f, p, n, io, &v, 1);
+            if (rc < 0 || (rc == 0 && put_opt(item, "rssi", v) != 0)) {
+                val_free(item);
+                val_free(list);
+                return -1;
+            }
+            f.type = (char *)"text";
+            rc = decode_scalar(&f, p, n, io, &v, 1);
+            if (rc < 0 || (rc == 0 && put_opt(item, "adv", v) != 0)) {
+                val_free(item);
+                val_free(list);
+                return -1;
+            }
+            f.type = (char *)"dt";
+            rc = decode_scalar(&f, p, n, io, &v, 1);
+            if (rc < 0 || (rc == 0 && put_opt(item, "t", v) != 0)) {
+                val_free(item);
+                val_free(list);
+                return -1;
+            }
+        }
+        if (val_add_kid(list, item) != 0) {
+            val_free(item);
+            val_free(list);
+            return -1;
+        }
+    }
+    *out = list;
+    return 0;
+}
 
 static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int n, int *io, int ranging, Val **out);
 
-static int decode_fields(const Field *fields, int nfields, const uint8_t *p, int n, int *io, Val **out) {
+static int decode_fields(const Field *fields, int nfields, const uint8_t *p, int n, int *io, Val **out, int fixed) {
     uint8_t *bits = NULL;
     Val *map;
     int i;
+    if (fixed) {
+        map = val_new(BAG_MAP);
+        if (map == NULL) return -1;
+        for (i = 0; i < nfields; i++) {
+            Val *child = NULL;
+            if (strcmp(fields[i].name, "rest") == 0 && strcmp(fields[i].type, "list") == 0) {
+                if (decode_rest(p, n, io, &child) != 0) {
+                    val_free(map);
+                    return -1;
+                }
+            } else if (decode_one(&fields[i], p, n, io, &child, 1) != 0) {
+                val_free(map);
+                return -1;
+            }
+            if (child == NULL) continue;
+            if (child->tag == BAG_MAP && child->nkids == 0) {
+                val_free(child);
+                continue;
+            }
+            if (map_put(map, fields[i].name, child) != 0) {
+                val_free(map);
+                return -1;
+            }
+        }
+        *out = map;
+        return 0;
+    }
     if (read_bits(p, n, io, nfields, &bits) != 0) return -1;
     map = val_new(BAG_MAP);
     if (map == NULL) {
@@ -650,7 +1302,8 @@ static int decode_fields(const Field *fields, int nfields, const uint8_t *p, int
     for (i = 0; i < nfields; i++) {
         Val *child = NULL;
         if (!bit_on(bits, i)) continue;
-        if (strcmp(fields[i].name, "bssids") == 0 && strcmp(fields[i].type, "list") == 0) {
+        if (strcmp(fields[i].name, "bssids") == 0 && strcmp(fields[i].type, "list") == 0 &&
+            prefix_matches(fields[i].kids, fields[i].nkids)) {
             int ok = 1;
             uint32_t count = take_u32(p, n, io, &ok);
             uint32_t k;
@@ -689,7 +1342,20 @@ static int decode_fields(const Field *fields, int nfields, const uint8_t *p, int
             }
             continue;
         }
-        if (decode_one(&fields[i], p, n, io, &child) != 0) {
+        if (strcmp(fields[i].name, "rest") == 0 && strcmp(fields[i].type, "list") == 0) {
+            if (decode_rest(p, n, io, &child) != 0) {
+                free(bits);
+                val_free(map);
+                return -1;
+            }
+            if (child != NULL && map_put(map, fields[i].name, child) != 0) {
+                free(bits);
+                val_free(map);
+                return -1;
+            }
+            continue;
+        }
+        if (decode_one(&fields[i], p, n, io, &child, 0) != 0) {
             free(bits);
             val_free(map);
             return -1;
@@ -705,9 +1371,9 @@ static int decode_fields(const Field *fields, int nfields, const uint8_t *p, int
     return 0;
 }
 
-static int decode_one(const Field *field, const uint8_t *p, int n, int *io, Val **out) {
+static int decode_one(const Field *field, const uint8_t *p, int n, int *io, Val **out, int fixed) {
     int i = *io;
-    if (strcmp(field->type, "object") == 0) return decode_fields(field->kids, field->nkids, p, n, io, out);
+    if (strcmp(field->type, "object") == 0) return decode_fields(field->kids, field->nkids, p, n, io, out, fixed);
     if (strcmp(field->type, "list") == 0) {
         int ok = 1;
         uint32_t count = take_u32(p, n, io, &ok);
@@ -719,16 +1385,17 @@ static int decode_one(const Field *field, const uint8_t *p, int n, int *io, Val 
         for (k = 0; k < count; k++) {
             Val *child = NULL;
             if (strcmp(field->unit, "object") == 0) {
-                if (decode_fields(field->kids, field->nkids, p, n, io, &child) != 0) {
+                if (decode_fields(field->kids, field->nkids, p, n, io, &child, fixed) != 0) {
                     val_free(list);
                     return -1;
                 }
             } else {
-                if (field->nkids != 1 || decode_one(&field->kids[0], p, n, io, &child) != 0) {
+                if (field->nkids != 1 || decode_one(&field->kids[0], p, n, io, &child, fixed) != 0) {
                     val_free(list);
                     return -1;
                 }
             }
+            if (child == NULL) continue;
             if (val_add_kid(list, child) != 0) {
                 val_free(child);
                 val_free(list);
@@ -738,7 +1405,25 @@ static int decode_one(const Field *field, const uint8_t *p, int n, int *io, Val 
         *out = list;
         return 0;
     }
+    if (sentinel_type(field->type)) {
+        int rc = decode_scalar(field, p, n, io, out, fixed);
+        if (rc == 1) {
+            *out = NULL;
+            return 0;
+        }
+        return rc;
+    }
     if (i >= n) return -1;
+    if (strcmp(field->type, "i32") == 0 && fixed) {
+        int32_t v = 0;
+        if (read_i32(p, n, io, &v) != 0) return -1;
+        if (v == (int32_t)0x80000000) {
+            *out = NULL;
+            return 0;
+        }
+        *out = val_i32(v);
+        return *out == NULL ? -1 : 0;
+    }
     if (strcmp(field->type, "u8") == 0 || strcmp(field->type, "i8") == 0) {
         int v = p[i];
         *io = i + 1;
@@ -1214,7 +1899,7 @@ static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int 
         Val *child = NULL;
         if (compact_name(fields[ti].name)) continue;
         if (bit_on(bits, bit_i)) {
-            if (decode_one(&fields[ti], p, n, io, &child) != 0) {
+            if (decode_one(&fields[ti], p, n, io, &child, 0) != 0) {
                 free(bits);
                 val_free(map);
                 return -1;
@@ -1233,12 +1918,12 @@ static int decode_bssid(const Field *fields, int nfields, const uint8_t *p, int 
 }
 
 int walk_encode_record(const Rec *rec, const Val *map, Buf *payload) {
-    return encode_fields(rec->fields, rec->nfields, map, payload);
+    return encode_fields(rec->fields, rec->nfields, map, payload, rec->fixed);
 }
 
 int walk_decode_record(const Rec *rec, const uint8_t *payload, int len, Val **out) {
     int i = 0;
-    if (decode_fields(rec->fields, rec->nfields, payload, len, &i, out) != 0) return -1;
+    if (decode_fields(rec->fields, rec->nfields, payload, len, &i, out, rec->fixed) != 0) return -1;
     /* Extra bytes after the fields do not reject a checksum-valid record. */
     (void)len;
     return 0;
