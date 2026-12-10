@@ -233,7 +233,7 @@ internal fun compassYawForDraw(lines: List<RecordedLine>): Map<StretchRef, Doubl
             yaw[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = heading
         }
         if (line.type != "segment") continue
-        val compass = line.segmentEntries?.getOrNull(3) ?: continue
+        val compass = line.segmentEntries?.getOrNull(1) ?: continue
         val offset = compass.azimuth ?: continue
         if (!offset.isFinite()) continue
         val generation = compass.generation ?: line.segmentId ?: continue
@@ -441,7 +441,7 @@ internal fun levelKnowsNorth(lines: List<RecordedLine>, level: String): Boolean 
         if (line.level != level) continue
         val aligned = line.northAlignment?.heading
         if (aligned != null && aligned.isFinite()) return true
-        val compass = line.segmentEntries?.getOrNull(3)?.azimuth
+        val compass = line.segmentEntries?.getOrNull(1)?.azimuth
         if (compass != null && compass.isFinite()) return true
         val placement = line.placement
         if (placement != null) {
@@ -495,7 +495,7 @@ private fun placementsFromRecords(lines: List<RecordedLine>): Map<StretchRef, St
     return by
 }
 
-/** GPS, then network, fused, walk, anchor, RTT, phone, module, composite. The bridge is the position only when nothing else is known. */
+/** GPS, then walk, anchor, RTT, phone, module, composite. The bridge is the position only when nothing else is known. */
 private fun placementsFromSegments(lines: List<RecordedLine>): Map<StretchRef, StretchPlacement> {
     val runBySeg = HashMap<Int, String>()
     val levelBySeg = HashMap<Int, String>()
@@ -506,7 +506,7 @@ private fun placementsFromSegments(lines: List<RecordedLine>): Map<StretchRef, S
         if (line.run.isNotEmpty() && id !in runBySeg) runBySeg[id] = line.run
         if (line.level.isNotEmpty() && id !in levelBySeg) levelBySeg[id] = line.level
     }
-    val order = intArrayOf(0, 1, 2, 8, 7, 4, 5, 6, 10, 9)
+    val order = intArrayOf(0, 6, 5, 2, 3, 4, 8, 7)
     val out = LinkedHashMap<StretchRef, StretchPlacement>()
     for (line in lines) {
         if (line.type != "segment") continue
@@ -525,11 +525,10 @@ private fun placementsFromSegments(lines: List<RecordedLine>): Map<StretchRef, S
         val run = line.run.ifEmpty { runBySeg[id] ?: fileRun }
         if (run.isEmpty()) continue
         val level = line.level.ifEmpty { levelBySeg[id].orEmpty() }
-        val compass = entries.getOrNull(3)
+        val compass = entries.getOrNull(1)
         val frame = "ar:$id"
         val grade = when (source) {
             0 -> GRADE_SOLID
-            1, 2 -> GRADE_STRONG
             else -> GRADE_WEAK
         }
         out[StretchRef(run, level, frame)] = StretchPlacement(
@@ -543,7 +542,7 @@ private fun placementsFromSegments(lines: List<RecordedLine>): Map<StretchRef, S
             accuracyM = entry.accuracy,
             fieldUt = compass?.fieldUt,
             headingSpreadRad = compass?.headingSpread,
-            bridge = if (source == 9) true else null,
+            bridge = if (source == 7) true else null,
         )
     }
     return out

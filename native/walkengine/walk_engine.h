@@ -18,13 +18,14 @@ enum {
 /* Fixed range blank on a BSSID when the scan's ranging flag is set. Status 0 is never filled.
  * Two presence bytes keep a missing distance standard deviation and a missing responder altitude absent.
  * A segment entry is fixed size. Each number has a known flag. A clear flag is unknown and is not stored as 0.
- * Eleven entries: GPS, network, fused, compass, RTT, phone UWB, module UWB, anchor, walk-or-step, bridge, composite. */
+ * Nine entries: GPS, compass, RTT, phone UWB, module UWB, anchor, walk-or-step, bridge, composite.
+ * Android network and fused fixes are not entries. The composite entry stays unknown. */
 enum {
     RANGE_BLANK_BYTES = 111,
     SEGMENT_CODE = 31,
-    SEGMENT_ENTRIES = 11,
+    SEGMENT_ENTRIES = 9,
     SEGMENT_ENTRY_BYTES = 170,
-    SEGMENT_BYTES = 4 + 11 * 170,
+    SEGMENT_BYTES = 4 + 9 * 170,
     SEG_PACKED = 20
 };
 

@@ -206,12 +206,6 @@ private val BLE = listOf(
     f("during_pause", "u8", "bool"),
 )
 
-private val NAN = listOf(
-    f("address", "bytes", "text"),
-    f("distance_m", "f64", "m"),
-    f("rssi", "i32", "dbm"),
-)
-
 private val SEGMENT_ID = f("segment_id", "i32", "count")
 
 private val POSE_TAIL = listOf(
@@ -255,8 +249,6 @@ private val LOC = listOf(
     f("arcore_updating", "u8", "bool"),
     f("steps_updating", "u8", "bool"),
     obj("gps", FIX),
-    obj("network", FIX),
-    obj("fused", FIX),
     obj("gnss", GNSS),
     obj("arcore", AR),
     obj("corrected_pose", POSE),
@@ -274,7 +266,6 @@ private val LOC = listOf(
     f("baro", "f64", "hpa"),
     listObj("uwb", UWB),
     listObj("ble", BLE),
-    listObj("nan", NAN),
     f("heading", "f64", "rad"),
     f("heading_frame", "bytes", "text"),
     f("heading_accuracy_rad", "f64", "rad"),
@@ -867,7 +858,7 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("rtt on the bssid is inside the range blank when ranging is set\n")
     body.append("range_blank 111 bytes on each bssid when the scan ranging flag is set; status 0 is blank, 1 stores a distance including zero, 2 was attempted with no distance; presence bytes keep a missing distance standard deviation and a missing responder altitude absent\n")
     body.append("rest variable list after the bssids; a phone entry names the hello hash, a module entry names the module, and ble and nan sit here when they belong to no heard bssid\n")
-    body.append("segment_block type 31, u32le segment id then 11 fixed entries, updated in place; a clear known-flag is unknown and is not stored as 0\n")
+    body.append("segment_block type 31, u32le segment id then 9 fixed entries, updated in place; a clear known-flag is unknown and is not stored as 0; network and fused are not entries; composite stays unknown\n")
     body.append("bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n")
     for (rec in records) {
         body.append("record ").append(rec.name).append(' ').append(rec.code)

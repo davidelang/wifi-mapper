@@ -623,7 +623,7 @@ class StretchPlaceTest {
         recorder.noteHeading(0.02)
         recorder.noteFieldUt(40.0)
         recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
-        val stored = recorder.recordedLines().first { it.type == "segment" }.segmentEntries!![3]
+        val stored = recorder.recordedLines().first { it.type == "segment" }.segmentEntries!![1]
         assertEquals(40.0, stored.fieldUt!!, 0.0)
         assertTrue(stored.headingSpread != null && stored.headingSpread!! > 0.0)
         atField(recorder, 3, 0.0)
@@ -642,7 +642,7 @@ class StretchPlaceTest {
             ),
         )
         recorder.joinPlacement()
-        val still = recorder.recordedLines().first { it.type == "segment" }.segmentEntries!![3]
+        val still = recorder.recordedLines().first { it.type == "segment" }.segmentEntries!![1]
         assertEquals(40.0, still.fieldUt!!, 0.0)
         assertEquals(stored.headingSpread!!, still.headingSpread!!, 0.0)
         val after = recorder.liveWalk().drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
@@ -1111,7 +1111,7 @@ class StretchPlaceTest {
         recorder.joinPlacement()
         val rows = recorder.recordedLines()
         assertTrue(rows.none { it.type == "north_align" || it.type == "placement" })
-        val compass = rows.filter { it.type == "segment" }.mapNotNull { it.segmentEntries?.getOrNull(3) }.first { it.azimuth != null }
+        val compass = rows.filter { it.type == "segment" }.mapNotNull { it.segmentEntries?.getOrNull(1) }.first { it.azimuth != null }
         assertEquals(heading, compass.azimuth!!, 0.0)
         assertEquals(0.1, compass.azimuthAccuracy!!, 0.0)
         assertEquals(1, compass.generation)
@@ -1142,7 +1142,7 @@ class StretchPlaceTest {
         assertTrue(drawLevel(rows, level, MapQuery(ShowMode.NONE)).samples.isEmpty())
         assertTrue(rows.all { it.toJson().getInt("v") == 1 })
         recorder.addNorthAlignment(Clocks(5, 5), 2, 0.3, null)
-        val second = recorder.recordedLines().filter { it.type == "segment" }.mapNotNull { it.segmentEntries?.getOrNull(3) }.last { it.generation == 2 }
+        val second = recorder.recordedLines().filter { it.type == "segment" }.mapNotNull { it.segmentEntries?.getOrNull(1) }.last { it.generation == 2 }
         assertEquals(0.3, second.azimuth!!, 0.0)
         } finally {
             root.deleteRecursively()

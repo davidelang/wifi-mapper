@@ -980,3 +980,8 @@
 
 - Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a failed RTT try records its error on the sample still open for that scan, a success does not, and a try that arrives after the sample is closed is not inserted. A BLE advertisement in rest does not turn on the per-BSSID range blank.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test
+
+## 2026-12-09 - walk position records review 3
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: NAN sightings move into the rest of the sample, Android network and fused fixes are not stored, and the format doc states the reserved corrected pose and the differential-correction split.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test

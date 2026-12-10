@@ -958,9 +958,48 @@ class WalkCodecTest {
     }
 
     @Test
+    fun nanMovesToRestAndNetworkAndFusedAreNotStored() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            val snap = LocationSnapshot(
+                gps = Fix(1.0, 2.0, accuracyM = 3.0),
+                network = Fix(1.6, 2.6),
+                fused = Fix(1.7, 2.7),
+                nan = listOf(NanSighting("aa:bb:cc:dd:ee:ff", 4.0, -55)),
+                gpsEastM = 1.0,
+                gpsNorthM = 2.0,
+                goodSource = "gps",
+            )
+            h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -40, 1L)), snap)
+            h.recorder.commitStaged()
+            val scan = h.recorder.recordedLines().first { it.type == "scan" }
+            assertNull(scan.location!!.network)
+            assertNull(scan.location!!.fused)
+            assertNull(scan.location!!.nan)
+            val nan = scan.rest!!.single()
+            assertEquals("nan", nan.kind)
+            assertEquals("aa:bb:cc:dd:ee:ff", nan.name)
+            assertEquals(4.0, nan.distanceM!!, 0.0)
+            assertEquals(-55, nan.rssi)
+            val json = JSONObject(scan.text())
+            assertFalse(json.has("network"))
+            assertFalse(json.has("fused"))
+            assertFalse(json.has("nan"))
+            val segment = h.recorder.recordedLines().first { it.type == "segment" }
+            assertEquals(9, segment.segmentEntries!!.size)
+            assertTrue(segment.segmentEntries!!.all { !it.hasPosition() })
+            h.recorder.close()
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rangeBlankAndSegmentBlockKeepTheirFixedSizes() {
         assertEquals(111, com.davidlang.walkformat.Engine.rangeBlankBytes())
-        assertEquals(1874, com.davidlang.walkformat.Engine.segmentBytes())
+        assertEquals(1534, com.davidlang.walkformat.Engine.segmentBytes())
         val h = harness()
         try {
             val level = h.recorder.createLevel(null)
@@ -989,11 +1028,11 @@ class WalkCodecTest {
             assertEquals(10.0, rest.azimuthDeg!!, 0.0)
             val segment = rows.first { it.type == "segment" }
             assertEquals(com.davidlang.walkformat.Engine.segmentBytes(), segment.blockBytes)
-            assertEquals(11, segment.segmentEntries!!.size)
-            assertTrue(segment.segmentEntries!!.filterIndexed { index, _ -> index != 5 }.all { !it.hasPosition() && it.azimuth == null })
-            assertEquals(10.0, segment.segmentEntries!![5].azimuth!!, 0.0)
-            assertEquals(2.0, segment.segmentEntries!![5].elevation!!, 0.0)
-            assertNull(segment.segmentEntries!![5].x)
+            assertEquals(9, segment.segmentEntries!!.size)
+            assertTrue(segment.segmentEntries!!.filterIndexed { index, _ -> index != 3 }.all { !it.hasPosition() && it.azimuth == null })
+            assertEquals(10.0, segment.segmentEntries!![3].azimuth!!, 0.0)
+            assertEquals(2.0, segment.segmentEntries!![3].elevation!!, 0.0)
+            assertNull(segment.segmentEntries!![3].x)
             val heard = mutableListOf(BssidObs("AA:AA:AA:AA:AA:01", -40, 2412, 1L))
             val venue = VenueMap.empty().copy(
                 entries = listOf(
@@ -1473,7 +1512,7 @@ class WalkCodecTest {
         assertEquals(WalkConstants.STEP_LENGTH_M, stepped.y, 1e-9)
         assertNotNull(h.recorder.addNorthAlignment(clocks(), 4, heading, null))
         val blocks = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.filter { it.type == "segment" }
-        val compass = blocks.mapNotNull { it.segmentEntries?.getOrNull(3) }.filter { it.generation != null }
+        val compass = blocks.mapNotNull { it.segmentEntries?.getOrNull(1) }.filter { it.generation != null }
         assertEquals(4, compass.last().generation)
         assertEquals(heading, compass.last().azimuth!!, 0.0)
         assertNull(compass.last().azimuthAccuracy)
@@ -2470,6 +2509,12 @@ class WalkCodecTest {
         assertTrue(doc.contains("excluded from backup"))
         assertTrue(doc.contains("not inside the walk file"))
         assertTrue(doc.contains("NETWORK_PROVIDER"))
+        assertFalse(doc.contains("Not decided"))
+        assertFalse(doc.contains("not decided"))
+        assertTrue(doc.contains("The corrected pose is reserved beside the raw ARCore pose and left unknown."))
+        assertTrue(doc.contains("This build does not calculate it."))
+        assertTrue(doc.contains("The trail summary is this sample's east and north and which sources were updating."))
+        assertFalse(doc.contains("GPS fixes between samples"))
         assertTrue(doc.contains("The user is never asked to type a MAC"))
         assertTrue(doc.contains("no end line"))
         assertTrue(doc.contains("torn last line"))
@@ -2484,6 +2529,8 @@ class WalkCodecTest {
         assertTrue(doc.contains("without a mark"))
         assertFalse(doc.contains("Advertisements the parser drops are not written"))
         val design = repoFile("docs/wifi-mapper-design.md").readText()
+        assertFalse(design.contains("location blocks carry it"))
+        assertTrue(design.contains("Android network and fused fixes are not stored."))
         assertFalse(design.contains("No beacon hex is stored"))
         assertTrue(design.contains("element 221 and element 133"))
         assertTrue(design.contains("unfiltered BLE scan while the screen is off"))

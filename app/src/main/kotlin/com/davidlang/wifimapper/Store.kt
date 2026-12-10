@@ -925,7 +925,19 @@ class WalkRecorder(
         check(session != null) { "no open run" }
         val moduleRest = applyModuleRanges(held.bssids, held.reports.orEmpty(), held.clocks.monoUs)
         if (moduleRest.isNotEmpty()) held.rest.addAll(moduleRest)
-        val pose = held.location?.copy(uwb = null, ble = null, anchorErrorM = null, arBacktrackM = null)
+        val nanRows = held.location?.nan.orEmpty().map { sight ->
+            SampleRest(kind = "nan", name = sight.address, distanceM = sight.distanceM, rssi = sight.rssi)
+        }
+        if (nanRows.isNotEmpty()) held.rest.addAll(nanRows)
+        val pose = held.location?.copy(
+            network = null,
+            fused = null,
+            uwb = null,
+            ble = null,
+            nan = null,
+            anchorErrorM = null,
+            arBacktrackM = null,
+        )
         val storedLocation = stopMean(pose)
         val written = append(
             "scan",
@@ -2157,10 +2169,6 @@ class WalkRecorder(
             if (gps != null && east != null && north != null) {
                 writeMeasuredFix(SEG_GPS, east, north, gps, ar, clocks.monoUs)
             }
-            val network = loc?.network
-            if (network != null) writeLocalFix(SEG_NETWORK, network, ar, clocks.monoUs)
-            val fused = loc?.fused
-            if (fused != null) writeLocalFix(SEG_FUSED, fused, ar, clocks.monoUs)
         }
         pendingStop = null
         val graded = if (type == "scan") {
@@ -2766,13 +2774,6 @@ class WalkRecorder(
         )
     }
 
-    private fun writeLocalFix(entry: Int, fix: Fix, ar: ArFix?, timeUs: Long) {
-        val level = levelId ?: return
-        val origin = gpsOrigins[level] ?: return
-        val (east, north) = localMeters(fix.lat, fix.lon, origin.lat, origin.lon)
-        writeMeasuredFix(entry, east, north, fix, ar, timeUs)
-    }
-
     /** A phone that has left this round drops out of the live offer. */
     @Synchronized
     fun dropAnchorPhone(hello: String) {
@@ -2905,11 +2906,9 @@ class WalkRecorder(
 }
 
 private const val SEG_GPS = 0
-private const val SEG_NETWORK = 1
-private const val SEG_FUSED = 2
-private const val SEG_COMPASS = 3
-private const val SEG_PHONE = 5
-private const val SEG_BRIDGE = 9
+private const val SEG_COMPASS = 1
+private const val SEG_PHONE = 3
+private const val SEG_BRIDGE = 7
 
 /** One segment entry. NaN is unknown. A finite value, including 0, is known. */
 private fun segPack(

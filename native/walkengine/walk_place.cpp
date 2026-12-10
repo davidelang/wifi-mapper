@@ -478,9 +478,9 @@ static Line line_from_val(const Val *m, const char *type_override) {
     }
     if (line.type == "segment") {
         const Val *entries = getm(m, "entries");
-        if (entries != NULL && entries->tag == BAG_LIST && entries->nkids > 3 && entries->kids[3] != NULL &&
-            entries->kids[3]->tag == BAG_MAP) {
-            const Val *compass = entries->kids[3];
+        if (entries != NULL && entries->tag == BAG_LIST && entries->nkids > 1 && entries->kids[1] != NULL &&
+            entries->kids[1]->tag == BAG_MAP) {
+            const Val *compass = entries->kids[1];
             D heading = getd(compass, "azimuth");
             D gen = getd(compass, "generation");
             if (heading.ok && gen.ok) {

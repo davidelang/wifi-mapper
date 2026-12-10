@@ -1912,28 +1912,17 @@ private fun UwbSighting.Companion.parseResult(o: JSONObject) = UwbSighting(
     orientFrame = o.optStringOrNull("orient_frame"),
 )
 
-private fun NanSighting.toJson(): JSONObject {
-    val o = JSONObject()
-    o.put("address", address)
-    o.putValue("distance_m", distanceM)
-    o.putValue("rssi", rssi)
-    return o
-}
-
 private fun LocationSnapshot.write(o: JSONObject) {
     if (gpsUpdating == false) o.put("gps_updating", false)
     if (arcoreUpdating == false) o.put("arcore_updating", false)
     if (stepsUpdating == false) o.put("steps_updating", false)
     gps?.let { o.put("gps", it.toJson()) }
-    network?.let { o.put("network", it.toJson()) }
-    fused?.let { o.put("fused", it.toJson()) }
     gnss?.let { o.put("gnss", it.toJson()) }
     arcore?.let { o.put("arcore", it.toJson()) }
     steps?.let { o.put("steps", it.toJson()) }
     o.putValue("baro", baroHpa)
     if (uwb != null) o.put("uwb", JSONArray().apply { uwb.forEach { put(it.toJson()) } })
     if (ble != null) o.put("ble", JSONArray().apply { ble.forEach { put(it.toJson()) } })
-    if (nan != null) o.put("nan", JSONArray().apply { nan.forEach { put(it.toJson()) } })
     o.putValue("heading", heading)
     o.putValue("heading_frame", headingFrame ?: if (heading != null) "magnetic" else null)
     o.putValue("heading_accuracy_rad", headingAccuracyRad)
@@ -1984,27 +1973,15 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
     } else {
         null
     }
-    val nan = if (o.opt("nan") is JSONArray) {
-        val arr = o.getJSONArray("nan")
-        (0 until arr.length()).map {
-            val n = arr.getJSONObject(it)
-            NanSighting(n.getString("address"), n.optDoubleOrNull("distance_m"), n.optIntOrNull("rssi"))
-        }
-    } else {
-        null
-    }
     val headingFrame = if (pose) o.optStringOrNull("heading_frame") else null
     val snap = LocationSnapshot(
         gps = if (o.opt("gps") is JSONObject) Fix.parse(o.getJSONObject("gps")) else null,
-        network = if (o.opt("network") is JSONObject) Fix.parse(o.getJSONObject("network")) else null,
-        fused = if (o.opt("fused") is JSONObject) Fix.parse(o.getJSONObject("fused")) else null,
         gnss = gnss,
         arcore = if (o.opt("arcore") is JSONObject) ArFix.parse(o.getJSONObject("arcore")) else null,
         steps = if (o.opt("steps") is JSONObject) StepSample.parse(o.getJSONObject("steps")) else null,
         baroHpa = o.optDoubleOrNull("baro"),
         uwb = uwb,
         ble = ble,
-        nan = nan,
         gpsUpdating = o.optBoolOrNull("gps_updating"),
         arcoreUpdating = o.optBoolOrNull("arcore_updating"),
         stepsUpdating = o.optBoolOrNull("steps_updating"),
@@ -2027,9 +2004,9 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
         arBacktrackM = if (pose) o.optDoubleOrNull("ar_backtrack_m") else null,
         compass = if (pose) CompassReading.parse(o) else null,
     )
-    val empty = snap.gps == null && snap.network == null && snap.fused == null && snap.gnss == null &&
+    val empty = snap.gps == null && snap.gnss == null &&
         snap.arcore == null && snap.steps == null && snap.baroHpa == null && snap.uwb == null &&
-        snap.ble == null && snap.nan == null && snap.gpsUpdating == null &&
+        snap.ble == null && snap.gpsUpdating == null &&
         snap.arcoreUpdating == null && snap.stepsUpdating == null &&
         snap.heading == null && snap.headingFrame == null && snap.goodSource == null &&
         snap.stepDriftM == null && snap.gpsEastM == null && snap.gpsNorthM == null &&
