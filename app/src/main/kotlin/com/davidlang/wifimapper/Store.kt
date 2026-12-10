@@ -474,6 +474,8 @@ class WalkRecorder(
     private var staged: StagedScan? = null
     private var lastRtcmHex: String? = null
     private var walkGpsDifferential = false
+    /** Last code-differential fix written on a segment GPS entry. Copied when a new segment is reserved. */
+    private var heldDifferential: HeldGps? = null
     /** Lines the screen was drawing when this run stopped. A later start or a different opened file replaces it. */
     @Volatile var heldWalk: Pair<String, List<RecordedLine>>? = null
         private set
@@ -626,6 +628,7 @@ class WalkRecorder(
         heldWalk = null
         lastRtcmHex = null
         walkGpsDifferential = false
+        heldDifferential = null
         segmentRunId = null
         steps.reset()
         drift.clear()
@@ -2171,7 +2174,10 @@ class WalkRecorder(
             val north = loc?.gpsNorthM
             if (gps != null && east != null && north != null && (gps.source == "differential" || !walkGpsDifferential)) {
                 writeMeasuredFix(SEG_GPS, east, north, gps, ar, clocks.monoUs)
-                if (gps.source == "differential") walkGpsDifferential = true
+                if (gps.source == "differential") {
+                    walkGpsDifferential = true
+                    heldDifferential = HeldGps(east, north, gps, clocks.monoUs)
+                }
             }
         }
         pendingStop = null
@@ -2618,6 +2624,8 @@ class WalkRecorder(
         return localMeters(fix.lat, fix.lon, origin.lat, origin.lon)
     }
 
+    private class HeldGps(val east: Double, val north: Double, val fix: Fix, val timeUs: Long)
+
     private class OpenMark(val level: String, val location: LocationSnapshot?, val bssid: String?)
 
     private class RttNote(val clocks: Clocks, val bssid: String, val fix: RttFix, val location: LocationSnapshot?)
@@ -2694,6 +2702,7 @@ class WalkRecorder(
         hadLiveSegment = false
         lastSegmentId = null
         lastTrackingPose = null
+        heldDifferential = null
         uwbRoundPeers = emptySet()
         uwbSighted.clear()
         uwbRoundDrop.clear()
@@ -2715,7 +2724,7 @@ class WalkRecorder(
         if (adopt && (type == "position" || type == "breadcrumb")) {
             val ar = location?.arcore
             if (ar != null) {
-                if (ar.tracking == "TRACKING") adoptSegmentId(ar.generation) else adoptSegmentId(null)
+                if (ar.tracking == "TRACKING") adoptSegmentId(ar.generation, ar) else adoptSegmentId(null)
             }
         }
         val ar = location?.arcore
@@ -2730,7 +2739,7 @@ class WalkRecorder(
         return 0
     }
 
-    private fun adoptSegmentId(generation: Int?) {
+    private fun adoptSegmentId(generation: Int?, pose: ArFix? = null) {
         val previous = currentSegmentId
         if (generation != null && generation != previous) session?.reserveSegment(generation)
         if (previous != null) lastSegmentId = previous
@@ -2739,6 +2748,11 @@ class WalkRecorder(
         if (generation != null && generation != previous) {
             val fromId = previous ?: lastSegmentId
             if (fromId != null && fromId != generation) writeSegmentBridge(fromId)
+            val held = heldDifferential
+            if (held != null) {
+                val ar = pose?.takeIf { it.tracking == "TRACKING" && it.generation == generation }
+                writeMeasuredFix(SEG_GPS, held.east, held.north, held.fix, ar, held.timeUs)
+            }
         }
     }
 

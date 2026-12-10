@@ -157,18 +157,24 @@ class WalkFormatTest {
             "v", "seq", "device", "run", "level", "utc_ms", "mono_us", "gps_utc_offset_s", "level_prompt", "segment_id",
         )
         assertEquals(header, names.take(header.size))
+        assertEquals("how", names[header.size])
         val sample = listOf(
             "how", "duration_us", "dropped", "requested_us", "cached", "results_updated", "ranging",
             "compass_heading_rad", "compass_uncertainty_rad", "association",
         )
         val how = names.indexOf("how")
         assertEquals(sample, names.subList(how, how + sample.size))
-        assertTrue(names.indexOf("association") < names.indexOf("gps"))
-        assertTrue(names.indexOf("gps") < names.indexOf("bssids"))
-        assertTrue(names.indexOf("bssids") < names.indexOf("rest"))
-        assertTrue(names.indexOf("rest") < names.indexOf("error"))
+        assertEquals("gps_updating", names[names.indexOf("association") + 1])
+        val tail = listOf("unplaced", "source_run", "map_x", "map_y", "bssids", "rest", "error")
+        val composite = names.indexOf("composite_position")
+        assertEquals(tail, names.subList(composite + 1, composite + 1 + tail.size))
+        assertEquals(names.size, composite + 1 + tail.size)
         assertEquals("error", names.last())
         assertFalse(names.contains("gnss"))
+        assertFalse(names.contains("grade"))
+        assertFalse(names.contains("yaw_rad"))
+        assertFalse(names.contains("scan_seq"))
+        assertFalse(names.contains("compass_generation"))
         assertTrue(TrackKind.Gnss.schemaFields().any { it.name == "gnss" })
     }
 

@@ -1125,6 +1125,25 @@ class WalkCodecTest {
             assertEquals(4.0, replaced.rtcmShiftEastM!!, 0.0)
             assertEquals(0.5, replaced.rtcmShiftNorthM!!, 0.0)
             assertEquals(-0.1, replaced.rtcmShiftUpM!!, 0.0)
+            h.recorder.noteLiveSegment(4)
+            val opened = h.recorder.recordedLines().first { it.type == "segment" && it.segmentId == 4 }
+            val copied = opened.segmentEntries!![0]
+            assertEquals(4.0, copied.rtcmShiftEastM!!, 0.0)
+            assertEquals(0.5, copied.rtcmShiftNorthM!!, 0.0)
+            assertEquals(-0.1, copied.rtcmShiftUpM!!, 0.0)
+            assertEquals(0.8, copied.accuracy!!, 0.0)
+            h.recorder.addGpsFix(
+                clocks(),
+                pose.copy(gps = Fix(lat = 37.002, lon = -122.0, accuracyM = 6.0)),
+            )
+            val still = h.recorder.recordedLines().first { it.type == "segment" && it.segmentId == 4 }
+                .segmentEntries!![0]
+            assertEquals(4.0, still.rtcmShiftEastM!!, 0.0)
+            assertEquals(0.5, still.rtcmShiftNorthM!!, 0.0)
+            assertEquals(-0.1, still.rtcmShiftUpM!!, 0.0)
+            val providerOnTrack = h.recorder.recordedLines().last { it.type == "gps" }.location!!.gps!!
+            assertEquals(37.002, providerOnTrack.lat, 0.0)
+            assertNull(providerOnTrack.source)
             h.recorder.close()
         } finally {
             h.root.deleteRecursively()

@@ -637,7 +637,9 @@ private val RTCM = listOf(
     f("gga", "bytes", "text"),
 )
 
-private val SCAN_HEADER: List<Field> = ID.flatMap { field ->
+private val SCAN_HEADER: List<Field> = ID.filter {
+    it.name != "source_run" && it.name != "map_x" && it.name != "map_y"
+}.flatMap { field ->
     if (field.name == "level_prompt") listOf(field, SEGMENT_ID) else listOf(field)
 }
 
@@ -652,13 +654,14 @@ private val SCAN_SAMPLE = listOf(
     f("compass_heading_rad", "f64", "rad"),
     f("compass_uncertainty_rad", "f64", "rad"),
     obj("association", ASSOC),
+)
+
+/** End of the scan location block: after the shared fields, before the BSSID sections. */
+private val SCAN_LOC_TAIL = listOf(
     f("unplaced", "u8", "bool"),
-    f("grade", "bytes", "text"),
-    f("yaw_rad", "f64", "rad"),
-    f("compass_generation", "i32", "count"),
-    f("compass_field_ut", "f64", "ut"),
-    f("compass_spread_rad", "f64", "rad"),
-    f("scan_seq", "i32", "count"),
+    f("source_run", "bytes", "text"),
+    f("map_x", "f64", "m"),
+    f("map_y", "f64", "m"),
 )
 
 private val REST = listOf(
@@ -701,7 +704,7 @@ private val LLDP_FIELDS = listOf(
     f("lldp_ssid", "bytes", "text"),
 )
 
-private val SCAN = SCAN_SAMPLE + LOC + listOf(
+private val SCAN = SCAN_SAMPLE + LOC + SCAN_LOC_TAIL + listOf(
     listObj("bssids", BSSID),
     listObj("rest", REST),
     f("error", "bytes", "text"),

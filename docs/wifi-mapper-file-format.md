@@ -180,6 +180,8 @@ The trail summary is this sample's east and north and which sources were updatin
 
 `rtt_position`, `phone_uwb_position`, `module_uwb_position`, `anchor_position`, `walk_position`, and `composite_position` stay unknown until calculated. Each may hold `x`, `y`, `z`, `time_us`, `accuracy_m`, `ar_error_m`, `azimuth`, `azimuth_accuracy`, `elevation`, `elevation_accuracy`, and `ar_pose`.
 
+On a scan, those shared fields are followed by `unplaced`, `source_run`, `map_x`, and `map_y`, and the BSSID sections follow that tail. `unplaced` is true when `good_source` is absent and is omitted otherwise. `source_run`, `map_x`, and `map_y` are omitted when unset. `grade`, `yaw_rad`, and `scan_seq` are not scan fields.
+
 The RTCM correction used for a differential fix belongs with that fix, as part of its accuracy information.
 The walk file stores the final correction, which is the coordinate shift the differential correction applies to the fix.
 The per-satellite correction data and the raw RTCM messages stay in the track file.
@@ -203,7 +205,7 @@ In order:
 
 1. Record header fields: `v`, `seq`, `device`, `run`, `level`, `utc_ms`, `mono_us`, `gps_utc_offset_s`, `level_prompt`, `segment_id`.
 2. Sample fields: `how`, `duration_us`, `dropped`, `requested_us`, `cached`, `results_updated`, `ranging`, `compass_heading_rad`, `compass_uncertainty_rad`, and the `association` object.
-3. Location block, the fields under Location block, shared by everything in the sample.
+3. Location block, the fields under Location block, shared by everything in the sample. On a scan that block ends with `unplaced`, `source_run`, `map_x`, and `map_y`.
 4. BSSID sections: `u32le` count, then one section per heard BSSID.
 5. Rest of the sample: `u32le` count, then one entry per item tied to no BSSID.
 6. Error text, only on a failed scan or failed ranging try, after everything else.

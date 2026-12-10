@@ -995,3 +995,8 @@
 
 - Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a code-differential GPS fix keeps its coordinate shift until a newer differential fix replaces it, the sample location omits the GNSS epoch, and the scan field order matches the format doc.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - walk position records segment GPS and scan order
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a new ARCore segment receives the held code-differential GPS fix, and the scan field order follows the format doc.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
