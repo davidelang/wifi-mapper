@@ -475,27 +475,18 @@ static Line line_from_val(const Val *m, const char *type_override) {
         line.rtt_bssid = gets(m, "bssid", &ok);
         line.has_rtt_bssid = ok;
     }
-    if (line.type == "north_align") {
-        line.north_align.ok = true;
-        line.north_align.generation = (int)geti(m, "generation", &hk);
-        line.north_align.heading = getd(m, "heading");
-        line.north_align.accuracy = getd(m, "heading_accuracy_rad");
-        if (line.north_align.accuracy.ok && line.north_align.accuracy.v == 0) line.north_align.accuracy = D::no();
-        line.north_align.field = getd(m, "field_ut");
-        line.north_align.spread = getd(m, "field_spread_rad");
-    }
     if (line.type == "segment") {
+        bool has_id = false;
+        int seg = (int)geti(m, "segment_id", &has_id);
         const Val *entries = getm(m, "entries");
-        if (entries != NULL && entries->tag == BAG_LIST && entries->nkids > 1 && entries->kids[1] != NULL &&
-            entries->kids[1]->tag == BAG_MAP) {
+        if (has_id && entries != NULL && entries->tag == BAG_LIST && entries->nkids > 1 &&
+            entries->kids[1] != NULL && entries->kids[1]->tag == BAG_MAP) {
             const Val *compass = entries->kids[1];
-            D heading = getd(compass, "azimuth");
-            D gen = getd(compass, "generation");
-            if (heading.ok && gen.ok) {
+            D heading = getd(compass, "heading");
+            if (heading.ok) {
                 line.north_align.ok = true;
-                line.north_align.generation = (int)gen.v;
+                line.north_align.generation = seg;
                 line.north_align.heading = heading;
-                line.north_align.accuracy = getd(compass, "azimuth_accuracy");
                 line.north_align.field = getd(compass, "field_ut");
                 line.north_align.spread = getd(compass, "heading_spread");
             }
@@ -703,7 +694,7 @@ static vector<int> uniq_sorted(vector<int> xs) {
 
 static bool compass_line_for(const Line &line, const Ref &key, int gen) {
     if (!line.north_align.ok || line.north_align.generation != gen) return false;
-    if (line.type != "segment" && line.type != "north_align") return false;
+    if (line.type != "segment") return false;
     if (!line.run.empty() && source_run(line) != key.run) return false;
     if (!line.level.empty() && line.level != key.level) return false;
     return true;

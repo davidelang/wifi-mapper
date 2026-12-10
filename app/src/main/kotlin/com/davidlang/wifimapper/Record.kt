@@ -638,6 +638,7 @@ data class SegmentEntry(
     val rtcmShiftEastM: Double? = null,
     val rtcmShiftNorthM: Double? = null,
     val rtcmShiftUpM: Double? = null,
+    val heading: Double? = null,
 ) {
     fun hasPosition(): Boolean = when (kind) {
         "gps" -> lat != null && lon != null
@@ -838,9 +839,6 @@ data class RecordedLine(
                 o.put("rest", JSONArray().apply { rest.forEach { put(it.toJson()) } })
             }
         }
-        if (type == "level" && levelBleRecord != null) o.put("ble_record", levelBleRecord)
-        if (type == "level" && bleAllow != null) o.put("ble_allow", jsonStrings(bleAllow))
-        if (type == "level") o.putValue("ble_reason", bleReason)
         if (type == "level") {
             if (venueNone == true) {
                 o.put("venue_none", true)
@@ -896,6 +894,7 @@ data class RecordedLine(
                 e.putValue("z", entry.z)
                 e.putValue("accuracy", entry.accuracy)
                 e.putValue("azimuth", entry.azimuth)
+                e.putValue("heading", entry.heading)
                 e.putValue("azimuth_accuracy", entry.azimuthAccuracy)
                 e.putValue("elevation", entry.elevation)
                 e.putValue("elevation_accuracy", entry.elevationAccuracy)
@@ -1062,6 +1061,7 @@ data class RecordedLine(
                             z = e.optDoubleOrNull("z") ?: e.optDoubleOrNull("alt"),
                             accuracy = e.optDoubleOrNull("accuracy") ?: e.optDoubleOrNull("err_horizontal"),
                             azimuth = e.optDoubleOrNull("azimuth"),
+                            heading = e.optDoubleOrNull("heading"),
                             azimuthAccuracy = e.optDoubleOrNull("azimuth_accuracy") ?: e.optDoubleOrNull("err"),
                             generation = e.optIntOrNull("generation")
                                 ?: if (e.optString("kind") == "direction" && e.has("azimuth")) o.optIntOrNull("segment_id") else null,

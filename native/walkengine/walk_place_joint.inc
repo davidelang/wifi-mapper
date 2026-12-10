@@ -1065,8 +1065,7 @@ static std::optional<Ref> direct_stretch(const Line &line, const vector<Line> &l
     auto placed = place_sample(line);
     if (!placed && line.type == "uwb") placed = trail_at(lines, line.level, line.mono);
     if (placed) return Ref{source_run(line), line.level, placed->key};
-    if (line.type != "north_align" || !line.north_align.ok) return std::nullopt;
-    return Ref{source_run(line), line.level, "ar:" + std::to_string(line.north_align.generation)};
+    return std::nullopt;
 }
 
 static std::pair<std::set<string>, std::set<string>> range_ids(const Ref &key, const vector<Line> &lines, const Settings &settings) {

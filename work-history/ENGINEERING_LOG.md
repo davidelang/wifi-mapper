@@ -1046,3 +1046,9 @@
 - Approved plan: sandbox/plans/position-omits-delta-20261210-1104-plan.md
 - Work: a position record keeps the ARCore pose and its uncertainty, and does not store the change since the previous pose
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - remaining record rules execution start
+
+- Approved plan: sandbox/plans/remaining-record-rules-20261210-1215-plan.md
+- Work: drop position delta fields, replace a segment GPS entry only when the total error is smaller, stop writing the BLE filter on a level line, delete the three stale walk tests, and place from a segment heading
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log

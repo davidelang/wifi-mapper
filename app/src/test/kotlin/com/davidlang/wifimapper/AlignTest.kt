@@ -1118,12 +1118,16 @@ class AlignTest {
     private fun northAlignment(seq: Int, generation: Int, heading: Double?, run: String): RecordedLine {
         return RecordedLine(
             seq = seq,
-            type = "north_align",
+            type = "segment",
             device = "d",
             run = run,
             level = "L",
             clocks = Clocks(seq.toLong(), seq.toLong()),
-            northAlignment = NorthAlignment(generation, heading, "magnetic", "magnetic", null),
+            segmentId = generation,
+            segmentEntries = listOf(
+                SegmentEntry(kind = "gps"),
+                SegmentEntry(kind = "direction", heading = heading, azimuth = heading),
+            ),
         )
     }
 

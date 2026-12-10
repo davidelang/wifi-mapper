@@ -536,11 +536,6 @@ internal object FileShape {
     }
 
     private fun inflatePosition(row: MutableMap<String, Any?>) {
-        row.remove("dx")
-        row.remove("dy")
-        row.remove("dz")
-        row.remove("yaw")
-        row.remove("gap")
         val pose = LinkedHashMap<String, Any?>()
         for (key in listOf("tx", "ty", "tz", "qx", "qy", "qz", "qw")) row[key]?.let { pose[key] = it }
         row["tracking"]?.let { pose["tracking"] = it }

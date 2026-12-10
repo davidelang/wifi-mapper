@@ -2064,10 +2064,14 @@ class LevelMapTest {
 
     private fun northAlignment(seq: Int, generation: Int, heading: Double): RecordedLine {
         return line(seq).copy(
-            type = "north_align",
+            type = "segment",
             bssids = null,
             location = null,
-            northAlignment = NorthAlignment(generation, heading, "magnetic", "magnetic", null),
+            segmentId = generation,
+            segmentEntries = listOf(
+                SegmentEntry(kind = "gps"),
+                SegmentEntry(kind = "direction", heading = heading, azimuth = heading),
+            ),
         )
     }
 

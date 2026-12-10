@@ -555,7 +555,7 @@ class StretchPlaceTest {
         assertNull(placement.compassRejected)
         assertNull(placement.rejectReason)
         assertTrue(placement.yawRad != null && placement.yawRad!!.isFinite())
-        val badAnchor = line(1, "north_align", northAlignment = NorthAlignment(1, 0.0, "magnetic", "magnetic", null, fieldUt = 10.0))
+        val badAnchor = northAlignLine(1, 1, 0.0, fieldUt = 10.0)
         val badField = solve(listOf(badAnchor, pose(2, 1, 0.0, 0.0, east = 1.0, north = 2.0, accuracy = 3.0)))
             .single().placement
         assertNull(badField.compassRejected)
@@ -593,7 +593,7 @@ class StretchPlaceTest {
     @Test
     fun aStretchWithNoFieldIsNotPenalizedByAnotherStretch() {
         val lines = listOf(
-            line(1, "north_align", northAlignment = NorthAlignment(1, 0.0, "magnetic", "start", null, fieldUt = 5.0)),
+            northAlignLine(1, 1, 0.0, fieldUt = 5.0),
             gpsAlong(2, 0.0, accuracy = 3.0),
             gpsAlong(3, 10.0, accuracy = 3.0),
             northAlignLine(4, 2, 0.0),
@@ -1801,7 +1801,7 @@ class StretchPlaceTest {
         assertEquals(GRADE_SOLID, placed.grade)
         assertTrue(drawPlace(two[0], placementIndexOf(attach(two))) != null)
         val opening = listOf(
-            line(1, "north_align", northAlignment = NorthAlignment(1, 0.0, "magnetic", "start", null)),
+            northAlignLine(1, 1, 0.0),
             pose(2, 1, 1.0, 2.0),
         )
         val weak = solve(opening).single().placement
@@ -2107,7 +2107,7 @@ class StretchPlaceTest {
         fun placed(field: Double, settings: PlaceSettings = PlaceSettings()): StretchPlacement {
             return solve(
                 listOf(
-                    line(1, "north_align", northAlignment = NorthAlignment(1, 0.0, "magnetic", "magnetic", null, fieldUt = field)),
+                    northAlignLine(1, 1, 0.0, fieldUt = field),
                     gpsAlong(2, 0.0, accuracy = 3.0),
                     gpsAlong(3, 11.0, accuracy = 3.0),
                 ),
@@ -2265,7 +2265,7 @@ class StretchPlaceTest {
         val lines = listOf(
             northAlignLine(1, 1, 0.0),
             pose(2, 1, 0.0, 0.0),
-            line(3, "north_align", level = "A", northAlignment = NorthAlignment(1, 0.0, "magnetic", "magnetic", null)),
+            northAlignLine(3, 1, 0.0, level = "A"),
             pose(4, 1, 1.0, 2.0).copy(level = "A"),
         )
         val solved = solve(lines)
@@ -2846,8 +2846,20 @@ class StretchPlaceTest {
         )
     }
 
-    private fun northAlignLine(seq: Int, generation: Int, heading: Double): RecordedLine {
-        return line(seq, "north_align", northAlignment = NorthAlignment(generation, heading, "magnetic", "magnetic", null))
+    private fun northAlignLine(
+        seq: Int,
+        generation: Int,
+        heading: Double,
+        fieldUt: Double? = null,
+        level: String = "L",
+    ): RecordedLine {
+        return line(seq, "segment", level = level).copy(
+            segmentId = generation,
+            segmentEntries = listOf(
+                SegmentEntry(kind = "gps"),
+                SegmentEntry(kind = "direction", heading = heading, azimuth = heading, fieldUt = fieldUt),
+            ),
+        )
     }
 
     private fun pose(

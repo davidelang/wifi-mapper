@@ -479,7 +479,7 @@ class WalkRecorder(
     private var gpsSlotLat: Double? = null
     private var gpsSlotLon: Double? = null
     private var gpsSlotTime: Long? = null
-    private var gpsSlotErrs: List<Double?> = emptyList()
+    private var gpsSlotTotal: Double? = null
     private var dirSlotSet = false
     private var dirSlotErr: Double? = null
     private var gnssSecond: Long = Long.MIN_VALUE
@@ -2875,7 +2875,7 @@ class WalkRecorder(
             gpsSlotLat = null
             gpsSlotLon = null
             gpsSlotTime = null
-            gpsSlotErrs = emptyList()
+            gpsSlotTotal = null
             dirSlotSet = false
             dirSlotErr = null
             copyHeldGps(generation, pose, requirePose = false)
@@ -2902,16 +2902,14 @@ class WalkRecorder(
 
     private fun writeMeasuredFix(entry: Int, east: Double, north: Double, fix: Fix, ar: ArFix?, timeUs: Long) {
         if (entry != SEG_GPS) return
-        val errs = listOf(fix.accuracyM, null, null)
-        val same = gpsSlotTime == fix.timeMs && gpsSlotLat == fix.lat && gpsSlotLon == fix.lon
-        val better = gpsSlotLat == null || (same && gpsSlotErrs.getOrNull(0) == null && fix.accuracyM != null) ||
-            errorsSmaller(errs, gpsSlotErrs)
-        if (!better && !same) return
-        if (!same && gpsSlotLat != null && !errorsSmaller(errs, gpsSlotErrs)) return
+        val projection = poseCumulativeM?.takeIf { it.isFinite() && it >= 0.0 }
+        val total = gpsTotalM(fix, projection)
+        val stored = gpsSlotTotal
+        if (gpsSlotLat != null && (total == null || stored == null || !(total < stored))) return
         gpsSlotLat = fix.lat
         gpsSlotLon = fix.lon
         gpsSlotTime = fix.timeMs
-        gpsSlotErrs = errs
+        gpsSlotTotal = total
         val t0 = openRunUtc()
         val dt = if (fix.timeMs != null && t0 != null) (fix.timeMs - t0).toDouble() else Double.NaN
         updateSegmentEntry(
@@ -2925,23 +2923,33 @@ class WalkRecorder(
                 shiftEast = if (fix.source == "differential") fix.rtcmShiftEastM else null,
                 shiftNorth = if (fix.source == "differential") fix.rtcmShiftNorthM else null,
                 shiftUp = if (fix.source == "differential") fix.rtcmShiftUpM else null,
-                projection = poseCumulativeM,
+                projection = projection,
                 timeMs = dt,
             ),
         )
     }
 
-    private fun errorsSmaller(next: List<Double?>, stored: List<Double?>): Boolean {
-        if (next.isEmpty() || stored.isEmpty()) return false
-        var any = false
-        for (i in next.indices) {
-            val n = next[i]
-            val s = stored.getOrNull(i)
-            if (n == null) continue
-            if (s == null || !(n < s)) return false
-            any = true
+    /**
+     * Measurement error is the root-sum-square of the known axes. East and north are not stored
+     * separately, so horizontal accuracy is that pair. A missing axis is left out. The projection
+     * is added afterwards, and it does not have to be smaller on its own.
+     */
+    private fun gpsTotalM(fix: Fix, projection: Double?): Double? {
+        var sum = 0.0
+        var n = 0
+        val horiz = fix.accuracyM
+        if (horiz != null && horiz.isFinite() && horiz >= 0.0) {
+            sum += horiz * horiz
+            n += 1
         }
-        return any
+        val up = fix.verticalAccuracyM
+        if (up != null && up.isFinite() && up >= 0.0) {
+            sum += up * up
+            n += 1
+        }
+        if (n == 0) return null
+        val extra = projection?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        return Math.sqrt(sum) + extra
     }
 
     private fun openRunUtc(): Long? = trail.firstOrNull { it.type == "run" }?.clocks?.utcMs

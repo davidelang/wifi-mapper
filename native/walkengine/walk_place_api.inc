@@ -725,8 +725,8 @@ extern "C" int walk_place_solve_live_fd(const char *wm_path, int fd, const uint8
             if (at > src.size()) at = 0;
             delta.insert(delta.end(), src.begin() + (ptrdiff_t)at, src.end());
             for (const Line &line : incoming) {
-                /* Position, GPS, and phone UWB live in the track. The compass is in memory, not a walk record. */
-                if (track_type(line.type) || line.type == "north_align") delta.push_back(line);
+                /* Position, GPS, and phone UWB live in the track. Direction is the segment entry. */
+                if (track_type(line.type)) delta.push_back(line);
             }
             LiveKeep &live = g_keep[key];
             for (const Line &line : delta) {

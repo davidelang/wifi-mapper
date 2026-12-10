@@ -1045,7 +1045,7 @@ static int decode_entry(Val *list, const uint8_t *ent, int kind) {
             return -1;
         }
     } else if (kind == 1) {
-        if (put_cdeg_val(row, "heading", get_le16(ent)) != 0 || put_cdeg_val(row, "err", get_le16(ent + 2)) != 0) {
+        if (put_cdeg_val(row, "err", get_le16(ent + 2)) != 0) {
             val_free(row);
             return -1;
         }
@@ -1059,7 +1059,7 @@ static int decode_entry(Val *list, const uint8_t *ent, int kind) {
         }
         if (get_le16(ent) != (int16_t)0x8000) {
             double rad = (double)get_le16(ent) / 100.0 * 3.141592653589793 / 180.0;
-            if (val_put(row, "azimuth", seg_f64(rad)) != 0) {
+            if (val_put(row, "heading", seg_f64(rad)) != 0 || val_put(row, "azimuth", seg_f64(rad)) != 0) {
                 val_free(row);
                 return -1;
             }

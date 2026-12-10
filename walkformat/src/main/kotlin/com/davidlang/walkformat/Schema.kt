@@ -602,9 +602,6 @@ private val RUN_RADIO = listOf(
 
 private val LEVEL = listOf(
     f("level_label", "bytes", "text"),
-    f("ble_record", "u8", "bool"),
-    texts("ble_allow"),
-    f("ble_reason", "bytes", "text"),
     f("venue_id", "bytes", "text"),
     f("venue_name", "bytes", "text"),
     f("venue_saved_ms", "bytes", "i64"),
@@ -955,7 +952,6 @@ sealed class TrackKind(val wire: String, val code: Int) {
     fun schemaFields(): List<Field> = when (this) {
         Position -> TRACK_HEAD + POSE_CM + listOf(
             f("uncertainty", "cmu", "m"), f("tracking", "u8", "count"), f("failure", "u8", "count"),
-            f("dx", "cm", "m"), f("dy", "cm", "m"), f("dz", "cm", "m"), f("yaw", "cdeg", "deg"), f("gap", "dt", "ms"),
         )
         Steps -> TRACK_HEAD + listOf(
             f("x", "cm", "m"), f("y", "cm", "m"), f("heading", "cdeg", "deg"), f("err", "cmu", "m"), f("raw", "i32", "count"),
