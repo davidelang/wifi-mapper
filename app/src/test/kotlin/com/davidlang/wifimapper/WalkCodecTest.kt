@@ -1132,6 +1132,35 @@ class WalkCodecTest {
             assertEquals(0.5, copied.rtcmShiftNorthM!!, 0.0)
             assertEquals(-0.1, copied.rtcmShiftUpM!!, 0.0)
             assertEquals(0.8, copied.accuracy!!, 0.0)
+            assertNull(copied.arX)
+            assertNull(copied.arQw)
+            val segmentPose = ArPose(1.25, -2.5, 0.5, 0.0, 0.1, 0.0, 1.0)
+            h.recorder.addPosition(
+                clocks(),
+                LocationSnapshot(arcore = ArFix("TRACKING", 4, segmentPose)),
+            )
+            val posed = h.recorder.recordedLines().first { it.type == "segment" && it.segmentId == 4 }
+                .segmentEntries!![0]
+            assertEquals(segmentPose.tx, posed.arX!!, 0.0)
+            assertEquals(segmentPose.ty, posed.arY!!, 0.0)
+            assertEquals(segmentPose.tz, posed.arZ!!, 0.0)
+            assertEquals(segmentPose.qx, posed.arQx!!, 0.0)
+            assertEquals(segmentPose.qy, posed.arQy!!, 0.0)
+            assertEquals(segmentPose.qz, posed.arQz!!, 0.0)
+            assertEquals(segmentPose.qw, posed.arQw!!, 0.0)
+            assertEquals(copied.timeUs, posed.timeUs)
+            assertEquals(4.0, posed.rtcmShiftEastM!!, 0.0)
+            assertEquals(0.5, posed.rtcmShiftNorthM!!, 0.0)
+            assertEquals(-0.1, posed.rtcmShiftUpM!!, 0.0)
+            assertEquals(0.8, posed.accuracy!!, 0.0)
+            h.recorder.addPosition(
+                clocks(),
+                LocationSnapshot(arcore = ArFix("TRACKING", 4, ArPose(8.0, 8.0, 8.0, 0.0, 0.0, 0.0, 1.0))),
+            )
+            val firstPose = h.recorder.recordedLines().first { it.type == "segment" && it.segmentId == 4 }
+                .segmentEntries!![0]
+            assertEquals(segmentPose.tx, firstPose.arX!!, 0.0)
+            assertEquals(segmentPose.ty, firstPose.arY!!, 0.0)
             h.recorder.addGpsFix(
                 clocks(),
                 pose.copy(gps = Fix(lat = 37.002, lon = -122.0, accuracyM = 6.0)),

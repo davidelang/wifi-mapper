@@ -476,6 +476,8 @@ class WalkRecorder(
     private var walkGpsDifferential = false
     /** Last code-differential fix written on a segment GPS entry. Copied when a new segment is reserved. */
     private var heldDifferential: HeldGps? = null
+    /** That copy landed before this segment's tracking pose. The next pose of this generation fills it. */
+    private var gpsPosePending = false
     /** Lines the screen was drawing when this run stopped. A later start or a different opened file replaces it. */
     @Volatile var heldWalk: Pair<String, List<RecordedLine>>? = null
         private set
@@ -629,6 +631,7 @@ class WalkRecorder(
         lastRtcmHex = null
         walkGpsDifferential = false
         heldDifferential = null
+        gpsPosePending = false
         segmentRunId = null
         steps.reset()
         drift.clear()
@@ -2177,6 +2180,7 @@ class WalkRecorder(
                 if (gps.source == "differential") {
                     walkGpsDifferential = true
                     heldDifferential = HeldGps(east, north, gps, clocks.monoUs)
+                    gpsPosePending = false
                 }
             }
         }
@@ -2703,6 +2707,7 @@ class WalkRecorder(
         lastSegmentId = null
         lastTrackingPose = null
         heldDifferential = null
+        gpsPosePending = false
         uwbRoundPeers = emptySet()
         uwbSighted.clear()
         uwbRoundDrop.clear()
@@ -2745,15 +2750,30 @@ class WalkRecorder(
         if (previous != null) lastSegmentId = previous
         currentSegmentId = generation
         if (generation != null) hadLiveSegment = true
-        if (generation != null && generation != previous) {
+        val opened = generation != null && generation != previous
+        if (opened) {
             val fromId = previous ?: lastSegmentId
             if (fromId != null && fromId != generation) writeSegmentBridge(fromId)
-            val held = heldDifferential
-            if (held != null) {
-                val ar = pose?.takeIf { it.tracking == "TRACKING" && it.generation == generation }
-                writeMeasuredFix(SEG_GPS, held.east, held.north, held.fix, ar, held.timeUs)
-            }
+            copyHeldGps(generation, pose, requirePose = false)
+        } else if (gpsPosePending && generation != null && generation == previous) {
+            copyHeldGps(generation, pose, requirePose = true)
         }
+    }
+
+    /**
+     * The held differential fix on this segment. A copy at segment open may have no pose yet.
+     * The first tracking pose of that same generation fills it and is not replaced by a later one.
+     */
+    private fun copyHeldGps(generation: Int, pose: ArFix?, requirePose: Boolean) {
+        val held = heldDifferential
+        if (held == null) {
+            gpsPosePending = false
+            return
+        }
+        val ar = pose?.takeIf { it.tracking == "TRACKING" && it.generation == generation }
+        if (requirePose && ar == null) return
+        writeMeasuredFix(SEG_GPS, held.east, held.north, held.fix, ar, held.timeUs)
+        gpsPosePending = ar == null
     }
 
     /** Relative offset and turn from the previous segment, stored on the segment that just opened. */

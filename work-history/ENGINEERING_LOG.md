@@ -1000,3 +1000,8 @@
 
 - Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a new ARCore segment receives the held code-differential GPS fix, and the scan field order follows the format doc.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - walk position records segment GPS pose
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a new segment copies the held code-differential GPS fix, and the first tracking pose of that generation fills the ARCore pose on that entry.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test
