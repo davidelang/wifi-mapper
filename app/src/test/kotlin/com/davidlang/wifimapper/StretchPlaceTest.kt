@@ -3236,7 +3236,7 @@ class StretchPlaceTest {
                     segmentId = 1,
                 ),
             )
-            val packed = DoubleArray(20) { Double.NaN }
+            val packed = DoubleArray(23) { Double.NaN }
             packed[0] = 3.0
             packed[1] = 4.0
             packed[3] = 1.0

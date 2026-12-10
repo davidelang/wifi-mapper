@@ -30,7 +30,7 @@ These are preference files, not walk lines:
 
 This section lists the layout of each file and record as settled on 2026-12-09.
 The sections after it describe what each field means.
-Where code at the time of writing differs from this section, this section is the layout.
+The sizes below are the bytes this build writes.
 
 ### Files
 
@@ -110,7 +110,7 @@ Entry `n` starts at payload offset `4 + 197 × n`.
 
 | Entry | Source | x, y, z | azimuth, elevation |
 | --- | --- | --- | --- |
-| 0 | GPS | latitude deg, longitude deg, altitude m | bearing deg true north |
+| 0 | GPS | m east of the level GPS origin, m north, altitude m | bearing deg true north |
 | 1 | compass | unknown (no position) | azimuth = phone-top magnetic heading minus ARCore phone-top yaw, rad |
 | 2 | RTT position | venue m | unknown |
 | 3 | phone-UWB position | venue m | azimuth and elevation deg, phone-relative, as reported |
@@ -123,7 +123,7 @@ Entry `n` starts at payload offset `4 + 197 × n`.
 ARCore is not an entry.
 Its pose is the frame the other entries are projected into.
 Entries 2 to 6 and 8 stay unknown until a calculation fills them.
-Values are stored as measured, not converted.
+The GPS entry's `x` and `y` are meters east and north of the level's GPS origin, the same numbers as `gps_east_m` and `gps_north_m`. `z` is altitude. `lat` and `lon` stay on the location block's `gps` object. Other entries store the values named above. Pose coordinates stay in that segment's ARCore frame.
 
 Layout of each 197-byte entry:
 
@@ -159,116 +159,34 @@ One location block is on every sample (`scan`), every anchor record (`mark`, whi
 It holds every location source as far as each is known, with accuracy for each.
 Android network and fused fixes are not in this block and are not stored.
 It does not hold GNSS satellite detail, UWB, BLE, or NAN; those are track data or sample data.
-Total size is 1678 bytes, in this order:
+The fields use the presence-bitmap encoding. A missing number is omitted. A stored 0 is a known zero. The block has no fixed byte count.
 
-| Offset | Bytes | Entry |
-| --- | --- | --- |
-| 0 | 205 | GPS fix, with the RTCM coordinate shift |
-| 205 | 66 | ARCore pose |
-| 271 | 66 | corrected pose (reserved) |
-| 337 | 70 | compass |
-| 407 | 54 | steps |
-| 461 | 9 | barometer |
-| 470 | 26 | trail summary |
-| 496 | 197 | RTT position (reserved) |
-| 693 | 197 | phone-UWB position (reserved) |
-| 890 | 197 | module-UWB position (reserved) |
-| 1087 | 197 | anchor / known-location position (reserved) |
-| 1284 | 197 | walk-or-step position (reserved) |
-| 1481 | 197 | composite position (reserved) |
+`gps` holds the measured fix: `lat` and `lon` in degrees, `accuracy_m` (the horizontal 68% radius, the source's own error estimate), `altitude_m`, `vertical_accuracy_m`, `speed_mps`, `speed_accuracy_mps`, `bearing_deg`, `bearing_accuracy_deg`, `time_ms`, `elapsed_realtime_ms`, `mock`, and `source`. `source` is `differential` on a code-differential fix and omitted on a platform fix. When that fix is code-differential and the shift from the uncorrected fix was measured, `gps` also holds `rtcm_shift_east_m`, `rtcm_shift_north_m`, and `rtcm_shift_up_m`. The coordinate shift is unknown when the fix is not a code-differential fix, and when a differential fix has no uncorrected position to measure the shift from. The same three fields are on the segment-start GPS entry.
 
-The six reserved position entries use the 197-byte segment entry layout above and stay unknown until calculated.
-Space is reserved for a second pose, the corrected pose, beside the raw ARCore pose. It is left unknown. This build does not calculate it. Recorded poses stay in the raw segment coordinates.
+`arcore` holds `tracking`, `tracking_failure`, `generation`, and `pose` (`tx`, `ty`, `tz`, `qx`, `qy`, `qz`, `qw`). The pose is the raw pose in the segment frame.
 
-GPS fix entry: 178 bytes of fix fields followed by the RTCM coordinate shift below, 205 bytes in all.
+`corrected_pose` is the second pose. The corrected pose is reserved beside the raw ARCore pose and left unknown. This build does not calculate it. Recorded poses stay in the raw segment coordinates.
 
-| Offset | Bytes | Field | Type | Meaning |
-| --- | --- | --- | --- | --- |
-| 0 | 9 | `lat` | f64 | deg |
-| 9 | 9 | `lon` | f64 | deg |
-| 18 | 9 | `accuracy_m` | f64 | horizontal 68% radius, m |
-| 27 | 9 | `altitude_m` | f64 | m |
-| 36 | 9 | `vertical_accuracy_m` | f64 | m |
-| 45 | 9 | `speed_mps` | f64 | m/s |
-| 54 | 9 | `speed_accuracy_mps` | f64 | m/s |
-| 63 | 9 | `bearing_deg` | f64 | deg, true north |
-| 72 | 9 | `bearing_accuracy_deg` | f64 | deg |
-| 81 | 9 | `time_ms` | i64 | fix UTC ms |
-| 90 | 9 | `elapsed_realtime_ms` | i64 | fix elapsed realtime, ms |
-| 99 | 2 | `mock` | u8 | bool |
-| 101 | 2 | `source` | u8 | 0 platform provider, 1 code differential |
-| 103 | 57 | `ar_pose` | pose | ARCore pose at the fix |
-| 160 | 9 | `ar_error_m` | f64 | backtrack error, m |
-| 169 | 9 | `rtcm_age_ms` | i64 | age of the RTCM correction used for a differential fix |
+`compass` holds `heading`, `accuracy_rad`, `generation`, `field_ut`, and `spread_rad`. It has no position.
+
+`steps` holds `raw`, `x`, `y`, `heading`, and `step_length_m`. `step_drift_m` is on the block beside the steps.
+
+`baro` is the pressure in hPa.
+
+The trail summary fields are `good_source`, `gps_updating`, `arcore_updating`, `steps_updating`, `gps_east_m`, and `gps_north_m`.
+The trail summary is this sample's east and north and which sources were updating. It does not list fixes from between samples. A walk-file GPS fix stores its coordinates, its error estimate, and, when the fix is code-differential, the coordinate shift. The track stores the satellites heard and the detailed correction data: the raw RTCM messages and the per-satellite corrections.
+
+`heading`, `heading_frame`, `heading_accuracy_rad`, `declination_deg`, `declination_lat`, `declination_lon`, `declination_alt_m`, `declination_time_ms`, `declination_source`, `declination_accuracy_m`, and `declination` are on this block. Their meaning is with the position line.
+
+`rtt_position`, `phone_uwb_position`, `module_uwb_position`, `anchor_position`, `walk_position`, and `composite_position` stay unknown until calculated. Each may hold `x`, `y`, `z`, `time_us`, `accuracy_m`, `ar_error_m`, `azimuth`, `azimuth_accuracy`, `elevation`, `elevation_accuracy`, and `ar_pose`.
 
 The RTCM correction used for a differential fix belongs with that fix, as part of its accuracy information.
-In the location block it is stored as the final correction, which is the coordinate shift, as listed below.
-The per-satellite correction data and the raw RTCM messages stay in the track file.
-
-RTCM correction stored with a GPS fix in the location block:
-
 The walk file stores the final correction, which is the coordinate shift the differential correction applies to the fix.
+The per-satellite correction data and the raw RTCM messages stay in the track file.
 The per-satellite correction data is stored in the track file, with the raw RTCM messages, as `rtcm` records and on the track `gps` record, the same way the walk file keeps a GPS position while the track keeps the full satellite data.
 The correction for a satellite is the base pseudorange minus the geometric range from the base to that satellite, minus the mean of those differences over the satellites (the base clock removed), in meters.
 The base antenna height, when the base provides it (RTCM 1006), is part of the raw RTCM data in the track file.
-The coordinate shift is unknown when the fix is not a code-differential fix.
 
-| Offset | Bytes | Field | Type | Meaning |
-| --- | --- | --- | --- | --- |
-| 178 | 9 | `rtcm_shift_east_m` | f64 | east shift of the fix from the differential correction, m |
-| 187 | 9 | `rtcm_shift_north_m` | f64 | north shift, m |
-| 196 | 9 | `rtcm_shift_up_m` | f64 | height (up) shift, m |
-
-ARCore entry, 66 bytes:
-
-| Offset | Bytes | Field | Type | Meaning |
-| --- | --- | --- | --- | --- |
-| 0 | 2 | `tracking` | u8 | 0 tracking, 1 paused, 2 stopped |
-| 2 | 2 | `tracking_failure` | u8 | platform failure reason code |
-| 4 | 5 | `generation` | i32 | segment id |
-| 9 | 57 | `pose` | pose | raw pose, segment frame |
-
-Corrected pose entry, 66 bytes: `pose` (57) at 0, `accuracy_m` f64 (9) at 57.
-
-Compass entry, 70 bytes:
-
-| Offset | Bytes | Field | Type | Meaning |
-| --- | --- | --- | --- | --- |
-| 0 | 9 | `heading` | f64 | phone-top magnetic heading minus ARCore phone-top yaw, rad |
-| 9 | 9 | `accuracy_rad` | f64 | rad |
-| 18 | 5 | `generation` | i32 | ARCore generation |
-| 23 | 9 | `field_ut` | f64 | µT |
-| 32 | 9 | `spread_rad` | f64 | heading spread, rad |
-| 41 | 9 | `magnetic_heading` | f64 | phone-top magnetic heading, rad clockwise from magnetic north |
-| 50 | 9 | `magnetic_heading_accuracy_rad` | f64 | rad |
-| 59 | 9 | `declination_deg` | f64 | deg |
-| 68 | 2 | `declination_source` | u8 | 0 gps, 1 network, 2 last_known, 3 venue |
-
-Steps entry, 54 bytes:
-
-| Offset | Bytes | Field | Type | Meaning |
-| --- | --- | --- | --- | --- |
-| 0 | 9 | `raw` | i64 | step counter |
-| 9 | 9 | `x` | f64 | m east, relative |
-| 18 | 9 | `y` | f64 | m north, relative |
-| 27 | 9 | `heading` | f64 | magnetic rad |
-| 36 | 9 | `step_length_m` | f64 | m |
-| 45 | 9 | `step_drift_m` | f64 | step distance since the last good camera or GPS position, m |
-
-Barometer entry, 9 bytes: `pressure_hpa` f64.
-
-Trail summary, 26 bytes:
-
-| Offset | Bytes | Field | Type | Meaning |
-| --- | --- | --- | --- | --- |
-| 0 | 2 | `good_source` | u8 | 0 arcore, 1 steps, 2 gps |
-| 2 | 2 | `gps_updating` | u8 | bool |
-| 4 | 2 | `arcore_updating` | u8 | bool |
-| 6 | 2 | `steps_updating` | u8 | bool |
-| 8 | 9 | `gps_east_m` | f64 | m east of the level's GPS origin |
-| 17 | 9 | `gps_north_m` | f64 | m north of the level's GPS origin |
-
-The trail summary is this sample's east and north and which sources were updating. It does not list fixes from between samples. A walk-file GPS fix stores its coordinates, its error estimate, and, when the fix is code-differential, the coordinate shift. The track stores the satellites heard and the detailed correction data: the raw RTCM messages and the per-satellite corrections.
 The walk file has no stop record and no stop field.
 Pose data is in the segment's ARCore frame.
 GPS is real-world.
@@ -285,7 +203,7 @@ In order:
 
 1. Record header fields: `v`, `seq`, `device`, `run`, `level`, `utc_ms`, `mono_us`, `gps_utc_offset_s`, `level_prompt`, `segment_id`.
 2. Sample fields: `how`, `duration_us`, `dropped`, `requested_us`, `cached`, `results_updated`, `ranging`, `compass_heading_rad`, `compass_uncertainty_rad`, and the `association` object.
-3. Location block, 1678 bytes, shared by everything in the sample.
+3. Location block, the fields under Location block, shared by everything in the sample.
 4. BSSID sections: `u32le` count, then one section per heard BSSID.
 5. Rest of the sample: `u32le` count, then one entry per item tied to no BSSID.
 6. Error text, only on a failed scan or failed ranging try, after everything else.
@@ -530,11 +448,11 @@ Used inside a BSSID section, stored in its range blank. Keys: `status`, `distanc
 
 ## Location block
 
-The location block is on a `scan`, a `mark` (twice, with `pos_start`), and an `association`. Its byte layout is under Location block in Record layouts. On a JSONL line it is written as `gps`, `arcore`, `corrected_pose`, `compass`, `steps`, `baro`, the trail summary keys `good_source`, `gps_updating`, `arcore_updating`, `steps_updating`, `gps_east_m`, and `gps_north_m`, and the reserved `rtt_position`, `phone_uwb_position`, `module_uwb_position`, `anchor_position`, `walk_position`, and `composite_position`. An unknown entry is omitted on that line. It has no `gnss`, `uwb`, `ble`, or `nan`. A `scan` or `mark` whose block has no `good_source` stores `unplaced` true and is not drawn. No guessed point is written.
+The location block is on a `scan`, a `mark` (twice, with `pos_start`), and an `association`. Its fields are under Location block in Record layouts. On a JSONL line it is written as `gps`, `arcore`, `corrected_pose`, `compass`, `steps`, `baro`, the trail summary keys `good_source`, `gps_updating`, `arcore_updating`, `steps_updating`, `gps_east_m`, and `gps_north_m`, and the reserved `rtt_position`, `phone_uwb_position`, `module_uwb_position`, `anchor_position`, `walk_position`, and `composite_position`. An unknown entry is omitted on that line. It has no `gnss`, `uwb`, `ble`, or `nan`. A `scan` or `mark` whose block has no `good_source` stores `unplaced` true and is not drawn. No guessed point is written.
 
 The GPS provider fix is the `gps` entry. It is stored as measured.
 
-A fix (`gps`) has `lat`, `lon`, `accuracy_m`, `altitude_m`, `speed_mps`, `bearing_deg`, `bearing_frame`, `time_ms`, `vertical_accuracy_m`, `speed_accuracy_mps`, `bearing_accuracy_deg`, `mock`, and `elapsed_realtime_ms`. `accuracy_m` is the horizontal 68% radius. `vertical_accuracy_m` is the height radius. It is recorded and is not the GPS grade. `bearing_frame` is `true_north` when `bearing_deg` is present. An old fix without `bearing_frame` still parses. `elapsed_realtime_ms` is `Location.getElapsedRealtimeNanos` divided by 1,000,000. A missing elapsed key is an old fix: the solver uses the nearest pose by `utc_ms` and does not interpolate. A code-differential fix also has `source` `differential`. The live fix is code differential.
+A fix (`gps`) has `lat`, `lon`, `accuracy_m`, `altitude_m`, `speed_mps`, `bearing_deg`, `bearing_frame`, `time_ms`, `vertical_accuracy_m`, `speed_accuracy_mps`, `bearing_accuracy_deg`, `mock`, and `elapsed_realtime_ms`. `accuracy_m` is the horizontal 68% radius. `vertical_accuracy_m` is the height radius. It is recorded and is not the GPS grade. `bearing_frame` is `true_north` when `bearing_deg` is present. An old fix without `bearing_frame` still parses. `elapsed_realtime_ms` is `Location.getElapsedRealtimeNanos` divided by 1,000,000. A missing elapsed key is an old fix: the solver uses the nearest pose by `utc_ms` and does not interpolate. A code-differential fix also has `source` `differential`, and, when the shift from the uncorrected fix was measured, `rtcm_shift_east_m`, `rtcm_shift_north_m`, and `rtcm_shift_up_m`. The coordinate shift is unknown on any other fix. The live fix is code differential.
 
 `gnss` is a track record, not part of the location block. It has `time_nanos`, `full_bias_nanos`, `bias_nanos`, and one array per constellation present: `gps`, `glonass`, `galileo`, `beidou`, `qzss`, `sbas`, and `irnss`. Each satellite has `svid`, `signal_dbhz`, `pseudorange_m`, `pseudorange_rate_mps`, `received_sv_time_ns`, `received_sv_time_uncertainty_ns`, `state`, `time_offset_ns`, and `used`. When the measurement reports them, the satellite also has `adr_m`, `adr_uncertainty_m`, and `carrier_hz`.
 

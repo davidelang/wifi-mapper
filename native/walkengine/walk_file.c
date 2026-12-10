@@ -940,7 +940,10 @@ static int emit_segment(Buf *bags, const uint8_t *frame, int frame_len, int *cou
             }
         }
         if ((ent[152] && val_put(row, "field_ut", seg_f64(seg_f64_at(ent + 153))) != 0) ||
-            (ent[161] && val_put(row, "heading_spread", seg_f64(seg_f64_at(ent + 162))) != 0)) {
+            (ent[161] && val_put(row, "heading_spread", seg_f64(seg_f64_at(ent + 162))) != 0) ||
+            (ent[170] && val_put(row, "rtcm_shift_east_m", seg_f64(seg_f64_at(ent + 171))) != 0) ||
+            (ent[179] && val_put(row, "rtcm_shift_north_m", seg_f64(seg_f64_at(ent + 180))) != 0) ||
+            (ent[188] && val_put(row, "rtcm_shift_up_m", seg_f64(seg_f64_at(ent + 189))) != 0)) {
             val_free(row);
             val_free(map);
             val_free(list);
@@ -1085,6 +1088,9 @@ static void pack_entry(uint8_t *ent, const double *f) {
     at = put_flag_i32(ent, at, f[17]);
     at = put_flag_f64(ent, at, f[18]);
     at = put_flag_f64(ent, at, f[19]);
+    at = put_flag_f64(ent, at, f[20]);
+    at = put_flag_f64(ent, at, f[21]);
+    at = put_flag_f64(ent, at, f[22]);
     (void)at;
 }
 

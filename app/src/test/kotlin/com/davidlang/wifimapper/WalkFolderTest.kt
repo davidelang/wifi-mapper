@@ -392,7 +392,7 @@ class WalkFolderTest {
                     segmentId = 1,
                 ),
             )
-            val entry = DoubleArray(20) { Double.NaN }
+            val entry = DoubleArray(23) { Double.NaN }
             entry[0] = 3.0
             entry[1] = 4.0
             entry[3] = 1.0

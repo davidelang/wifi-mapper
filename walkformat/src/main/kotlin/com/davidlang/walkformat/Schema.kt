@@ -63,6 +63,9 @@ private val FIX = listOf(
     f("mock", "u8", "bool"),
     f("source", "bytes", "text"),
     f("elapsed_realtime_ms", "bytes", "i64"),
+    f("rtcm_shift_east_m", "f64", "m"),
+    f("rtcm_shift_north_m", "f64", "m"),
+    f("rtcm_shift_up_m", "f64", "m"),
 )
 
 private val SAT = listOf(

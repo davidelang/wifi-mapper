@@ -985,3 +985,8 @@
 
 - Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: NAN sightings move into the rest of the sample, Android network and fused fixes are not stored, and the format doc states the reserved corrected pose and the differential-correction split.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test
+
+## 2026-12-09 - walk position records review fix
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a code-differential GPS fix stores its coordinate shift on the segment entry and the gps object, and the format doc describes the 1777-byte segment block and the presence-encoded location fields this build writes.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test

@@ -261,6 +261,9 @@ data class Fix(
     val mock: Boolean? = null,
     val source: String? = null,
     val elapsedRealtimeMs: Long? = null,
+    val rtcmShiftEastM: Double? = null,
+    val rtcmShiftNorthM: Double? = null,
+    val rtcmShiftUpM: Double? = null,
 ) {
     companion object
 }
@@ -629,6 +632,9 @@ data class SegmentEntry(
     val generation: Int? = null,
     val fieldUt: Double? = null,
     val headingSpread: Double? = null,
+    val rtcmShiftEastM: Double? = null,
+    val rtcmShiftNorthM: Double? = null,
+    val rtcmShiftUpM: Double? = null,
 ) {
     fun hasPosition(): Boolean = x != null || y != null || z != null
 }
@@ -898,6 +904,9 @@ data class RecordedLine(
                 e.putValue("generation", entry.generation)
                 e.putValue("field_ut", entry.fieldUt)
                 e.putValue("heading_spread", entry.headingSpread)
+                e.putValue("rtcm_shift_east_m", entry.rtcmShiftEastM)
+                e.putValue("rtcm_shift_north_m", entry.rtcmShiftNorthM)
+                e.putValue("rtcm_shift_up_m", entry.rtcmShiftUpM)
                 rows.put(e)
             }
             o.put("entries", rows)
@@ -1058,6 +1067,9 @@ data class RecordedLine(
                             generation = e.optIntOrNull("generation"),
                             fieldUt = e.optDoubleOrNull("field_ut"),
                             headingSpread = e.optDoubleOrNull("heading_spread"),
+                            rtcmShiftEastM = e.optDoubleOrNull("rtcm_shift_east_m"),
+                            rtcmShiftNorthM = e.optDoubleOrNull("rtcm_shift_north_m"),
+                            rtcmShiftUpM = e.optDoubleOrNull("rtcm_shift_up_m"),
                         )
                     }
                 } else {
@@ -1513,6 +1525,9 @@ private fun Fix.toJson(): JSONObject {
     if (mock != null) o.put("mock", mock)
     o.putValue("source", source)
     o.putValue("elapsed_realtime_ms", elapsedRealtimeMs)
+    o.putValue("rtcm_shift_east_m", rtcmShiftEastM)
+    o.putValue("rtcm_shift_north_m", rtcmShiftNorthM)
+    o.putValue("rtcm_shift_up_m", rtcmShiftUpM)
     return o
 }
 
@@ -1530,6 +1545,9 @@ private fun Fix.Companion.parse(o: JSONObject) = Fix(
     mock = o.optBoolOrNull("mock"),
     source = o.optStringOrNull("source"),
     elapsedRealtimeMs = o.optLongOrNull("elapsed_realtime_ms"),
+    rtcmShiftEastM = o.optDoubleOrNull("rtcm_shift_east_m"),
+    rtcmShiftNorthM = o.optDoubleOrNull("rtcm_shift_north_m"),
+    rtcmShiftUpM = o.optDoubleOrNull("rtcm_shift_up_m"),
 )
 
 private fun GnssFix.toJson(): JSONObject {

@@ -997,9 +997,71 @@ class WalkCodecTest {
     }
 
     @Test
+    fun differentialGpsFixStoresTheCoordinateShift() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            val pose = LocationSnapshot(
+                gpsEastM = 10.0,
+                gpsNorthM = 20.0,
+                arcore = ArFix("TRACKING", 1, ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)),
+            )
+            h.recorder.addDifferential(
+                clocks(),
+                Fix(
+                    lat = 37.0,
+                    lon = -122.0,
+                    accuracyM = 1.25,
+                    altitudeM = 12.0,
+                    source = "differential",
+                    rtcmShiftEastM = 1.5,
+                    rtcmShiftNorthM = -2.5,
+                    rtcmShiftUpM = 0.25,
+                ),
+                pose,
+            )
+            val rows = h.recorder.recordedLines()
+            val stored = rows.last { it.type == "gps" }.location!!.gps!!
+            assertEquals(37.0, stored.lat, 0.0)
+            assertEquals(-122.0, stored.lon, 0.0)
+            assertEquals(1.25, stored.accuracyM!!, 0.0)
+            assertEquals(1.5, stored.rtcmShiftEastM!!, 0.0)
+            assertEquals(-2.5, stored.rtcmShiftNorthM!!, 0.0)
+            assertEquals(0.25, stored.rtcmShiftUpM!!, 0.0)
+            val segment = rows.last { it.type == "segment" }
+            assertEquals(1777, segment.blockBytes)
+            val entry = segment.segmentEntries!![0]
+            assertEquals(10.0, entry.x!!, 0.0)
+            assertEquals(20.0, entry.y!!, 0.0)
+            assertEquals(12.0, entry.z!!, 0.0)
+            assertEquals(1.25, entry.accuracy!!, 0.0)
+            assertEquals(1.5, entry.rtcmShiftEastM!!, 0.0)
+            assertEquals(-2.5, entry.rtcmShiftNorthM!!, 0.0)
+            assertEquals(0.25, entry.rtcmShiftUpM!!, 0.0)
+            assertTrue(segment.segmentEntries!!.drop(1).all {
+                it.rtcmShiftEastM == null && it.rtcmShiftNorthM == null && it.rtcmShiftUpM == null
+            })
+            h.recorder.addGpsFix(
+                clocks(),
+                pose.copy(gps = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0), gpsEastM = 11.0, gpsNorthM = 21.0),
+            )
+            val after = h.recorder.recordedLines().last { it.type == "segment" }.segmentEntries!![0]
+            assertEquals(11.0, after.x!!, 0.0)
+            assertEquals(21.0, after.y!!, 0.0)
+            assertNull(after.rtcmShiftEastM)
+            assertNull(after.rtcmShiftNorthM)
+            assertNull(after.rtcmShiftUpM)
+            h.recorder.close()
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rangeBlankAndSegmentBlockKeepTheirFixedSizes() {
         assertEquals(111, com.davidlang.walkformat.Engine.rangeBlankBytes())
-        assertEquals(1534, com.davidlang.walkformat.Engine.segmentBytes())
+        assertEquals(1777, com.davidlang.walkformat.Engine.segmentBytes())
         val h = harness()
         try {
             val level = h.recorder.createLevel(null)
@@ -2511,6 +2573,8 @@ class WalkCodecTest {
         assertTrue(doc.contains("NETWORK_PROVIDER"))
         assertFalse(doc.contains("Not decided"))
         assertFalse(doc.contains("not decided"))
+        assertTrue(doc.contains("1777"))
+        assertFalse(doc.contains("1678"))
         assertTrue(doc.contains("The corrected pose is reserved beside the raw ARCore pose and left unknown."))
         assertTrue(doc.contains("This build does not calculate it."))
         assertTrue(doc.contains("The trail summary is this sample's east and north and which sources were updating."))

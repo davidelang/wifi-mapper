@@ -19,14 +19,15 @@ enum {
  * Two presence bytes keep a missing distance standard deviation and a missing responder altitude absent.
  * A segment entry is fixed size. Each number has a known flag. A clear flag is unknown and is not stored as 0.
  * Nine entries: GPS, compass, RTT, phone UWB, module UWB, anchor, walk-or-step, bridge, composite.
- * Android network and fused fixes are not entries. The composite entry stays unknown. */
+ * Android network and fused fixes are not entries. The composite entry stays unknown.
+ * The last three flagged doubles are the RTCM coordinate shift, known only on a code-differential GPS entry. */
 enum {
     RANGE_BLANK_BYTES = 111,
     SEGMENT_CODE = 31,
     SEGMENT_ENTRIES = 9,
-    SEGMENT_ENTRY_BYTES = 170,
-    SEGMENT_BYTES = 4 + 9 * 170,
-    SEG_PACKED = 20
+    SEGMENT_ENTRY_BYTES = 197,
+    SEGMENT_BYTES = 4 + 9 * 197,
+    SEG_PACKED = 23
 };
 
 typedef struct Walk Walk;

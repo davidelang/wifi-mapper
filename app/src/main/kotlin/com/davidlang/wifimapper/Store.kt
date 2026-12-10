@@ -2770,6 +2770,9 @@ class WalkRecorder(
                 azimuthAccuracy = fix.bearingAccuracyDeg?.takeIf { it.isFinite() },
                 timeUs = timeUs,
                 ar = ar?.takeIf { it.tracking == "TRACKING" },
+                rtcmShiftEastM = if (fix.source == "differential") fix.rtcmShiftEastM else null,
+                rtcmShiftNorthM = if (fix.source == "differential") fix.rtcmShiftNorthM else null,
+                rtcmShiftUpM = if (fix.source == "differential") fix.rtcmShiftUpM else null,
             ),
         )
     }
@@ -2926,9 +2929,12 @@ private fun segPack(
     generation: Int? = null,
     fieldUt: Double? = null,
     spread: Double? = null,
+    rtcmShiftEastM: Double? = null,
+    rtcmShiftNorthM: Double? = null,
+    rtcmShiftUpM: Double? = null,
 ): DoubleArray {
     fun known(v: Double?) = v != null && v.isFinite()
-    val out = DoubleArray(20) { Double.NaN }
+    val out = DoubleArray(23) { Double.NaN }
     if (known(x)) out[0] = x!!
     if (known(y)) out[1] = y!!
     if (known(z)) out[2] = z!!
@@ -2952,6 +2958,9 @@ private fun segPack(
     if (generation != null) out[17] = generation.toDouble()
     if (known(fieldUt)) out[18] = fieldUt!!
     if (known(spread)) out[19] = spread!!
+    if (known(rtcmShiftEastM)) out[20] = rtcmShiftEastM!!
+    if (known(rtcmShiftNorthM)) out[21] = rtcmShiftNorthM!!
+    if (known(rtcmShiftUpM)) out[22] = rtcmShiftUpM!!
     return out
 }
 
