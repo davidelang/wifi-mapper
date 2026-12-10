@@ -236,6 +236,20 @@ private val HEADING_SAMPLE = listOf(
     SEGMENT_ID,
 )
 
+private val RESERVED_POS = listOf(
+    f("x", "f64", "m"),
+    f("y", "f64", "m"),
+    f("z", "f64", "m"),
+    f("time_us", "bytes", "i64"),
+    f("accuracy_m", "f64", "m"),
+    f("ar_error_m", "f64", "m"),
+    f("azimuth", "f64", "rad"),
+    f("azimuth_accuracy", "f64", "rad"),
+    f("elevation", "f64", "rad"),
+    f("elevation_accuracy", "f64", "rad"),
+    obj("ar_pose", POSE),
+)
+
 private val LOC = listOf(
     f("gps_updating", "u8", "bool"),
     f("arcore_updating", "u8", "bool"),
@@ -245,6 +259,17 @@ private val LOC = listOf(
     obj("fused", FIX),
     obj("gnss", GNSS),
     obj("arcore", AR),
+    obj("corrected_pose", POSE),
+    obj(
+        "compass",
+        listOf(
+            f("heading", "f64", "rad"),
+            f("accuracy_rad", "f64", "rad"),
+            f("generation", "i32", "count"),
+            f("field_ut", "f64", "ut"),
+            f("spread_rad", "f64", "rad"),
+        ),
+    ),
     obj("steps", STEPS),
     f("baro", "f64", "hpa"),
     listObj("uwb", UWB),
@@ -267,6 +292,12 @@ private val LOC = listOf(
     f("gps_north_m", "f64", "m"),
     f("anchor_error_m", "f64", "m"),
     f("ar_backtrack_m", "f64", "m"),
+    obj("rtt_position", RESERVED_POS),
+    obj("phone_uwb_position", RESERVED_POS),
+    obj("module_uwb_position", RESERVED_POS),
+    obj("anchor_position", RESERVED_POS),
+    obj("walk_position", RESERVED_POS),
+    obj("composite_position", RESERVED_POS),
 )
 
 private val ADDR = listOf(
@@ -621,8 +652,9 @@ private fun scanStoredField(name: ScanStoredName): Field = when (name) {
     ScanStoredName.dropped -> f(name.name, "i32", "count")
 }
 
-private val STRAY = listOf(
-    f("source", "bytes", "text"),
+private val REST = listOf(
+    f("kind", "bytes", "text"),
+    f("name", "bytes", "text"),
     f("distance_m", "f64", "m"),
     f("accuracy_m", "f64", "m"),
     f("azimuth_deg", "f64", "deg"),
@@ -635,7 +667,29 @@ private val STRAY = listOf(
     f("orient_qz", "f64", "count"),
     f("orient_qw", "f64", "count"),
     f("orient_frame", "bytes", "text"),
-    f("hello", "bytes", "hex"),
+    f("rssi", "i32", "dbm"),
+    f("adv", "bytes", "hex"),
+    f("mono_us", "bytes", "i64"),
+    f("tx_power", "i32", "dbm"),
+    obj("placement", BLE_PLACE),
+    f("is_connectable", "u8", "bool"),
+    f("primary_phy", "i32", "count"),
+    f("secondary_phy", "i32", "count"),
+    f("advertising_sid", "i32", "count"),
+    f("scan_tx_power", "i32", "dbm"),
+    f("periodic_advertising_interval", "i32", "count"),
+    f("data_status", "i32", "count"),
+    f("during_pause", "u8", "bool"),
+)
+
+private val LLDP_FIELDS = listOf(
+    f("mark_bssid", "bytes", "text"),
+    f("lldp_chassis", "bytes", "text"),
+    f("lldp_port", "bytes", "text"),
+    f("lldp_system", "bytes", "text"),
+    f("lldp_iface", "bytes", "text"),
+    f("lldp_src", "bytes", "text"),
+    f("lldp_ssid", "bytes", "text"),
 )
 
 private val SCAN = ScanStoredName.entries.map { scanStoredField(it) } + listOf(
@@ -648,16 +702,16 @@ private val SCAN = ScanStoredName.entries.map { scanStoredField(it) } + listOf(
     f("yaw_rad", "f64", "rad"),
     f("compass_heading_rad", "f64", "rad"),
     f("compass_uncertainty_rad", "f64", "rad"),
+    f("compass_generation", "i32", "count"),
+    f("compass_field_ut", "f64", "ut"),
+    f("compass_spread_rad", "f64", "rad"),
     f("scan_seq", "i32", "count"),
-    f("stop_n", "i32", "count"),
-    f("stop_n_eff", "f64", "count"),
-    f("stop_rho", "f64", "count"),
-    f("stop_source", "bytes", "text"),
-    f("stop_span_s", "f64", "s"),
     f("ranging", "u8", "bool"),
+    f("error", "bytes", "text"),
 ) + LOC + listOf(
     listObj("bssids", BSSID),
-    listObj("stray", STRAY),
+    listObj("rest", REST),
+    SEGMENT_ID,
 )
 
 private val ATTEMPT = listOf(
@@ -697,7 +751,7 @@ private val MARK = listOf(
     f("unplaced", "u8", "bool"),
     listObj("candidates", CANDIDATE),
     obj("pos_start", LOC),
-) + LOC
+) + LOC + listOf(SEGMENT_ID)
 
 private val LLDP = listOf(
     f("mark_bssid", "bytes", "text"),
@@ -729,75 +783,29 @@ object Schema {
 sealed class WalkKind(val wire: String, val code: Int) {
     data object Run : WalkKind("run", 1)
     data object Level : WalkKind("level", 2)
-    data object NorthAlignment : WalkKind("north_align", 3)
-    data object Rtcm : WalkKind("rtcm", 4)
     data object Scan : WalkKind("scan", 5)
-    data object ScanAttempt : WalkKind("scan_attempt", 6)
     data object Association : WalkKind("association", 7)
     data object UwbState : WalkKind("uwb_state", 8)
     data object Mark : WalkKind("mark", 9)
-    data object Lldp : WalkKind("lldp", 10)
-    data object Ble : WalkKind("ble", 11)
     data object BleState : WalkKind("ble_state", 12)
-    data object Placement : WalkKind("placement", 13)
-    data object PlacementSave : WalkKind("placement_save", 14)
-    data object PlacementError : WalkKind("placement_error", 15)
-    data object RttAttempt : WalkKind("rtt_attempt", 16)
-    data object Position : WalkKind("position", 17)
-    data object Gps : WalkKind("gps", 18)
-    data object Uwb : WalkKind("uwb", 19)
 
     fun schemaFields(): List<Field> = when (this) {
         Run -> ID + RUN_BODY + RUN_RADIO + RUN_FILE
         Level -> ID + LEVEL
-        NorthAlignment -> ID + NORTH_ALIGN
-        Rtcm -> ID + RTCM
         Scan -> ID + SCAN
-        ScanAttempt -> ID + ATTEMPT
-        Association -> ID + listOf(obj("association", ASSOC))
+        Association -> ID + listOf(obj("association", ASSOC)) + LLDP_FIELDS + LOC + listOf(SEGMENT_ID)
         UwbState -> ID + listOf(f("uwb_ranging", "u8", "bool"))
         Mark -> ID + MARK
-        Lldp -> ID + LLDP
-        Ble -> ID + BLE_LINE
         BleState -> ID + listOf(f("reason", "bytes", "text"), f("error", "i32", "count"))
-        Placement -> ID + PLACE
-        PlacementSave -> ID + SAVE
-        PlacementError -> ID + listOf(f("error_class", "bytes", "text"), f("error", "bytes", "text"))
-        RttAttempt -> ID + RTT_ATTEMPT
-        Position -> ID + LOC + POSE_TAIL
-        Gps -> ID + LOC + listOf(SEGMENT_ID)
-        Uwb -> ID + UWB + listOf(SEGMENT_ID)
     }
 }
 
 fun walkKinds(): List<WalkKind> = listOf(
-    WalkKind.Run, WalkKind.Level, WalkKind.NorthAlignment, WalkKind.Rtcm, WalkKind.Scan, WalkKind.ScanAttempt,
-    WalkKind.Association, WalkKind.UwbState, WalkKind.Mark, WalkKind.Lldp, WalkKind.Ble, WalkKind.BleState,
-    WalkKind.Placement, WalkKind.PlacementSave, WalkKind.PlacementError, WalkKind.RttAttempt,
-    WalkKind.Position, WalkKind.Gps, WalkKind.Uwb,
+    WalkKind.Run, WalkKind.Level, WalkKind.Scan, WalkKind.Association, WalkKind.UwbState, WalkKind.Mark,
+    WalkKind.BleState,
 )
 
-fun encodeWalkKind(kind: WalkKind): List<Field> = when (kind) {
-    WalkKind.Run -> kind.schemaFields()
-    WalkKind.Level -> kind.schemaFields()
-    WalkKind.NorthAlignment -> kind.schemaFields()
-    WalkKind.Rtcm -> kind.schemaFields()
-    WalkKind.Scan -> kind.schemaFields()
-    WalkKind.ScanAttempt -> kind.schemaFields()
-    WalkKind.Association -> kind.schemaFields()
-    WalkKind.UwbState -> kind.schemaFields()
-    WalkKind.Mark -> kind.schemaFields()
-    WalkKind.Lldp -> kind.schemaFields()
-    WalkKind.Ble -> kind.schemaFields()
-    WalkKind.BleState -> kind.schemaFields()
-    WalkKind.Placement -> kind.schemaFields()
-    WalkKind.PlacementSave -> kind.schemaFields()
-    WalkKind.PlacementError -> kind.schemaFields()
-    WalkKind.RttAttempt -> kind.schemaFields()
-    WalkKind.Position -> kind.schemaFields()
-    WalkKind.Gps -> kind.schemaFields()
-    WalkKind.Uwb -> kind.schemaFields()
-}
+fun encodeWalkKind(kind: WalkKind): List<Field> = kind.schemaFields()
 
 sealed class TrackKind(val wire: String, val code: Int) {
     data object Position : TrackKind("position", 1)
@@ -808,34 +816,27 @@ sealed class TrackKind(val wire: String, val code: Int) {
     data object UwbModule : TrackKind("uwb_module", 7)
     data object Breadcrumb : TrackKind("breadcrumb", 6)
     data object Heading : TrackKind("heading", 8)
+    data object Rtcm : TrackKind("rtcm", 9)
 
     fun schemaFields(): List<Field> = when (this) {
         Position -> ID + LOC + POSE_TAIL
-        Gps -> ID + LOC + listOf(SEGMENT_ID)
+        Gps -> ID + LOC + listOf(SEGMENT_ID) + RTCM
         Gnss -> ID + listOf(obj("gnss", GNSS))
         Uwb -> ID + UWB + listOf(SEGMENT_ID)
         UwbRange -> ID + MODULE_RANGE + listOf(SEGMENT_ID)
         UwbModule -> ID + MODULE_NOTE
         Breadcrumb -> ID + BREADCRUMB_BODY
         Heading -> ID + HEADING_SAMPLE
+        Rtcm -> ID + RTCM
     }
 }
 
 fun trackKinds(): List<TrackKind> = listOf(
     TrackKind.Position, TrackKind.Gps, TrackKind.Gnss, TrackKind.Uwb, TrackKind.UwbRange, TrackKind.UwbModule,
-    TrackKind.Breadcrumb, TrackKind.Heading,
+    TrackKind.Breadcrumb, TrackKind.Heading, TrackKind.Rtcm,
 )
 
-fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
-    TrackKind.Position -> kind.schemaFields()
-    TrackKind.Gps -> kind.schemaFields()
-    TrackKind.Gnss -> kind.schemaFields()
-    TrackKind.Uwb -> kind.schemaFields()
-    TrackKind.UwbRange -> kind.schemaFields()
-    TrackKind.UwbModule -> kind.schemaFields()
-    TrackKind.Breadcrumb -> kind.schemaFields()
-    TrackKind.Heading -> kind.schemaFields()
-}
+fun encodeTrackKind(kind: TrackKind): List<Field> = kind.schemaFields()
 
 @Suppress("UNUSED_PARAMETER")
 fun header(pageSize: Int, records: List<RecordDef>): Header {
@@ -865,8 +866,8 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n")
     body.append("rtt on the bssid is inside the range blank when ranging is set\n")
     body.append("range_blank 111 bytes on each bssid when the scan ranging flag is set; status 0 is blank, 1 stores a distance including zero, 2 was attempted with no distance; presence bytes keep a missing distance standard deviation and a missing responder altitude absent\n")
-    body.append("stray variable list after the bssids; a phone entry holds the hello hash and an ebyte entry holds a range only\n")
-    body.append("segment_block type 31, u32le segment id then 7 fixed entries, updated in place\n")
+    body.append("rest variable list after the bssids; a phone entry names the hello hash, a module entry names the module, and ble and nan sit here when they belong to no heard bssid\n")
+    body.append("segment_block type 31, u32le segment id then 11 fixed entries, updated in place; a clear known-flag is unknown and is not stored as 0\n")
     body.append("bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n")
     for (rec in records) {
         body.append("record ").append(rec.name).append(' ').append(rec.code)
@@ -940,7 +941,7 @@ fun parseHeader(text: String): Header {
             "byte_order", "length_counts", "checksum", "end_offset", "end_slots",
             "compact", "bytes", "list", "unknown_record", "bssid", "ssid", "rssi",
             "channel", "band", "width", "escape", "capabilities", "ies", "rtt", "bssid_tail",
-            "reserved_slot", "range_blank", "stray", "segment_block",
+            "reserved_slot", "range_blank", "rest", "segment_block",
             -> Unit
             "record" -> {
                 val name = tokens[1]

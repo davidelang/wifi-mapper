@@ -476,6 +476,23 @@ static Line line_from_val(const Val *m, const char *type_override) {
         line.north_align.field = getd(m, "field_ut");
         line.north_align.spread = getd(m, "field_spread_rad");
     }
+    if (line.type == "segment") {
+        const Val *entries = getm(m, "entries");
+        if (entries != NULL && entries->tag == BAG_LIST && entries->nkids > 3 && entries->kids[3] != NULL &&
+            entries->kids[3]->tag == BAG_MAP) {
+            const Val *compass = entries->kids[3];
+            D heading = getd(compass, "azimuth");
+            D gen = getd(compass, "generation");
+            if (heading.ok && gen.ok) {
+                line.north_align.ok = true;
+                line.north_align.generation = (int)gen.v;
+                line.north_align.heading = heading;
+                line.north_align.accuracy = getd(compass, "azimuth_accuracy");
+                line.north_align.field = getd(compass, "field_ut");
+                line.north_align.spread = getd(compass, "heading_spread");
+            }
+        }
+    }
     if (line.type == "scan" || line.type == "scan_fill") {
         line.compass_heading = getd(m, "compass_heading_rad");
         line.compass_uncertainty = getd(m, "compass_uncertainty_rad");
@@ -676,16 +693,15 @@ static vector<int> uniq_sorted(vector<int> xs) {
     return xs;
 }
 
-static D declination_deg(const vector<Line> &lines, const Ref &key) {
-    for (const Line &line : lines) {
-        if (line.level != key.level || source_run(line) != key.run) continue;
-        if (!line.declination.ok || !is_finite(line.declination.v)) continue;
-        return line.declination;
-    }
-    return D::no();
+static bool compass_line_for(const Line &line, const Ref &key, int gen) {
+    if (!line.north_align.ok || line.north_align.generation != gen) return false;
+    if (line.type != "segment" && line.type != "north_align") return false;
+    if (!line.run.empty() && source_run(line) != key.run) return false;
+    if (!line.level.empty() && line.level != key.level) return false;
+    return true;
 }
 
-/** The stored north-alignment offset, used as the yaw. A finite declination, degrees east, is added. */
+/** The compass offset on this segment: phone-top magnetic heading minus the ARCore phone-top yaw. Declination is not added. */
 static D compass_yaw(const vector<Line> &lines, const Ref &key) {
     if (key.frame == "steps" || key.frame == "gps") return D::yes(0);
     if (key.frame.rfind("ar:", 0) != 0) return D::no();
@@ -696,13 +712,7 @@ static D compass_yaw(const vector<Line> &lines, const Ref &key) {
         return D::no();
     }
     for (const Line &line : lines) {
-        if (line.level == key.level && source_run(line) == key.run && line.north_align.ok && line.north_align.generation == gen &&
-            line.north_align.heading.ok) {
-            double yaw = line.north_align.heading.v;
-            D dec = declination_deg(lines, key);
-            if (dec.ok) yaw = wrap_pi(yaw + dec.v * PI / 180.0);
-            return D::yes(yaw);
-        }
+        if (compass_line_for(line, key, gen) && line.north_align.heading.ok) return line.north_align.heading;
     }
     return D::no();
 }
@@ -716,10 +726,7 @@ static const Line *north_align_line(const vector<Line> &lines, const Ref &key) {
         return NULL;
     }
     for (const Line &line : lines) {
-        if (line.type == "north_align" && line.level == key.level && source_run(line) == key.run && line.north_align.ok &&
-            line.north_align.generation == gen) {
-            return &line;
-        }
+        if (compass_line_for(line, key, gen)) return &line;
     }
     return NULL;
 }
@@ -745,9 +752,7 @@ static D north_align_accuracy(const vector<Line> &lines, const Ref &key) {
         return D::no();
     }
     for (const Line &line : lines) {
-        if (line.level == key.level && source_run(line) == key.run && line.north_align.ok && line.north_align.generation == gen) {
-            return line.north_align.accuracy;
-        }
+        if (compass_line_for(line, key, gen)) return line.north_align.accuracy;
     }
     return D::no();
 }

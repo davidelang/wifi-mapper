@@ -48,7 +48,7 @@ static const char HEADER[] =
     "ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n"
     "rtt on the bssid is inside the range blank when ranging is set\n"
     "range_blank 111 bytes on each bssid when the scan ranging flag is set; status 0 is blank, 1 stores a distance including zero, 2 was attempted with no distance; presence bytes keep a missing distance standard deviation and a missing responder altitude absent\n"
-    "stray variable list after the bssids\n"
+    "rest variable list after the bssids\n"
     "segment_block type 31, fixed entries, updated in place\n"
     "bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n"
     "record scan 5 v u8 count seq i32 count utc_ms bytes i64 mono_us bytes i64 ranging u8 bool "

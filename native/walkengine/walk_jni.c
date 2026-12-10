@@ -118,7 +118,7 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_updateSegment(JNIEnv
     (void)cls;
     if (w == NULL || packed == NULL || segment_id < 0) return WALK_ENCODE;
     n = (*env)->GetArrayLength(env, packed);
-    if (n != 15) return WALK_ENCODE;
+    if (n != SEG_PACKED) return WALK_ENCODE;
     fields = (*env)->GetDoubleArrayElements(env, packed, NULL);
     if (fields == NULL) return WALK_ENCODE;
     rc = walk_update_segment_packed(w, (uint32_t)segment_id, entry, fields, (int)n);

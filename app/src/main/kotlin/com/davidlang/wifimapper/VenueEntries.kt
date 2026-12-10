@@ -417,7 +417,11 @@ fun anchorPoints(entries: List<VenueEntry>, floorId: String?): List<VenueAnchor>
         if (!row.isCurrent()) continue
         if (row.kind == "planned") continue
         if (row.method == "gps") continue
-        val isAnchor = row.nfc.isNotEmpty() || row.qr.isNotEmpty() || (row.bssid.isEmpty() && row.ble.isEmpty() && row.uwb.isEmpty() && (row.id.isNotEmpty() || row.name.isNotEmpty()))
+        if (!row.x.isFinite() || !row.y.isFinite()) continue
+        val named = row.bssid.isEmpty() && row.ble.isEmpty() && row.uwb.isEmpty() &&
+            (row.id.isNotEmpty() || row.name.isNotEmpty())
+        val uwbPlaced = row.uwb.isNotEmpty() && row.nfc.isEmpty() && row.qr.isEmpty()
+        val isAnchor = row.nfc.isNotEmpty() || row.qr.isNotEmpty() || named || uwbPlaced
         if (!isAnchor) continue
         val key = venueMatchKey(row)
         val prev = best[key]

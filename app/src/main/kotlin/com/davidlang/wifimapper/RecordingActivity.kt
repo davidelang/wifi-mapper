@@ -1978,6 +1978,12 @@ class RecordingActivity : Activity() {
         return null
     }
 
+    /** The walk just stopped is already in memory. A different file still reads from disk. */
+    private fun linesAfterStop(run: String): List<RecordedLine>? {
+        app.recorder.heldLines(run)?.let { return it }
+        return readHeldWalk(run)
+    }
+
     private fun readHeldWalk(run: String): List<RecordedLine>? {
         val name = heldWalkName(run) ?: return null
         if (!app.runs.existsName(name)) return null
@@ -1999,7 +2005,7 @@ class RecordingActivity : Activity() {
         frozenNorth = null
         val level = app.recorder.levelId ?: return LevelDrawing.EMPTY
         val lines = try {
-            readHeldWalk(run) ?: return LevelDrawing.EMPTY
+            linesAfterStop(run) ?: return LevelDrawing.EMPTY
         } catch (_: Throwable) {
             return LevelDrawing.EMPTY
         }
@@ -2147,7 +2153,7 @@ class RecordingActivity : Activity() {
         }
         val run = app.shownRunId ?: return emptyList()
         return try {
-            readHeldWalk(run) ?: emptyList()
+            linesAfterStop(run) ?: emptyList()
         } catch (_: Throwable) {
             emptyList()
         }
@@ -2164,7 +2170,7 @@ class RecordingActivity : Activity() {
         }
         val run = app.shownRunId ?: return null
         return try {
-            val lines = readHeldWalk(run) ?: return null
+            val lines = linesAfterStop(run) ?: return null
             timeSpan(lines, level)
         } catch (_: Throwable) {
             null

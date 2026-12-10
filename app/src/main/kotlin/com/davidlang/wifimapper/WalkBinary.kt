@@ -11,24 +11,8 @@ import java.io.File
 
 private val TRACK_TYPES = setOf(
     "gnss", "uwb_range", "uwb_module", "breadcrumb", "heading",
+    "position", "gps", "uwb", "rtcm",
 )
-
-internal object WalkSlots {
-    const val SCAN = 1
-    const val PLACE = 2
-    /** Closed location, compass, and module report. Beacon bodies are not in the fill. */
-    const val SCAN_FIXED = 32768
-    /** One BSSID plus a full RTT object, with margin. */
-    const val SCAN_PER_BSSID = 512
-    const val PLACE_CAP = 4096
-    const val SCAN_MAX = 1024 * 1024
-
-    fun scanCap(bssidCount: Int): Int {
-        val count = if (bssidCount < 0) 0 else bssidCount
-        val need = SCAN_FIXED.toLong() + count.toLong() * SCAN_PER_BSSID.toLong()
-        return if (need > SCAN_MAX) SCAN_MAX else need.toInt()
-    }
-}
 
 /** Official `.wm` plus the sibling track. Pending frames stay off disk until [sync]. */
 class WalkSession(
@@ -303,22 +287,7 @@ private fun framesToLines(rows: List<com.davidlang.walkformat.RawFrame>): List<R
             decodeFailures += 1
         }
     }
-    return mergeScanFills(out)
-}
-
-internal fun mergeScanFills(lines: List<RecordedLine>): List<RecordedLine> {
-    val fills = HashMap<Int, RecordedLine>()
-    for (line in lines) {
-        if (line.type == "scan_fill") fills[line.seq] = line
-    }
-    if (fills.isEmpty()) return lines
-    val merged = ArrayList<RecordedLine>(lines.size)
-    for (line in lines) {
-        if (line.type == "scan_fill") continue
-        val fill = if (line.type == "scan") fills[line.seq] else null
-        merged += if (fill == null) line else line.mergedWith(fill)
-    }
-    return merged
+    return out
 }
 
 private fun resolveHeader(file: File, fallback: Header, prefix: ByteArray? = null): Header {

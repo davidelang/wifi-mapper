@@ -221,17 +221,26 @@ fun placementIndexFrom(lines: List<RecordedLine>, solved: Map<StretchRef, Stretc
 }
 
 /**
- * The stored north-alignment offset. A finite declination is added here, where the AR frame meets the map.
- * A placement that stored [StretchPlacement.yawRad] does not use this value.
+ * The stored compass offset: phone-top magnetic heading minus the ARCore phone-top yaw.
+ * Declination is not added. A placement that stored [StretchPlacement.yawRad] does not use this value.
  */
 internal fun compassYawForDraw(lines: List<RecordedLine>): Map<StretchRef, Double> {
     val yaw = HashMap<StretchRef, Double>()
     for (line in lines) {
-        val anchor = line.northAlignment ?: continue
-        val heading = anchor.heading ?: continue
+        val anchor = line.northAlignment
+        val heading = anchor?.heading
+        if (heading != null && heading.isFinite()) {
+            yaw[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = heading
+        }
+        if (line.type != "segment") continue
+        val compass = line.segmentEntries?.getOrNull(3) ?: continue
+        val offset = compass.azimuth ?: continue
+        if (!offset.isFinite()) continue
+        val generation = compass.generation ?: line.segmentId ?: continue
         val run = sourceRunOf(line)
-        val key = StretchRef(run, line.level, "ar:" + anchor.generation)
-        yaw[key] = magneticYawPlusDeclination(heading, finiteDeclinationDeg(lines, run, line.level))
+        if (run.isEmpty() || line.level.isEmpty()) continue
+        val ref = StretchRef(run, line.level, "ar:$generation")
+        if (!yaw.containsKey(ref)) yaw[ref] = offset
     }
     return yaw
 }
@@ -334,6 +343,12 @@ private fun finishOpened(
     drawStored: Boolean,
     solve: () -> List<SolvedStretch>,
 ): OpenedWalk? {
+    val fromSegments = placementsFromSegments(official)
+    if (fromSegments.isNotEmpty()) {
+        if (!drawStored) return null
+        val index = placementIndexOf(official) ?: return null
+        return OpenedWalk(index, fromSegments)
+    }
     val hasGps = official.any { it.type == "gps" }
     val hasPosition = official.any { it.type == "position" }
     if (!hasGps || !hasPosition) {
@@ -426,6 +441,8 @@ internal fun levelKnowsNorth(lines: List<RecordedLine>, level: String): Boolean 
         if (line.level != level) continue
         val aligned = line.northAlignment?.heading
         if (aligned != null && aligned.isFinite()) return true
+        val compass = line.segmentEntries?.getOrNull(3)?.azimuth
+        if (compass != null && compass.isFinite()) return true
         val placement = line.placement
         if (placement != null) {
             val yaw = placement.yawRad
@@ -453,8 +470,21 @@ internal fun stretchLink(run: String, level: String, frame: String): Int {
 /** True when an explicit save has already recorded placements for this file. */
 fun hasPlacementSave(lines: List<RecordedLine>): Boolean = lines.any { it.type == "placement_save" }
 
-/** Latest placement per stretch already in the file. */
+/** Latest placement per stretch already in the file. A segment-start block is that placement when no placement record exists. */
 fun filePlacements(lines: List<RecordedLine>): Map<StretchRef, StretchPlacement> {
+    val stored = placementsFromRecords(lines)
+    if (stored.isNotEmpty()) return stored
+    return placementsFromSegments(lines)
+}
+
+/** Null when the file has no placement and no placed segment. Drawing then keeps the recorded pose. */
+fun placementIndexOf(lines: List<RecordedLine>): PlacementIndex? {
+    val by = placementsFromRecords(lines).ifEmpty { placementsFromSegments(lines) }
+    if (by.isEmpty()) return null
+    return PlacementIndex(by, compassYawForDraw(lines), openingRefs(lines))
+}
+
+private fun placementsFromRecords(lines: List<RecordedLine>): Map<StretchRef, StretchPlacement> {
     val by = LinkedHashMap<StretchRef, StretchPlacement>()
     for (line in lines) {
         val placement = line.placement ?: continue
@@ -465,17 +495,58 @@ fun filePlacements(lines: List<RecordedLine>): Map<StretchRef, StretchPlacement>
     return by
 }
 
-/** Null when the file has no placement line. Drawing then keeps the recorded pose. */
-fun placementIndexOf(lines: List<RecordedLine>): PlacementIndex? {
-    if (lines.none { it.placement != null }) return null
-    val by = LinkedHashMap<StretchRef, StretchPlacement>()
+/** GPS, then network, fused, walk, anchor, RTT, phone, module, composite. The bridge is the position only when nothing else is known. */
+private fun placementsFromSegments(lines: List<RecordedLine>): Map<StretchRef, StretchPlacement> {
+    val runBySeg = HashMap<Int, String>()
+    val levelBySeg = HashMap<Int, String>()
+    var fileRun = ""
     for (line in lines) {
-        val placement = line.placement ?: continue
-        val key = StretchRef(sourceRunOf(line), line.level, placement.frame)
-        val prev = by[key]
-        if (prev == null || placement.version >= prev.version) by[key] = placement
+        if (fileRun.isEmpty() && line.run.isNotEmpty()) fileRun = line.run
+        val id = line.segmentId ?: continue
+        if (line.run.isNotEmpty() && id !in runBySeg) runBySeg[id] = line.run
+        if (line.level.isNotEmpty() && id !in levelBySeg) levelBySeg[id] = line.level
     }
-    return PlacementIndex(by, compassYawForDraw(lines), openingRefs(lines))
+    val order = intArrayOf(0, 1, 2, 8, 7, 4, 5, 6, 10, 9)
+    val out = LinkedHashMap<StretchRef, StretchPlacement>()
+    for (line in lines) {
+        if (line.type != "segment") continue
+        val entries = line.segmentEntries ?: continue
+        val id = line.segmentId ?: line.seq
+        var picked: SegmentEntry? = null
+        var source = -1
+        for (index in order) {
+            val entry = entries.getOrNull(index) ?: continue
+            if (!entry.hasPosition()) continue
+            picked = entry
+            source = index
+            break
+        }
+        val entry = picked ?: continue
+        val run = line.run.ifEmpty { runBySeg[id] ?: fileRun }
+        if (run.isEmpty()) continue
+        val level = line.level.ifEmpty { levelBySeg[id].orEmpty() }
+        val compass = entries.getOrNull(3)
+        val frame = "ar:$id"
+        val grade = when (source) {
+            0 -> GRADE_SOLID
+            1, 2 -> GRADE_STRONG
+            else -> GRADE_WEAK
+        }
+        out[StretchRef(run, level, frame)] = StretchPlacement(
+            version = 1,
+            frame = frame,
+            grade = grade,
+            tx = entry.x ?: 0.0,
+            ty = entry.y ?: 0.0,
+            scale = 1.0,
+            yawRad = compass?.azimuth?.takeIf { it.isFinite() },
+            accuracyM = entry.accuracy,
+            fieldUt = compass?.fieldUt,
+            headingSpreadRad = compass?.headingSpread,
+            bridge = if (source == 9) true else null,
+        )
+    }
+    return out
 }
 
 fun applyPlacement(placement: StretchPlacement, x: Double, y: Double, yaw: Double): Pair<Double, Double> {

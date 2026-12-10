@@ -1334,6 +1334,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             onState = { onUwbRanging(it) },
             onResult = { onUwbSighting(it) },
             onProbeDone = { onUwbProbeDone(it) },
+            onPeerGone = { hello -> recorder.dropAnchorPhone(hello) },
         )
         uwbRanger = ranger
         RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, true)

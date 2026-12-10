@@ -557,7 +557,7 @@ fun baseFrameKey(lines: List<RecordedLine>, levelId: String): String? = baseStre
 
 /**
  * Steps and GPS are already north. An ARCore generation is north-anchored when this
- * source has a north_align line for that generation with a finite heading.
+ * source has a compass heading for that generation, on a segment entry or an in-memory alignment.
  */
 fun stretchNorthAnchored(
     lines: List<RecordedLine>,
@@ -568,31 +568,35 @@ fun stretchNorthAnchored(
     if (frameKey == "steps" || frameKey == "gps") return true
     if (!frameKey.startsWith("ar:")) return false
     val generation = frameKey.removePrefix("ar:").toIntOrNull() ?: return false
-    return lines.any { line ->
-        sourceRunOf(line) == sourceRun &&
-            line.level == levelId &&
-            line.northAlignment?.generation == generation &&
-            line.northAlignment.heading?.isFinite() == true
-    }
+    return compassOffset(lines, sourceRun, levelId, generation) != null
 }
 
-/** Compass yaw drawing already applies: the stored north-alignment offset, plus a finite declination. Null when this stretch is not north-anchored. */
+/** The stored compass offset. Declination is not added. Null when this stretch is not north-anchored. */
 fun anchorYawRadians(
     lines: List<RecordedLine>,
     sourceRun: String,
     levelId: String,
     frameKey: String,
 ): Double? {
-    if (!stretchNorthAnchored(lines, sourceRun, levelId, frameKey)) return null
     if (frameKey == "steps" || frameKey == "gps") return 0.0
+    if (!frameKey.startsWith("ar:")) return null
     val generation = frameKey.removePrefix("ar:").toIntOrNull() ?: return null
-    val heading = lines.firstOrNull { line ->
-        sourceRunOf(line) == sourceRun &&
-            line.level == levelId &&
-            line.northAlignment?.generation == generation &&
-            line.northAlignment.heading?.isFinite() == true
-    }?.northAlignment?.heading ?: return null
-    return magneticYawPlusDeclination(heading, finiteDeclinationDeg(lines, sourceRun, levelId))
+    return compassOffset(lines, sourceRun, levelId, generation)
+}
+
+private fun compassOffset(lines: List<RecordedLine>, sourceRun: String, levelId: String, generation: Int): Double? {
+    for (line in lines) {
+        if (sourceRunOf(line) != sourceRun || line.level != levelId) continue
+        val align = line.northAlignment
+        if (align?.generation == generation && align.heading?.isFinite() == true) return align.heading
+        if (line.type != "segment") continue
+        val compass = line.segmentEntries?.getOrNull(3) ?: continue
+        val heading = compass.azimuth ?: continue
+        if (!heading.isFinite()) continue
+        val id = compass.generation ?: line.segmentId
+        if (id == generation) return heading
+    }
+    return null
 }
 
 /** Degrees east of magnetic north, from a pose on this level. Missing or non-finite stays null, not zero. */

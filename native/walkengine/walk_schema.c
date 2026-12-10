@@ -207,7 +207,7 @@ static int known_preamble(const char *key) {
         "presence", "compact", "bytes", "list", "unknown_record", "bssid", "ssid", "rssi",
         "channel", "band", "width", "escape", "capabilities", "ies", "rtt", "bssid_tail",
         "page_size", "page_used_offset", "page_used_type", "pages_begin", "bytes_len", "list_count",
-        "reserved_slot", "range_blank", "stray", "segment_block",
+        "reserved_slot", "range_blank", "rest", "segment_block",
         NULL
     };
     int i;

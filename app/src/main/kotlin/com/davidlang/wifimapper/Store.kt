@@ -92,12 +92,10 @@ class DirectoryRuns(
 
     fun existsName(name: String): Boolean = live() && name.isNotEmpty() && store.exists(name)
 
-    /** One file the caller already named. Does not list the folder or read the other walks. */
+    /** One official file the caller already named. Does not list the folder, read the track, or read the other walks. */
     fun readNamed(name: String): List<RecordedLine> {
         if (!existsName(name)) return emptyList()
-        val track = trackNameOf(name)
-        val trackBytes = if (store.exists(track)) store.readBytes(track) else null
-        return readWalkBytes(store.readBytes(name), trackBytes)
+        return readWalkBytes(store.readBytes(name), null)
     }
 
     fun file(runId: String): File {
@@ -474,6 +472,21 @@ class WalkRecorder(
     private var uwbAccept = false
     private val rttNotes = ArrayList<RttNote>()
     private var staged: StagedScan? = null
+    private var lastRtcmHex: String? = null
+    /** Lines the screen was drawing when this run stopped. A later start or a different opened file replaces it. */
+    @Volatile var heldWalk: Pair<String, List<RecordedLine>>? = null
+        private set
+
+    fun heldLines(run: String): List<RecordedLine>? {
+        val held = heldWalk ?: return null
+        return if (held.first == run) held.second else null
+    }
+
+    /** Opening a file replaces the snapshot the recording screen would redraw. */
+    fun noteOpenedFile(run: String, rows: List<RecordedLine>) {
+        if (run.isEmpty()) return
+        heldWalk = run to rows
+    }
     @Volatile var drawFailure: String? = null
         private set
     @Volatile var walkFull: Boolean = false
@@ -609,6 +622,8 @@ class WalkRecorder(
         check(session == null) { "a run is already open" }
         if (!runs.live()) return false
         walkFull = false
+        heldWalk = null
+        lastRtcmHex = null
         segmentRunId = null
         steps.reset()
         drift.clear()
@@ -908,12 +923,10 @@ class WalkRecorder(
         staged = null
         uwbAccept = false
         check(session != null) { "no open run" }
-        val moduleStray = applyModuleRanges(held.bssids, held.reports.orEmpty(), held.clocks.monoUs)
-        if (moduleStray.isNotEmpty()) held.stray.addAll(moduleStray)
-        val backtrack = currentSegmentId?.let { placementAccuracyM(it) }?.takeIf { it.isFinite() }
-        val pose = held.location?.copy(uwb = null, anchorErrorM = gpsAnchorLimit(), arBacktrackM = backtrack)
+        val moduleRest = applyModuleRanges(held.bssids, held.reports.orEmpty(), held.clocks.monoUs)
+        if (moduleRest.isNotEmpty()) held.rest.addAll(moduleRest)
+        val pose = held.location?.copy(uwb = null, ble = null, anchorErrorM = null, arBacktrackM = null)
         val storedLocation = stopMean(pose)
-        noteFilledRtt(held.clocks, held.bssids, storedLocation, held.compassHeading)
         val written = append(
             "scan",
             held.clocks,
@@ -930,8 +943,9 @@ class WalkRecorder(
             presetSeq = held.recordSeq,
             compassHeadingRad = held.compassHeading,
             compassUncertaintyRad = held.compassUncertainty,
-            ranging = held.ranging || held.bssids.any { it.rtt != null || it.rangeUwb != null } || held.stray.isNotEmpty(),
-            stray = held.stray,
+            ranging = held.ranging || held.bssids.any { it.rtt != null || it.rangeUwb != null } || held.rest.isNotEmpty(),
+            rest = held.rest,
+            errorText = held.errorText,
         )
         val elapsed = try {
             SystemClock.elapsedRealtime()
@@ -958,15 +972,15 @@ class WalkRecorder(
         check(session != null) { "no open run" }
         if (outcome == "timeout") scanTimeouts += 1
         if (outcome == "refused") scanRefusals += 1
-        if (!recordAttempts) return 0
+        val detail = if (throttled) "$outcome throttled" else outcome
         return append(
-            "scan_attempt",
+            "scan",
             clocks,
             association = association,
-            outcome = outcome,
-            throttled = throttled,
-            scanTimeoutMs = scanTimeoutMs,
+            bssids = emptyList(),
             requestedUs = requestedUs,
+            errorText = detail,
+            scanTimeoutMs = scanTimeoutMs,
         )
     }
 
@@ -1044,6 +1058,7 @@ class WalkRecorder(
         gga: String? = null,
     ): Int {
         check(session != null) { "no open run" }
+        if (!payloadHex.isNullOrEmpty()) lastRtcmHex = payloadHex
         return append(
             "rtcm",
             clocks,
@@ -1059,7 +1074,7 @@ class WalkRecorder(
     @Synchronized
     fun addDifferential(clocks: Clocks, fix: Fix, pose: LocationSnapshot): Int {
         check(session != null) { "no open run" }
-        return append("gps", clocks, location = pose.copy(gps = fix, gnss = null))
+        return append("gps", clocks, location = pose.copy(gps = fix, gnss = null), payloadHex = lastRtcmHex)
     }
 
     /** One magnetic north alignment for this ARCore generation. A repeat generation writes nothing. */
@@ -1071,25 +1086,36 @@ class WalkRecorder(
         northAlignmentGeneration = generation
         val field = fieldUt?.takeIf { it.isFinite() }
         val spread = fieldSpreadNow(heading)
-        val written = append(
-            "north_align",
-            clocks,
-            northAlignment = NorthAlignment(generation, heading, "magnetic", source, headingAccuracyRad, field, spread),
-        )
-        if (heading != null && heading.isFinite()) {
-            updateSegmentEntry(
-                SEG_COMPASS,
-                0.0,
-                0.0,
-                0.0,
-                null,
-                heading,
-                headingAccuracyRad?.takeIf { it.isFinite() },
-                clocks.monoUs,
-                trail.lastOrNull()?.location?.arcore,
+        northAlignmentByGeneration[generation] = NorthAlignment(generation, heading, "magnetic", source, headingAccuracyRad, field, spread)
+        val run = openRunId
+        val level = levelId
+        if (run != null && level != null && heading != null && heading.isFinite()) {
+            book.noteHeading(run, level, generation, heading)
+            schedulePlacement(
+                RecordedLine(
+                    seq = -(generation + 1),
+                    type = "north_align",
+                    device = deviceId,
+                    run = run,
+                    level = level,
+                    clocks = clocks,
+                    northAlignment = northAlignmentByGeneration[generation],
+                    segmentId = currentSegmentId,
+                ),
             )
         }
-        return written
+        updateSegmentEntry(
+            SEG_COMPASS,
+            segPack(
+                azimuth = heading?.takeIf { it.isFinite() },
+                azimuthAccuracy = headingAccuracyRad?.takeIf { it.isFinite() },
+                timeUs = clocks.monoUs,
+                generation = generation,
+                fieldUt = field,
+                spread = spread,
+            ),
+        )
+        return generation
     }
 
     /** One compass sample. The ARCore generation current at this write is copied on, and not filled in later. */
@@ -1116,42 +1142,9 @@ class WalkRecorder(
         )
     }
 
-    private fun updateSegmentEntry(
-        entry: Int,
-        x: Double,
-        y: Double,
-        z: Double,
-        posAcc: Double?,
-        direction: Double,
-        dirAcc: Double?,
-        timeUs: Long,
-        ar: ArFix?,
-    ) {
+    private fun updateSegmentEntry(entry: Int, packed: DoubleArray) {
         val id = segmentToUpdate() ?: return
-        val pose = ar?.pose
-        val acc = posAcc?.takeIf { it.isFinite() }
-        val dacc = dirAcc?.takeIf { it.isFinite() }
-        session?.updateSegment(
-            id,
-            entry,
-            doubleArrayOf(
-                1.0,
-                x,
-                y,
-                z,
-                if (acc != null) 1.0 else 0.0,
-                acc ?: 0.0,
-                direction,
-                if (dacc != null) 1.0 else 0.0,
-                dacc ?: 0.0,
-                timeUs.toDouble(),
-                pose?.tx ?: 0.0,
-                pose?.ty ?: 0.0,
-                pose?.tz ?: 0.0,
-                ar?.phoneTopYaw ?: 0.0,
-                if (pose != null) 1.0 else 0.0,
-            ),
-        )
+        session?.updateSegment(id, entry, packed)
     }
 
     /** Phone-top heading minus the ARCore phone-top yaw. Scan compass reads this ring. */
@@ -1271,10 +1264,6 @@ class WalkRecorder(
     @Synchronized
     fun noteRtt(clocks: Clocks, bssid: String, fix: RttFix, location: LocationSnapshot?, scanSeq: Int? = null) {
         check(session != null) { "no open run" }
-        val distance = fix.distanceM
-        if (rttFilled(fix.status) && distance != null && distance.isFinite()) {
-            noteRangeSegment(SEG_RTT, clocks, location, location?.heading)
-        }
         val held = staged
         if (held != null && (scanSeq == null || scanSeq == held.seq)) {
             mergeRttOnto(held.bssids, bssid, fix)
@@ -1292,12 +1281,26 @@ class WalkRecorder(
         return true
     }
 
-    /** One real ranging try. via_group and a not-available that never requested are not attempts. */
+    /** One real ranging try. The sample keeps the fix it has. via_group is not a try. */
     @Synchronized
     fun addRttAttempt(clocks: Clocks, bssid: String, fix: RttFix): Int {
         check(session != null) { "no open run" }
-        if (!recordAttempts) return 0
-        return append("rtt_attempt", clocks, rttBssid = bssid, rtt = fix)
+        val held = staged
+        if (held != null) {
+            mergeRttOnto(held.bssids, bssid, fix)
+            held.ranging = true
+            if (held.errorText == null) held.errorText = fix.status
+            return held.seq
+        }
+        val known = latest.firstOrNull { it.bssid.equals(bssid, ignoreCase = true) }
+        val obs = known?.copy(rtt = fix)
+        return append(
+            "scan",
+            clocks,
+            bssids = if (obs != null) listOf(obs) else emptyList(),
+            errorText = fix.status,
+            ranging = true,
+        )
     }
 
     /** Probe results stay on the staged scan. A BSSID that was not heard is not stored. */
@@ -1313,12 +1316,50 @@ class WalkRecorder(
         return finishRtt()
     }
 
-    /** One batch line. No location snapshot. An empty window writes nothing. */
+    /** Advertisements heard in the open sample. An empty window writes nothing. */
     @Synchronized
     fun addBleBatch(clocks: Clocks, ads: List<BleSighting>, location: LocationSnapshot? = null): Int? {
         check(session != null) { "no open run" }
         if (ads.isEmpty()) return null
-        return append("ble", clocks, location = location, bleAds = ads)
+        val rows = ads.map { ad ->
+            SampleRest(
+                kind = "ble",
+                name = ad.address,
+                rssi = ad.rssi,
+                adv = ad.adv,
+                monoUs = ad.eventMonoUs,
+                txPower = ad.txPower,
+                placement = ad.placement,
+                connectable = ad.connectable,
+                primaryPhy = ad.primaryPhy,
+                secondaryPhy = ad.secondaryPhy,
+                advertisingSid = ad.advertisingSid,
+                scanTxPower = ad.scanTxPower,
+                periodicInterval = ad.periodicInterval,
+                dataStatus = ad.dataStatus,
+                duringPause = if (ad.duringPause == true) true else null,
+            )
+        }
+        val held = staged
+        if (held != null) {
+            held.rest.addAll(rows)
+            if (location != null && held.location == null) held.location = location
+        }
+        if (ads.any { it.duringPause == true }) {
+            pauseBle += RecordedLine(
+                seq = held?.recordSeq ?: seq + 1,
+                type = "scan",
+                device = deviceId,
+                run = openRunId.orEmpty(),
+                level = levelId.orEmpty(),
+                clocks = clocks,
+                rest = rows,
+                location = location,
+            )
+        }
+        if (held != null) return held.recordSeq
+        val pause = rows.any { it.duringPause == true }
+        return append("scan", clocks, location = if (pause) location else null, rest = rows)
     }
 
     /** A scan failure or a screen change. Not an advertisement. */
@@ -1328,7 +1369,7 @@ class WalkRecorder(
         return append("ble_state", clocks, bleReason = reason, bleError = error)
     }
 
-    /** The stray hello is the 8-byte hash. A session address is not stored in that field. */
+    /** The phone hello is the 8-byte hash. A session address is not stored in that field. */
     private fun helloHash(address: String): Boolean {
         if (address.length != 16) return false
         return address.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
@@ -1344,10 +1385,11 @@ class WalkRecorder(
         if (held != null && distance != null) {
             val venue = levelId?.let { venueForLevel(it) } ?: VenueMap.empty()
             val onBssid = placePhoneRange(held.bssids, sighting, venue)
-            if (!onBssid) {
-                held.stray.add(
-                    StrayRange(
-                        source = "phone",
+            if (!onBssid && helloHash(sighting.address)) {
+                held.rest.add(
+                    SampleRest(
+                        kind = "phone",
+                        name = sighting.address,
                         distanceM = distance,
                         azimuthDeg = sighting.azimuthDeg,
                         elevationDeg = sighting.elevationDeg,
@@ -1357,16 +1399,23 @@ class WalkRecorder(
                         orientQz = sighting.orientQz,
                         orientQw = sighting.orientQw,
                         orientFrame = sighting.orientFrame,
-                        hello = sighting.address.takeIf { helloHash(it) },
                     ),
                 )
             }
             held.ranging = true
         }
         val written = append("uwb", clocks, uwbResult = sighting)
-        if (distance != null && distance.isFinite()) {
-            val azimuth = sighting.azimuthDeg?.takeIf { it.isFinite() }?.let { Math.toRadians(it) }
-            noteRangeSegment(SEG_PHONE, clocks, null, azimuth)
+        if (distance != null && distance.isFinite() &&
+            (sighting.azimuthDeg?.isFinite() == true || sighting.elevationDeg?.isFinite() == true)
+        ) {
+            updateSegmentEntry(
+                SEG_PHONE,
+                segPack(
+                    azimuth = sighting.azimuthDeg?.takeIf { it.isFinite() },
+                    elevation = sighting.elevationDeg?.takeIf { it.isFinite() },
+                    timeUs = clocks.monoUs,
+                ),
+            )
         }
         offerAnchorPose(null, listOf(sighting), null, clocks.monoUs * 1_000L)
         return written
@@ -1378,7 +1427,7 @@ class WalkRecorder(
      * The offer itself is written by [offerAnchorPose].
      */
     @Synchronized
-    fun armUwbProbes(addresses: Set<String>, nowNs: Long, waitFor: Set<String> = addresses) {
+    fun armUwbProbes(addresses: Set<String>, nowNs: Long, waitFor: Set<String>) {
         check(session != null) { "no open run" }
         val hadRound = uwbRoundPeers.isNotEmpty()
         if (hadRound) {
@@ -1415,7 +1464,7 @@ class WalkRecorder(
 
     /**
      * Stop and close write the staged scan from here. The window compass and the Ebyte
-     * blanks and strays are applied first, the same close [finishScanWindow] performs.
+     * blanks and the rest of the sample are applied first, the same close [finishScanWindow] performs.
      * A later finish then finds the scan already written.
      */
     @Synchronized
@@ -1451,17 +1500,12 @@ class WalkRecorder(
     fun addModuleRange(clocks: Clocks, range: ModuleRange): Int {
         check(session != null) { "no open run" }
         val written = append("uwb_range", clocks, moduleRange = range)
-        val meters = range.distanceM
-        if (meters != null && meters.isFinite()) noteRangeSegment(SEG_MODULE, clocks, null, null)
         offerAnchorPose(null, null, listOf(range), clocks.monoUs * 1_000L)
         val address = range.address
         val distance = range.distanceM
         if (address != null && distance != null) {
-            val venue = levelId?.let { venueForLevel(it) } ?: VenueMap.empty()
-            if (rangedUwb(venue, address) == null) {
-                moduleHits.addLast(ModuleHit(clocks.monoUs, address, distance))
-                while (moduleHits.size > 4000) moduleHits.removeFirst()
-            }
+            moduleHits.addLast(ModuleHit(clocks.monoUs, address, distance))
+            while (moduleHits.size > 4000) moduleHits.removeFirst()
         }
         return written
     }
@@ -1558,7 +1602,7 @@ class WalkRecorder(
         val mac = realMac(bssid) ?: return null
         check(session != null) { "no open run" }
         return append(
-            "lldp",
+            "association",
             clocks,
             markBssid = mac,
             location = location,
@@ -1578,7 +1622,7 @@ class WalkRecorder(
         check(session != null) { "no open run" }
         val mark = marksBySeq[markSeq]
         return append(
-            "lldp",
+            "association",
             clocks,
             markBssid = mark?.bssid,
             location = mark?.location,
@@ -1661,15 +1705,6 @@ class WalkRecorder(
         if (drawFailure == null) drawFailure = error.javaClass.name
         if (drawNoted || session == null) return
         drawNoted = true
-        try {
-            append("placement_error", Clocks(0L, 0L), errorClass = "draw", errorText = error.javaClass.name)
-        } catch (_: com.davidlang.walkformat.WalkFullException) {
-            noteWalkFull()
-            onFileFull?.invoke()
-        } catch (encode: com.davidlang.walkformat.WalkEncodeException) {
-            noteEncodeFailure(encode.message)
-        } catch (_: Throwable) {
-        }
     }
 
     fun noteWalkFull() {
@@ -1698,13 +1733,6 @@ class WalkRecorder(
         encodeFailure = message ?: "encode"
         if (encodeNoted || session == null) return
         encodeNoted = true
-        try {
-            append("placement_error", Clocks(0L, 0L), errorClass = "encode", errorText = encodeFailure)
-        } catch (_: com.davidlang.walkformat.WalkFullException) {
-            noteWalkFull()
-            onFileFull?.invoke()
-        } catch (_: Throwable) {
-        }
     }
 
     /** Appends placement records through the open writer. Sources of a combine stay untouched. */
@@ -1860,13 +1888,21 @@ class WalkRecorder(
         }
         wakeLldp()
         joinPlacement()
-        val closing = synchronized(this) {
+        synchronized(this) {
             if (session != null) {
                 guardWrite { finishRtt() }
                 guardWrite { flushUwb() }
             }
+        }
+        val drawn = try {
+            drawSnapshot()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val closing = synchronized(this) {
             val open = session ?: return@synchronized null
             val run = openRunId
+            if (!run.isNullOrEmpty()) heldWalk = run to drawn
             session = null
             openRunId = null
             segmentRunId = null
@@ -2000,7 +2036,7 @@ class WalkRecorder(
         compassHeadingRad: Double? = null,
         compassUncertaintyRad: Double? = null,
         ranging: Boolean = false,
-        stray: List<StrayRange>? = null,
+        rest: List<SampleRest>? = null,
         adoptSegment: Boolean = true,
     ): Int {
         val session = checkNotNull(this.session)
@@ -2099,43 +2135,32 @@ class WalkRecorder(
             gpsOriginLon = if (type == "level") gpsOriginLon else null,
             levelBleRecord = if (type == "level") levelBleRecord else null,
             errorClass = if (type == "placement_error") errorClass else null,
-            errorText = if (type == "placement_error") errorText else null,
+            errorText = if (type == "scan" || type == "placement_error") errorText else null,
             how = if (type == "scan") how else null,
             durationUs = if (type == "scan") durationUs else null,
             dropped = if (type == "scan") dropped else null,
-            stopN = if (type == "scan") pendingStop?.n else null,
-            stopNEff = if (type == "scan") pendingStop?.nEff else null,
-            stopRho = if (type == "scan") pendingStop?.rho else null,
-            stopSource = if (type == "scan") pendingStop?.source else null,
-            stopSpanS = if (type == "scan") pendingStop?.spanS else null,
             breadcrumb = if (type == "breadcrumb") breadcrumb else null,
             segmentId = segmentStamp,
             uncertaintyM = if (type == "position") uncertaintyM else null,
             compassHeadingRad = if (type == "scan") compassHeadingRad else null,
             compassUncertaintyRad = if (type == "scan") compassUncertaintyRad else null,
             ranging = if (type == "scan" && ranging) true else null,
-            stray = if (type == "scan") stray else null,
+            rest = if (type == "scan") rest else null,
         )
-        if (type == "gps") {
-            val east = line.location?.gpsEastM
-            val north = line.location?.gpsNorthM
-            if (east != null && north != null) {
-                val bearing = line.location?.gps?.bearingDeg
-                val dir = if (bearing != null && bearing.isFinite()) Math.toRadians(bearing) else 0.0
-                updateSegmentEntry(
-                    SEG_GPS,
-                    east,
-                    north,
-                    line.location?.gps?.altitudeM ?: 0.0,
-                    line.location?.gps?.accuracyM,
-                    dir,
-                    line.location?.gps?.bearingAccuracyDeg?.takeIf { it.isFinite() }?.let { Math.toRadians(it) },
-                    clocks.monoUs,
-                    trail.lastOrNull()?.location?.arcore,
-                )
+        if (type == "gps" || type == "position") {
+            val loc = line.location
+            val ar = loc?.arcore ?: trail.lastOrNull()?.location?.arcore
+            val gps = loc?.gps
+            val east = loc?.gpsEastM
+            val north = loc?.gpsNorthM
+            if (gps != null && east != null && north != null) {
+                writeMeasuredFix(SEG_GPS, east, north, gps, ar, clocks.monoUs)
             }
+            val network = loc?.network
+            if (network != null) writeLocalFix(SEG_NETWORK, network, ar, clocks.monoUs)
+            val fused = loc?.fused
+            if (fused != null) writeLocalFix(SEG_FUSED, fused, ar, clocks.monoUs)
         }
-        if (type == "mark") noteLandmark(clocks, line.location)
         pendingStop = null
         val graded = if (type == "scan") {
             val known = book.gradeOf(line)
@@ -2162,17 +2187,13 @@ class WalkRecorder(
             marksBySeq[seq] = OpenMark(level, stamped, markBssid)
             markLines += graded
         }
-        if (type == "north_align" && northAlignment != null) northAlignmentByGeneration[northAlignment.generation] = northAlignment
-        if (type == "ble" && graded.bleAds.orEmpty().any { it.duringPause == true }) pauseBle += graded
+        if (type == "association" && graded.lldpChassis != null) noteLldp(graded)
         appendedSinceLog += 1
         if (type == "scan") rememberFirmLinks(graded.seq, graded.bssids)
         val extras = LinkedHashMap<String, Any>()
-        if ((type == "scan_attempt" || type == "rtt_attempt") && attemptsWriter != null) {
-            attemptsWriter!!.append(type, graded.toWalkMap())
-        } else {
+        if (type != "placement" && type != "placement_save" && type != "placement_error") {
             session.append(graded, extras)
         }
-        if (type == "lldp") noteLldp(graded)
         if (type != "level" && originToWrite == level && originNoted.add(level)) {
             originToWrite = null
             writeLevel(clocks)
@@ -2362,15 +2383,7 @@ class WalkRecorder(
                 synchronized(this) {
                     val name = t.javaClass.name
                     if (placementErrors.add(name)) {
-                        val clocks = job.batch.lastOrNull()?.clocks ?: Clocks(0L, 0L)
-                        guardWrite {
-                            append(
-                                "placement_error",
-                                clocks,
-                                errorClass = name,
-                                errorText = t.message,
-                            )
-                        }
+                        drawFailure = name
                     }
                     solvingNow = false
                     (this as Object).notifyAll()
@@ -2454,8 +2467,6 @@ class WalkRecorder(
             book.drawn[key] = next
             book.lastWritten[key] = next
             if (kind == PlacementWrite.REJECT) book.rejectAtUtc[key] = clocks.utcMs else book.rejectAtUtc.remove(key)
-            append("placement", clocks, levelOverride = key.level, placement = next, sourceRun = key.run.takeIf { it != openRunId })
-            rememberPlacement(key, clocks, next)
         }
         pendingShift = best
         publishedPlace = PublishedPlace(
@@ -2470,38 +2481,9 @@ class WalkRecorder(
         return if ((placement.into ?: INTO_WALK) == INTO_VENUE) grade + 4 else grade
     }
 
-    private fun rememberPlacement(key: StretchRef, clocks: Clocks, placement: StretchPlacement) {
-        val session = session ?: return
-        val link = stretchLink(key.run, key.level, key.frame)
-        if (reservedPlace.add(link)) session.reserveSlot(WalkSlots.PLACE, link, WalkSlots.PLACE_CAP)
-        val rank = gradeRank(placement.grade)
-        if (rank <= 0) return
-        val residual = placement.residualM
-        val residualScore = if (residual == null || !residual.isFinite()) {
-            0
-        } else {
-            (10000 - (residual * 100.0).toInt()).coerceAtLeast(0)
-        }
-        val score = rank * 1_000_000 + residualScore
-        if (score <= (placeSlotScore[link] ?: 0)) return
-        placeSlotScore[link] = score
-        val line = RecordedLine(
-            seq = placement.version,
-            type = "placement",
-            device = deviceId,
-            run = key.run,
-            level = key.level,
-            clocks = clocks,
-            placement = placement,
-            sourceRun = key.run,
-        )
-        session.fillSlot(WalkSlots.PLACE, link, score, line.toWalkMap())
-    }
-
     private fun compassOf(key: StretchRef): Double {
         if (key.frame == "steps" || key.frame == "gps") return 0.0
-        val magnetic = book.compass[key] ?: return 0.0
-        return magneticYawPlusDeclination(magnetic, finiteDeclinationDeg(book.lines, key.run, key.level))
+        return book.compass[key] ?: 0.0
     }
 
     private fun shiftMeters(key: StretchRef, prev: StretchPlacement, next: StretchPlacement): Double? {
@@ -2588,7 +2570,8 @@ class WalkRecorder(
         var compassUncertainty: Double? = null,
         var reports: List<ModuleReport>? = null,
         var ranging: Boolean = false,
-        val stray: MutableList<StrayRange> = ArrayList(),
+        val rest: MutableList<SampleRest> = ArrayList(),
+        var errorText: String? = null,
     )
 
     private class ModuleHit(val us: Long, val address: String, val distanceM: Double)
@@ -2696,100 +2679,53 @@ class WalkRecorder(
         if (from.generation != previousId || from.tracking != "TRACKING") return
         val pose = from.pose
         val yaw = from.phoneTopYaw?.takeIf { it.isFinite() }
-        val acc = placementAccuracyM(previousId).takeIf { it.isFinite() }
         val time = trail.lastOrNull()?.clocks?.monoUs ?: 0L
         updateSegmentEntry(
             SEG_BRIDGE,
-            pose.tx,
-            pose.ty,
-            pose.tz,
-            acc,
-            yaw ?: 0.0,
-            null,
-            time,
-            from,
+            segPack(
+                x = pose.tx,
+                y = pose.ty,
+                z = pose.tz,
+                azimuth = yaw,
+                timeUs = time,
+                ar = from,
+            ),
         )
     }
 
-    private data class SegmentPose(
-        val x: Double,
-        val y: Double,
-        val z: Double,
-        val posAcc: Double?,
-        val ar: ArFix?,
-    )
-
-    /** A position already on the snapshot. GPS east/north, then steps, then a tracking pose. */
-    private fun segmentPose(location: LocationSnapshot?): SegmentPose? {
-        if (location == null) return null
-        val ar = location.arcore?.takeIf { it.tracking == "TRACKING" }
-        val east = location.gpsEastM
-        val north = location.gpsNorthM
-        if (east != null && north != null && east.isFinite() && north.isFinite()) {
-            val alt = location.gps?.altitudeM?.takeIf { it.isFinite() } ?: 0.0
-            val acc = location.gps?.accuracyM?.takeIf { it.isFinite() && it >= 0.0 }
-            return SegmentPose(east, north, alt, acc, ar)
-        }
-        val steps = location.steps
-        if (steps != null && steps.x.isFinite() && steps.y.isFinite()) {
-            val acc = location.stepDriftM?.takeIf { it.isFinite() && it >= 0.0 }
-            return SegmentPose(steps.x, steps.y, 0.0, acc, ar)
-        }
-        if (ar != null && ar.pose.tx.isFinite() && ar.pose.tz.isFinite()) {
-            val acc = placementAccuracyM(ar.generation).takeIf { it.isFinite() }
-            return SegmentPose(ar.pose.tx, -ar.pose.tz, ar.pose.ty, acc, ar)
-        }
-        return null
-    }
-
-    private fun latestSegmentPose(): SegmentPose? = segmentPose(trail.lastOrNull()?.location)
-
-    /** Latest phone position for one range source. A missing position leaves that entry blank. */
-    private fun noteRangeSegment(entry: Int, clocks: Clocks, location: LocationSnapshot?, direction: Double?) {
-        val pose = segmentPose(location) ?: latestSegmentPose() ?: return
-        val dir = direction?.takeIf { it.isFinite() }
+    private fun writeMeasuredFix(entry: Int, east: Double, north: Double, fix: Fix, ar: ArFix?, timeUs: Long) {
         updateSegmentEntry(
             entry,
-            pose.x,
-            pose.y,
-            pose.z,
-            pose.posAcc,
-            dir ?: 0.0,
-            null,
-            clocks.monoUs,
-            pose.ar ?: trail.lastOrNull()?.location?.arcore,
+            segPack(
+                x = east,
+                y = north,
+                z = fix.altitudeM?.takeIf { it.isFinite() },
+                accuracy = fix.accuracyM?.takeIf { it.isFinite() },
+                azimuth = fix.bearingDeg?.takeIf { it.isFinite() },
+                azimuthAccuracy = fix.bearingAccuracyDeg?.takeIf { it.isFinite() },
+                timeUs = timeUs,
+                ar = ar?.takeIf { it.tracking == "TRACKING" },
+            ),
         )
     }
 
-    private fun noteFilledRtt(
-        clocks: Clocks,
-        bssids: List<BssidObs>,
-        location: LocationSnapshot?,
-        direction: Double?,
-    ) {
-        val filled = bssids.any { obs ->
-            val distance = obs.rtt?.distanceM
-            rttFilled(obs.rtt?.status) && distance != null && distance.isFinite()
+    private fun writeLocalFix(entry: Int, fix: Fix, ar: ArFix?, timeUs: Long) {
+        val level = levelId ?: return
+        val origin = gpsOrigins[level] ?: return
+        val (east, north) = localMeters(fix.lat, fix.lon, origin.lat, origin.lon)
+        writeMeasuredFix(entry, east, north, fix, ar, timeUs)
+    }
+
+    /** A phone that has left this round drops out of the live offer. */
+    @Synchronized
+    fun dropAnchorPhone(hello: String) {
+        if (hello.isEmpty() || anchorUwb.remove(hello) == null) return
+        val now = try {
+            android.os.SystemClock.elapsedRealtimeNanos()
+        } catch (_: Throwable) {
+            0L
         }
-        if (!filled || segmentPose(location) == null) return
-        noteRangeSegment(SEG_RTT, clocks, location, direction)
-    }
-
-    /** The mark's own position. The ARCore pose on the entry is the offset back to the segment start. */
-    private fun noteLandmark(clocks: Clocks, location: LocationSnapshot?) {
-        val pose = segmentPose(location) ?: return
-        val dir = location?.heading?.takeIf { it.isFinite() }
-        updateSegmentEntry(
-            SEG_MARK,
-            pose.x,
-            pose.y,
-            pose.z,
-            pose.posAcc,
-            dir ?: 0.0,
-            null,
-            clocks.monoUs,
-            pose.ar ?: trail.lastOrNull()?.location?.arcore,
-        )
+        offerAnchorPose(null, null, null, now)
     }
 
     private fun clearAnchorSources() {
@@ -2912,12 +2848,56 @@ class WalkRecorder(
 }
 
 private const val SEG_GPS = 0
-private const val SEG_COMPASS = 1
-private const val SEG_RTT = 2
-private const val SEG_PHONE = 3
-private const val SEG_MODULE = 4
-private const val SEG_MARK = 5
-private const val SEG_BRIDGE = 6
+private const val SEG_NETWORK = 1
+private const val SEG_FUSED = 2
+private const val SEG_COMPASS = 3
+private const val SEG_PHONE = 5
+private const val SEG_BRIDGE = 9
+
+/** One segment entry. NaN is unknown. A finite value, including 0, is known. */
+private fun segPack(
+    x: Double? = null,
+    y: Double? = null,
+    z: Double? = null,
+    accuracy: Double? = null,
+    azimuth: Double? = null,
+    azimuthAccuracy: Double? = null,
+    elevation: Double? = null,
+    elevationAccuracy: Double? = null,
+    timeUs: Long? = null,
+    ar: ArFix? = null,
+    arError: Double? = null,
+    generation: Int? = null,
+    fieldUt: Double? = null,
+    spread: Double? = null,
+): DoubleArray {
+    fun known(v: Double?) = v != null && v.isFinite()
+    val out = DoubleArray(20) { Double.NaN }
+    if (known(x)) out[0] = x!!
+    if (known(y)) out[1] = y!!
+    if (known(z)) out[2] = z!!
+    if (known(accuracy)) out[3] = accuracy!!
+    if (known(azimuth)) out[4] = azimuth!!
+    if (known(azimuthAccuracy)) out[5] = azimuthAccuracy!!
+    if (known(elevation)) out[6] = elevation!!
+    if (known(elevationAccuracy)) out[7] = elevationAccuracy!!
+    if (timeUs != null) out[8] = timeUs.toDouble()
+    val pose = ar?.pose
+    if (pose != null && pose.tx.isFinite()) {
+        out[9] = pose.tx
+        out[10] = pose.ty
+        out[11] = pose.tz
+        out[12] = pose.qx
+        out[13] = pose.qy
+        out[14] = pose.qz
+        out[15] = pose.qw
+    }
+    if (known(arError)) out[16] = arError!!
+    if (generation != null) out[17] = generation.toDouble()
+    if (known(fieldUt)) out[18] = fieldUt!!
+    if (known(spread)) out[19] = spread!!
+    return out
+}
 
 private val SEGMENT_TYPES = setOf(
     "position",
@@ -2927,6 +2907,9 @@ private val SEGMENT_TYPES = setOf(
     "uwb",
     "uwb_range",
     "heading",
+    "scan",
+    "mark",
+    "association",
 )
 
 /** Smallest turn from [from] to [to], in radians. */

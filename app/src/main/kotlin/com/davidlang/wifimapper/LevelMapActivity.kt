@@ -307,6 +307,10 @@ class LevelMapActivity : Activity() {
     private fun showLines(parsed: List<RecordedLine>) {
         mapEmpty.visibility = View.GONE
         lines = parsed
+        val openedRun = parsed.firstOrNull { it.run.isNotEmpty() }?.run
+        if (!openedRun.isNullOrEmpty()) {
+            (application as WifiMapperApp).recorder.noteOpenedFile(openedRun, parsed)
+        }
         linesText = if (parsed.isEmpty()) "" else "open"
         openedIndex = null
         openedDrawn = emptyMap()
@@ -1457,7 +1461,7 @@ class LevelMapActivity : Activity() {
         if (handle == 0L) {
             if (map) mapHandle = 0L else movingHandle = 0L
             val bytes = runs.readBytes(key)
-            return if (bytes.isEmpty()) null else readWalkBytes(bytes, runs.readTrackBytes(key))
+            return if (bytes.isEmpty()) null else readWalkBytes(bytes, null)
         }
         if (map) mapHandle = handle else movingHandle = handle
         val index = com.davidlang.walkformat.Engine.mapIndex(handle)
@@ -1465,7 +1469,7 @@ class LevelMapActivity : Activity() {
             com.davidlang.walkformat.Engine.mapClose(handle)
             if (map) mapHandle = 0L else movingHandle = 0L
             val bytes = runs.readBytes(key)
-            return if (bytes.isEmpty()) null else readWalkBytes(bytes, runs.readTrackBytes(key))
+            return if (bytes.isEmpty()) null else readWalkBytes(bytes, null)
         }
         return linesFromIndex(index)
     }
@@ -1581,41 +1585,12 @@ class LevelMapActivity : Activity() {
         }
     }
 
-    /** Appends the drawn placements and one placement_save line. Does not rewrite the run line. */
+    /** The segment-start block is the placement. Saving does not append a placement record. */
     private fun saveOpenedPlacement() {
         if (!openedReady || openJob || lines.isEmpty()) return
-        val settings = openSettings ?: placeSettingsFromRun(lines, WalkSettings.placeSettings(this))
-        val drawn = if (openedDrawn.isNotEmpty()) openedDrawn else filePlacements(lines)
-        val clocks = Clocks(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtimeNanos() / 1000L)
-        val extra = placementSaveRecords(lines, drawn, settings, clocks)
-        if (extra.isEmpty()) return
-        val key = intent.getStringExtra(EXTRA_KEY)
-        val generation = openGeneration
-        io.execute {
-            val file = try {
-                if (key == null) null else WalkLibrary(this).list().firstOrNull { it.key == key }?.appFile
-            } catch (_: Exception) {
-                null
-            }
-            if (file != null && file.isFile) {
-                val session = WalkSession(file, trackFileFor(file))
-                try {
-                    for (line in extra) session.append(line)
-                    session.sync()
-                } finally {
-                    session.close()
-                }
-            }
-            runOnUiThread {
-                if (isDestroyed || generation != openGeneration) return@runOnUiThread
-                lines = lines + extra
-                linesText = linesText.trimEnd() + "\n" + extra.joinToString("\n") { it.text() } + "\n"
-                openedIndex = placementIndexOf(lines)
-                openedDrawn = filePlacements(lines)
-                openedReady = true
-                render()
-            }
-        }
+        openedIndex = placementIndexOf(lines)
+        openedDrawn = filePlacements(lines)
+        render()
     }
 
     private fun ensureVenue(level: String) {

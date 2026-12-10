@@ -16,13 +16,16 @@ enum {
 };
 
 /* Fixed range blank on a BSSID when the scan's ranging flag is set. Status 0 is never filled.
- * Two presence bytes keep a missing distance standard deviation and a missing responder altitude absent. */
+ * Two presence bytes keep a missing distance standard deviation and a missing responder altitude absent.
+ * A segment entry is fixed size. Each number has a known flag. A clear flag is unknown and is not stored as 0.
+ * Eleven entries: GPS, network, fused, compass, RTT, phone UWB, module UWB, anchor, walk-or-step, bridge, composite. */
 enum {
     RANGE_BLANK_BYTES = 111,
     SEGMENT_CODE = 31,
-    SEGMENT_ENTRIES = 7,
-    SEGMENT_ENTRY_BYTES = 92,
-    SEGMENT_BYTES = 4 + 7 * 92
+    SEGMENT_ENTRIES = 11,
+    SEGMENT_ENTRY_BYTES = 170,
+    SEGMENT_BYTES = 4 + 11 * 170,
+    SEG_PACKED = 20
 };
 
 typedef struct Walk Walk;

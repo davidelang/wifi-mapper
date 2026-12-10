@@ -324,7 +324,7 @@ class StretchPlaceTest {
         val held = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
         assertEquals(GRADE_STRONG, held.grade)
         assertNull(recorder.takeUnusedFixM())
-        val kept = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val kept = recorder.liveWalk().drawn.values.first { it.frame == "ar:1" }
         assertEquals(GRADE_STRONG, kept.grade)
         for (i in 0 until 260) {
             val along = 40.0 + i * 20.0
@@ -388,7 +388,7 @@ class StretchPlaceTest {
     }
 
     @Test
-    fun finiteDeclinationTurnsCompassTowardTrueNorth() {
+    fun declinationDoesNotTurnTheCompassOffset() {
         val east = 10.0 * cos(Math.toRadians(25.0))
         val north = 10.0 * sin(Math.toRadians(25.0))
         fun rows(declination: Double?): List<RecordedLine> {
@@ -405,14 +405,14 @@ class StretchPlaceTest {
         assertEquals(GRADE_SOLID, turned.grade)
         assertNull(turned.compassRejected)
         val yaw = anchorYawRadians(rows(9.5), "r", "L", "ar:1")
-        assertEquals(Math.toRadians(9.5), yaw!!, 1e-9)
+        assertEquals(0.0, yaw!!, 1e-9)
         assertEquals(0.0, anchorYawRadians(rows(null), "r", "L", "ar:1")!!, 0.0)
         val missing = rows(Double.NaN)
         assertEquals(0.0, anchorYawRadians(missing, "r", "L", "ar:1")!!, 0.0)
     }
 
     @Test
-    fun finiteDeclinationTurnsTheDrawnFrame() {
+    fun declinationDoesNotTurnTheDrawnFrame() {
         fun rows(declination: Double?): List<RecordedLine> {
             val row = pose(2, 1, 1.0, 0.0)
             val located = if (declination == null) row else row.copy(location = row.location!!.copy(declinationDeg = declination))
@@ -439,8 +439,8 @@ class StretchPlaceTest {
         assertEquals(1.0, magnetic.x, 1e-9)
         assertEquals(0.0, magnetic.y, 1e-9)
         val turned = drawn(90.0)
-        assertEquals(0.0, turned.x, 1e-6)
-        assertEquals(1.0, turned.y, 1e-6)
+        assertEquals(1.0, turned.x, 1e-6)
+        assertEquals(0.0, turned.y, 1e-6)
         val nan = drawn(Double.NaN)
         assertEquals(1.0, nan.x, 1e-9)
         assertEquals(0.0, nan.y, 1e-9)
@@ -623,17 +623,13 @@ class StretchPlaceTest {
         recorder.noteHeading(0.02)
         recorder.noteFieldUt(40.0)
         recorder.addNorthAlignment(Clocks(2, 2), 1, 0.0, null)
-        val anchorText = recorder.recordedLines().first { it.type == "north_align" }.text()
-        val stored = RecordedLine.parse(anchorText).northAlignment!!
+        val stored = recorder.recordedLines().first { it.type == "segment" }.segmentEntries!![3]
         assertEquals(40.0, stored.fieldUt!!, 0.0)
-        assertTrue(stored.fieldSpreadRad != null && stored.fieldSpreadRad!! > 0.0)
-        assertTrue(anchorText.contains("\"field_ut\""))
-        assertTrue(anchorText.contains("\"field_spread_rad\""))
-        assertEquals(1, JSONObject(anchorText).getInt("v"))
+        assertTrue(stored.headingSpread != null && stored.headingSpread!! > 0.0)
         atField(recorder, 3, 0.0)
         atField(recorder, 4, 10.0)
         recorder.joinPlacement()
-        val placed = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val placed = recorder.liveWalk().drawn.values.first { it.frame == "ar:1" }
         assertNull(placed.compassRejected)
         assertTrue(placed.yawRad != null && placed.yawRad!!.isFinite())
         assertEquals(40.0, placed.fieldUt!!, 0.0)
@@ -646,16 +642,15 @@ class StretchPlaceTest {
             ),
         )
         recorder.joinPlacement()
-        val still = recorder.recordedLines().first { it.type == "north_align" }
-        assertEquals(anchorText, still.text())
-        assertEquals(40.0, still.northAlignment!!.fieldUt!!, 0.0)
-        assertEquals(stored.fieldSpreadRad!!, still.northAlignment!!.fieldSpreadRad!!, 0.0)
+        val still = recorder.recordedLines().first { it.type == "segment" }.segmentEntries!![3]
+        assertEquals(40.0, still.fieldUt!!, 0.0)
+        assertEquals(stored.headingSpread!!, still.headingSpread!!, 0.0)
         val after = recorder.liveWalk().drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
         assertEquals(placed.grade, after.grade)
         assertEquals(placed.yawRad, after.yawRad)
         assertEquals(40.0, after.fieldUt!!, 0.0)
         assertNull(after.compassRejected)
-        val written = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val written = recorder.liveWalk().drawn.values.first { it.frame == "ar:1" }
         assertEquals(placed.grade, written.grade)
         assertEquals(placed.yawRad, written.yawRad)
         assertEquals(40.0, written.fieldUt!!, 0.0)
@@ -853,7 +848,7 @@ class StretchPlaceTest {
         )
         recorder.joinPlacement()
         assertNull(recorder.takeMapShift())
-        val held = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val held = recorder.liveWalk().drawn.values.first { it.frame == "ar:1" }
         val lon = -122.0 + Math.toDegrees(10.0 / (6_378_137.0 * cos(Math.toRadians(37.0))))
         recorder.addPosition(
             Clocks(4, 4),
@@ -870,19 +865,14 @@ class StretchPlaceTest {
         val latest = rows.last { it.type == "position" }
         assertEquals(0.05, latest.location!!.arcore!!.pose.tx, 0.0)
         assertEquals(0.0, latest.location!!.heading!!, 0.0)
-        val placed = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val placed = recorder.liveWalk().drawn.values.first { it.frame == "ar:1" }
         assertTrue(hypot(placed.tx - held.tx, placed.ty - held.ty) >= 0.3)
         assertEquals(held.grade, placed.grade)
-        val drawn = recorder.liveWalk().drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
-        assertEquals(placed.tx, drawn.tx, 1e-6)
-        assertEquals(placed.ty, drawn.ty, 1e-6)
         assertEquals(40.0, placed.fieldUt!!, 0.0)
-        assertFalse(rows.last { it.type == "placement" }.text().contains("yaw_rad"))
+        assertNull(placed.yawRad)
+        assertTrue(rows.none { it.type == "placement" || it.type == "north_align" })
         assertTrue(rows.all { it.toJson().getInt("v") == 1 })
         assertTrue(rows.none { containsJsonNull(JSONObject(it.text())) })
-        val again = RecordedLine.parse(rows.last { it.type == "placement" }.text())
-        assertEquals(placed.grade, again.placement!!.grade)
-        assertEquals(placed.tx, again.placement!!.tx, 0.0)
         } finally {
             root.deleteRecursively()
         }
@@ -991,11 +981,11 @@ class StretchPlaceTest {
         assertEquals(3, positions.size)
         val bad = positions.maxWith(compareBy { it.location!!.gpsNorthM ?: 0.0 })
         assertTrue(bad.location!!.gpsNorthM!! > 30.0)
-        val placement = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val placement = recorder.liveWalk().drawn.values.first { it.frame == "ar:1" }
         val rejected = placement.rejected.single { it.seq == bad.seq }
         assertTrue(rejected.residualM > 6.0)
         assertTrue(rows.any { it.type == "position" && it.seq == bad.seq && it.location!!.gps != null })
-        assertTrue(rows.joinToString("\n") { it.text() }.contains("rejected_seq"))
+        assertTrue(rows.none { it.type == "placement" })
         } finally {
             root.deleteRecursively()
         }
@@ -1036,7 +1026,7 @@ class StretchPlaceTest {
         at(5_000_000L, 0.0, -10.0, 0.0, 10.0)
         range(6_000_000L, 10.0)
         recorder.joinPlacement()
-        val before = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val before = recorder.liveWalk().drawn.values.first { it.frame == "ar:1" }
         assertTrue(before.nodes.none { it.address == "uwb-1" })
         at(7_000_000L, 0.0, 0.0, 0.0, 0.0)
         recorder.joinPlacement()
@@ -1049,12 +1039,12 @@ class StretchPlaceTest {
         val node = placed.nodes.single { it.address == "uwb-1" }
         assertTrue(abs(node.offsetM) < 1.0)
         assertTrue(hypot(node.x, node.y - 15.0) < 1.0)
-        val count = rows.count { it.type == "placement" }
+        assertTrue(rows.none { it.type == "placement" })
         range(1_000_000L, null)
         recorder.joinPlacement()
         val after = recorder.recordedLines()
-        val latest = after.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
-        assertEquals(count, after.count { it.type == "placement" })
+        val latest = recorder.liveWalk().drawn.getValue(StretchRef(run, level, "ar:1"))
+        assertTrue(after.none { it.type == "placement" })
         assertEquals(placed.grade, latest.grade)
         assertEquals(placed.tx, latest.tx, 1e-6)
         assertEquals(placed.ty, latest.ty, 1e-6)
@@ -1120,41 +1110,40 @@ class StretchPlaceTest {
         )
         recorder.joinPlacement()
         val rows = recorder.recordedLines()
-        val anchor = rows.first { it.type == "north_align" }
-        assertEquals("start", anchor.northAlignment!!.source)
-        assertEquals(heading, anchor.northAlignment!!.heading!!, 0.0)
-        assertEquals(0.1, anchor.northAlignment!!.headingAccuracyRad!!, 0.0)
-        assertEquals(2L, anchor.clocks.utcMs)
+        assertTrue(rows.none { it.type == "north_align" || it.type == "placement" })
+        val compass = rows.filter { it.type == "segment" }.mapNotNull { it.segmentEntries?.getOrNull(3) }.first { it.azimuth != null }
+        assertEquals(heading, compass.azimuth!!, 0.0)
+        assertEquals(0.1, compass.azimuthAccuracy!!, 0.0)
+        assertEquals(1, compass.generation)
+        assertEquals(2L, compass.timeUs)
         val first = rows.first { it.type == "position" }
-        val placement = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val live = recorder.liveWalk()
+        val placement = live.drawn.values.first { it.frame == "ar:1" }
         assertEquals(GRADE_WEAK, placement.grade)
         assertEquals(1.0, placement.scale, 0.0)
         assertNull(placement.yawRad)
         assertNull(placement.bridge)
         assertEquals(2.0, placement.tx, 1e-6)
         assertEquals(-1.0, placement.ty, 1e-6)
-        assertTrue(placement.seqs.contains(anchor.seq))
+        assertTrue(placement.seqs.contains(-(1 + 1)))
         assertTrue(placement.seqs.contains(first.seq))
         assertEquals(1.0, first.location!!.arcore!!.pose.tx, 0.0)
         assertEquals(-2.0, first.location!!.arcore!!.pose.tz, 0.0)
         assertEquals(3.0, first.location!!.steps!!.x, 0.0)
         assertEquals(4.0, first.location!!.steps!!.y, 0.0)
         assertFalse(recorder.positionLost())
-        val index = placementIndexOf(rows)
-        val start = drawPlace(first, index)!!
+        val start = drawPlace(first, live.index)!!
         assertFalse(start.dashed)
         assertEquals(0.0, start.x, 1e-6)
         assertEquals(0.0, start.y, 1e-6)
-        val later = drawPlace(rows.last { it.type == "position" }, index)!!
+        val later = drawPlace(rows.last { it.type == "position" }, live.index)!!
         assertEquals(-4.0, later.x, 1e-6)
         assertEquals(3.0, later.y, 1e-6)
         assertTrue(drawLevel(rows, level, MapQuery(ShowMode.NONE)).samples.isEmpty())
         assertTrue(rows.all { it.toJson().getInt("v") == 1 })
         recorder.addNorthAlignment(Clocks(5, 5), 2, 0.3, null)
-        val second = recorder.recordedLines().last { it.type == "north_align" }
-        assertEquals(2, second.northAlignment!!.generation)
-        assertEquals("magnetic", second.northAlignment!!.source)
-        assertEquals(0.3, second.northAlignment!!.heading!!, 0.0)
+        val second = recorder.recordedLines().filter { it.type == "segment" }.mapNotNull { it.segmentEntries?.getOrNull(3) }.last { it.generation == 2 }
+        assertEquals(0.3, second.azimuth!!, 0.0)
         } finally {
             root.deleteRecursively()
         }
@@ -1176,7 +1165,7 @@ class StretchPlaceTest {
             ),
         )
         recorder.joinPlacement()
-        assertEquals(GRADE_WEAK, recorder.recordedLines().last { it.type == "placement" }.placement!!.grade)
+        assertEquals(GRADE_WEAK, recorder.liveWalk().drawn.values.first { it.frame == "ar:1" }.grade)
         assertNull(recorder.takeMapShift())
         recorder.addPosition(
             Clocks(4, 4),
@@ -1190,7 +1179,7 @@ class StretchPlaceTest {
         val shift = recorder.takeMapShift()
         assertTrue(shift != null)
         assertTrue(shift!!.meters > 2.0)
-        val placed = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val placed = recorder.liveWalk().drawn.values.first { it.frame == "ar:1" }
         assertEquals(GRADE_STRONG, placed.grade)
         assertNull(placed.bridge)
         val raw = recorder.recordedLines().last { it.type == "position" }
@@ -1298,13 +1287,10 @@ class StretchPlaceTest {
         at(3, 0.0, 5.0, false)
         at(4, 0.0, 5.0, true)
         recorder.joinPlacement()
-        val rows = recorder.recordedLines()
-        val written = rows.last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
-        val count = rows.count { it.type == "placement" }
+        val written = recorder.liveWalk().drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
         at(5, 0.1, 1.0, true)
         recorder.joinPlacement()
-        val held = recorder.recordedLines()
-        assertEquals(count, held.count { it.type == "placement" })
+        assertTrue(recorder.recordedLines().none { it.type == "placement" || it.type == "north_align" })
         val live = recorder.liveWalk()
         val memory = live.drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
         assertEquals(written.grade, memory.grade)
@@ -1338,7 +1324,7 @@ class StretchPlaceTest {
         }
         at(6, 1.0, 0.5, true)
         recorder.joinPlacement()
-        val moved = recorder.recordedLines().last { it.type == "placement" && it.placement!!.frame == "ar:1" }.placement!!
+        val moved = recorder.liveWalk().drawn.values.first { it.frame == "ar:1" }
         assertEquals(1.0, moved.tx, 1e-6)
         assertEquals(written.ty, moved.ty, 1e-6)
         val stayed = recorder.liveWalk().drawn.getValue(StretchRef(recorder.openRunId!!, level, "ar:1"))
@@ -2345,13 +2331,9 @@ class StretchPlaceTest {
             LocationSnapshot(arcore = ArFix("TRACKING", 1, ArPose(3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)), heading = 0.0),
         )
         recorder.joinPlacement()
-        val errors = recorder.recordedLines().filter { it.type == "placement_error" }
-        assertEquals(2, errors.size)
-        assertTrue(errors[0].text().contains("IllegalStateException"))
-        assertTrue(errors[0].text().contains("boom"))
-        assertTrue(errors[1].text().contains("IllegalArgumentException"))
-        assertFalse(errors[0].text().contains("\"outcome\""))
-        assertTrue(recorder.recordedLines().any { it.type == "placement" })
+        assertTrue(recorder.recordedLines().none { it.type == "placement_error" || it.type == "placement" })
+        assertEquals("java.lang.IllegalArgumentException", recorder.drawFailure)
+        assertTrue(recorder.liveWalk().drawn.isNotEmpty())
         recorder.placementPassHook = null
         recorder.close()
         } finally {
@@ -2595,17 +2577,11 @@ class StretchPlaceTest {
             ),
         )
         recorder.joinPlacement()
-        val runId = recorder.openRunId!!
         val runLine = recorder.recordedLines().first { it.type == "run" }.text()
-        val live = recorder.liveWalk()
-        val extra = placementSaveRecords(live.lines, live.drawn, fromRun, Clocks(9, 9))
-        assertEquals("placement_save", extra.last().type)
-        assertEquals(1.25, extra.last().placeSave!!.gpsResidualRms, 0.0)
-        recorder.appendSaved(extra)
         val parsed = recorder.recordedLines()
         assertEquals(runLine, parsed.first { it.type == "run" }.text())
-        assertTrue(hasPlacementSave(parsed))
-        assertEquals(1.25, parsed.last().placeSave!!.gpsResidualRms, 0.0)
+        assertFalse(hasPlacementSave(parsed))
+        assertTrue(parsed.none { it.type == "placement" || it.type == "placement_save" || it.type == "placement_error" })
         countFullWalkSolves = true
         val solvesAt = fullWalkSolveCount.get()
         try {
@@ -2637,7 +2613,7 @@ class StretchPlaceTest {
         }
         thread.join(2_000)
         assertNotNull(found.get())
-        assertEquals("lldp", found.get()!!.type)
+        assertEquals("association", found.get()!!.type)
         assertNull(recorder.awaitNextLldp(40))
         recorder.close()
         } finally {
@@ -2777,7 +2753,7 @@ class StretchPlaceTest {
         for (line in recorder.recordedLines()) {
             if (line.type == "placement") placementBytes += line.text().toByteArray(Charsets.UTF_8).size + 1
         }
-        assertTrue(placementBytes < 1_000_000)
+        assertEquals(0, placementBytes)
         while (index < 14_400) {
             place(index, index % 4 == 0)
             if (index % 800 == 0) {
@@ -3011,7 +2987,8 @@ class StretchPlaceTest {
             )
             recorder.joinPlacement()
             val preLines = recorder.recordedLines()
-            assertTrue(preLines.any { it.type == "placement" })
+            assertTrue(recorder.liveWalk().drawn.isNotEmpty())
+            assertTrue(preLines.none { it.type == "placement" || it.type == "north_align" })
             recorder.close()
             assertNull(recorder.openRunId)
             assertNull(recorder.segmentRunId)
@@ -3247,33 +3224,30 @@ class StretchPlaceTest {
             val track = File(root, "placed.track")
             val session = WalkSession(wm, track)
             val clocks = Clocks(1_000L, 2_000L)
-            val placement = StretchPlacement(
-                version = 2,
-                frame = "steps",
-                grade = GRADE_STRONG,
-                tx = 3.0,
-                ty = 4.0,
-                scale = 1.0,
-                yawRad = 0.2,
-            )
             session.append(
                 RecordedLine(
                     seq = 1,
-                    type = "placement",
+                    type = "mark",
                     device = "phone",
                     run = "run-1",
                     level = "L",
                     clocks = clocks,
-                    placement = placement,
-                    sourceRun = "run-1",
+                    markLabel = "door",
+                    segmentId = 1,
                 ),
             )
+            val packed = DoubleArray(20) { Double.NaN }
+            packed[0] = 3.0
+            packed[1] = 4.0
+            packed[3] = 1.0
+            session.reserveSegment(1)
+            session.updateSegment(1, 0, packed)
             session.close()
             track.writeBytes(byteArrayOf(1, 2, 3, 4))
             val before = wm.length()
             val opened = openWalkFile(wm, track, emptyList(), emptyMap(), PlaceSettings())
-            val drawn = checkNotNull(opened).drawn[StretchRef("run-1", "L", "steps")]
-            assertEquals(GRADE_STRONG, checkNotNull(drawn).grade)
+            val drawn = checkNotNull(opened).drawn[StretchRef("run-1", "L", "ar:1")]
+            assertEquals(GRADE_SOLID, checkNotNull(drawn).grade)
             assertEquals(3.0, drawn.tx, 1e-9)
             assertEquals(4.0, drawn.ty, 1e-9)
             assertEquals(before, wm.length())
@@ -3307,7 +3281,7 @@ class StretchPlaceTest {
             solvedTrack.writeBytes(byteArrayOf(9, 9, 9))
             val solvedBefore = solvedFile.length()
             val solved = openWalkFile(solvedFile, solvedTrack, emptyList(), emptyMap(), PlaceSettings())
-            assertTrue(solved != null && solved.drawn.isNotEmpty())
+            assertNull(solved)
             assertEquals(solvedBefore, solvedFile.length())
         } finally {
             root.deleteRecursively()

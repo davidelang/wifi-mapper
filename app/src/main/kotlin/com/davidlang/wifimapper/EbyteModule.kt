@@ -736,11 +736,11 @@ internal fun usableAnchors(entries: Iterable<VenueEntry>, ownHex: String? = null
 private val UWB_SSID = Regex("""(?i)^uwb([0-9a-f]{4})$""")
 
 /**
- * Put one module range on every heard section of that module, and on a `uwbXXXX` section for each missing band.
- * A module that was not heard becomes one ebyte stray. Angles stay absent.
+ * Put one module range on every heard section of that module.
+ * A module the scan did not hear stays in the rest of the sample, named by its address. Angles stay absent.
  */
-internal fun applyModuleRanges(bssids: MutableList<BssidObs>, reports: List<ModuleReport>, heardUs: Long): List<StrayRange> {
-    val stray = ArrayList<StrayRange>()
+internal fun applyModuleRanges(bssids: MutableList<BssidObs>, reports: List<ModuleReport>, heardUs: Long): List<SampleRest> {
+    val rest = ArrayList<SampleRest>()
     for (report in reports) {
         val hex = report.address.removePrefix("ebyte:").uppercase()
         val members = HashSet<String>()
@@ -752,29 +752,21 @@ internal fun applyModuleRanges(bssids: MutableList<BssidObs>, reports: List<Modu
             }
         }
         if (members.isEmpty()) {
-            stray += StrayRange(source = "ebyte", distanceM = report.distanceM)
+            rest += SampleRest(kind = "module", name = report.address, distanceM = report.distanceM, monoUs = heardUs)
             continue
         }
         val uwb = RangeUwb(distanceM = report.distanceM)
         for (i in bssids.indices) {
             if (bssids[i].bssid.lowercase() in members) bssids[i] = bssids[i].copy(rangeUwb = uwb)
         }
-        val have = bssids.filter { moduleSsidHex(it.ssid) == hex }.map { bandOfMhz(it.freqMhz) }.toSet()
-        for ((band, freq, code) in listOf(Triple("2.4", 2412, 0), Triple("5", 5180, 1), Triple("6", 5955, 2))) {
-            if (band in have) continue
-            val hi = hex.substring(0, 2).toInt(16)
-            val lo = hex.substring(2, 4).toInt(16)
-            val mac = String.format("%02x:%02x:%02x:%02x:%02x:%02x", 0x02, 0x00, hi, lo, code, 0x00)
-            bssids += BssidObs(bssid = mac, rssi = 0, freqMhz = freq, heardUs = heardUs, ssid = "uwb$hex", rangeUwb = uwb)
-        }
     }
-    return stray
+    return rest
 }
 
 /**
  * A phone range whose venue `uwb` is this hello hash and whose BSSID was heard.
  * Angles are stored when the sighting has them. Accuracy stays absent.
- * A phone that matches no heard BSSID returns false so the caller can keep a stray.
+ * A phone that matches no heard BSSID returns false so the caller can keep a rest entry.
  */
 internal fun placePhoneRange(bssids: MutableList<BssidObs>, sighting: UwbSighting, venue: VenueMap): Boolean {
     val hello = sighting.address.trim()

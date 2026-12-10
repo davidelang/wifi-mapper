@@ -14,7 +14,6 @@ class WifiMapperApp : Application() {
     lateinit var runs: DirectoryRuns
         private set
     var hub: SourceHub? = null
-    var closedFile: File? = null
     /** The walk on screen after Stop. Continue reopens this id and file. Process memory only. */
     var shownRunId: String? = null
     var shownFileName: String? = null
@@ -61,6 +60,7 @@ class WifiMapperApp : Application() {
                     onState = { ranging -> hub?.onUwbRanging(ranging) },
                     onResult = { sighting -> hub?.onUwbSighting(sighting) },
                     onProbeDone = { address -> hub?.onUwbProbeDone(address) },
+                    onPeerGone = { hello -> recorder.dropAnchorPhone(hello) },
                 ).also {
                     uwbRanger = it
                     it.start()
@@ -103,7 +103,6 @@ class WifiMapperApp : Application() {
             recorder.close()
             shownRunId = id
             shownFileName = runs.sessionFileName
-            closedFile = shownFileName?.let { File(runs.dir, it) }
         }
         try {
             stopService(Intent(this, RecordingService::class.java))

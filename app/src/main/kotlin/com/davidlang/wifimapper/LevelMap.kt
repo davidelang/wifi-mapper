@@ -492,14 +492,23 @@ private fun mapSample(line: RecordedLine, placed: Placed, query: MapQuery, pathO
     )
 }
 
-/** Loudest RSSI on a during-pause Bluetooth line. That RSSI is what the walk circle paints. */
+/** Loudest RSSI on a during-pause Bluetooth advertisement. That RSSI is what the walk circle paints. */
 private fun pauseBleRssi(line: RecordedLine): Int? {
-    if (line.type != "ble") return null
     var best: Int? = null
-    for (ad in line.bleAds.orEmpty()) {
-        if (ad.duringPause != true) continue
+    if (line.type == "ble") {
+        for (ad in line.bleAds.orEmpty()) {
+            if (ad.duringPause != true) continue
+            val current = best
+            if (current == null || ad.rssi > current) best = ad.rssi
+        }
+        return best
+    }
+    if (line.type != "scan") return null
+    for (row in line.rest.orEmpty()) {
+        if (row.kind != "ble" || row.duringPause != true) continue
+        val rssi = row.rssi ?: continue
         val current = best
-        if (current == null || ad.rssi > current) best = ad.rssi
+        if (current == null || rssi > current) best = rssi
     }
     return best
 }

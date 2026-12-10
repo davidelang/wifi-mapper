@@ -890,40 +890,57 @@ static int emit_segment(Buf *bags, const uint8_t *frame, int frame_len, int *cou
     for (e = 0; e < SEGMENT_ENTRIES; e++) {
         const uint8_t *ent = payload + 4 + e * SEGMENT_ENTRY_BYTES;
         Val *row = val_new(BAG_MAP);
-        int status = ent[0];
-        int pos_acc = ent[25];
-        int dir_acc = ent[42];
-        int ar = ent[91];
+        int32_t generation;
         if (row == NULL) {
             val_free(map);
             val_free(list);
             return -1;
         }
-        if (val_put(row, "status", seg_i32(status)) != 0 || val_put(row, "x", seg_f64(seg_f64_at(ent + 1))) != 0 ||
-            val_put(row, "y", seg_f64(seg_f64_at(ent + 9))) != 0 || val_put(row, "z", seg_f64(seg_f64_at(ent + 17))) != 0 ||
-            val_put(row, "direction", seg_f64(seg_f64_at(ent + 34))) != 0 ||
-            val_put(row, "time_us", seg_i64(seg_i64_at(ent + 51))) != 0) {
+        /* A clear flag omits the number. A stored 0 is a known zero. */
+        if ((ent[0] && val_put(row, "x", seg_f64(seg_f64_at(ent + 1))) != 0) ||
+            (ent[9] && val_put(row, "y", seg_f64(seg_f64_at(ent + 10))) != 0) ||
+            (ent[18] && val_put(row, "z", seg_f64(seg_f64_at(ent + 19))) != 0) ||
+            (ent[27] && val_put(row, "accuracy", seg_f64(seg_f64_at(ent + 28))) != 0) ||
+            (ent[36] && val_put(row, "azimuth", seg_f64(seg_f64_at(ent + 37))) != 0) ||
+            (ent[45] && val_put(row, "azimuth_accuracy", seg_f64(seg_f64_at(ent + 46))) != 0) ||
+            (ent[54] && val_put(row, "elevation", seg_f64(seg_f64_at(ent + 55))) != 0) ||
+            (ent[63] && val_put(row, "elevation_accuracy", seg_f64(seg_f64_at(ent + 64))) != 0) ||
+            (ent[72] && val_put(row, "time_us", seg_i64(seg_i64_at(ent + 73))) != 0)) {
             val_free(row);
             val_free(map);
             val_free(list);
             return -1;
         }
-        if (pos_acc && val_put(row, "pos_acc", seg_f64(seg_f64_at(ent + 26))) != 0) {
+        if (ent[81] && (val_put(row, "ar_x", seg_f64(seg_f64_at(ent + 82))) != 0 ||
+                           val_put(row, "ar_y", seg_f64(seg_f64_at(ent + 90))) != 0 ||
+                           val_put(row, "ar_z", seg_f64(seg_f64_at(ent + 98))) != 0 ||
+                           val_put(row, "ar_qx", seg_f64(seg_f64_at(ent + 106))) != 0 ||
+                           val_put(row, "ar_qy", seg_f64(seg_f64_at(ent + 114))) != 0 ||
+                           val_put(row, "ar_qz", seg_f64(seg_f64_at(ent + 122))) != 0 ||
+                           val_put(row, "ar_qw", seg_f64(seg_f64_at(ent + 130))) != 0)) {
             val_free(row);
             val_free(map);
             val_free(list);
             return -1;
         }
-        if (dir_acc && val_put(row, "dir_acc", seg_f64(seg_f64_at(ent + 43))) != 0) {
+        if ((ent[138] && val_put(row, "ar_error", seg_f64(seg_f64_at(ent + 139))) != 0)) {
             val_free(row);
             val_free(map);
             val_free(list);
             return -1;
         }
-        if (ar && (val_put(row, "ar_x", seg_f64(seg_f64_at(ent + 59))) != 0 ||
-                      val_put(row, "ar_y", seg_f64(seg_f64_at(ent + 67))) != 0 ||
-                      val_put(row, "ar_z", seg_f64(seg_f64_at(ent + 75))) != 0 ||
-                      val_put(row, "ar_yaw", seg_f64(seg_f64_at(ent + 83))) != 0)) {
+        if (ent[147]) {
+            generation = (int32_t)((uint32_t)ent[148] | ((uint32_t)ent[149] << 8) | ((uint32_t)ent[150] << 16) |
+                                   ((uint32_t)ent[151] << 24));
+            if (val_put(row, "generation", seg_i32(generation)) != 0) {
+                val_free(row);
+                val_free(map);
+                val_free(list);
+                return -1;
+            }
+        }
+        if ((ent[152] && val_put(row, "field_ut", seg_f64(seg_f64_at(ent + 153))) != 0) ||
+            (ent[161] && val_put(row, "heading_spread", seg_f64(seg_f64_at(ent + 162))) != 0)) {
             val_free(row);
             val_free(map);
             val_free(list);
@@ -1005,33 +1022,75 @@ int walk_range_blank_bytes(void) { return RANGE_BLANK_BYTES; }
 
 int walk_segment_bytes(void) { return SEGMENT_BYTES; }
 
-static void pack_entry(uint8_t *ent, const double *f) {
-    uint8_t ar = f[14] != 0.0 ? 1 : 0;
-    memset(ent, 0, SEGMENT_ENTRY_BYTES);
-    ent[0] = (uint8_t)f[0];
-    memcpy(ent + 1, &f[1], 8);
-    memcpy(ent + 9, &f[2], 8);
-    memcpy(ent + 17, &f[3], 8);
-    ent[25] = f[4] != 0.0 ? 1 : 0;
-    memcpy(ent + 26, &f[5], 8);
-    memcpy(ent + 34, &f[6], 8);
-    ent[42] = f[7] != 0.0 ? 1 : 0;
-    memcpy(ent + 43, &f[8], 8);
-    {
-        int64_t t = (int64_t)f[9];
-        int i;
-        for (i = 0; i < 8; i++) ent[51 + i] = (uint8_t)((uint64_t)t >> (8 * i));
+/* NaN is unknown. A known 0 is stored as 0 with the flag set, the same bytes on a later fill. */
+static int num_known(double v) { return v == v; }
+
+static int put_flag_f64(uint8_t *ent, int at, double v) {
+    int known = num_known(v);
+    ent[at] = (uint8_t)(known ? 1 : 0);
+    if (known) memcpy(ent + at + 1, &v, 8);
+    return at + 9;
+}
+
+static int put_flag_i64(uint8_t *ent, int at, double v) {
+    int known = num_known(v);
+    int i;
+    ent[at] = (uint8_t)(known ? 1 : 0);
+    if (known) {
+        int64_t t = (int64_t)v;
+        for (i = 0; i < 8; i++) ent[at + 1 + i] = (uint8_t)((uint64_t)t >> (8 * i));
     }
-    memcpy(ent + 59, &f[10], 8);
-    memcpy(ent + 67, &f[11], 8);
-    memcpy(ent + 75, &f[12], 8);
-    memcpy(ent + 83, &f[13], 8);
-    ent[91] = ar;
+    return at + 9;
+}
+
+static int put_flag_i32(uint8_t *ent, int at, double v) {
+    int known = num_known(v);
+    int i;
+    ent[at] = (uint8_t)(known ? 1 : 0);
+    if (known) {
+        uint32_t g = (uint32_t)(int32_t)v;
+        for (i = 0; i < 4; i++) ent[at + 1 + i] = (uint8_t)(g >> (8 * i));
+    }
+    return at + 5;
+}
+
+static int put_pose(uint8_t *ent, int at, const double *f) {
+    int known = num_known(f[9]);
+    int k;
+    ent[at] = (uint8_t)(known ? 1 : 0);
+    at += 1;
+    for (k = 0; k < 7; k++) {
+        double v = 0.0;
+        if (known && num_known(f[9 + k])) v = f[9 + k];
+        memcpy(ent + at, &v, 8);
+        at += 8;
+    }
+    return at;
+}
+
+static void pack_entry(uint8_t *ent, const double *f) {
+    int at = 0;
+    memset(ent, 0, SEGMENT_ENTRY_BYTES);
+    at = put_flag_f64(ent, at, f[0]);
+    at = put_flag_f64(ent, at, f[1]);
+    at = put_flag_f64(ent, at, f[2]);
+    at = put_flag_f64(ent, at, f[3]);
+    at = put_flag_f64(ent, at, f[4]);
+    at = put_flag_f64(ent, at, f[5]);
+    at = put_flag_f64(ent, at, f[6]);
+    at = put_flag_f64(ent, at, f[7]);
+    at = put_flag_i64(ent, at, f[8]);
+    at = put_pose(ent, at, f);
+    at = put_flag_f64(ent, at, f[16]);
+    at = put_flag_i32(ent, at, f[17]);
+    at = put_flag_f64(ent, at, f[18]);
+    at = put_flag_f64(ent, at, f[19]);
+    (void)at;
 }
 
 int walk_update_segment_packed(Walk *w, uint32_t segment_id, int entry, const double *fields, int n) {
     uint8_t ent[SEGMENT_ENTRY_BYTES];
-    if (fields == NULL || n != 15) return WALK_ENCODE;
+    if (fields == NULL || n != SEG_PACKED) return WALK_ENCODE;
     pack_entry(ent, fields);
     return walk_update_segment(w, segment_id, entry, ent, SEGMENT_ENTRY_BYTES);
 }

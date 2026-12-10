@@ -139,6 +139,10 @@ internal class PhoneHelloBook {
     }
 
     /** Hello hashes already learned for these session addresses. A session with no hash is omitted. */
+    fun helloFor(session: String): String? = synchronized(lock) {
+        hashByUwb[session]?.takeIf { it.isNotEmpty() }
+    }
+
     fun hellosFor(sessions: Collection<String>): Set<String> = synchronized(lock) {
         val found = HashSet<String>()
         for (session in sessions) {
@@ -188,6 +192,7 @@ class UwbRanger(
     private val onState: (Boolean) -> Unit,
     private val onResult: (UwbSighting) -> Unit,
     private val onProbeDone: (String) -> Unit = {},
+    private val onPeerGone: (String) -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val random = SecureRandom()
@@ -250,11 +255,17 @@ class UwbRanger(
         val gone = peers.filter { (_, peer) ->
             uwbDropped(false, peer.misses, peer.lastAdvertMs, nowMs)
         }.keys.toList()
-        for (address in gone) peers.remove(address)
+        for (address in gone) forgetPeer(address)
+    }
+
+    private fun forgetPeer(address: String) {
+        peers.remove(address)
+        val hello = phoneIds.helloFor(address)
+        if (!hello.isNullOrEmpty()) onPeerGone(hello)
     }
 
     private fun noteDisconnect(address: String) {
-        synchronized(peers) { peers.remove(address) }
+        synchronized(peers) { forgetPeer(address) }
     }
 
     private fun touchAdvert(address: String, nowMs: Long) {

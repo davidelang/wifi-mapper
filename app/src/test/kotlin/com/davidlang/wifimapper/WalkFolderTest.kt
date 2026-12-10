@@ -380,35 +380,35 @@ class WalkFolderTest {
         try {
             val wm = File(root, "placed.wm")
             val session = WalkSession(wm, File(root, "placed.track"))
-            val placement = StretchPlacement(
-                version = 2,
-                frame = "steps",
-                grade = GRADE_STRONG,
-                tx = 3.0,
-                ty = 4.0,
-                scale = 1.0,
-            )
             session.append(
                 RecordedLine(
                     seq = 1,
-                    type = "placement",
+                    type = "mark",
                     device = "phone",
                     run = "run-1",
                     level = "L",
                     clocks = clocks,
-                    placement = placement,
-                    sourceRun = "run-1",
+                    markLabel = "door",
+                    segmentId = 1,
                 ),
             )
+            val entry = DoubleArray(20) { Double.NaN }
+            entry[0] = 3.0
+            entry[1] = 4.0
+            entry[3] = 1.0
+            session.reserveSegment(1)
+            session.updateSegment(1, 0, entry)
             session.close()
             val lines = readWalk(wm, null)
             val fromFile = openWalkFile(wm, null, lines, emptyMap(), PlaceSettings())
             assertTrue(wm.setReadable(false, false))
             assertNull(openWalkFile(wm, null, lines, emptyMap(), PlaceSettings()))
             val fromLines = openWalkLines(lines, lines, emptyMap(), PlaceSettings(), drawStored = true)
-            val ref = StretchRef("run-1", "L", "steps")
+            val ref = StretchRef("run-1", "L", "ar:1")
             assertEquals(fromFile!!.drawn.getValue(ref).tx, fromLines!!.drawn.getValue(ref).tx, 1e-9)
-            assertEquals(GRADE_STRONG, fromLines.drawn.getValue(ref).grade)
+            assertEquals(3.0, fromLines.drawn.getValue(ref).tx, 1e-9)
+            assertEquals(4.0, fromLines.drawn.getValue(ref).ty, 1e-9)
+            assertEquals(GRADE_SOLID, fromLines.drawn.getValue(ref).grade)
             assertTrue(wm.setReadable(true, false))
             val runs = DirectoryRuns(root)
             val missing = File(root, "missing.wm").absolutePath
