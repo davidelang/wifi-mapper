@@ -645,6 +645,30 @@ class EbyteModuleTest {
     }
 
     @Test
+    fun bridgeTimeUsesTheLastFixAndOmitsAMissingOne() {
+        val root = TestTemp.create("segment-bridge-time")
+        try {
+            val pose = ArPose(1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0)
+            val recorder = anchoredRecorder(root)
+            recorder.noteLiveSegment(40)
+            recorder.noteLiveSegment(41)
+            val empty = recorder.recordedLines().first { it.type == "segment" && it.segmentId == 41 }
+            assertNull(empty.segmentEntries!![9].timeUs)
+            recorder.addPosition(
+                Clocks(3, 3_000L),
+                LocationSnapshot(arcore = ArFix("TRACKING", 41, pose), goodSource = "arcore"),
+            )
+            recorder.noteLiveSegment(42)
+            val bridge = recorder.recordedLines().first { it.type == "segment" && it.segmentId == 42 }.segmentEntries!![9]
+            assertEquals(1.0, bridge.x!!, 0.0)
+            assertEquals(3_000L, bridge.timeUs)
+            recorder.close()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun aLiveAnchorDropsAPeerByItsHelloHash() {
         val hello = "0011223344556677"
         val other = "8899aabbccddeeff"

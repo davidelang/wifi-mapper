@@ -160,6 +160,14 @@ class GnssCorrectionTest {
         assertEquals("gps", RecordedLine.parse(aged).rtcmGga)
         assertNull(RecordedLine.parse(plain).rtcmAgeMs)
         assertEquals("none", RecordedLine.parse(plain).rtcmGga)
+        recorder.addDifferential(
+            Clocks(received, 4L, leap),
+            Fix(lat = 1.0, lon = 2.0, accuracyM = 1.0, source = "differential"),
+            LocationSnapshot(),
+        )
+        val gps = runs.readLines(recorder.openRunId!!).map { RecordedLine.parse(it) }.last { it.type == "gps" }
+        assertEquals("bb", gps.payloadHex)
+        assertEquals("differential", gps.location!!.gps!!.source)
         } finally {
             root.deleteRecursively()
         }

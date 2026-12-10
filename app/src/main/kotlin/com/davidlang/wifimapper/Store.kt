@@ -2048,8 +2048,13 @@ class WalkRecorder(
         } else {
             stamp(stampAs ?: type, location)
         }
+        val located = if (type == "scan" || type == "mark") {
+            attachCompass(stamped, compassHeadingRad, compassUncertaintyRad, clocks.monoUs, live = type == "mark")
+        } else {
+            stamped
+        }
         val unplaced = if (type == "scan" || type == "mark" || type == "rtt") {
-            if (stamped?.goodSource == null) true else null
+            if (located?.goodSource == null) true else null
         } else {
             null
         }
@@ -2060,7 +2065,7 @@ class WalkRecorder(
             seq += 1
             seq
         }
-        val segmentStamp = liveSegment(type, stamped, adoptSegment)
+        val segmentStamp = liveSegment(type, located, adoptSegment)
         val line = RecordedLine(
             seq = lineSeq,
             type = type,
@@ -2076,7 +2081,7 @@ class WalkRecorder(
             markSource = markSource,
             nfcUid = nfcUid,
             bssids = bssids,
-            location = stamped,
+            location = located,
             association = association,
             cached = cached,
             resultsUpdated = resultsUpdated,
@@ -2184,7 +2189,7 @@ class WalkRecorder(
             if (fix != null) sinceMove += HeldDiff(graded.clocks.monoUs, fix)
         }
         if (type == "mark") {
-            marksBySeq[seq] = OpenMark(level, stamped, markBssid)
+            marksBySeq[seq] = OpenMark(level, located, markBssid)
             markLines += graded
         }
         if (type == "association" && graded.lldpChassis != null) noteLldp(graded)
@@ -2520,6 +2525,62 @@ class WalkRecorder(
      * An observation that already has a place, and every RTT snapshot, does not.
      * A bracket's good_source and gps meters stay as they are.
      */
+    /**
+     * Compass for a sample or an anchor. A scan uses the window heading and spread.
+     * A mark uses the latest offset at [monoUs]. Accuracy, generation, and field strength
+     * come from the alignment current at this write. A missing number stays absent.
+     */
+    private fun attachCompass(
+        location: LocationSnapshot?,
+        heading: Double?,
+        spread: Double?,
+        monoUs: Long,
+        live: Boolean,
+    ): LocationSnapshot? {
+        if (location?.compass != null) return location
+        val generation = currentSegmentId
+        val align = generation?.let { northAlignmentByGeneration[it] }
+        val liveHeading = if (live) latestOffset(monoUs) else null
+        val knownHeading = heading?.takeIf { it.isFinite() }
+            ?: liveHeading
+            ?: if (live) align?.heading?.takeIf { it.isFinite() } else null
+        val knownSpread = when {
+            spread != null && spread.isFinite() -> spread
+            live && liveHeading != null -> offsetSpread(monoUs)
+            live -> align?.fieldSpreadRad?.takeIf { it.isFinite() }
+            else -> null
+        }
+        if (knownHeading == null && knownSpread == null) return location
+        val reading = CompassReading(
+            heading = knownHeading,
+            accuracyRad = align?.headingAccuracyRad?.takeIf { it.isFinite() },
+            generation = generation,
+            fieldUt = fieldUt?.takeIf { it.isFinite() },
+            spreadRad = knownSpread,
+        )
+        if (reading.isEmpty()) return location
+        if (location == null) return LocationSnapshot(compass = reading)
+        return location.copy(compass = reading)
+    }
+
+    private fun latestOffset(monoUs: Long): Double? {
+        var latest: Double? = null
+        for ((us, value) in offsetRing) {
+            if (us <= monoUs && value.isFinite()) latest = value
+        }
+        return latest
+    }
+
+    /** One sample, and a steady set, store a spread of 0. No sample stays unknown. */
+    private fun offsetSpread(monoUs: Long): Double? {
+        val samples = ArrayList<Double>()
+        for ((us, value) in offsetRing) {
+            if (us <= monoUs && value.isFinite()) samples += value
+        }
+        if (samples.isEmpty()) return null
+        return headingSpread(samples) ?: 0.0
+    }
+
     private fun stamp(type: String, location: LocationSnapshot?): LocationSnapshot? {
         if (location == null) return null
         val level = levelId ?: return location
@@ -2679,7 +2740,7 @@ class WalkRecorder(
         if (from.generation != previousId || from.tracking != "TRACKING") return
         val pose = from.pose
         val yaw = from.phoneTopYaw?.takeIf { it.isFinite() }
-        val time = trail.lastOrNull()?.clocks?.monoUs ?: 0L
+        val time = trail.lastOrNull()?.clocks?.monoUs
         updateSegmentEntry(
             SEG_BRIDGE,
             segPack(

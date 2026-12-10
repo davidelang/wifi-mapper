@@ -292,12 +292,22 @@ class WalkCodecTest {
             null,
         )
         assertEquals("aa:aa:aa:aa:aa:01", heardForMark(h.recorder.latestScan).first().bssid)
+        h.recorder.noteLiveSegment(3)
+        h.recorder.noteFieldUt(48.0)
+        h.recorder.noteCompassOffset(clocks().monoUs, 0.4)
+        h.recorder.addNorthAlignment(clocks(), 3, 0.4, 0.02)
         h.recorder.addMark(clocks(), "door", null, "aa:aa:aa:aa:aa:01")
         h.recorder.addMark(clocks(), "hall", null, null)
         h.recorder.addMark(clocks(), "blank", null, "  ")
         val marks = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.filter { it.type == "mark" }
         assertEquals("aa:aa:aa:aa:aa:01", marks[0].markBssid)
         assertEquals("door", marks[0].markLabel)
+        val compass = marks[0].location!!.compass!!
+        assertEquals(0.4, compass.heading!!, 1e-9)
+        assertEquals(0.02, compass.accuracyRad!!, 1e-9)
+        assertEquals(3, compass.generation)
+        assertEquals(48.0, compass.fieldUt!!, 0.0)
+        assertEquals(0.0, compass.spreadRad!!, 0.0)
         assertTrue(marks[0].text().contains("mark_bssid"))
         assertNull(marks[1].markBssid)
         assertFalse(marks[1].toJson().has("mark_bssid"))
@@ -838,6 +848,8 @@ class WalkCodecTest {
             assertEquals(3.0, scan.location!!.steps!!.x, 0.0)
             assertEquals(0.4, scan.compassHeadingRad!!, 1e-9)
             assertEquals(0.15, scan.compassUncertaintyRad!!, 1e-9)
+            assertEquals(0.4, scan.location!!.compass!!.heading!!, 1e-9)
+            assertEquals(0.15, scan.location!!.compass!!.spreadRad!!, 1e-9)
             assertEquals(0, h.recorder.finishScanWindow(LocationSnapshot(steps = StepSample(2L, 0.0, 0.75, 9.0, 9.0)), 1.2, 0.5, emptyList()))
             val again = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.filter { it.type == "scan" }
             assertEquals(1, again.size)
@@ -878,6 +890,8 @@ class WalkCodecTest {
             val scan = scans.single()
             assertEquals(0.4, scan.compassHeadingRad!!, 1e-6)
             assertEquals(0.0, scan.compassUncertaintyRad!!, 1e-9)
+            assertEquals(0.4, scan.location!!.compass!!.heading!!, 1e-6)
+            assertEquals(0.0, scan.location!!.compass!!.spreadRad!!, 1e-9)
             val heard = scan.bssids!!.filter { it.rangeUwb?.distanceM == 1.25 }
             assertEquals(1, heard.size)
             assertTrue(heard.all { it.rangeUwb!!.azimuthDeg == null })

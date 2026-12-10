@@ -970,3 +970,8 @@
 - Approved plan: sandbox/plans/walk-position-records-20261209-1607-plan.md
 - Work: one self-contained sample record and one fixed field block per segment; explicit unknown instead of zero; ranges on the sample; pose trail and stops stay out of the walk file
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - walk position records review 1
+
+- Plan: sandbox/plans/walk-position-records-20261209-1607-plan.md
+- Store the RTCM payload on the differential GPS track line, write the location-block compass on scans and marks, leave a missing segment-bridge time unknown, and drop the stray and separate uwb/ble wording from the format and design docs.

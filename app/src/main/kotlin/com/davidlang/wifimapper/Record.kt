@@ -366,6 +366,47 @@ private const val UWB_AZIMUTH_IN_RADIANS = false
 
 data class NanSighting(val address: String, val distanceM: Double? = null, val rssi: Int? = null)
 
+/**
+ * Compass in a location block. It has no position.
+ * [heading] is the phone-top magnetic heading minus the ARCore phone-top yaw.
+ * A missing number stays absent. A stored 0 is a known zero.
+ */
+data class CompassReading(
+    val heading: Double? = null,
+    val accuracyRad: Double? = null,
+    val generation: Int? = null,
+    val fieldUt: Double? = null,
+    val spreadRad: Double? = null,
+) {
+    fun isEmpty(): Boolean =
+        heading == null && accuracyRad == null && generation == null && fieldUt == null && spreadRad == null
+
+    fun write(o: JSONObject) {
+        if (isEmpty()) return
+        val body = JSONObject()
+        body.putValue("heading", heading)
+        body.putValue("accuracy_rad", accuracyRad)
+        body.putValue("generation", generation)
+        body.putValue("field_ut", fieldUt)
+        body.putValue("spread_rad", spreadRad)
+        o.put("compass", body)
+    }
+
+    companion object {
+        fun parse(o: JSONObject): CompassReading? {
+            val body = o.optJSONObject("compass") ?: return null
+            val reading = CompassReading(
+                heading = body.optDoubleOrNull("heading"),
+                accuracyRad = body.optDoubleOrNull("accuracy_rad"),
+                generation = body.optIntOrNull("generation"),
+                fieldUt = body.optDoubleOrNull("field_ut"),
+                spreadRad = body.optDoubleOrNull("spread_rad"),
+            )
+            return reading.takeUnless { it.isEmpty() }
+        }
+    }
+}
+
 /** Net change since the previous record. A position line stays an absolute pose. */
 data class Breadcrumb(
     val dxM: Double,
@@ -427,6 +468,7 @@ data class LocationSnapshot(
     val gpsNorthM: Double? = null,
     val anchorErrorM: Double? = null,
     val arBacktrackM: Double? = null,
+    val compass: CompassReading? = null,
 ) {
     companion object
 }
@@ -822,7 +864,7 @@ data class RecordedLine(
             posStart.write(child)
             o.put("pos_start", child)
         }
-        if (type == "rtcm") {
+        if (type == "rtcm" || type == "gps") {
             o.putValue("received_ms", rtcmReceivedMs)
             o.putValue("age_ms", rtcmAgeMs)
             o.putValue("payload_hex", payloadHex)
@@ -951,11 +993,11 @@ data class RecordedLine(
                     null
                 },
                 posStart = if (o.has("pos_start")) LocationSnapshot.parse(o.getJSONObject("pos_start"), true) else null,
-                rtcmReceivedMs = if (type == "rtcm") o.optLongOrNull("received_ms") else null,
-                rtcmAgeMs = if (type == "rtcm") o.optLongOrNull("age_ms") else null,
-                payloadHex = if (type == "rtcm") o.optStringOrNull("payload_hex") else null,
-                rtcmError = if (type == "rtcm") o.optStringOrNull("error") else null,
-                rtcmGga = if (type == "rtcm") o.optStringOrNull("gga") else null,
+                rtcmReceivedMs = if (type == "rtcm" || type == "gps") o.optLongOrNull("received_ms") else null,
+                rtcmAgeMs = if (type == "rtcm" || type == "gps") o.optLongOrNull("age_ms") else null,
+                payloadHex = if (type == "rtcm" || type == "gps") o.optStringOrNull("payload_hex") else null,
+                rtcmError = if (type == "rtcm" || type == "gps") o.optStringOrNull("error") else null,
+                rtcmGga = if (type == "rtcm" || type == "gps") o.optStringOrNull("gga") else null,
                 venueId = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_id") else null,
                 venueName = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_name") else null,
                 venueSavedMs = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optLongOrNull("venue_saved_ms") else null,
@@ -1909,6 +1951,7 @@ private fun LocationSnapshot.write(o: JSONObject) {
     o.putValue("gps_north_m", gpsNorthM)
     o.putValue("anchor_error_m", anchorErrorM)
     o.putValue("ar_backtrack_m", arBacktrackM)
+    compass?.write(o)
 }
 
 private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true): LocationSnapshot? {
@@ -1982,6 +2025,7 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
         gpsNorthM = if (pose) o.optDoubleOrNull("gps_north_m") else null,
         anchorErrorM = if (pose) o.optDoubleOrNull("anchor_error_m") else null,
         arBacktrackM = if (pose) o.optDoubleOrNull("ar_backtrack_m") else null,
+        compass = if (pose) CompassReading.parse(o) else null,
     )
     val empty = snap.gps == null && snap.network == null && snap.fused == null && snap.gnss == null &&
         snap.arcore == null && snap.steps == null && snap.baroHpa == null && snap.uwb == null &&
@@ -1989,7 +2033,7 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
         snap.arcoreUpdating == null && snap.stepsUpdating == null &&
         snap.heading == null && snap.headingFrame == null && snap.goodSource == null &&
         snap.stepDriftM == null && snap.gpsEastM == null && snap.gpsNorthM == null &&
-        snap.anchorErrorM == null && snap.arBacktrackM == null &&
+        snap.anchorErrorM == null && snap.arBacktrackM == null && snap.compass == null &&
         snap.declinationDeg == null && snap.declinationLat == null && snap.declinationLon == null &&
         snap.declinationAltM == null && snap.declinationTimeMs == null &&
         snap.declinationSource == null && snap.declinationAccuracyM == null && !snap.declinationUnknown
