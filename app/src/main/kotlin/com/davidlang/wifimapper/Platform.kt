@@ -676,6 +676,12 @@ fun scanClockLabel(clock: ScanClock, now: Long, paused: Boolean = false): String
     }
 }
 
+/**
+ * The walk-file GPS entry. A code-differential fix stays, with its coordinate shift, until a newer
+ * differential fix replaces it. A provider fix does not take its place.
+ */
+internal fun walkFileGps(differential: Fix?, provider: Fix?): Fix? = differential ?: provider
+
 /** A GPS provider fix. Heading may sit beside it. The ARCore pose and steps do not. */
 internal fun gpsTrackSnapshot(fix: Fix, around: LocationSnapshot = LocationSnapshot()): LocationSnapshot {
     return around.copy(
@@ -794,6 +800,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     @Volatile private var lastSubmittedSeq = -1
     @Volatile private var gps: Fix? = null
     @Volatile private var gpsElapsed: Long = 0L
+    @Volatile private var differentialFix: Fix? = null
     @Volatile private var networkFix: Fix? = null
     @Volatile private var networkElapsed: Long = 0L
     @Volatile private var gnss: GnssFix? = null
@@ -1010,6 +1017,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             if (running) return
             posePolicy.reset()
             lastGoodFix = null
+            differentialFix = null
             running = true
             generation += 1
             generation
@@ -1229,6 +1237,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 return
             }
             running = false
+            differentialFix = null
             generation += 1
             sleepLock.notifyAll()
             posePolicy.reset()
@@ -1448,13 +1457,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val nanCopy = if (nan.isEmpty()) null else nan.toList()
         nan.clear()
         val done = lastAttemptDoneElapsed
-        val (gpsOut, gpsUpdating) = fresh(gpsOn, gps, gpsElapsed, done)
+        val (providerOut, gpsUpdating) = fresh(gpsOn, gps, gpsElapsed, done)
+        val gpsOut = walkFileGps(differentialFix, providerOut)
         val (arOut, arUpdating) = fresh(arcoreOn, arFix, arElapsed, done)
         val (stepsOut, stepsUpdating) = fresh(stepsOn, steps, stepsElapsed, done)
         return withPose(
             LocationSnapshot(
                 gps = gpsOut,
-                gnss = gnss,
                 arcore = arOut,
                 steps = stepsOut,
                 baroHpa = baro,
@@ -2594,7 +2603,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         synchronized(correctionLock) {
             lastDiffSolvedAt = now.utcMs
         }
-        if (!guardSensor { recorder.addDifferential(now, fix, trailSnapshot()) }) return
+        val previous = differentialFix
+        differentialFix = fix
+        if (!guardSensor { recorder.addDifferential(now, fix, trailSnapshot()) }) {
+            differentialFix = previous
+            return
+        }
         onLine?.let { main.post(it) }
     }
 

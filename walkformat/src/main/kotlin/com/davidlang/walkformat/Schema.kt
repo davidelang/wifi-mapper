@@ -252,7 +252,6 @@ private val LOC = listOf(
     f("arcore_updating", "u8", "bool"),
     f("steps_updating", "u8", "bool"),
     obj("gps", FIX),
-    obj("gnss", GNSS),
     obj("arcore", AR),
     obj("corrected_pose", POSE),
     obj(
@@ -638,13 +637,29 @@ private val RTCM = listOf(
     f("gga", "bytes", "text"),
 )
 
-private enum class ScanStoredName { how, duration_us, dropped }
-
-private fun scanStoredField(name: ScanStoredName): Field = when (name) {
-    ScanStoredName.how -> f(name.name, "bytes", "text")
-    ScanStoredName.duration_us -> f(name.name, "bytes", "i64")
-    ScanStoredName.dropped -> f(name.name, "i32", "count")
+private val SCAN_HEADER: List<Field> = ID.flatMap { field ->
+    if (field.name == "level_prompt") listOf(field, SEGMENT_ID) else listOf(field)
 }
+
+private val SCAN_SAMPLE = listOf(
+    f("how", "bytes", "text"),
+    f("duration_us", "bytes", "i64"),
+    f("dropped", "i32", "count"),
+    f("requested_us", "bytes", "i64"),
+    f("cached", "u8", "bool"),
+    f("results_updated", "u8", "bool"),
+    f("ranging", "u8", "bool"),
+    f("compass_heading_rad", "f64", "rad"),
+    f("compass_uncertainty_rad", "f64", "rad"),
+    obj("association", ASSOC),
+    f("unplaced", "u8", "bool"),
+    f("grade", "bytes", "text"),
+    f("yaw_rad", "f64", "rad"),
+    f("compass_generation", "i32", "count"),
+    f("compass_field_ut", "f64", "ut"),
+    f("compass_spread_rad", "f64", "rad"),
+    f("scan_seq", "i32", "count"),
+)
 
 private val REST = listOf(
     f("kind", "bytes", "text"),
@@ -686,26 +701,10 @@ private val LLDP_FIELDS = listOf(
     f("lldp_ssid", "bytes", "text"),
 )
 
-private val SCAN = ScanStoredName.entries.map { scanStoredField(it) } + listOf(
-    obj("association", ASSOC),
-    f("cached", "u8", "bool"),
-    f("results_updated", "u8", "bool"),
-    f("requested_us", "bytes", "i64"),
-    f("unplaced", "u8", "bool"),
-    f("grade", "bytes", "text"),
-    f("yaw_rad", "f64", "rad"),
-    f("compass_heading_rad", "f64", "rad"),
-    f("compass_uncertainty_rad", "f64", "rad"),
-    f("compass_generation", "i32", "count"),
-    f("compass_field_ut", "f64", "ut"),
-    f("compass_spread_rad", "f64", "rad"),
-    f("scan_seq", "i32", "count"),
-    f("ranging", "u8", "bool"),
-    f("error", "bytes", "text"),
-) + LOC + listOf(
+private val SCAN = SCAN_SAMPLE + LOC + listOf(
     listObj("bssids", BSSID),
     listObj("rest", REST),
-    SEGMENT_ID,
+    f("error", "bytes", "text"),
 )
 
 private val ATTEMPT = listOf(
@@ -786,7 +785,7 @@ sealed class WalkKind(val wire: String, val code: Int) {
     fun schemaFields(): List<Field> = when (this) {
         Run -> ID + RUN_BODY + RUN_RADIO + RUN_FILE
         Level -> ID + LEVEL
-        Scan -> ID + SCAN
+        Scan -> SCAN_HEADER + SCAN
         Association -> ID + listOf(obj("association", ASSOC)) + LLDP_FIELDS + LOC + listOf(SEGMENT_ID)
         UwbState -> ID + listOf(f("uwb_ranging", "u8", "bool"))
         Mark -> ID + MARK

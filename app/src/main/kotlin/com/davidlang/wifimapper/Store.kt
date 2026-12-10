@@ -473,6 +473,7 @@ class WalkRecorder(
     private val rttNotes = ArrayList<RttNote>()
     private var staged: StagedScan? = null
     private var lastRtcmHex: String? = null
+    private var walkGpsDifferential = false
     /** Lines the screen was drawing when this run stopped. A later start or a different opened file replaces it. */
     @Volatile var heldWalk: Pair<String, List<RecordedLine>>? = null
         private set
@@ -624,6 +625,7 @@ class WalkRecorder(
         walkFull = false
         heldWalk = null
         lastRtcmHex = null
+        walkGpsDifferential = false
         segmentRunId = null
         steps.reset()
         drift.clear()
@@ -932,6 +934,7 @@ class WalkRecorder(
         val pose = held.location?.copy(
             network = null,
             fused = null,
+            gnss = null,
             uwb = null,
             ble = null,
             nan = null,
@@ -2166,8 +2169,9 @@ class WalkRecorder(
             val gps = loc?.gps
             val east = loc?.gpsEastM
             val north = loc?.gpsNorthM
-            if (gps != null && east != null && north != null) {
+            if (gps != null && east != null && north != null && (gps.source == "differential" || !walkGpsDifferential)) {
                 writeMeasuredFix(SEG_GPS, east, north, gps, ar, clocks.monoUs)
+                if (gps.source == "differential") walkGpsDifferential = true
             }
         }
         pendingStop = null

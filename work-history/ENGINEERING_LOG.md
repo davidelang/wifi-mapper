@@ -990,3 +990,8 @@
 
 - Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a code-differential GPS fix stores its coordinate shift on the segment entry and the gps object, and the format doc describes the 1777-byte segment block and the presence-encoded location fields this build writes.
 - First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test
+
+## 2026-12-09 - walk position records differential hold
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a code-differential GPS fix keeps its coordinate shift until a newer differential fix replaces it, the sample location omits the GNSS epoch, and the scan field order matches the format doc.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test

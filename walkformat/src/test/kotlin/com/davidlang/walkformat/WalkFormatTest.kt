@@ -2,6 +2,7 @@ package com.davidlang.walkformat
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -147,6 +148,28 @@ class WalkFormatTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun scanFieldOrderMatchesTheFormatDoc() {
+        val names = WalkKind.Scan.schemaFields().map { it.name }
+        val header = listOf(
+            "v", "seq", "device", "run", "level", "utc_ms", "mono_us", "gps_utc_offset_s", "level_prompt", "segment_id",
+        )
+        assertEquals(header, names.take(header.size))
+        val sample = listOf(
+            "how", "duration_us", "dropped", "requested_us", "cached", "results_updated", "ranging",
+            "compass_heading_rad", "compass_uncertainty_rad", "association",
+        )
+        val how = names.indexOf("how")
+        assertEquals(sample, names.subList(how, how + sample.size))
+        assertTrue(names.indexOf("association") < names.indexOf("gps"))
+        assertTrue(names.indexOf("gps") < names.indexOf("bssids"))
+        assertTrue(names.indexOf("bssids") < names.indexOf("rest"))
+        assertTrue(names.indexOf("rest") < names.indexOf("error"))
+        assertEquals("error", names.last())
+        assertFalse(names.contains("gnss"))
+        assertTrue(TrackKind.Gnss.schemaFields().any { it.name == "gnss" })
     }
 
     @Test

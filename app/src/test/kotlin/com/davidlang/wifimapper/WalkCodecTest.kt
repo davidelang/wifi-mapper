@@ -997,6 +997,56 @@ class WalkCodecTest {
     }
 
     @Test
+    fun differentialFixStaysAheadOfTheProviderFix() {
+        val differential = Fix(
+            lat = 1.0,
+            lon = 2.0,
+            accuracyM = 1.0,
+            source = "differential",
+            rtcmShiftEastM = 3.0,
+            rtcmShiftNorthM = -1.0,
+            rtcmShiftUpM = 0.25,
+        )
+        val provider = Fix(lat = 1.1, lon = 2.1, accuracyM = 8.0)
+        val held = walkFileGps(differential, provider)
+        assertEquals("differential", held!!.source)
+        assertEquals(3.0, held.rtcmShiftEastM!!, 0.0)
+        assertEquals(provider, walkFileGps(null, provider))
+        assertNull(walkFileGps(null, null))
+    }
+
+    @Test
+    fun sampleLocationOmitsTheGnssEpoch() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            val gnss = GnssFix(
+                timeNanos = 1_000L,
+                fullBiasNanos = -2_000L,
+                biasNanos = 0.5,
+                byConstellation = linkedMapOf("gps" to listOf(sat(1, true))),
+            )
+            h.recorder.stageScan(
+                clocks(),
+                listOf(ap("aa:aa:aa:aa:aa:01", -40, 1L)),
+                LocationSnapshot(gps = Fix(1.0, 2.0, accuracyM = 3.0), gnss = gnss, goodSource = "gps"),
+            )
+            h.recorder.commitStaged()
+            val scan = h.recorder.recordedLines().first { it.type == "scan" }
+            assertNull(scan.location!!.gnss)
+            assertFalse(JSONObject(scan.text()).has("gnss"))
+            h.recorder.addGnss(clocks(), gnss)
+            val epoch = h.recorder.recordedLines().last { it.type == "gnss" }.location!!.gnss!!
+            assertEquals(1_000L, epoch.timeNanos)
+            assertEquals(listOf(1), epoch.byConstellation.getValue("gps").map { it.svid })
+            h.recorder.close()
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun differentialGpsFixStoresTheCoordinateShift() {
         val h = harness()
         try {
@@ -1046,12 +1096,35 @@ class WalkCodecTest {
                 clocks(),
                 pose.copy(gps = Fix(lat = 37.001, lon = -122.0, accuracyM = 4.0)),
             )
-            val after = h.recorder.recordedLines().last { it.type == "segment" }.segmentEntries!![0]
-            assertEquals(0.0, after.x!!, 1.0)
-            assertTrue(after.y!! > 100.0)
-            assertNull(after.rtcmShiftEastM)
-            assertNull(after.rtcmShiftNorthM)
-            assertNull(after.rtcmShiftUpM)
+            val held = h.recorder.recordedLines()
+            val after = held.last { it.type == "segment" }.segmentEntries!![0]
+            assertEquals(0.0, after.x!!, 1e-6)
+            assertEquals(0.0, after.y!!, 1e-6)
+            assertEquals(1.5, after.rtcmShiftEastM!!, 0.0)
+            assertEquals(-2.5, after.rtcmShiftNorthM!!, 0.0)
+            assertEquals(0.25, after.rtcmShiftUpM!!, 0.0)
+            val provider = held.last { it.type == "gps" }.location!!.gps!!
+            assertEquals(37.001, provider.lat, 0.0)
+            assertNull(provider.source)
+            assertNull(provider.rtcmShiftEastM)
+            h.recorder.addDifferential(
+                clocks(),
+                Fix(
+                    lat = 37.0,
+                    lon = -122.0,
+                    accuracyM = 0.8,
+                    altitudeM = 12.0,
+                    source = "differential",
+                    rtcmShiftEastM = 4.0,
+                    rtcmShiftNorthM = 0.5,
+                    rtcmShiftUpM = -0.1,
+                ),
+                pose,
+            )
+            val replaced = h.recorder.recordedLines().last { it.type == "segment" }.segmentEntries!![0]
+            assertEquals(4.0, replaced.rtcmShiftEastM!!, 0.0)
+            assertEquals(0.5, replaced.rtcmShiftNorthM!!, 0.0)
+            assertEquals(-0.1, replaced.rtcmShiftUpM!!, 0.0)
             h.recorder.close()
         } finally {
             h.root.deleteRecursively()
