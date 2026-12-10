@@ -1194,6 +1194,75 @@ class WalkCodecTest {
     }
 
     @Test
+    fun failedRttErrorStaysOnThatSampleAndALateTryIsNotInserted() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            val first = h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -40, 1L)), null)
+            val ok = RttFix(status = "success", distanceM = 3.0, attempts = 1, successes = 1)
+            h.recorder.noteRtt(clocks(), "aa:aa:aa:aa:aa:01", ok, null, first)
+            assertEquals(first, h.recorder.addRttAttempt(clocks(), "aa:aa:aa:aa:aa:01", ok, first))
+            h.recorder.commitStaged()
+            val second = h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -41, 2L)), null)
+            val fail = RttFix(status = "fail", attempts = 1)
+            h.recorder.noteRtt(clocks(), "aa:aa:aa:aa:aa:01", fail, null, second)
+            assertEquals(second, h.recorder.addRttAttempt(clocks(), "aa:aa:aa:aa:aa:01", fail, second))
+            assertEquals(0, h.recorder.addRttAttempt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "via_group"), second))
+            val late = RttFix(status = "timeout", distanceM = 9.0, attempts = 1)
+            h.recorder.noteRtt(clocks(), "aa:aa:aa:aa:aa:01", late, null, first)
+            assertEquals(0, h.recorder.addRttAttempt(clocks(), "aa:aa:aa:aa:aa:01", late, first))
+            assertEquals(1, h.recorder.lateRtt)
+            h.recorder.commitStaged()
+            val written = h.recorder.recordedLines().filter { it.type == "scan" }
+            assertEquals(0, h.recorder.addRttAttempt(clocks(), "aa:aa:aa:aa:aa:01", RttFix(status = "fail"), first))
+            val scans = h.recorder.recordedLines().filter { it.type == "scan" }
+            assertEquals(written.size, scans.size)
+            assertEquals(2, scans.size)
+            val succeeded = scans.first()
+            assertNull(succeeded.errorText)
+            assertFalse(succeeded.toJson().has("error"))
+            assertEquals(true, succeeded.ranging)
+            val hit = succeeded.bssids!!.single().rtt!!
+            assertEquals("1", hit.status)
+            assertEquals(3.0, hit.distanceM!!, 0.0)
+            assertEquals(1, hit.attempts)
+            val failed = scans.last()
+            assertEquals("fail", failed.errorText)
+            assertEquals(true, failed.ranging)
+            val missed = failed.bssids!!.single().rtt!!
+            assertEquals("2", missed.status)
+            assertNull(missed.distanceM)
+            assertEquals(1, missed.attempts)
+            assertEquals(1, h.recorder.lateRtt)
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bleHeardWithASampleDoesNotForceARangeBlank() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            h.recorder.stageScan(clocks(), listOf(ap("aa:aa:aa:aa:aa:01", -40, 1L)), null)
+            val ad = bleSightings("aa:bb:cc:dd:ee:10", -40, byteArrayOf(0x02, 0x01, 0x06)).single()
+            h.recorder.addBleBatch(clocks(), listOf(ad))
+            h.recorder.commitStaged()
+            val scan = h.recorder.recordedLines().first { it.type == "scan" }
+            assertEquals("ble", scan.rest!!.single().kind)
+            assertEquals(ad.address, scan.rest!!.single().name)
+            assertNull(scan.ranging)
+            assertFalse(scan.toJson().has("ranging"))
+            assertNull(scan.bssids!!.single().rtt)
+            assertNull(scan.bssids!!.single().rangeUwb)
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun positionTrailBracketsAtTheRangingTime() {
         assertEquals(500L, WalkConstants.POSITION_INTERVAL_MS)
         assertEquals(2_000_000_000L, WalkConstants.SOURCE_MAX_AGE_NS)

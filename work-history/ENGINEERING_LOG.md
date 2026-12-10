@@ -975,3 +975,8 @@
 
 - Plan: sandbox/plans/walk-position-records-20261209-1607-plan.md
 - Store the RTCM payload on the differential GPS track line, write the location-block compass on scans and marks, leave a missing segment-bridge time unknown, and drop the stray and separate uwb/ble wording from the format and design docs.
+
+## 2026-12-09 - walk position records review 2
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a failed RTT try records its error on the sample still open for that scan, a success does not, and a try that arrives after the sample is closed is not inserted. A BLE advertisement in rest does not turn on the per-BSSID range blank.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test

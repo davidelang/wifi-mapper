@@ -943,7 +943,7 @@ class WalkRecorder(
             presetSeq = held.recordSeq,
             compassHeadingRad = held.compassHeading,
             compassUncertaintyRad = held.compassUncertainty,
-            ranging = held.ranging || held.bssids.any { it.rtt != null || it.rangeUwb != null } || held.rest.isNotEmpty(),
+            ranging = held.ranging || held.bssids.any { it.rtt != null || it.rangeUwb != null },
             rest = held.rest,
             errorText = held.errorText,
         )
@@ -1281,26 +1281,22 @@ class WalkRecorder(
         return true
     }
 
-    /** One real ranging try. The sample keeps the fix it has. via_group is not a try. */
+    /**
+     * One real ranging try on the sample still open for [scanSeq].
+     * A failed try may set that sample's error text. A success does not.
+     * via_group is not a try. A try whose sample has closed is not inserted.
+     * The BSSID fix stays where [noteRtt] put it.
+     */
+    @Suppress("UNUSED_PARAMETER")
     @Synchronized
-    fun addRttAttempt(clocks: Clocks, bssid: String, fix: RttFix): Int {
+    fun addRttAttempt(clocks: Clocks, bssid: String, fix: RttFix, scanSeq: Int? = null): Int {
         check(session != null) { "no open run" }
-        val held = staged
-        if (held != null) {
-            mergeRttOnto(held.bssids, bssid, fix)
-            held.ranging = true
-            if (held.errorText == null) held.errorText = fix.status
-            return held.seq
-        }
-        val known = latest.firstOrNull { it.bssid.equals(bssid, ignoreCase = true) }
-        val obs = known?.copy(rtt = fix)
-        return append(
-            "scan",
-            clocks,
-            bssids = if (obs != null) listOf(obs) else emptyList(),
-            errorText = fix.status,
-            ranging = true,
-        )
+        if (fix.status == "via_group") return 0
+        val held = staged ?: return 0
+        if (scanSeq != null && scanSeq != held.seq) return 0
+        held.ranging = true
+        if (fix.status != "success" && held.errorText == null) held.errorText = fix.status
+        return held.seq
     }
 
     /** Probe results stay on the staged scan. A BSSID that was not heard is not stored. */

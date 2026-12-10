@@ -3644,7 +3644,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val now = clocks()
             val location = snap ?: trailSnapshot()
             recorder.guardWrite { recorder.noteRtt(now, bssid, fix, location, scanSeq) }
-            if (attempt) recorder.guardWrite { recorder.addRttAttempt(now, bssid, fix) }
+            if (attempt) recorder.guardWrite { recorder.addRttAttempt(now, bssid, fix, scanSeq) }
         }
 
     }
