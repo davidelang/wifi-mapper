@@ -32,7 +32,7 @@ class WifiMapperApp : Application() {
         val catalog = LevelCatalog(File(filesDir, "levels.json"))
         runs = DirectoryRuns(File(filesDir, "runs"), File(filesDir, "attempts"), boundInitially = false)
         recorder = WalkRecorder(runs, catalog, DeviceId.get(this))
-        PhoneFolder.restore(this)
+        if (QaBridge.qa) QaBridge.hooks?.onAppCreate(this) else PhoneFolder.restore(this)
         restoreFreshAtStartup(this, claimPort = false)
         hub = SourceHub(this, recorder)
         hub?.ensureModule()
@@ -44,6 +44,7 @@ class WifiMapperApp : Application() {
      * A walk turns probing on. No walk leaves it answering. This does not start a service or post a notification.
      */
     fun refreshUwb() {
+        if (QaBridge.qa) return
         val retiring: UwbRanger?
         synchronized(radioLock) {
             val wanted = uwbReady(this)
@@ -109,6 +110,6 @@ class WifiMapperApp : Application() {
         } catch (_: Throwable) {
         }
         val refresh = ui
-        if (refresh != null) main.post(refresh)
+        if (refresh != null) AppClock.post(main, refresh)
     }
 }

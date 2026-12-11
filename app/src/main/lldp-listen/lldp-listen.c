@@ -8,8 +8,9 @@
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
+
+#include "lldp_clock.h"
 
 /* LLDP multicast 01:80:c2:00:00:0e. Membership is per interface. */
 static const unsigned char lldp_mc[6] = {0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e};
@@ -44,12 +45,10 @@ static void join_all(int fd) {
     if_freenameindex(list);
 }
 
-static int due_now(struct timespec *due) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
-    if (now.tv_sec < due->tv_sec || (now.tv_sec == due->tv_sec && now.tv_nsec < due->tv_nsec)) return 0;
-    *due = now;
-    due->tv_sec += 1;
+static int due_now(uint64_t *due_ms) {
+    uint64_t now = lldp_mono_ms();
+    if (now == 0 || now < *due_ms) return 0;
+    *due_ms = now + 1000ull;
     return 1;
 }
 
@@ -75,13 +74,14 @@ int main(void) {
     unsigned char buf[2048];
     int fd = socket(AF_PACKET, SOCK_DGRAM, htons(0x88cc));
     struct pollfd fds[2];
-    struct timespec due;
+    uint64_t due_ms = 0;
     int have_clock;
     if (fd < 0) return 1;
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     join_all(fd);
-    have_clock = clock_gettime(CLOCK_MONOTONIC, &due) == 0;
-    if (have_clock) due.tv_sec += 1;
+    due_ms = lldp_mono_ms();
+    have_clock = due_ms != 0;
+    if (have_clock) due_ms += 1000ull;
     fds[0].fd = fd;
     fds[0].events = POLLIN;
     fds[1].fd = STDIN_FILENO;
@@ -89,8 +89,8 @@ int main(void) {
     for (;;) {
         int pr;
         /* One second between membership polls, even when frames keep arriving. */
-        if (have_clock && due_now(&due)) join_all(fd);
-        pr = poll(fds, 2, 1000);
+        if (have_clock && due_now(&due_ms)) join_all(fd);
+        pr = lldp_poll(fds, 2, 1000);
         if (pr < 0) {
             if (errno == EINTR) continue;
             return 1;

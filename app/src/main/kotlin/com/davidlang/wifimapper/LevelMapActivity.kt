@@ -28,7 +28,7 @@ import java.util.concurrent.Executors
 
 /** One stored walk, one level, same drawing as the live map. */
 class LevelMapActivity : Activity() {
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = AppClock.singleThread()
     private lateinit var map: LevelMapView
     private lateinit var otherMap: LevelMapView
     private lateinit var comparePick: Spinner
@@ -120,6 +120,7 @@ class LevelMapActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.level_map)
+        QaBridge.hooks?.showMarker(this)
         applySystemBarInsets()
         title = S("Level map")
         map = findViewById(R.id.level_map)
@@ -398,7 +399,7 @@ class LevelMapActivity : Activity() {
     private fun postRefilterSlice() {
         if (refilterSlicePosted) return
         refilterSlicePosted = true
-        map.post(refilterSlice)
+        AppClock.post(map, refilterSlice)
     }
 
     private fun runRefilterSlice() {
@@ -409,7 +410,7 @@ class LevelMapActivity : Activity() {
         val generation = refilterOut[0]
         val done = refilterOut[1] != 0
         scanGeneration = generation.coerceAtLeast(0)
-        val now = android.os.SystemClock.uptimeMillis()
+        val now = AppClock.uptimeMs()
         if (done || now >= nextRefilterDrawAt) {
             nextRefilterDrawAt = now + 1000L
             render()
@@ -1931,7 +1932,7 @@ class LevelMapActivity : Activity() {
                 level,
                 name,
                 "saved",
-                System.currentTimeMillis(),
+                AppClock.wallMs(),
                 UUID.randomUUID().toString(),
                 map,
             )
@@ -1958,7 +1959,7 @@ class LevelMapActivity : Activity() {
 
     private fun writeVenue(doc: VenueDoc, map: VenueMap): Boolean {
         return try {
-            val saved = VenueFiles.update(venueDir(), doc, map, System.currentTimeMillis())
+            val saved = VenueFiles.update(venueDir(), doc, map, AppClock.wallMs())
             rememberVenue(saved)
             true
         } catch (_: Exception) {

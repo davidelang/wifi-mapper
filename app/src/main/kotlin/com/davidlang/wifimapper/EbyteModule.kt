@@ -1415,7 +1415,7 @@ internal fun applyRestoreRead(
 internal class ModuleSession(
     private val port: ModulePort,
     private val onRange: (ModuleRange) -> Unit,
-    private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val nowMs: () -> Long = { AppClock.monoMs() },
 ) {
     private val pending = StringBuilder()
     private val median = DistanceMedian()
@@ -2275,13 +2275,13 @@ internal class EbyteReader(
             wake.notifyAll()
             walkEpoch
         }
-        val deadline = SystemClock.elapsedRealtime() + 20_000L
+        val deadline = AppClock.monoMs() + 20_000L
         synchronized(wake) {
-            while (walkSettled < epoch && thread?.isAlive == true && SystemClock.elapsedRealtime() < deadline) {
-                val remain = deadline - SystemClock.elapsedRealtime()
+            while (walkSettled < epoch && thread?.isAlive == true && AppClock.monoMs() < deadline) {
+                val remain = deadline - AppClock.monoMs()
                 if (remain <= 0L) return
                 try {
-                    wake.wait(remain)
+                    AppClock.wait(wake, remain)
                 } catch (_: InterruptedException) {
                     return
                 }
@@ -2318,7 +2318,7 @@ internal class EbyteReader(
         if (!isEbyte(device)) return
         synchronized(wake) {
             skipUntilAttach.remove(device.deviceName)
-            plugWatch.attach(device.deviceName, SystemClock.elapsedRealtime())
+            plugWatch.attach(device.deviceName, AppClock.monoMs())
             if (attachAssignsOffered(moduleOpen || connection != null)) offered = device
             wake.notifyAll()
         }
@@ -2443,14 +2443,14 @@ internal class EbyteReader(
      * No readable serial returns null.
      */
     private fun collectPlug(): UsbDevice? {
-        val deadline = SystemClock.elapsedRealtime() + PLUG_WINDOW_MS
+        val deadline = AppClock.monoMs() + PLUG_WINDOW_MS
         synchronized(wake) { plugWatch.arm(deadline) }
         var chosen: UsbDevice? = null
         while (!stopped) {
             val found = probeArrivals()
             if (chosen == null && found != null) chosen = found
             if (stopped) break
-            when (plugPace(chosen != null, unprobedArrival(), SystemClock.elapsedRealtime() >= deadline)) {
+            when (plugPace(chosen != null, unprobedArrival(), AppClock.monoMs() >= deadline)) {
                 PlugPace.OPEN -> return chosen
                 PlugPace.PROBE -> continue
                 PlugPace.END -> break
@@ -2535,7 +2535,7 @@ internal class EbyteReader(
                 plugWatch.names().any { it !in plugProbed }
             if (!pending) {
                 try {
-                    wake.wait(200)
+                    AppClock.wait(wake, 200)
                 } catch (_: InterruptedException) {
                     return false
                 }
@@ -2566,11 +2566,11 @@ internal class EbyteReader(
         if (ackIdleWalkEnd()) return false
         synchronized(wake) {
             if (unprobedArrival()) return true
-            val remain = deadlineMs - SystemClock.elapsedRealtime()
+            val remain = deadlineMs - AppClock.monoMs()
             val walkEnded = !walkActive && walkEpoch > walkSettled
             if (remain <= 0L || stopped || walkEnded) return false
             try {
-                wake.wait(remain)
+                AppClock.wait(wake, remain)
             } catch (_: InterruptedException) {
                 return false
             }
@@ -2581,10 +2581,10 @@ internal class EbyteReader(
 
     /** After a window that identified nothing, wait before the next plug window. */
     private fun pauseBeforeNextPlug() {
-        val deadline = SystemClock.elapsedRealtime() + PLUG_AGAIN_MS
+        val deadline = AppClock.monoMs() + PLUG_AGAIN_MS
         synchronized(wake) { plugWatch.beginGap() }
         try {
-            while (!stopped && SystemClock.elapsedRealtime() < deadline) {
+            while (!stopped && AppClock.monoMs() < deadline) {
                 if (!waitUntil(deadline)) return
             }
         } finally {
@@ -2676,16 +2676,16 @@ internal class EbyteReader(
             }
             requestPermission(manager, device)
         }
-        val deadline = SystemClock.elapsedRealtime() + 30_000L
+        val deadline = AppClock.monoMs() + 30_000L
         while (probePermissionWaits(stopped, whileOpen?.invoke() ?: true) && !manager.hasPermission(device)) {
             val finished = synchronized(wake) {
                 if (!probePermissionWaits(stopped, whileOpen?.invoke() ?: true)) return@synchronized true
-                val remain = deadline - SystemClock.elapsedRealtime()
+                val remain = deadline - AppClock.monoMs()
                 if (permissionSettled || asked != device || remain <= 0L) {
                     true
                 } else {
                     try {
-                        wake.wait(remain)
+                        AppClock.wait(wake, remain)
                     } catch (_: InterruptedException) {
                         return false
                     }
@@ -2700,7 +2700,7 @@ internal class EbyteReader(
         }
         val granted = !stopped && manager.hasPermission(device)
         synchronized(wake) {
-            val finished = granted || permissionSettled || SystemClock.elapsedRealtime() >= deadline
+            val finished = granted || permissionSettled || AppClock.monoMs() >= deadline
             if (asked == device && (granted || finished)) asked = null
         }
         return granted
@@ -2709,11 +2709,11 @@ internal class EbyteReader(
     private fun waitUntil(deadlineMs: Long): Boolean {
         if (ackIdleWalkEnd()) return false
         synchronized(wake) {
-            val remain = deadlineMs - SystemClock.elapsedRealtime()
+            val remain = deadlineMs - AppClock.monoMs()
             val walkEnded = !walkActive && walkEpoch > walkSettled && connection == null && !moduleOpen
             if (remain <= 0L || stopped || walkEnded) return false
             try {
-                wake.wait(remain)
+                AppClock.wait(wake, remain)
             } catch (_: InterruptedException) {
                 return false
             }
@@ -2836,7 +2836,7 @@ internal class EbyteReader(
             val coded = setLineCoding(conn, ends.control)
             note("line", serial, if (coded) "set" else "failed")
             val port = UsbModulePort(conn, ends.inn, ends.out)
-            val openedAt = SystemClock.elapsedRealtime()
+            val openedAt = AppClock.monoMs()
             suppressRanges = true
             val session = ModuleSession(port, ::deliverRange)
             session.halt = { session.restoreExpired() || (stopped && !restoring) }
@@ -2851,7 +2851,7 @@ internal class EbyteReader(
             activeSerial = serialOf(device)
             line.opened()
             publishLine()
-            val nowWall = System.currentTimeMillis()
+            val nowWall = AppClock.wallMs()
             val dropped = dropAgedRecords(memory, nowWall)
             if (dropped.isNotEmpty()) {
                 line.addFailure(moduleRestoreAgedMessage())
@@ -2864,7 +2864,7 @@ internal class EbyteReader(
                 restoring = true
                 try {
                     val result = session.restore(memory.profile(activeSerial), openedAt, RESTORE_LIMIT_MS)
-                    applyRestoreRead(memory, activeSerial, result.readBack, result.ok, System.currentTimeMillis())
+                    applyRestoreRead(memory, activeSerial, result.readBack, result.ok, AppClock.wallMs())
                     line.setNeedsRestore(memory.anyNeedsRestore())
                     val (text, reason) = readBackFields(result)
                     onNote(
@@ -2900,7 +2900,7 @@ internal class EbyteReader(
                         val result = session.lastDetail()
                         if (result != null) handleConfigure(result)
                     }
-                    val due = anchorWatch?.due(SystemClock.elapsedRealtime())
+                    val due = anchorWatch?.due(AppClock.monoMs())
                     if (due != null) {
                         line.fail(due)
                         publishLine()
@@ -2972,7 +2972,7 @@ internal class EbyteReader(
         resetUnacked = result.resetSent
         if (result.ok || result.resetDone) baseLive = true
         line.setNeedsRestore(memory.anyNeedsRestore())
-        val shown = applyConfigureDisplay(line, result, SystemClock.elapsedRealtime())
+        val shown = applyConfigureDisplay(line, result, AppClock.monoMs())
         if (shown.replaceWatch) anchorWatch = shown.watch
         publishLine()
     }
@@ -2986,7 +2986,7 @@ internal class EbyteReader(
                 readBack != null -> StopRestore.DISAGREE
                 else -> StopRestore.MISSED
             }
-            noteStopRecord(memory, activeSerial, outcome, System.currentTimeMillis())
+            noteStopRecord(memory, activeSerial, outcome, AppClock.wallMs())
             val needs = if (activeSerial.isEmpty()) outcome == StopRestore.DISAGREE else memory.needsRestore(activeSerial)
             onNote(
                 ModuleNote(
@@ -3061,7 +3061,7 @@ private object ModulePortClaim {
  */
 internal fun restoreFreshAtStartup(
     context: Context,
-    nowMs: Long = System.currentTimeMillis(),
+    nowMs: Long = AppClock.wallMs(),
     claimPort: Boolean = true,
 ) {
     val memory = PrefsMemory(context)
@@ -3076,7 +3076,7 @@ internal fun restoreFreshAtStartup(
             if (!ModulePortClaim.held) {
                 ModulePortClaim.held = true
                 try {
-                    val at = System.currentTimeMillis()
+                    val at = AppClock.wallMs()
                     for (device in devices) restoreOneDevice(usb, device, memory, at)
                 } finally {
                     ModulePortClaim.held = false
@@ -3100,12 +3100,12 @@ private fun restoreOneDevice(usb: UsbManager, device: UsbDevice, memory: ModuleM
         }
         setLineCoding(conn, ends.control)
         val port = UsbModulePort(conn, ends.inn, ends.out)
-        val openedAt = SystemClock.elapsedRealtime()
+        val openedAt = AppClock.monoMs()
         val session = ModuleSession(port, {})
         session.halt = { session.restoreExpired() }
         if (!session.handshake(openedAt)) return
         val result = session.restore(memory.profile(serial), openedAt, RESTORE_LIMIT_MS)
-        applyRestoreRead(memory, serial, result.readBack, result.ok, System.currentTimeMillis())
+        applyRestoreRead(memory, serial, result.readBack, result.ok, AppClock.wallMs())
     } catch (_: Throwable) {
     } finally {
         for (iface in claimed) {

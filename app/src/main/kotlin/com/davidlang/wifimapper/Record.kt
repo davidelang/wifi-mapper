@@ -2178,11 +2178,11 @@ class ScanAttemptGate {
     }
 
     fun awaitDelivery(deadlineElapsedMs: Long, stillRunning: () -> Boolean): Boolean = synchronized(lock) {
-        while (open && !taken && stillRunning() && android.os.SystemClock.elapsedRealtime() < deadlineElapsedMs) {
-            val remain = deadlineElapsedMs - android.os.SystemClock.elapsedRealtime()
+        while (open && !taken && stillRunning() && AppClock.monoMs() < deadlineElapsedMs) {
+            val remain = deadlineElapsedMs - AppClock.monoMs()
             if (remain <= 0) break
             try {
-                lock.wait(remain)
+                AppClock.wait(lock, remain)
             } catch (_: InterruptedException) {
             }
         }

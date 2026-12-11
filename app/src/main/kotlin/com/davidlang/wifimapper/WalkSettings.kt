@@ -699,15 +699,20 @@ object WalkSettings {
         prefs(context).edit().putStringSet(key, HashSet(values)).apply()
     }
 
-    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun prefs(context: Context): SharedPreferences {
+        QaBridge.hooks?.settingsStore()?.let { return it }
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    }
 
     private fun creds(context: Context): SharedPreferences {
+        if (QaBridge.qa) return QaEmptyPrefs
         migrateCredentials(context)
         return context.getSharedPreferences(CRED_PREFS, Context.MODE_PRIVATE)
     }
 
     /** Copies a username or password still stored in walk_settings, then removes those keys. */
     private fun migrateCredentials(context: Context) {
+        if (QaBridge.qa) return
         val stored = prefs(context)
         val hasUser = stored.contains(NTRIP_USERNAME)
         val hasPassword = stored.contains(NTRIP_PASSWORD)

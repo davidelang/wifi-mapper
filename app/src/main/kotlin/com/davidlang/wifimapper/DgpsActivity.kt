@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
 
 /** DGPS/NTRIP. Back returns to Settings. Search uses the phone's GPS fix. */
 class DgpsActivity : Activity() {
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = AppClock.singleThread()
     private var location: LocationManager? = null
     private var listener: LocationListener? = null
     private var lastFix: Location? = null

@@ -626,7 +626,7 @@ private object PtrDns {
     fun forward(network: Network, name: String, signal: CancellationSignal): List<String>? {
         val box = AtomicReference<List<String>?>()
         val latch = CountDownLatch(1)
-        val executor = Executors.newSingleThreadExecutor()
+        val executor = AppClock.singleThread()
         try {
             DnsResolver.getInstance().query(
                 network,
@@ -647,7 +647,7 @@ private object PtrDns {
                     }
                 },
             )
-            latch.await(PTR_WAIT_MS, TimeUnit.MILLISECONDS)
+            AppClock.await(latch, PTR_WAIT_MS)
         } catch (_: Throwable) {
         } finally {
             executor.shutdownNow()
@@ -658,7 +658,7 @@ private object PtrDns {
     private fun raw(network: Network, query: ByteArray, signal: CancellationSignal): ByteArray? {
         val box = AtomicReference<ByteArray?>()
         val latch = CountDownLatch(1)
-        val executor = Executors.newSingleThreadExecutor()
+        val executor = AppClock.singleThread()
         try {
             DnsResolver.getInstance().rawQuery(
                 network,
@@ -677,7 +677,7 @@ private object PtrDns {
                     }
                 },
             )
-            latch.await(PTR_WAIT_MS, TimeUnit.MILLISECONDS)
+            AppClock.await(latch, PTR_WAIT_MS)
         } catch (_: Throwable) {
         } finally {
             executor.shutdownNow()
@@ -752,12 +752,12 @@ private object DhcpListen {
         reader.isDaemon = true
         reader.start()
         val payloads = ArrayList<ByteArray>()
-        val end = SystemClock.elapsedRealtime() + waitMs
+        val end = AppClock.monoMs() + waitMs
         try {
-            while (SystemClock.elapsedRealtime() < end && !dhcpExchangeComplete(payloads)) {
-                val remain = end - SystemClock.elapsedRealtime()
+            while (AppClock.monoMs() < end && !dhcpExchangeComplete(payloads)) {
+                val remain = end - AppClock.monoMs()
                 if (remain <= 0L) break
-                val line = lines.poll(remain, TimeUnit.MILLISECONDS) ?: break
+                val line = AppClock.poll(lines, remain) ?: break
                 val bytes = hexToBytes(line) ?: continue
                 payloads.add(bytes)
             }

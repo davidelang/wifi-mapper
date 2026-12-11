@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include "walk_engine.h"
+#include "wm_clock.h"
 
 #include "walk_bag.h"
 #include "walk_codec.h"
@@ -1115,7 +1116,7 @@ int main(int argc, char **argv) {
         walk_pos_anchor_offer(anchors, 2);
         for (spins = 0; spins < 200; spins++) {
             if (walk_pos_read(pose, 6) == 1 && pose[4] == 3) break;
-            usleep(1000);
+            wm_sleep_us(1000);
         }
         expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "pose thread publishes the anchor pose");
         {
@@ -1124,7 +1125,7 @@ int main(int argc, char **argv) {
             walk_pos_anchor_offer(anchors, 2);
             for (spins = 0; spins < 200; spins++) {
                 if (walk_pos_read(pose, 6) == 1 && pose[4] == 3) break;
-                usleep(1000);
+                wm_sleep_us(1000);
             }
             expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "anchor pose is published over an AR pose");
         }

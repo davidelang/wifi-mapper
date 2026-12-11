@@ -86,7 +86,7 @@ internal object TipStore {
             Purchase.PurchaseState.PENDING -> TipRules.State.PENDING
             else -> return
         }
-        put(ctx, TipRules.Record(st, System.currentTimeMillis(), p.purchaseToken))
+        put(ctx, TipRules.Record(st, AppClock.wallMs(), p.purchaseToken))
     }
 }
 
@@ -123,7 +123,7 @@ internal object TipReconciler {
                                 it.purchaseToken,
                             )
                         }
-                        val acts = TipRules.decide(TipStore.get(ctx), seen, System.currentTimeMillis())
+                        val acts = TipRules.decide(TipStore.get(ctx), seen, AppClock.wallMs())
                         val outstanding = AtomicInteger(
                             acts.count {
                                 it.first == TipRules.Action.ACKNOWLEDGE_AND_CONSUME ||

@@ -274,7 +274,7 @@ class DirectoryRuns(
 
     fun storeCombined(lines: List<RecordedLine>, format: WalkNameFormat, zone: ZoneId, title: String?): File {
         val facts = factsOf(lines) ?: return store.file("combined.wm")
-        val started = facts.startedMs.takeIf { it != 0L } ?: System.currentTimeMillis()
+        val started = facts.startedMs.takeIf { it != 0L } ?: AppClock.wallMs()
         val stamp = localWalkStamp(started, zone)
         allocate(
             facts.runId,
@@ -1003,7 +1003,7 @@ class WalkRecorder(
             )
         }
         val elapsed = try {
-            SystemClock.elapsedRealtime()
+            AppClock.monoMs()
         } catch (_: Throwable) {
             0L
         }
@@ -1598,7 +1598,7 @@ class WalkRecorder(
         val start = held.requestedUs
         if (start != null) {
             val now = try {
-                SystemClock.elapsedRealtimeNanos() / 1_000L
+                AppClock.monoNs() / 1_000L
             } catch (_: Throwable) {
                 0L
             }
@@ -1891,18 +1891,18 @@ class WalkRecorder(
      * Does not read the walk.
      */
     fun awaitNextLldp(timeoutMs: Long): RecordedLine? {
-        val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(0L) * 1_000_000L
+        val deadline = AppClock.nanoTime() + timeoutMs.coerceAtLeast(0L) * 1_000_000L
         synchronized(lldpLock) {
             lldpInbox.clear()
             lldpArmed = true
             try {
                 while (lldpInbox.isEmpty() && lldpArmed) {
-                    val left = deadline - System.nanoTime()
+                    val left = deadline - AppClock.nanoTime()
                     if (left <= 0L) return null
                     val ms = left / 1_000_000L
                     val ns = (left % 1_000_000L).toInt()
                     try {
-                        lldpLock.wait(ms, ns)
+                        AppClock.wait(lldpLock, ms, ns)
                     } catch (_: InterruptedException) {
                         return null
                     }
@@ -1932,7 +1932,7 @@ class WalkRecorder(
                 if (placeStopped && !solvingNow) return
                 val worker = placeWorker
                 if (worker == null || worker.isShutdown) return
-                (this as Object).wait()
+                AppClock.wait(this as Object)
             }
         }
     }
@@ -2461,7 +2461,7 @@ class WalkRecorder(
         val name = "walk-place"
         placeThreadName = name
         val generation = placeGeneration
-        val worker = Executors.newSingleThreadExecutor { runnable ->
+        val worker = AppClock.singleThread { runnable ->
             Thread(runnable, name).apply { isDaemon = true }
         }
         placeWorker = worker
@@ -2484,7 +2484,7 @@ class WalkRecorder(
                 if (generation != placeGeneration) return
                 while (pendingPlace.isEmpty() && !placeStopped && generation == placeGeneration) {
                     try {
-                        (this as Object).wait()
+                        AppClock.wait(this as Object)
                     } catch (_: InterruptedException) {
                         if (generation != placeGeneration || (placeStopped && pendingPlace.isEmpty())) return
                     }
@@ -2511,13 +2511,13 @@ class WalkRecorder(
             var notify: (() -> Unit)? = null
             try {
                 placementPassHook?.invoke(job.batch)
-                val started = System.nanoTime()
+                val started = AppClock.nanoTime()
                 val touched = if (job.fast) {
                     book.fast(job.batch, job.settings)
                 } else {
                     book.full(job.snapshot ?: emptyList(), job.batch, job.venues, job.settings, job.rawFixes)
                 }
-                lastPassNanos = System.nanoTime() - started
+                lastPassNanos = AppClock.nanoTime() - started
                 synchronized(this) {
                     if (session != null) publishDrawn(job, touched.drawn)
                     solvingNow = false
@@ -2972,7 +2972,7 @@ class WalkRecorder(
     fun dropAnchorPhone(hello: String) {
         if (hello.isEmpty() || anchorUwb.remove(hello) == null) return
         val now = try {
-            android.os.SystemClock.elapsedRealtimeNanos()
+            AppClock.monoNs()
         } catch (_: Throwable) {
             0L
         }

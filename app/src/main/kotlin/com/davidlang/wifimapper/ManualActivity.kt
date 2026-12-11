@@ -32,7 +32,7 @@ class ManualActivity : Activity() {
         val body = findViewById<TextView>(R.id.body)
         body.text = readBundledManual() ?: S("The manual could not be read.")
         val section = intent.getStringExtra(MANUAL_SECTION)
-        if (!section.isNullOrEmpty()) body.post { scrollToSection(body, section) }
+        if (!section.isNullOrEmpty()) AppClock.post(body) { scrollToSection(body, section) }
         val language = findViewById<Button>(R.id.language_web)
         language.text = S("This language on the web")
         language.styleTonal()
@@ -74,7 +74,7 @@ class ManualActivity : Activity() {
         if (at < 0) return
         val layout = body.layout
         if (layout == null) {
-            if (retry) body.post { scrollToSection(body, section, retry = false) }
+            if (retry) AppClock.post(body) { scrollToSection(body, section, retry = false) }
             return
         }
         val top = layout.getLineTop(layout.getLineForOffset(at))

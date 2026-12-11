@@ -4,6 +4,27 @@ Developer notes. This file stays English. It is not a user manual and it is not 
 
 The phone records a walk and draws one level of it. Another device can open that file from the same folder and draw that level the same way. Other work joins the file to AP logs. This app draws one level and compares two walks of a level. It does not score a change.
 
+## Test build
+
+The `qa` build takes sensor results, button presses, and prompt answers from a harness, on one clock the harness moves. `debug` and `release` keep the real clock and the live sensors. The package is `com.davidlang.wifimapper.qa`. The launcher label is `WM Test`, the icon is the orange test icon, the version name ends in `-test`, and the recording and map screens show a `TEST` marker. Those strings live only in the qa source set and are not translated. The generated catalog does not replace the launcher label.
+
+The settings file is `/storage/emulated/0/Download/wifi-mapper-test/settings.json`. The harness writes it before launch and does not write it while the app is running. The app reads it at launch, after the socket is listening, and writes it back by renaming a temp file into place. The recording directory is the `recordingDirectory` field. When that field is missing, the app sends `error recordingDirectory` on the socket and exits. It does not open a folder picker and it does not read the full build's recording folder. The file does not hold NTRIP credentials. The qa manifest is the only one that requests `MANAGE_EXTERNAL_STORAGE`.
+
+The app listens on an abstract Unix socket named `wifi-mapper-qa`. Any process on the device can connect. Commands are UTF-8 lines. Every command gets one reply line: `ok <timeMs>`, `waiting <timeMs> <what>`, `not-finished <timeMs>`, or `error <text>`.
+
+- `origin <monoMs> <wallMs>` sets the clock. Wall time is that monotonic clock plus the origin. Until the origin is set, every run command is rejected.
+- `queue <timeMs> <kind> <json>` stores one event and does not apply it and does not move the clock. A time before the current clock is rejected.
+- `run-idle` applies what is already due at the current time, including work that this processing makes due now, and does not move the clock. The reply is sent after those callbacks and the handoffs they started have finished.
+- `run-until <timeMs>` steps the clock to each due event or timer's own time, fires it there, and only then sets the clock to the named time.
+- `run-next` runs until the next deadline the same way. If nothing is scheduled, the time is unchanged.
+- `peek` returns the next deadline and does not run. With nothing scheduled it replies `ok` and the current time.
+
+At one time, earlier queue order wins. A timer's place is the sequence number it got when it was scheduled. Same-time work that keeps rescheduling itself stops at 1000 steps with `not-finished`. If a prompt needs an answer and none is queued, the run replies `waiting` at that time and names the prompt.
+
+Queued kinds are results, not walk-file records: `arcore`, `steps`, `heading`, `magnetic`, `barometer`, `gps`, `gnss`, `correction`, `wifi`, `association`, `rtt`, `ble`, `screen`, `uwb`, `uwb_ranging`, `uwb_probe`, `uwb_peer`, `ebyte`, `module`, `lldp`, `dhcp`, `nfc`, `qr`, `capabilities`, `press`, and `answer`. Each one is delivered to the consumer the live source uses. `press` uses `start`, `stop`, `mark`, and `level`. `answer` is the reply a person would have given. The app does not read a walk file as an injection source.
+
+In qa the app does not open a live sensor, radio, USB session, or the location foreground service. Wall time, monotonic time, posted delays, sleeps, timed waits, and coroutine delays are separate wrappers over the one clock. `debug` and `release` wrappers read the real clock. qa wrappers read the harness clock. Native code reads that same clock through the time source the app sets. A build task fails if `app/src/main` Kotlin, `app/src/main/lldp-listen`, or `native/walkengine` reads a platform clock outside those wrappers. `walk_refilter_step` still stops at 32 records when that clock does not move.
+
 ## Three records
 
 A level is one 2d slice of a building. There are few of them. During a run the user can move to another level and can come back. Each change writes a `level` line. Older lines keep the level they were recorded on. A later run may use the same level id. That run writes its own file. The session never appends into another run. Post-analysis may put runs together.
