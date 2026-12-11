@@ -61,7 +61,7 @@ internal object QaEmptyPrefs : android.content.SharedPreferences {
     override fun getFloat(key: String?, def: Float) = def
     override fun getBoolean(key: String?, def: Boolean) = def
     override fun contains(key: String?) = false
-    override fun edit() = Editor
+    override fun edit(): android.content.SharedPreferences.Editor = Editor
     override fun registerOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
     override fun unregisterOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
 
