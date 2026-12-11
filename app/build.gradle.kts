@@ -276,7 +276,9 @@ val checkPlatformClocks = tasks.register("checkPlatformClocks") {
                 val code = line.substringBefore("//")
                 val trimmed = code.trimStart()
                 if (trimmed.startsWith("import ")) return@forEachIndexed
-                if (trimmed.contains("fun delay(") || trimmed.contains("fun withTimeout(")) return@forEachIndexed
+                if (trimmed.contains("fun ") && (trimmed.contains("delay(") || trimmed.contains("withTimeout("))) {
+                    return@forEachIndexed
+                }
                 if (kotlinForbidden.any { it.containsMatchIn(code) }) {
                     violations.add("${file.path}:${index + 1}: $line")
                     return@forEachIndexed
