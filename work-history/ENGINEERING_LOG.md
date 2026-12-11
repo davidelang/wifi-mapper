@@ -1062,3 +1062,5 @@
 ## 2026-12-11 - Start gps-fill-all-unit-tests-20261211-1156-plan (dispatcher job 20261211-120058-IMPLEMENT)
 
 ## 2026-12-11 - Start test-text-checks-20261210-1930-plan (dispatcher job 20261211-124942-IMPLEMENT)
+
+## 2026-12-11 - Start disable-unit-tests-20261211-1307-plan (dispatcher job 20261211-132203-IMPLEMENT)
