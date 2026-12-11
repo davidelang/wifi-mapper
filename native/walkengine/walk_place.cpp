@@ -489,6 +489,11 @@ static Line line_from_val(const Val *m, const char *type_override) {
                 line.north_align.heading = heading;
                 line.north_align.field = getd(compass, "field_ut");
                 line.north_align.spread = getd(compass, "heading_spread");
+                // The binary decoder stores this error as err. A Kotlin line still names it azimuth_accuracy. 0 is unknown.
+                D accuracy = getd(compass, "err");
+                if (!accuracy.ok) accuracy = getd(compass, "azimuth_accuracy");
+                if (accuracy.ok && accuracy.v == 0) accuracy = D::no();
+                line.north_align.accuracy = accuracy;
             }
         }
     }

@@ -264,6 +264,8 @@ data class Fix(
     val rtcmShiftEastM: Double? = null,
     val rtcmShiftNorthM: Double? = null,
     val rtcmShiftUpM: Double? = null,
+    /** True when [accuracyM] was filled in because the receiver omitted a horizontal accuracy. */
+    val accuracyFilledIn: Boolean = false,
 ) {
     companion object
 }

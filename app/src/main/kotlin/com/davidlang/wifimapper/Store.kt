@@ -480,6 +480,8 @@ class WalkRecorder(
     private var gpsSlotLon: Double? = null
     private var gpsSlotTime: Long? = null
     private var gpsSlotTotal: Double? = null
+    /** The stored horizontal accuracy was filled in for a blank receiver accuracy. */
+    private var gpsSlotFilled = false
     private var dirSlotSet = false
     private var dirSlotErr: Double? = null
     private var gnssSecond: Long = Long.MIN_VALUE
@@ -2876,6 +2878,7 @@ class WalkRecorder(
             gpsSlotLon = null
             gpsSlotTime = null
             gpsSlotTotal = null
+            gpsSlotFilled = false
             dirSlotSet = false
             dirSlotErr = null
             copyHeldGps(generation, pose, requirePose = false)
@@ -2903,13 +2906,23 @@ class WalkRecorder(
     private fun writeMeasuredFix(entry: Int, east: Double, north: Double, fix: Fix, ar: ArFix?, timeUs: Long) {
         if (entry != SEG_GPS) return
         val projection = poseCumulativeM?.takeIf { it.isFinite() && it >= 0.0 }
-        val total = gpsTotalM(fix, projection)
+        val filled = fix.accuracyFilledIn || fix.accuracyM == null
+        val measured = if (filled) fix.copy(accuracyM = FILLED_GPS_ACCURACY_M) else fix
+        val total = gpsTotalM(measured, projection)
         val stored = gpsSlotTotal
-        if (gpsSlotLat != null && (total == null || stored == null || !(total < stored))) return
+        if (gpsSlotLat != null) {
+            val replace = when {
+                gpsSlotFilled -> true
+                filled -> false
+                else -> total != null && stored != null && total < stored
+            }
+            if (!replace) return
+        }
         gpsSlotLat = fix.lat
         gpsSlotLon = fix.lon
         gpsSlotTime = fix.timeMs
         gpsSlotTotal = total
+        gpsSlotFilled = filled
         val t0 = openRunUtc()
         val dt = if (fix.timeMs != null && t0 != null) (fix.timeMs - t0).toDouble() else Double.NaN
         updateSegmentEntry(
@@ -2918,7 +2931,7 @@ class WalkRecorder(
                 lat = fix.lat,
                 lon = fix.lon,
                 alt = fix.altitudeM,
-                errHoriz = fix.accuracyM,
+                errHoriz = measured.accuracyM,
                 errUp = fix.verticalAccuracyM,
                 shiftEast = if (fix.source == "differential") fix.rtcmShiftEastM else null,
                 shiftNorth = if (fix.source == "differential") fix.rtcmShiftNorthM else null,

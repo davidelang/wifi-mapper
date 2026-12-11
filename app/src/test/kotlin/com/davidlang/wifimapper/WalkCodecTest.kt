@@ -1136,6 +1136,84 @@ class WalkCodecTest {
     }
 
     @Test
+    fun aBlankGpsAccuracyIsReplacedByADifferentialFix() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel(null)
+            h.recorder.start(level, info(), clocks())
+            fun slot(id: Int) = h.recorder.recordedLines().last { it.type == "segment" && it.segmentId == id }.segmentEntries!![0]
+            fun provider(lat: Double, accuracy: Double?) {
+                h.recorder.addPosition(
+                    clocks(),
+                    LocationSnapshot(
+                        gps = Fix(lat = lat, lon = -122.0, accuracyM = accuracy, timeMs = 1L),
+                        gpsEastM = 1.0,
+                        gpsNorthM = 2.0,
+                    ),
+                )
+            }
+            provider(37.0, null)
+            var gps = slot(0)
+            assertEquals(37.0, gps.lat!!, 1e-6)
+            assertEquals(1000.0, gps.accuracy!!, 0.0)
+            provider(37.01, null)
+            gps = slot(0)
+            assertEquals(37.01, gps.lat!!, 1e-6)
+            assertEquals(1000.0, gps.accuracy!!, 0.0)
+            provider(37.02, 2000.0)
+            gps = slot(0)
+            assertEquals(37.02, gps.lat!!, 1e-6)
+            assertEquals(2000.0, gps.accuracy!!, 0.0)
+            provider(37.03, null)
+            gps = slot(0)
+            assertEquals(37.02, gps.lat!!, 1e-6)
+            assertEquals(2000.0, gps.accuracy!!, 0.0)
+            provider(37.04, 2500.0)
+            gps = slot(0)
+            assertEquals(37.02, gps.lat!!, 1e-6)
+            assertEquals(2000.0, gps.accuracy!!, 0.0)
+            provider(37.05, 1500.0)
+            gps = slot(0)
+            assertEquals(37.05, gps.lat!!, 1e-6)
+            assertEquals(1500.0, gps.accuracy!!, 0.0)
+            h.recorder.noteLiveSegment(1)
+            provider(36.0, null)
+            gps = slot(1)
+            assertEquals(36.0, gps.lat!!, 1e-6)
+            assertEquals(1000.0, gps.accuracy!!, 0.0)
+            h.recorder.addDifferential(
+                clocks(),
+                Fix(
+                    lat = 36.1,
+                    lon = -122.0,
+                    accuracyM = 1.5,
+                    source = "differential",
+                    rtcmShiftEastM = 2.0,
+                    rtcmShiftNorthM = -1.0,
+                    rtcmShiftUpM = 0.4,
+                ),
+                LocationSnapshot(gpsEastM = 3.0, gpsNorthM = 4.0),
+            )
+            gps = slot(1)
+            assertEquals(36.1, gps.lat!!, 1e-6)
+            assertEquals(1.5, gps.accuracy!!, 0.0)
+            assertEquals(2.0, gps.rtcmShiftEastM!!, 0.0)
+            assertEquals(-1.0, gps.rtcmShiftNorthM!!, 0.0)
+            assertEquals(0.4, gps.rtcmShiftUpM!!, 0.0)
+            provider(36.2, 0.2)
+            gps = slot(1)
+            assertEquals(36.1, gps.lat!!, 1e-6)
+            assertEquals(1.5, gps.accuracy!!, 0.0)
+            assertEquals(2.0, gps.rtcmShiftEastM!!, 0.0)
+            assertEquals(-1.0, gps.rtcmShiftNorthM!!, 0.0)
+            assertEquals(0.4, gps.rtcmShiftUpM!!, 0.0)
+            h.recorder.close()
+        } finally {
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rangeBlankAndSegmentBlockKeepTheirFixedSizes() {
         assertEquals(31, com.davidlang.walkformat.Engine.rangeBlankBytes())
         assertEquals(269, com.davidlang.walkformat.Engine.segmentBytes())

@@ -2852,12 +2852,19 @@ class StretchPlaceTest {
         heading: Double,
         fieldUt: Double? = null,
         level: String = "L",
+        azimuthAccuracy: Double? = null,
     ): RecordedLine {
         return line(seq, "segment", level = level).copy(
             segmentId = generation,
             segmentEntries = listOf(
                 SegmentEntry(kind = "gps"),
-                SegmentEntry(kind = "direction", heading = heading, azimuth = heading, fieldUt = fieldUt),
+                SegmentEntry(
+                    kind = "direction",
+                    heading = heading,
+                    azimuth = heading,
+                    fieldUt = fieldUt,
+                    azimuthAccuracy = azimuthAccuracy,
+                ),
             ),
         )
     }
@@ -3175,6 +3182,27 @@ class StretchPlaceTest {
         assertTrue("yaw $yaw", yaw < angle)
         assertNull(placement.compassRejected)
         assertNull(placement.rejectReason)
+    }
+
+    @Test
+    fun aLargeDirectionErrorAndNoSpreadLowersCompassQuality() {
+        val bearing = PI / 2.0
+        fun at(seq: Int, x: Double, north: Double): RecordedLine {
+            val row = pose(seq, 1, x, 0.0, east = 0.0, north = north, accuracy = 3.0)
+            return row.copy(location = row.location!!.copy(heading = null))
+        }
+        fun yaw(err: Double?): Double {
+            val direction = northAlignLine(1, 1, 0.0, azimuthAccuracy = err)
+            assertNull(direction.segmentEntries!![1].headingSpread)
+            val placement = solve(listOf(direction, at(2, 0.0, 0.0), at(3, 2.0, 2.0))).single().placement
+            return checkNotNull(placement.yawRad)
+        }
+        val full = yaw(null)
+        val unknown = yaw(0.0)
+        val loose = yaw(30.0)
+        assertEquals(full, unknown, 1e-9)
+        assertTrue(angDiff(full, 0.0) < angDiff(full, bearing))
+        assertTrue(angDiff(loose, bearing) < angDiff(full, bearing))
     }
 
     @Test

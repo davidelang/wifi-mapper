@@ -1052,3 +1052,5 @@
 - Approved plan: sandbox/plans/remaining-record-rules-20261210-1215-plan.md
 - Work: drop position delta fields, replace a segment GPS entry only when the total error is smaller, stop writing the BLE filter on a level line, delete the three stale walk tests, and place from a segment heading
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-10 - Start compass-and-gps-total-20261210-1253-plan (dispatcher job 20261210-185232-IMPLEMENT)
