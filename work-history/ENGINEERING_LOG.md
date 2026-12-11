@@ -1054,3 +1054,7 @@
 - First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
 
 ## 2026-12-10 - Start compass-and-gps-total-20261210-1253-plan (dispatcher job 20261210-185232-IMPLEMENT)
+
+## 2026-12-10 - Start gps-fill-only-on-segment-20261210-1925-plan (dispatcher job 20261210-203507-IMPLEMENT)
+
+## 2026-12-11 - Start gps-fill-leftovers-20261210-2126-plan (dispatcher job 20261211-092911-IMPLEMENT)

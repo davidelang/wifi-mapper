@@ -381,7 +381,7 @@ fun toPending(result: ScanResult): PendingAp? {
     return PendingAp(obs, mac, responder)
 }
 
-/** Horizontal accuracy stored when the receiver omits one. Any later fix replaces that fill. */
+/** Segment GPS horizontal error when the receiver omits one. Any later fix replaces that fill. */
 internal const val FILLED_GPS_ACCURACY_M = 1000.0
 
 fun fixOf(location: Location): Fix {
@@ -389,12 +389,10 @@ fun fixOf(location: Location): Fix {
         @Suppress("DEPRECATION")
         location.isFromMockProvider
     }
-    val reportedAccuracy = location.hasAccuracy()
     return Fix(
         lat = location.latitude,
         lon = location.longitude,
-        accuracyM = if (reportedAccuracy) location.accuracy.toDouble() else FILLED_GPS_ACCURACY_M,
-        accuracyFilledIn = !reportedAccuracy,
+        accuracyM = if (location.hasAccuracy()) location.accuracy.toDouble() else null,
         altitudeM = if (location.hasAltitude()) location.altitude else null,
         speedMps = if (location.hasSpeed()) location.speed.toDouble() else null,
         bearingDeg = if (location.hasBearing()) location.bearing.toDouble() else null,

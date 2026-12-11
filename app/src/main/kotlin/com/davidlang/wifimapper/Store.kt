@@ -2906,7 +2906,7 @@ class WalkRecorder(
     private fun writeMeasuredFix(entry: Int, east: Double, north: Double, fix: Fix, ar: ArFix?, timeUs: Long) {
         if (entry != SEG_GPS) return
         val projection = poseCumulativeM?.takeIf { it.isFinite() && it >= 0.0 }
-        val filled = fix.accuracyFilledIn || fix.accuracyM == null
+        val filled = fix.accuracyM == null
         val measured = if (filled) fix.copy(accuracyM = FILLED_GPS_ACCURACY_M) else fix
         val total = gpsTotalM(measured, projection)
         val stored = gpsSlotTotal
