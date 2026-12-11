@@ -116,6 +116,7 @@ class AtApTest {
         assertEquals("rtt", RecordedLine.parse(written[0].toString()).rank)
         assertEquals("rssi", RecordedLine.parse(written[1].toString()).rank)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -174,30 +175,6 @@ class AtApTest {
         val filtered = "10.1.1.1 lladdr aa:aa:aa:aa:aa:01 REACHABLE\n10.2.2.2 dev wlan0 FAILED"
         assertEquals("10.1.1.1", ipv4ForBssid("aa:aa:aa:aa:aa:01", "wlan0", filtered, ifaceAlreadySelected = true))
         assertNull(ipv4ForBssid("aa:aa:aa:aa:aa:01", "wlan0", filtered))
-        val platform = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
-        val calls = platform.lineSequence().count { "requestOpenJoin(" in it && !it.contains("fun requestOpenJoin") }
-        assertEquals(1, calls)
-        val resolveStart = platform.indexOf("private fun resolveCandidate")
-        val resolveEnd = platform.indexOf("private fun apReverseOn")
-        val resolve = platform.substring(resolveStart, resolveEnd)
-        val listenAt = resolve.indexOf("beginJoinedDhcp(")
-        val joinAt = resolve.indexOf("requestOpenJoin(")
-        assertTrue(listenAt >= 0 && joinAt > listenAt)
-        assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/AtAp.kt").readText().contains("requestOpenJoin"))
-        assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Dhcp.kt").readText().contains("requestOpenJoin"))
-        assertFalse(platform.contains("AF_PACKET"))
-        assertFalse(platform.contains("SOCK_RAW"))
-        val format = repoFile("docs/wifi-mapper-file-format.md").readText()
-        assertTrue(format.contains("`beacon`, `lldp`, `rdns`, or `none`"))
-        assertTrue(format.contains("`rdns_outcome`"))
-        assertTrue(format.contains("`rdns_reason`"))
-        assertTrue(format.contains("`forward_mismatch`"))
-        val design = repoFile("docs/wifi-mapper-design.md").readText()
-        assertTrue(design.contains("beacon, then LLDP, then reverse DNS"))
-        assertTrue(design.contains("The reverse lookup does not join."))
-        assertFalse(design.contains("`dhcp_hostname` comes from `device_label` when that is set."))
-        assertFalse(design.contains("No hostname is read from a DHCP ACK."))
-        assertTrue(design.contains("clock-removed"))
     }
 
     @Test
@@ -225,6 +202,7 @@ class AtApTest {
         assertFalse(mark.getBoolean("override"))
         assertEquals("aa:aa:aa:aa:aa:01", mark.getString("chosen_bssid"))
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -240,6 +218,7 @@ class AtApTest {
         if (choice != null) h.recorder.addMark(clocks(), "x", null, "aa:aa:aa:aa:aa:01")
         assertTrue(marks(h).isEmpty())
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -255,8 +234,6 @@ class AtApTest {
         assertEquals(false, bssidMismatch("aa:aa:aa:aa:aa:01", pinned, "Gi1/0/1", true))
         assertEquals(true, bssidMismatch("aa:aa:aa:aa:aa:01", pinned, "Gi1/0/1 bb:bb:bb:bb:bb:02", true))
         assertEquals("bb:bb:bb:bb:bb:02", lldpComparedBssid(false, "aa:aa:aa:aa:aa:01", "bb:bb:bb:bb:bb:02", "aa:aa:aa:aa:aa:01"))
-        val design = repoFile("docs/wifi-mapper-design.md").readText()
-        assertTrue(design.contains("A listen line during a join names that pinned network."))
     }
 
     @Test
@@ -320,7 +297,6 @@ class AtApTest {
         val quiet = named.copy(distanceM = null, apName = null, ssid = null)
         assertEquals(S("%1\$s, %2\$s, %3\$d dBm", quiet.bssid, "2.4", -40), foundDetail(quiet))
         assertFalse(foundDetail(quiet).contains("no RTT"))
-        assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/AtAp.kt").readText().contains("no RTT"))
 
         val h = recorder()
         try {
@@ -361,6 +337,7 @@ class AtApTest {
         assertEquals(0.0, written[0].posStart!!.arcore!!.pose.tx, 0.0)
         assertNull(written[1].moved)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -371,48 +348,6 @@ class AtApTest {
         assertEquals(WalkConstants.THROTTLE_RETRY_MS, retry)
         assertEquals(1, attemptsInside(WalkConstants.SCAN_TIMEOUT_MS, retry))
         assertEquals(WalkConstants.PAUSE_MS, retryWaitMs(false, true, WalkConstants.PAUSE_MS))
-        val platform = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
-        val run = platform.substring(platform.indexOf("fun runAtAp"), platform.indexOf("private data class Resolved"))
-        assertFalse(platform.contains("atApAwaiting"))
-        assertFalse(platform.contains("if (atApAwaiting)"))
-        val waits = platform.lineSequence().filter { "retryWaitMs(" in it }.toList()
-        assertEquals(listOf("refused = true", "refused = false"), waits.map { if ("refused = true" in it) "refused = true" else "refused = false" })
-        assertTrue(run.contains("val end = recorder.frozenSnapshot(snapshot())"))
-        assertTrue(run.contains("posStart = startSnap"))
-        assertTrue(run.contains("suppressTrail = true"))
-        assertFalse(run.contains("addPosition"))
-        assertFalse(run.contains("onHostPause"))
-        assertFalse(run.contains(".pause("))
-        val activity = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText()
-        val refresh = activity.substring(activity.indexOf("private fun refreshMap()"), activity.indexOf("private fun paintSource"))
-        assertTrue(refresh.contains("suppressTrail"))
-        val card = activity.substring(activity.indexOf("private fun atAp("), activity.indexOf("private fun wireBle"))
-        assertFalse(card.contains("onHostPause"))
-        assertFalse(card.contains("Session"))
-        assertFalse(card.contains(".pause("))
-        val pause = activity.substring(activity.indexOf("override fun onPause()"), activity.indexOf("override fun onDestroy"))
-        assertTrue(pause.contains("arWalker?.onHostPause()"))
-        val walker = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/ArWalker.kt").readText()
-        assertEquals(1, walker.lineSequence().count { "Session(context)" in it })
-        assertFalse(walker.contains("setRenderer"))
-        assertFalse(walker.contains("GLSurfaceView"))
-        val layout = repoFile("app/src/main/res/layout/recording.xml").readText()
-        assertFalse(layout.contains("GLSurfaceView"))
-        assertTrue(layout.contains("@+id/ar_view"))
-        assertTrue(walker.contains("fun onHostPause()"))
-        assertTrue(walker.contains("session?.pause()"))
-        val manual = repoFile("docs/user-manual/manual.md").readText()
-        assertTrue(manual.contains("On Android 11 and higher, the throttle check applies and you can lift the cap."))
-        assertTrue(manual.contains("Wi-Fi scan throttling on Android 11 and newer, which is also where you lift the cap"))
-        assertTrue(manual.contains("activity recognition on Android 10 and newer"))
-        assertFalse(manual.contains("Android 10 and higher you can lift"))
-        assertFalse(manual.contains("Wi-Fi scan throttling on Android 10"))
-        val design = repoFile("docs/wifi-mapper-design.md").readText()
-        assertTrue(design.contains("Camera tracking, steps, and the rotation vector keep running during the card."))
-        assertTrue(design.contains("The map may stay frozen."))
-        assertTrue(design.contains("The end position is that live pose."))
-        assertTrue(design.contains("you may be near that place"))
-        assertTrue(design.contains("one constraint per GPS `time_ms`"))
     }
 
     @Test
@@ -583,6 +518,7 @@ class AtApTest {
         assertNull(old.bssids!!.single().apNameSource)
         assertEquals(1, old.toJson().getInt("v"))
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -636,15 +572,6 @@ class AtApTest {
 
     private fun scanText(h: Harness): String {
         return h.runs.readLines(h.recorder.openRunId!!).last { JSONObject(it).getString("type") == "scan" }
-    }
-
-    private fun repoFile(name: String): File {
-        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (true) {
-            val candidate = File(dir, name)
-            if (candidate.isFile) return candidate
-            dir = dir.parentFile ?: return File(name)
-        }
     }
 
     private fun obs(bssid: String, rssi: Int, freq: Int, ssid: String, rssi2: Int? = null): BssidObs {

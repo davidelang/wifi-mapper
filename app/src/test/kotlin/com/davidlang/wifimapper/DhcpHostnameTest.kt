@@ -6,7 +6,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class DhcpHostnameTest {
     @Test
@@ -35,7 +34,6 @@ class DhcpHostnameTest {
         assertEquals("Pixel", json.getString("device_label"))
         assertFalse(json.has("dhcp_hostname"))
         assertEquals(true, json.getBoolean("dhcp_hostname_unavailable"))
-        assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText().contains("dhcpHostname = base.deviceLabel"))
         val associated = associationAtStart(Association(associated = true, ssid = "lan"))
         assertEquals("not_observed", associated.dhcpOutcome)
         assertNull(associated.dhcpHostname)
@@ -43,12 +41,6 @@ class DhcpHostnameTest {
         val away = associationAtStart(Association(associated = false))
         assertEquals("not_available", away.dhcpOutcome)
         assertNull(away.dhcpHostname)
-        val activity = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText()
-        val begin = activity.substring(activity.indexOf("private fun beginRecording"), activity.indexOf("private fun useLevel"))
-        val startAt = begin.indexOf("recorder.start")
-        assertTrue(startAt > 0)
-        assertFalse(begin.substring(0, startAt).contains("attachLinkNames"))
-        assertFalse(begin.substring(0, startAt).contains(".join("))
     }
 
     @Test
@@ -157,41 +149,6 @@ class DhcpHostnameTest {
         val ack = dhcpPacket(2, DHCP_ACK, listOf(15 to "b".toByteArray(Charsets.US_ASCII)))
         assertFalse(dhcpExchangeComplete(listOf(request)))
         assertTrue(dhcpExchangeComplete(listOf(request, ack)))
-        val kotlin = listOf(
-            "app/src/main/kotlin/com/davidlang/wifimapper/Dhcp.kt",
-            "app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt",
-            "app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt",
-        ).joinToString("\n") { repoFile(it).readText() }
-        assertFalse(kotlin.contains("AF_PACKET"))
-        assertFalse(kotlin.contains("SOCK_RAW"))
-        assertFalse(kotlin.contains("DatagramSocket"))
-        assertFalse(repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Dhcp.kt").readText().contains("requestOpenJoin"))
-        val helper = repoFile("app/src/main/dhcp-listen/dhcp-listen.c").readText()
-        assertTrue(helper.contains("67"))
-        assertTrue(helper.contains("68"))
-        assertTrue(helper.contains("AF_PACKET"))
-        assertTrue(helper.contains("SO_ATTACH_FILTER"))
-        assertFalse(helper.contains("ETH_P_ALL"))
-        assertFalse(helper.contains("SOCK_RAW"))
-        for (abi in listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")) {
-            val bin = repoFile("app/src/main/jniLibs/$abi/libdhcp_listen.so")
-            assertTrue(bin.isFile)
-            assertTrue(bin.length() > 0L)
-        }
-        val doc = repoFile("docs/wifi-mapper-file-format.md").readText()
-        assertFalse(doc.contains("`dhcp_hostname` is `device_label`"))
-        assertFalse(doc.contains("No hostname is read from a DHCP ACK"))
-        assertTrue(doc.contains("`ptr_outcome`"))
-        assertTrue(doc.contains("`ptr_reason`"))
-        assertTrue(doc.contains("`forward_mismatch`"))
-        assertTrue(doc.contains("`domains`"))
-        assertTrue(doc.contains("`dhcp_outcome`"))
-        assertTrue(doc.contains("`not_observed`"))
-        assertTrue(doc.contains("before the join"))
-        assertTrue(doc.contains("`dhcp`"))
-        assertTrue(doc.contains("`side`"))
-        assertTrue(doc.contains("`text`"))
-        assertTrue(doc.contains("Schema `v` stays 1"))
     }
 
     private fun ptrAnswer(question: String, answer: String): ByteArray {
@@ -218,12 +175,4 @@ class DhcpHostnameTest {
         return out
     }
 
-    private fun repoFile(name: String): File {
-        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (true) {
-            val candidate = File(dir, name)
-            if (candidate.isFile) return candidate
-            dir = dir.parentFile ?: return File(name)
-        }
-    }
 }

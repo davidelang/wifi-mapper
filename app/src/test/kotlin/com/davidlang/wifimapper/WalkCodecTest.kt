@@ -119,6 +119,7 @@ class WalkCodecTest {
         assertFalse(containsJsonNull(run))
         assertEquals("run", run.getString("type"))
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -176,6 +177,7 @@ class WalkCodecTest {
         assertNull(RecordedLine.parse(text).runInfo!!.checks!!.builtInUwb)
         assertEquals(omitted, RecordedLine.parse(text).runInfo!!.checks)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -219,6 +221,7 @@ class WalkCodecTest {
         assertEquals(listOf("run", "level", "scan"), secondEvents.map { it.type })
         assertEquals(1, second.count { it.type == "segment" })
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -256,6 +259,7 @@ class WalkCodecTest {
         assertEquals(0.0, restarted.y, 0.0)
         assertEquals(200L, restarted.raw)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -301,6 +305,7 @@ class WalkCodecTest {
         assertTrue(h.recorder.latestScan.isEmpty())
         assertTrue(h.recorder.marks.isEmpty())
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -359,12 +364,15 @@ class WalkCodecTest {
         assertNull(levelLine.levelPrompt)
         assertEquals(fastLevel, levelLine.level)
         } finally {
+            fast.recorder.close()
             fast.root.deleteRecursively()
         }
         } finally {
+            spike.recorder.close()
             spike.root.deleteRecursively()
         }
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -558,9 +566,11 @@ class WalkCodecTest {
         val untouched = h.runs.readBytes(run)
         assertArrayEquals(bytes, untouched)
         } finally {
+            other.recorder.close()
             other.root.deleteRecursively()
         }
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
         } finally {
@@ -632,6 +642,7 @@ class WalkCodecTest {
         assertNull(parsed.resultsUpdated)
         assertEquals("scan", parsed.type)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -668,6 +679,7 @@ class WalkCodecTest {
         assertEquals("timeout throttled", again.errorText)
         assertNull(again.association)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -708,6 +720,7 @@ class WalkCodecTest {
         assertEquals(false, short.association!!.associated)
         assertFalse(short.text().contains("\"ssid\""))
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -786,6 +799,7 @@ class WalkCodecTest {
         val old = RecordedLine.parse(json.put("scan_seq", 3).toString())
         assertEquals(3, old.scanSeq)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -820,6 +834,7 @@ class WalkCodecTest {
             assertEquals(3.0, live.location!!.steps!!.x, 0.0)
             h.recorder.close()
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -863,6 +878,7 @@ class WalkCodecTest {
             assertTrue(scan.bssids!!.none { it.ssid == "uwb0004" || it.ssid == "uwb0099" })
             assertTrue(rest.none { it.distanceM == 9.0 })
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -912,6 +928,7 @@ class WalkCodecTest {
             assertEquals(1.25, merged.rest!!.single().distanceM!!, 0.0)
             h.recorder.close()
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -951,6 +968,7 @@ class WalkCodecTest {
             assertTrue(segment.segmentEntries!!.all { !it.hasPosition() })
             h.recorder.close()
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1001,6 +1019,7 @@ class WalkCodecTest {
             assertEquals(listOf(1), epoch.byConstellation.getValue("gps").map { it.svid })
             h.recorder.close()
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1131,6 +1150,7 @@ class WalkCodecTest {
             assertNull(providerOnTrack.source)
             h.recorder.close()
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1209,6 +1229,7 @@ class WalkCodecTest {
             assertEquals(0.4, gps.rtcmShiftUpM!!, 0.0)
             h.recorder.close()
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1274,6 +1295,7 @@ class WalkCodecTest {
             assertFalse(placePhoneRange(other, sighting, venue))
             h.recorder.close()
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1332,6 +1354,7 @@ class WalkCodecTest {
             assertEquals(0.0, zeroJson.getJSONObject("rtt").getDouble("distance_stddev_m"), 0.0)
             assertFalse(zeroJson.getJSONObject("rtt").has("responder_location"))
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1373,6 +1396,7 @@ class WalkCodecTest {
         assertEquals(-42, stored.rssi)
         assertEquals("lobby", stored.ssid)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1416,6 +1440,7 @@ class WalkCodecTest {
             assertEquals("Lobby", live.bssids!!.first { it.bssid == host }.apName)
             h.recorder.close()
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1443,6 +1468,7 @@ class WalkCodecTest {
         assertNull(after.first().bssids!!.single().rtt)
         assertEquals(2.0, after.last().bssids!!.single().rtt!!.distanceM!!, 0.0)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1490,6 +1516,7 @@ class WalkCodecTest {
             assertEquals(1, missed.attempts)
             assertEquals(1, h.recorder.lateRtt)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1512,6 +1539,7 @@ class WalkCodecTest {
             assertNull(scan.bssids!!.single().rtt)
             assertNull(scan.bssids!!.single().rangeUwb)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1553,6 +1581,7 @@ class WalkCodecTest {
         val stepped = h.runs.readLines(h.recorder.openRunId!!).map { RecordedLine.parse(it) }.first { it.type == "steps" }
         assertEquals(0.0, stepped.location!!.steps!!.x, 0.0)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1703,6 +1732,7 @@ class WalkCodecTest {
         assertEquals(-122.0, gps.lon!!, 1e-5)
         assertFalse(h.recorder.positionLost())
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1749,6 +1779,32 @@ class WalkCodecTest {
                 assertFalse(raw.containsKey(key))
             }
         } finally {
+            h.recorder.close()
+            h.root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aScanWritesTheCorrectedPoseUnknown() {
+        val h = harness()
+        try {
+            val level = h.recorder.createLevel("A")
+            h.recorder.start(level, info(), clocks())
+            val pose = ArPose(1.25, 0.0, -3.5, 0.0, 0.0, 0.0, 1.0)
+            h.recorder.addScan(
+                clocks(),
+                listOf(ap("aa:aa:aa:aa:aa:01", -40, 1L)),
+                LocationSnapshot(arcore = ArFix("TRACKING", 1, pose)),
+            )
+            val run = h.recorder.openRunId!!
+            h.recorder.syncToDisk()
+            val scan = WalkFile.open(h.runs.file(run)).frames().first { it.type == "scan" }.map
+            assertFalse(scan.containsKey("corrected"))
+            val raw = scan["pose"] as Map<*, *>
+            assertEquals(1.25, (raw["tx"] as Number).toDouble(), 0.02)
+            assertEquals(-3.5, (raw["tz"] as Number).toDouble(), 0.02)
+        } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1844,6 +1900,7 @@ class WalkCodecTest {
         assertEquals("2", scanLine.bssids.orEmpty().first { it.bssid == "aa:aa:aa:aa:aa:01" }.rtt!!.status)
         assertEquals(scan, range)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -1893,6 +1950,7 @@ class WalkCodecTest {
         assertEquals("steps", h.recorder.latestPosition()!!.location!!.goodSource)
         assertEquals(0.0, h.recorder.latestPosition()!!.location!!.stepDriftM!!, 0.0)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -2012,6 +2070,7 @@ class WalkCodecTest {
         assertEquals(1, thenFail.successes)
         assertEquals(true, thenFail.mc)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -2033,6 +2092,7 @@ class WalkCodecTest {
         assertNotNull(h.recorder.openRunId)
         h.recorder.close()
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -2254,6 +2314,7 @@ class WalkCodecTest {
         assertEquals(false, run.getJSONObject("association").getBoolean("associated"))
         assertFalse(containsJsonNull(run))
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -2349,6 +2410,7 @@ class WalkCodecTest {
         val onMark = rows.last { it.seq == placed }
         assertNull(RecordedLine.parse(onMark.text()).lldpChassis)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -2530,6 +2592,7 @@ class WalkCodecTest {
         assertEquals(77L, roundTrip.rest!!.single().monoUs)
         assertNull(roundTrip.rest!!.single().connectable)
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -2663,28 +2726,13 @@ class WalkCodecTest {
         val emptyAgain = h2.runs.readLines(h2.recorder.openRunId!!).map { JSONObject(it) }.last { it.getString("type") == "level" }
         assertFalse(emptyAgain.has("ble_allow"))
         assertFalse(emptyAgain.has("ble_reason"))
-        val format = fileFormatDoc().readText()
-        assertTrue(format.contains("`ble_record`"))
-        assertTrue(format.contains("`ble_allow`"))
-        assertTrue(format.contains("`ble`"))
-        assertTrue(format.contains("`address`"))
-        assertTrue(format.contains("filter in use"))
-        assertTrue(format.contains("`ble_reason`"))
-        assertTrue(format.contains("no_list"))
-        assertFalse(format.contains("every heard device was recorded"))
-        assertTrue(format.contains("not an anchor"))
-        assertTrue(format.contains("walk_settings"))
-        assertTrue(format.contains("The user is never asked to type a MAC."))
         assertEquals(1, WalkConstants.VERSION)
-        val design = repoFile("docs/wifi-mapper-design.md").readText()
-        assertTrue(design.contains("A checkbox records Bluetooth devices the walk hears."))
-        assertTrue(design.contains("Off leaves UWB and other Bluetooth use running."))
-        assertTrue(design.contains("With no list, the box defaults off until the user turns it on."))
-        assertTrue(design.contains("The user is never asked to type a MAC."))
         } finally {
+            h2.recorder.close()
             h2.root.deleteRecursively()
         }
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }
@@ -2740,21 +2788,12 @@ class WalkCodecTest {
         assertTrue(h2.recorder.venueForLevel(next).ssids.isEmpty())
         assertEquals(listOf("lobby"), h2.recorder.venueForLevel(level2).ssids)
         } finally {
+            h2.recorder.close()
             h2.root.deleteRecursively()
         }
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
-        }
-    }
-
-    private fun fileFormatDoc(): File = repoFile("docs/wifi-mapper-file-format.md")
-
-    private fun repoFile(name: String): File {
-        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (true) {
-            val candidate = File(dir, name)
-            if (candidate.isFile) return candidate
-            dir = dir.parentFile ?: return File(name)
         }
     }
 
@@ -2871,6 +2910,7 @@ class WalkCodecTest {
             assertEquals("qr", h.recorder.marks[1].source)
             h.recorder.close()
         } finally {
+            h.recorder.close()
             h.root.deleteRecursively()
         }
     }

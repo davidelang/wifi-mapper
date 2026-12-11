@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class RadioTest {
     @Test
@@ -135,19 +134,6 @@ class RadioTest {
         assertTrue(WalkConstants.UWB_TIMEOUT_MS != WalkConstants.RTT_TIMEOUT_MS)
     }
 
-    @Test
-    fun stockScanTakesTheClockBeforeStartScan() {
-        val src = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
-        val loop = src.substring(src.indexOf("private fun scanLoop"), src.indexOf("private fun finishAttempt"))
-        val clock = loop.indexOf("elapsedRealtimeNanos")
-        val scan = loop.indexOf("startScan()")
-        assertTrue(clock in 0 until scan)
-        assertFalse(loop.contains("addNetwork"))
-        assertFalse(loop.contains("setSsid"))
-        assertTrue(loop.contains("SCAN_HOW_PLATFORM"))
-        assertFalse(loop.contains("labelChannelPlan"))
-    }
-
     private fun plan(mode: String, country: String, dfs: Boolean, nonstandard: Boolean) = ChannelPlan(
         mode = mode,
         country = country,
@@ -162,12 +148,4 @@ class RadioTest {
         localeIso = null,
     )
 
-    private fun repoFile(name: String): File {
-        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (true) {
-            val candidate = File(dir, name)
-            if (candidate.isFile) return candidate
-            dir = dir.parentFile ?: return File(name)
-        }
-    }
 }

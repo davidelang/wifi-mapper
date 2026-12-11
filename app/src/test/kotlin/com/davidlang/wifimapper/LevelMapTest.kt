@@ -2070,7 +2070,7 @@ class LevelMapTest {
             segmentId = generation,
             segmentEntries = listOf(
                 SegmentEntry(kind = "gps"),
-                SegmentEntry(kind = "direction", heading = heading, azimuth = heading),
+                SegmentEntry(kind = "direction", heading = heading),
             ),
         )
     }
@@ -2398,12 +2398,4 @@ class LevelMapTest {
         assertEquals(-2.0, fit.ty, 0.05)
     }
 
-    private fun repoFile(name: String): File {
-        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (true) {
-            val candidate = File(dir, name)
-            if (candidate.isFile) return candidate
-            dir = dir.parentFile ?: return File(name)
-        }
-    }
 }

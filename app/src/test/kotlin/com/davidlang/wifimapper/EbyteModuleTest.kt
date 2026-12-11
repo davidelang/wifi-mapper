@@ -197,8 +197,9 @@ class EbyteModuleTest {
     @Test
     fun seventeenSamplesStaySeparateAndTheScanKeepsOnePosition() {
         val root = TestTemp.create("position-records")
+        lateinit var recorder: WalkRecorder
         try {
-            val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+            recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
             val level = recorder.createLevel(null)
             recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
             recorder.addGpsFix(
@@ -268,6 +269,7 @@ class EbyteModuleTest {
             assertEquals(5, lines.count { it.type == "uwb" })
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -300,8 +302,9 @@ class EbyteModuleTest {
     @Test
     fun aGpsFixDuringAStopStillAveragesTheScan() {
         val root = TestTemp.create("gps-stop-mean")
+        lateinit var recorder: WalkRecorder
         try {
-            val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+            recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
             val level = recorder.createLevel(null)
             recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
             val still = StepSample(1L, 0.0, 0.7, 1.0, 2.0)
@@ -327,6 +330,7 @@ class EbyteModuleTest {
             assertTrue(scan.location!!.uwb.isNullOrEmpty())
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -343,8 +347,10 @@ class EbyteModuleTest {
         val sight = UwbSighting(address = "peer-1", distanceM = 3.0)
         val first = TestTemp.create("anchor-uwb-then-scan")
         val second = TestTemp.create("anchor-scan-then-uwb")
+        lateinit var uwbThenScan: WalkRecorder
+        lateinit var scanThenUwb: WalkRecorder
         try {
-            val uwbThenScan = anchoredRecorder(first)
+            uwbThenScan = anchoredRecorder(first)
             uwbThenScan.addUwb(Clocks(2, 2_000L), sight)
             assertTrue(offerHas(uwbThenScan.lastAnchorOffer, 4.0, 0.0, 3.0))
             assertFalse(offerHas(uwbThenScan.lastAnchorOffer, 0.0, 0.0, 2.0))
@@ -357,7 +363,7 @@ class EbyteModuleTest {
             assertNull(afterUwb.moduleRange)
             uwbThenScan.close()
 
-            val scanThenUwb = anchoredRecorder(second)
+            scanThenUwb = anchoredRecorder(second)
             scanThenUwb.stageScan(Clocks(3, 3_000L), listOf(wifi), LocationSnapshot(uwb = listOf(sight)))
             scanThenUwb.commitStaged()
             assertTrue(offerHas(scanThenUwb.lastAnchorOffer, 0.0, 0.0, 2.0))
@@ -369,6 +375,8 @@ class EbyteModuleTest {
             assertTrue(afterScan.location?.uwb.isNullOrEmpty())
             scanThenUwb.close()
         } finally {
+            if (::uwbThenScan.isInitialized) uwbThenScan.close()
+            if (::scanThenUwb.isInitialized) scanThenUwb.close()
             first.deleteRecursively()
             second.deleteRecursively()
         }
@@ -377,8 +385,9 @@ class EbyteModuleTest {
     @Test
     fun twoFreshPhoneUwbAddressesBothStayAndANewerRangeReplaces() {
         val root = TestTemp.create("two-uwb-addresses")
+        lateinit var recorder: WalkRecorder
         try {
-            val recorder = anchoredRecorder(root)
+            recorder = anchoredRecorder(root)
             recorder.venueForLevel = { twoPeers() }
             recorder.addUwb(Clocks(1, 0L), UwbSighting(address = "peer-1", distanceM = 3.0))
             recorder.addUwb(Clocks(2, 1_000L), UwbSighting(address = "peer-2", distanceM = 5.0))
@@ -395,6 +404,7 @@ class EbyteModuleTest {
             assertFalse(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -402,8 +412,9 @@ class EbyteModuleTest {
     @Test
     fun aPhoneUwbPeerWithoutASightingLeavesWhenTheNextRoundIsArmed() {
         val root = TestTemp.create("uwb-offer-round")
+        lateinit var recorder: WalkRecorder
         try {
-            val recorder = anchoredRecorder(root)
+            recorder = anchoredRecorder(root)
             recorder.venueForLevel = { twoPeers() }
             recorder.armUwbProbes(setOf("peer-1", "peer-2"), 0L, setOf("peer-1", "peer-2"))
             recorder.addUwb(Clocks(1, 0L), UwbSighting(address = "peer-1", distanceM = 3.0))
@@ -423,6 +434,7 @@ class EbyteModuleTest {
             assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -430,8 +442,9 @@ class EbyteModuleTest {
     @Test
     fun anEmptyPackDropsTheNativeOffer() {
         val root = TestTemp.create("uwb-offer-empty")
+        lateinit var recorder: WalkRecorder
         try {
-            val recorder = anchoredRecorder(root)
+            recorder = anchoredRecorder(root)
             recorder.venueForLevel = { twoPeers() }
             recorder.addUwb(Clocks(1, 0L), UwbSighting(address = "peer-1", distanceM = 3.0))
             assertEquals(4, recorder.lastAnchorOffer.size)
@@ -451,6 +464,7 @@ class EbyteModuleTest {
             recorder.close()
             assertEquals(0, Engine.anchorOfferCount())
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -459,8 +473,10 @@ class EbyteModuleTest {
     fun aScanReplacesWifiAndTheTickLeavesASightedRange() {
         val uwbRoot = TestTemp.create("live-range-tick")
         val wifiRoot = TestTemp.create("live-range-scan")
+        lateinit var recorder: WalkRecorder
+        lateinit var wifi: WalkRecorder
         try {
-            val recorder = anchoredRecorder(uwbRoot)
+            recorder = anchoredRecorder(uwbRoot)
             recorder.venueForLevel = { twoPeers() }
             recorder.armUwbProbes(setOf("peer-1", "peer-2"), 0L, setOf("peer-1", "peer-2"))
             recorder.addUwb(Clocks(1, 0L), UwbSighting(address = "peer-1", distanceM = 3.0))
@@ -472,7 +488,7 @@ class EbyteModuleTest {
             assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
             recorder.close()
 
-            val wifi = anchoredRecorder(wifiRoot)
+            wifi = anchoredRecorder(wifiRoot)
             val radio = BssidObs(
                 "aa:aa:aa:aa:aa:01",
                 -40,
@@ -502,6 +518,8 @@ class EbyteModuleTest {
             assertEquals(0, wifi.lastAnchorOffer.size)
             wifi.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
+            if (::wifi.isInitialized) wifi.close()
             uwbRoot.deleteRecursively()
             wifiRoot.deleteRecursively()
         }
@@ -510,6 +528,7 @@ class EbyteModuleTest {
     @Test
     fun aSegmentIdIsTheGenerationAndAnOutsideAnchorStaysUntied() {
         val root = TestTemp.create("segment-id")
+        lateinit var recorder: WalkRecorder
         try {
             val pose = ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
             val tracking = LocationSnapshot(arcore = ArFix("TRACKING", 40, pose), goodSource = "arcore")
@@ -517,7 +536,7 @@ class EbyteModuleTest {
             val nextGen = LocationSnapshot(arcore = ArFix("TRACKING", 41, pose), goodSource = "arcore")
             val crumb = Breadcrumb(0.4, 0.0, 0.0, 0.1, 100_000_000L, 0.0)
             val fix = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 1_000L)
-            val recorder = anchoredRecorder(root)
+            recorder = anchoredRecorder(root)
             val early = recorder.addNorthAlignment(Clocks(1, 1_000L), 7, 0.2, 0.01)
             assertEquals(7, early)
             assertNull(recorder.recordedLines().first { it.type == "segment" && it.segmentId == 7 }.segmentEntries!![1].azimuth)
@@ -569,6 +588,7 @@ class EbyteModuleTest {
             assertEquals(41, positions.last().segmentId)
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -600,12 +620,13 @@ class EbyteModuleTest {
     @Test
     fun aStoredPoseDoesNotRestoreASegmentAndTheNewSectionKeepsItsId() {
         val root = TestTemp.create("segment-stored-pose")
+        lateinit var recorder: WalkRecorder
         try {
             val pose = ArPose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
             val tracking = LocationSnapshot(arcore = ArFix("TRACKING", 40, pose), goodSource = "arcore")
             val crumb = Breadcrumb(0.4, 0.0, 0.0, 0.1, 100_000_000L, 0.0)
             val fix = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 1_000L)
-            val recorder = anchoredRecorder(root)
+            recorder = anchoredRecorder(root)
             recorder.noteLiveSegment(40)
             val during = recorder.addNorthAlignment(Clocks(1, 1_000L), 40, 0.2, 0.01)
             assertNotNull(during)
@@ -645,6 +666,7 @@ class EbyteModuleTest {
             assertEquals(41, lines.first { it.type == "position" }.segmentId)
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -652,9 +674,10 @@ class EbyteModuleTest {
     @Test
     fun bridgeTimeUsesTheLastFixAndOmitsAMissingOne() {
         val root = TestTemp.create("segment-bridge-time")
+        lateinit var recorder: WalkRecorder
         try {
             val pose = ArPose(1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0)
-            val recorder = anchoredRecorder(root)
+            recorder = anchoredRecorder(root)
             recorder.noteLiveSegment(40)
             recorder.noteLiveSegment(41)
             val empty = recorder.recordedLines().first { it.type == "segment" && it.segmentId == 41 }
@@ -675,6 +698,7 @@ class EbyteModuleTest {
             assertFalse(bridge.hasPosition())
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -685,8 +709,9 @@ class EbyteModuleTest {
         val other = "8899aabbccddeeff"
         val session = "AABB"
         val root = TestTemp.create("uwb-hello-drop")
+        lateinit var recorder: WalkRecorder
         try {
-            val recorder = anchoredRecorder(root)
+            recorder = anchoredRecorder(root)
             recorder.venueForLevel = {
                 VenueMap(
                     emptyList(),
@@ -715,6 +740,7 @@ class EbyteModuleTest {
             assertTrue(offerHas(recorder.lastAnchorOffer, 8.0, 1.0, 5.0))
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -790,6 +816,7 @@ class EbyteModuleTest {
     @Test
     fun segmentEntriesFollowEachSourceAndLossLeavesTheStartBlock() {
         val root = TestTemp.create("segment-sources")
+        lateinit var recorder: WalkRecorder
         try {
             val origin = Fix(lat = 37.0, lon = -122.0, accuracyM = 4.0, timeMs = 1_000L)
             val later = origin.copy(lat = 37.001, timeMs = 2_000L)
@@ -799,7 +826,7 @@ class EbyteModuleTest {
                 arcore = ArFix("TRACKING", 40, pose, phoneTopYaw = 0.4),
                 goodSource = "arcore",
             )
-            val recorder = anchoredRecorder(root)
+            recorder = anchoredRecorder(root)
             recorder.addGpsFix(Clocks(2, 2_000L), LocationSnapshot(gps = origin))
             recorder.addPosition(Clocks(3, 3_000L), tracking)
             recorder.addGpsFix(Clocks(4, 4_000L), LocationSnapshot(gps = later))
@@ -860,6 +887,7 @@ class EbyteModuleTest {
             assertNull(live[0].lat)
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -868,18 +896,22 @@ class EbyteModuleTest {
     fun anEbyteRangeStaysUntilALaterReportPassesIt() {
         val firstRoot = TestTemp.create("ebyte-loop")
         val secondRoot = TestTemp.create("ebyte-loop-again")
+        lateinit var first: WalkRecorder
+        lateinit var second: WalkRecorder
         try {
-            val first = anchoredRecorder(firstRoot)
+            first = anchoredRecorder(firstRoot)
             assertEquals(0, first.lastAnchorOffer.size)
             first.venueForLevel = { threeEbyte() }
             assertEbyteLoop(first)
             first.close()
-            val second = anchoredRecorder(secondRoot)
+            second = anchoredRecorder(secondRoot)
             assertEquals(0, second.lastAnchorOffer.size)
             second.venueForLevel = { threeEbyte() }
             assertEbyteLoop(second)
             second.close()
         } finally {
+            if (::first.isInitialized) first.close()
+            if (::second.isInitialized) second.close()
             firstRoot.deleteRecursively()
             secondRoot.deleteRecursively()
         }
@@ -888,8 +920,9 @@ class EbyteModuleTest {
     @Test
     fun aReportInSlotOrderKeepsATargetTheModuleDidNotSkip() {
         val root = TestTemp.create("ebyte-slot-order")
+        lateinit var recorder: WalkRecorder
         try {
-            val recorder = anchoredRecorder(root)
+            recorder = anchoredRecorder(root)
             recorder.venueForLevel = { threeEbyte() }
             val slots = checkNotNull(filledSlots(listOf("ebyte:0002", "ebyte:0001", "ebyte:0003")))
             assertEquals(listOf("0001", "0002", "0003", "0001", "0002"), slots)
@@ -920,6 +953,7 @@ class EbyteModuleTest {
             assertTrue(offerHas(recorder.lastAnchorOffer, 1.0, 0.0, 1.5))
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -927,8 +961,9 @@ class EbyteModuleTest {
     @Test
     fun aHeadingIsStoredOnFiveDegreesOrOnceASecond() {
         val root = TestTemp.create("heading-record")
+        lateinit var recorder: WalkRecorder
         try {
-            val recorder = anchoredRecorder(root)
+            recorder = anchoredRecorder(root)
             assertTrue(recorder.addHeading(Clocks(1, 0L), 0.0, 0.01) > 0)
             assertEquals(0, recorder.addHeading(Clocks(2, 100_000L), Math.toRadians(4.0), 0.01))
             assertTrue(recorder.addHeading(Clocks(3, 200_000L), Math.toRadians(5.0), 0.01) > 0)
@@ -953,6 +988,7 @@ class EbyteModuleTest {
             assertEquals(2_000_000_000L, WalkConstants.SOURCE_MAX_AGE_NS)
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -1407,8 +1443,9 @@ class EbyteModuleTest {
     @Test
     fun aRepeatedAddressStaysOneRecordPerLine() {
         val root = TestTemp.create("repeated-slots")
+        lateinit var recorder: WalkRecorder
         try {
-            val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+            recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
             val level = recorder.createLevel(null)
             recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
             val first = parseModuleLine("P4,0200,885cm,2dB")!!
@@ -1422,6 +1459,7 @@ class EbyteModuleTest {
             assertEquals("ebyte:0002", ranges[0].moduleRange!!.address)
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -1841,8 +1879,9 @@ class EbyteModuleTest {
     @Test
     fun aModuleNoteRoundTripsOnTheTrack() {
         val root = TestTemp.create("module-note")
+        lateinit var recorder: WalkRecorder
         try {
-            val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
+            recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
             val level = recorder.createLevel(null)
             recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
             val note = ModuleNote(
@@ -1868,6 +1907,7 @@ class EbyteModuleTest {
             assertEquals(note.copy(needsRestore = false), again.moduleNote)
             recorder.close()
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -2201,10 +2241,15 @@ class EbyteModuleTest {
 
     private fun anchoredRecorder(root: File): WalkRecorder {
         val recorder = WalkRecorder(DirectoryRuns(File(root, "runs")), LevelCatalog(File(root, "levels.json")), "d")
-        val level = recorder.createLevel(null)
-        recorder.venueForLevel = { anchorVenue() }
-        recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
-        return recorder
+        try {
+            val level = recorder.createLevel(null)
+            recorder.venueForLevel = { anchorVenue() }
+            recorder.start(level, RunInfo(stepDriftM = 10.0), Clocks(1, 1_000L))
+            return recorder
+        } catch (thrown: Throwable) {
+            recorder.close()
+            throw thrown
+        }
     }
 
     private fun twoPeers(): VenueMap {

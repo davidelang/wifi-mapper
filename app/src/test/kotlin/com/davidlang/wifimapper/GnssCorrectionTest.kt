@@ -138,9 +138,10 @@ class GnssCorrectionTest {
         val wrapReceived = 315964800000L + 604_800_000L + 1_000L - leap * 1000L
         assertEquals(3_000L, rtcmAgeMs(wrapReceived, wrapTow, leap))
         val root = TestTemp.create("gnss-age")
+        lateinit var recorder: WalkRecorder
         try {
         val runs = DirectoryRuns(File(root, "runs"))
-        val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "device")
+        recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "device")
         val level = recorder.createLevel("Floor")
         recorder.start(level, RunInfo(gnssMeasurements = false), Clocks(1L, 1L))
         val password = "caster-secret"
@@ -172,6 +173,7 @@ class GnssCorrectionTest {
         assertNull(gps.payloadHex)
         assertEquals("differential", gps.location!!.gps!!.source)
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -275,9 +277,10 @@ class GnssCorrectionTest {
         assertEquals(1, result.messages.size)
         assertNull(result.fix)
         val root = TestTemp.create("gnss-rtcm")
+        lateinit var recorder: WalkRecorder
         try {
         val runs = DirectoryRuns(File(root, "runs"))
-        val recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "device")
+        recorder = WalkRecorder(runs, LevelCatalog(File(root, "levels.json")), "device")
         val level = recorder.createLevel("Floor")
         recorder.start(level, RunInfo(gnssMeasurements = false), Clocks(1L, 1L))
         recorder.addRtcm(Clocks(2L, 2L), 2L, 0L, "01020304", null)
@@ -289,6 +292,7 @@ class GnssCorrectionTest {
         assertTrue(run.contains("\"gnss_measurements\":false"))
         assertFalse(run.contains("\"gnss\""))
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }

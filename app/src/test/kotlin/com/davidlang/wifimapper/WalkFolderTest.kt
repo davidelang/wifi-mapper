@@ -84,10 +84,11 @@ class WalkFolderTest {
     @Test
     fun recordedWalkKeepsRunIdBehindTheIndex() {
         val root = TestTemp.create("wifi-folder")
+        lateinit var recorder: WalkRecorder
         try {
             val runs = DirectoryRuns(File(root, "runs"))
             val catalog = LevelCatalog(File(root, "levels.json"))
-            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder = WalkRecorder(runs, catalog, "device-1")
             recorder.nameZone = zone
             recorder.nameFormat = WalkNameFormat.DEFAULT
             val level = recorder.createLevel("Atrium")
@@ -110,6 +111,7 @@ class WalkFolderTest {
             assertTrue(recorder.fileMissing)
             assertFalse(runs.file(id).exists())
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -117,10 +119,11 @@ class WalkFolderTest {
     @Test
     fun resumeOfAnEmptyFileSaysMissing() {
         val root = TestTemp.create("wifi-folder-empty")
+        lateinit var recorder: WalkRecorder
         try {
             val runs = DirectoryRuns(File(root, "runs"))
             val catalog = LevelCatalog(File(root, "levels.json"))
-            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder = WalkRecorder(runs, catalog, "device-1")
             recorder.nameZone = zone
             val level = recorder.createLevel("Atrium")
             assertTrue(recorder.start(level, RunInfo(venueName = "Lobby"), clocks))
@@ -138,6 +141,7 @@ class WalkFolderTest {
             assertNull(recorder.openRunId)
             assertEquals(0L, named.length())
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -145,10 +149,11 @@ class WalkFolderTest {
     @Test
     fun sameMinuteAndSortOrder() {
         val root = TestTemp.create("wifi-folder-sort")
+        lateinit var recorder: WalkRecorder
         try {
             val runs = DirectoryRuns(File(root, "runs"))
             val catalog = LevelCatalog(File(root, "levels.json"))
-            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder = WalkRecorder(runs, catalog, "device-1")
             recorder.nameZone = zone
             val firstLevel = recorder.createLevel("Atrium")
             assertTrue(recorder.start(firstLevel, RunInfo(venueName = "Lobby"), clocks))
@@ -169,6 +174,7 @@ class WalkFolderTest {
             assertEquals(listOf("z", second, first), sortWalkItems(items, WalkListOrder.DATE).map { it.key })
             assertEquals(listOf(first, second, "z"), sortWalkItems(items, WalkListOrder.TITLE).map { it.key })
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -176,10 +182,11 @@ class WalkFolderTest {
     @Test
     fun failedLevelRenameKeepsTheIndexedDocument() {
         val root = TestTemp.create("wifi-folder-rename")
+        lateinit var recorder: WalkRecorder
         try {
             val runs = DirectoryRuns(File(root, "runs"))
             val catalog = LevelCatalog(File(root, "levels.json"))
-            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder = WalkRecorder(runs, catalog, "device-1")
             recorder.nameZone = zone
             recorder.nameFormat = WalkNameFormat.DEFAULT
             val level = recorder.createLevel("Atrium")
@@ -198,6 +205,7 @@ class WalkFolderTest {
             assertFalse(File(root, "runs/walk-index.json").exists())
             assertTrue(blocked.delete())
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -205,10 +213,11 @@ class WalkFolderTest {
     @Test
     fun copiedWalkOpensUnderItsOwnRunId() {
         val root = TestTemp.create("wifi-folder-copy")
+        lateinit var recorder: WalkRecorder
         try {
             val source = DirectoryRuns(File(root, "source"))
             val catalog = LevelCatalog(File(root, "levels.json"))
-            val recorder = WalkRecorder(source, catalog, "device-1")
+            recorder = WalkRecorder(source, catalog, "device-1")
             recorder.nameZone = zone
             val level = recorder.createLevel("Atrium")
             assertTrue(recorder.start(level, RunInfo(venueName = "Lobby"), clocks))
@@ -226,6 +235,7 @@ class WalkFolderTest {
             assertFalse(runs.listed().any { it.first.startsWith("file:") })
             assertFalse(File(folder, "walk-index.json").exists())
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -233,10 +243,11 @@ class WalkFolderTest {
     @Test
     fun titleLivesInTheWalkFile() {
         val root = TestTemp.create("wifi-folder-title")
+        lateinit var recorder: WalkRecorder
         try {
             val runs = DirectoryRuns(File(root, "runs"))
             val catalog = LevelCatalog(File(root, "levels.json"))
-            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder = WalkRecorder(runs, catalog, "device-1")
             recorder.nameZone = zone
             val level = recorder.createLevel("Atrium")
             assertTrue(recorder.start(level, RunInfo(venueName = "Lobby"), clocks))
@@ -250,6 +261,7 @@ class WalkFolderTest {
             assertNull(walkTitle(runs.readRecorded(id)))
             assertNull(runs.row(id)!!.title)
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -257,10 +269,11 @@ class WalkFolderTest {
     @Test
     fun titleDuringRecordingUsesTheRecorderSeq() {
         val root = TestTemp.create("wifi-folder-title-live")
+        lateinit var recorder: WalkRecorder
         try {
             val runs = DirectoryRuns(File(root, "runs"))
             val catalog = LevelCatalog(File(root, "levels.json"))
-            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder = WalkRecorder(runs, catalog, "device-1")
             recorder.nameZone = zone
             val level = recorder.createLevel("Atrium")
             assertTrue(recorder.start(level, RunInfo(venueName = "Lobby"), clocks))
@@ -289,6 +302,7 @@ class WalkFolderTest {
             runs.setTitle(id, "After")
             assertEquals("After", walkTitle(runs.readRecorded(id)))
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }
@@ -296,11 +310,12 @@ class WalkFolderTest {
     @Test
     fun sessionReadDoesNotListTheFolder() {
         val root = TestTemp.create("wifi-folder-session-read")
+        lateinit var recorder: WalkRecorder
         try {
             val dir = File(root, "runs")
             val runs = DirectoryRuns(dir)
             val catalog = LevelCatalog(File(root, "levels.json"))
-            val recorder = WalkRecorder(runs, catalog, "device-1")
+            recorder = WalkRecorder(runs, catalog, "device-1")
             recorder.nameZone = zone
             val level = recorder.createLevel("Atrium")
             assertTrue(recorder.start(level, RunInfo(venueName = "Lobby"), clocks))
@@ -321,6 +336,7 @@ class WalkFolderTest {
             assertEquals(0, counting.lists)
             assertFalse(File(dir, "gone.wm").exists())
         } finally {
+            if (::recorder.isInitialized) recorder.close()
             root.deleteRecursively()
         }
     }

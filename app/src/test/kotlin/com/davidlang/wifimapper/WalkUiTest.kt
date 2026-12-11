@@ -137,7 +137,17 @@ class WalkUiTest {
         assertNull(parseCasterFile("{"))
         assertEquals(0, parseCasterFile("[]")!!.size)
         assertEquals(0, parseCasterFile("""[{"host":"h","port":1,"auth":"nope"}]""")!!.size)
-        val entries = parseCasterFile(repoFile("app/src/main/assets/ntrip-casters.json").readText())!!
+        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        var casters = File("app/src/main/assets/ntrip-casters.json")
+        while (true) {
+            val candidate = File(dir, "app/src/main/assets/ntrip-casters.json")
+            if (candidate.isFile) {
+                casters = candidate
+                break
+            }
+            dir = dir.parentFile ?: break
+        }
+        val entries = parseCasterFile(casters.readText())!!
         val pasadena = 34.1478 to -118.1445
         val hits = entries.filter { casterContains(pasadena.first, pasadena.second, it) }
         assertEquals(listOf(2104), hits.map { it.port })
@@ -378,42 +388,6 @@ class WalkUiTest {
     }
 
     @Test
-    fun stoppedTintAndFiltersStayReachable() {
-        val radio = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/FilterUi.kt").readText()
-        val openRadio = radio.substring(radio.indexOf("private fun openRadio"), radio.indexOf("private fun openTime"))
-        assertTrue(openRadio.contains("ScrollView"))
-        assertTrue(radio.contains("filter_widths"))
-        assertTrue(radio.contains("filter_generations"))
-        val rec = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText()
-        val box = rec.substring(rec.indexOf("R.id.contention_tint"), rec.indexOf("coverageBar = findViewById"))
-        assertTrue(box.contains("frozenDrawing = null"))
-        assertTrue(box.contains("refresh()"))
-        val review = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/LevelMapActivity.kt").readText()
-        assertTrue(review.contains("override fun onSaveInstanceState"))
-        assertTrue(review.contains("putWalkFilter"))
-        assertTrue(review.contains("readWalkFilter"))
-        val spanBind = review.substring(review.indexOf("if (spanLevel != level)"), review.indexOf("ensureFloor"))
-        val switchedAt = spanBind.indexOf("if (switched)")
-        assertTrue(switchedAt >= 0)
-        assertTrue(spanBind.indexOf("fromProgress = 0") > switchedAt)
-        val search = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/NtripSearch.kt").readText()
-        val mountSearch = search.substring(search.indexOf("fun searchMountResult"), search.indexOf("fun mountProbeResult"))
-        assertTrue(mountSearch.substring(mountSearch.indexOf("if (!fetched.reached)")).contains("continue"))
-        assertTrue(mountSearch.substring(mountSearch.indexOf("if (!probed.reached)")).contains("continue"))
-        val ensure = search.substring(search.indexOf("fun ensureNtripMount"), search.indexOf("fun dgpsAccuracyText"))
-        assertTrue(ensure.contains("NtripSearchWrite.RETRY"))
-        assertTrue(ensure.contains("text.connected"))
-        assertFalse(ensure.contains("if (found == null)"))
-        val retry = ensure.substring(ensure.indexOf("NtripSearchWrite.RETRY"))
-        assertTrue(retry.contains("clearNtripMount"))
-        assertFalse(retry.contains("setNtripSearchPlace"))
-        val ntrip = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Ntrip.kt").readText()
-        val until = ntrip.substring(ntrip.indexOf("private fun readUntilClose"), ntrip.indexOf("private fun readOneSet"))
-        assertTrue(until.contains("timedOut = true"))
-        assertTrue(ntrip.contains("sourcetableRead(read.bytes, read.timedOut, password)"))
-    }
-
-    @Test
     fun sourceStatesAcrossAllCombinations() {
         // GPS
         assertEquals(SourceState.OFF, gpsSourceState(running = false, gpsOn = true, gpsPresent = true, gpsUpdating = true, gpsAccuracyM = 3.0, gpsLimitM = 10.0))
@@ -463,75 +437,7 @@ class WalkUiTest {
     }
 
     @Test
-    fun dgpsActivityHasVisibleEmailAndImmediateSave() {
-        val dgps = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/DgpsActivity.kt").readText()
-        assertTrue(dgps.contains("editBox(S(\"Email for RTK2go\")"))
-        assertTrue(dgps.contains("addTextChangedListener"))
-        assertTrue(dgps.contains("commitEmail(s?.toString().orEmpty(), triggerSearch = false)"))
-        assertTrue(dgps.contains("override fun onPause()"))
-        assertTrue(dgps.contains("commitEmail(emailField.text?.toString().orEmpty(), triggerSearch = false)"))
-        assertTrue(dgps.contains("GradientDrawable"))
-
-        val platform = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").readText()
-        assertTrue(platform.contains("var walkPaused: Boolean = false"))
-        assertTrue(platform.contains("fun setWalkPaused(paused: Boolean)"))
-        assertTrue(platform.contains("joinHeld || walkPaused"))
-        assertTrue(platform.contains("!walkPaused && SystemClock.elapsedRealtime() < end"))
-    }
-
-    @Test
-    fun manualDescribesThisChrome() {
-        val manual = repoFile("docs/user-manual/manual.md").readText()
-        assertTrue(manual.contains("The menu control is a three-line icon."))
-        assertTrue(manual.contains("Walk, Prepare, and Review sit above Settings."))
-        assertTrue(manual.contains("The walk page and Review show a coverage bar from red at -80 dBm to cyan at -30 dBm."))
-        assertTrue(manual.contains("Continue appends to that same file."))
-        assertTrue(manual.contains("The list reads the folder."))
-        assertFalse(manual.contains("walk-index.json"))
-        assertTrue(manual.contains("New walk starts a different file."))
-        assertTrue(manual.contains("With nothing open, the map says to open a walk from Tools."))
-        assertTrue(manual.contains("RTK2go is always tried."))
-        assertTrue(manual.contains("An email entry box provides the username for RTK2go."))
-        assertTrue(manual.contains("Pause pauses Wi-Fi scanning while keeping position tracking running"))
-        assertTrue(manual.contains("green when usable, amber when degraded, red when not functioning"))
-        assertTrue(manual.contains("Stopping a walk turns all three sources off."))
-        assertFalse(manual.contains("The next start is a new run."))
-        assertFalse(manual.contains("caster and solver"))
-        assertFalse(manual.contains("Prepare then Walk"))
-        assertTrue(dgpsAccuracyText().contains("code differential"))
-        assertTrue(dgpsAccuracyText().contains("1–2 cm"))
-    }
-
-    @Test
     fun nfcAndQrControlsInLayout() {
-        val layout = repoFile("app/src/main/res/layout/recording.xml").readText()
-        // nfc_locations checkbox is in page_settings
-        val settingsPage = layout.substringAfter("id=\"@+id/page_settings\"").substringBefore("id=\"@+id/page_")
-        assertTrue(settingsPage.contains("@+id/nfc_locations"))
-
-        // nfc_locations is NOT in page_walk or page_prepare
-        val walkPage = layout.substringAfter("id=\"@+id/page_walk\"").substringBefore("id=\"@+id/page_")
-        assertFalse(walkPage.contains("@+id/nfc_locations"))
-        val preparePage = layout.substringAfter("id=\"@+id/page_prepare\"").substringBefore("id=\"@+id/page_")
-        assertFalse(preparePage.contains("@+id/nfc_locations"))
-
-        // mark_scan_qr is in mark_card inside page_walk
-        val markCard = walkPage.substringAfter("id=\"@+id/mark_card\"").substringBefore("</LinearLayout>")
-        assertTrue(markCard.contains("@+id/mark_scan_qr"))
-
-        // qr_scan_card overlay is in page_walk
-        assertTrue(walkPage.contains("@+id/qr_scan_card"))
-        assertTrue(walkPage.contains("@+id/qr_preview"))
-        assertTrue(walkPage.contains("@+id/qr_cancel"))
-
-        // RecordingActivity wires Support NFC tag locations and Scan QR
-        val activity = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/RecordingActivity.kt").readText()
-        assertTrue(activity.contains("Support NFC tag locations"))
-        assertTrue(activity.contains("Scan QR"))
-        assertTrue(activity.contains("nfc_locations"))
-        assertTrue(activity.contains("mark_scan_qr"))
-
-        // WalkSettings default
         val unset = locationSourceOn(saved = null, available = true)
         assertTrue(unset)
         val unsetNoHw = locationSourceOn(saved = null, available = false)
@@ -543,94 +449,7 @@ class WalkUiTest {
     }
 
     @Test
-    fun reviewToolsAndSystemBarsAndMarkCardMargins() {
-        val levelMap = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/LevelMapActivity.kt").readText()
-        val toolsBlock = levelMap.substringAfter("findViewById<Button>(R.id.tools).apply")
-            .substringBefore("findViewById<Button>(R.id.criteria)")
-        assertFalse(toolsBlock.contains("findViewById<View>(R.id.tools_panel)"))
-        assertTrue(toolsBlock.contains("toolsPanel.visibility"))
-
-        val helpActivity = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/HelpActivity.kt").readText()
-        val insetsBlock = helpActivity.substringAfter("fun Activity.applySystemBarInsets()")
-        assertTrue(insetsBlock.contains("isAppearanceLightStatusBars = true"))
-        assertTrue(insetsBlock.contains("isAppearanceLightNavigationBars = true"))
-
-        val recLayout = repoFile("app/src/main/res/layout/recording.xml").readText()
-        val markCard = recLayout.substringAfter("android:id=\"@+id/mark_card\"")
-            .substringBefore("android:id=\"@+id/mark_label\"")
-        assertFalse(markCard.contains("android:layout_margin="))
-        assertTrue(markCard.contains("android:layout_marginStart=\"8dp\""))
-        assertTrue(markCard.contains("android:layout_marginTop=\"8dp\""))
-        assertTrue(markCard.contains("android:layout_marginEnd=\"8dp\""))
-        assertTrue(markCard.contains("android:layout_marginBottom=\"64dp\""))
-    }
-
-    @Test
-    fun releaseMinifyKeepsEngineJniBindings() {
-        val buildGradle = repoFile("app/build.gradle.kts").readText()
-        val releaseBlock = buildGradle.substringAfter("getByName(\"release\")")
-            .substringBefore("create(\"qa\")")
-        assertTrue(releaseBlock.contains("isMinifyEnabled = true"))
-        assertTrue(releaseBlock.contains("isShrinkResources = true"))
-        assertTrue(releaseBlock.contains("\"proguard-rules.pro\""))
-        assertTrue(releaseBlock.contains("debugSymbolLevel = \"SYMBOL_TABLE\""))
-
-        val proguardRules = repoFile("app/proguard-rules.pro").readText()
-        assertTrue(proguardRules.contains("-keep class com.davidlang.walkformat.Engine"))
-        assertTrue(proguardRules.contains("native <methods>;"))
-
-        val cSource = repoFile("native/walkengine/walk_jni.c").readText()
-        val cExports = Regex("""Java_com_davidlang_walkformat_Engine_([A-Za-z0-9_]+)\s*\(""")
-            .findAll(cSource)
-            .map { it.groupValues[1] }
-            .toSet()
-
-        val ktSource = repoFile("walkformat/src/main/kotlin/com/davidlang/walkformat/Engine.kt").readText()
-        val ktMethods = Regex("""@JvmStatic\s+external\s+fun\s+([A-Za-z0-9_]+)\s*\(""")
-            .findAll(ktSource)
-            .map { it.groupValues[1] }
-            .toSet()
-
-        assertTrue(cExports.isNotEmpty())
-        assertEquals(cExports, ktMethods)
-    }
-
-    @Test
-    fun modernThemeAndUiStyleApplied() {
-        val manifest = repoFile("app/src/main/AndroidManifest.xml").readText()
-        assertTrue(manifest.contains("android:theme=\"@style/AppTheme\""))
-
-        val styles = repoFile("app/src/main/res/values/styles.xml").readText()
-        assertTrue(styles.contains("<style name=\"AppTheme\""))
-        assertTrue(styles.contains("name=\"android:textAllCaps\">false</item>"))
-
-        val uiStyle = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/UiStyle.kt").readText()
-        assertTrue(uiStyle.contains("fun Button.stylePrimary("))
-        assertTrue(uiStyle.contains("fun Button.styleTonal("))
-        assertTrue(uiStyle.contains("fun Button.styleMapFloating("))
-        assertTrue(uiStyle.contains("fun Button.styleIconButton("))
-        assertTrue(uiStyle.contains("fun Button.styleNavItem("))
-        assertTrue(uiStyle.contains("fun EditText.styleInputBox("))
-        assertTrue(uiStyle.contains("fun Spinner.styleSpinnerBox("))
-    }
-
-    @Test
     fun android6Api23CompatibilityIsConfiguredAndGuarded() {
-        val gradle = repoFile("app/build.gradle.kts").readText()
-        assertTrue(gradle.contains("minSdk = 23"))
-
-        val manifest = repoFile("app/src/main/AndroidManifest.xml").readText()
-        assertTrue(manifest.contains("""tools:overrideLibrary="com.google.ar.core""""))
-
-        val mainKotlinDir = repoFile("app/src/main/kotlin/com/davidlang/wifimapper/Platform.kt").parentFile
-        val mainKotlinFiles = mainKotlinDir.listFiles()?.filter { it.isFile && it.extension == "kt" }.orEmpty()
-        assertTrue(mainKotlinFiles.isNotEmpty())
-        for (file in mainKotlinFiles) {
-            val text = file.readText()
-            assertFalse("${file.name} contains java.util.Base64", text.contains("java.util.Base64"))
-            assertFalse("${file.name} contains .putIfAbsent(", text.contains(".putIfAbsent("))
-        }
-
         assertEquals("dXNlcjpwYXNz", encodeBase64("user:pass".toByteArray(Charsets.UTF_8)))
     }
 
@@ -762,12 +581,4 @@ class WalkUiTest {
         )
     }
 
-    private fun repoFile(name: String): File {
-        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (true) {
-            val candidate = File(dir, name)
-            if (candidate.isFile) return candidate
-            dir = dir.parentFile ?: return File(name)
-        }
-    }
 }

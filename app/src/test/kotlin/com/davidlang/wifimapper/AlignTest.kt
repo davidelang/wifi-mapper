@@ -1126,7 +1126,7 @@ class AlignTest {
             segmentId = generation,
             segmentEntries = listOf(
                 SegmentEntry(kind = "gps"),
-                SegmentEntry(kind = "direction", heading = heading, azimuth = heading),
+                SegmentEntry(kind = "direction", heading = heading),
             ),
         )
     }

@@ -591,7 +591,7 @@ private fun compassOffset(lines: List<RecordedLine>, sourceRun: String, levelId:
         if (align?.generation == generation && align.heading?.isFinite() == true) return align.heading
         if (line.type != "segment") continue
         val compass = line.segmentEntries?.getOrNull(1) ?: continue
-        val heading = compass.azimuth ?: continue
+        val heading = compass.heading ?: compass.azimuth ?: continue
         if (!heading.isFinite()) continue
         val id = compass.generation ?: line.segmentId
         if (id == generation) return heading
