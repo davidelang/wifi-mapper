@@ -1064,3 +1064,5 @@
 ## 2026-12-11 - Start test-text-checks-20261210-1930-plan (dispatcher job 20261211-124942-IMPLEMENT)
 
 ## 2026-12-11 - Start disable-unit-tests-20261211-1307-plan (dispatcher job 20261211-132203-IMPLEMENT)
+
+## 2026-12-11 - Start delete-unit-tests-20261211-1347-plan (dispatcher job 20261211-134837-IMPLEMENT)
