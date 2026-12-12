@@ -1150,3 +1150,7 @@
 ## 2026-12-11 - Version base
 
 - The Play versionCode base is 9. The version name still comes from git describe.
+
+## 2026-12-11 - Walk, folder, map, and qa docs
+
+- The manual, the design note, and the file-format note describe the finished walk records, the one granted folder, the map, and the qa build.
