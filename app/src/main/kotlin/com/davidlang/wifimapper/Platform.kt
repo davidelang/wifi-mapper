@@ -47,6 +47,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import java.net.Socket
+import java.util.LinkedHashSet
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -780,6 +781,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
     private var lastAssociation: Association? = null
     private var uwbRanger: UwbRanger? = null
+    private var module: EbyteReader? = null
+    private var moduleDevices: List<String> = emptyList()
+    private var moduleSetId: String? = null
+    private var moduleNoneNoted = false
+    var onModuleNotice: ((String) -> Unit)? = null
+    var onAskOwnAddress: (() -> Unit)? = null
     private val ranging = RangingPump()
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val joinLock = Any()
@@ -928,6 +935,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         } catch (_: Throwable) {
         }
         if (options.uwb) startUwb()
+        startModule()
         startNtrip()
         publishPose(trailSnapshot())
         main.postDelayed(positionTick, WalkConstants.POSITION_INTERVAL_MS)
@@ -1102,6 +1110,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val ranger = uwbRanger
         uwbRanger = null
         ranger?.stop()
+        endWalkModule()
         if (ranger != null) RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, false)
         try {
             context.unregisterReceiver(scanReceiver)
@@ -1122,6 +1131,101 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         stop()
         callbacks.shutdown()
         rangeExecutor.shutdown()
+    }
+
+    /** Tag list for the Ebyte module. The uwb-module thread writes it. wifi-scan does not. */
+    fun setModuleDevices(devices: List<String>) {
+        moduleDevices = devices.toList()
+        if (moduleSetId == null && moduleDevices.isNotEmpty()) moduleSetId = java.util.UUID.randomUUID().toString()
+        module?.setDevices(moduleDevices, moduleSetId)
+    }
+
+    /** Remembered module addresses, including names past the five written to the module. */
+    private var rememberedModules: List<String> = emptyList()
+
+    /**
+     * Venue anchors for the current level, or heard `uwbXXXX` modules when the venue has none.
+     * A newly heard name joins the remembered set in address order. Only the first five are written.
+     * A scan that leaves the written list in place does not configure the module again.
+     * The none notice is for an empty list in use. A quiet scan does not clear a list already ranging.
+     */
+    fun refreshModuleDevices(levelChanged: Boolean = false) {
+        if (module == null) return
+        if (levelChanged) moduleNoneNoted = false
+        val level = recorder.levelId
+        val entries = if (level != null) recorder.venueForLevel(level).entries else emptyList()
+        val heard = recorder.newestScan()?.obs.orEmpty()
+        val own = savedOwnHex()
+        val anchors = usableAnchors(entries, own)
+        rememberedModules = if (anchors.isNotEmpty()) {
+            addressesInOrder(anchors)
+        } else {
+            rememberedModuleHexes(rememberedModules, heard, own)
+        }
+        val devices = rememberedModules.take(5).map { "ebyte:$it" }
+        if (devices.isEmpty()) {
+            if (!moduleNoneNoted) {
+                moduleNoneNoted = true
+                module?.showNoDevices()
+            }
+        } else {
+            if (moduleNoneNoted) module?.clearNoDevices()
+            moduleNoneNoted = false
+        }
+        if (devices == moduleDevices) return
+        setModuleDevices(devices)
+    }
+
+    /** The saved tag address, when this phone has one module profile. */
+    private fun savedOwnHex(): String? {
+        val memory = PrefsMemory(context)
+        val sources = LinkedHashSet<String>()
+        for (serial in memory.recordSerials()) {
+            val source = memory.profile(serial)?.source?.uppercase() ?: continue
+            if (source.length == 4) sources += source
+        }
+        return sources.singleOrNull()
+    }
+
+    /** Store the typed own address and let the next configure write. */
+    fun saveModuleAddress(hex: String) {
+        module?.saveOwnAddress(hex)
+    }
+
+    /** The module line the reader last published. Blank before the reader starts. */
+    fun moduleLine(): String = module?.currentLine().orEmpty()
+
+    /** Drops a module-line failure. Needs-restore stays until a read-back shows it restored. */
+    fun dismissModuleFailure(): Boolean = module?.dismissFailure() == true
+
+    /** Ebyte serial port. The wifi-scan thread does not start this and does not read the port. */
+    internal fun ensureModule() {
+        if (module != null) return
+        val reader = EbyteReader(
+            context,
+            onRange = {
+                onLine?.let { main.post(it) }
+            },
+            onNotice = { text -> main.post { onModuleNotice?.invoke(text) } },
+            onAsk = { main.post { onAskOwnAddress?.invoke() } },
+        )
+        module = reader
+        reader.start()
+    }
+
+    private fun startModule() {
+        ensureModule()
+        refreshModuleDevices()
+        module?.beginWalk()
+    }
+
+    /** The walk ended. The reader stays up and sets the open module back to a tag. */
+    private fun endWalkModule() {
+        module?.endWalk()
+    }
+
+    fun deliverUsb(intent: Intent?) {
+        module?.deliver(intent)
     }
 
     private fun startUwb() {
@@ -1486,6 +1590,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val seq = writeSeq { recorder.commitStaged() }
             if (seq == null) return
             if (waitRtt) ranging.alias(cycle, seq)
+            main.post { refreshModuleDevices() }
             synchronized(sleepLock) { sleepLock.notifyAll() }
             sleepMs(pauseMs, gen)
         }

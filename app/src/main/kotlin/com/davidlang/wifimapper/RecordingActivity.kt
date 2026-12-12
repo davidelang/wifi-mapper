@@ -40,6 +40,9 @@ import java.util.concurrent.Executors
 class RecordingActivity : Activity() {
     private lateinit var app: WifiMapperApp
     private lateinit var status: TextView
+    private lateinit var moduleStatus: TextView
+    private var moduleLine: String? = null
+    private var askingAddress = false
     private lateinit var scanClock: TextView
     private lateinit var recordingRoot: View
     private lateinit var startStop: Button
@@ -172,6 +175,12 @@ class RecordingActivity : Activity() {
         applySystemBarInsets()
         title = S("Wi-Fi Mapper")
         status = findViewById(R.id.status)
+        moduleStatus = findViewById(R.id.module_status)
+        moduleStatus.setOnClickListener { onModuleLineClick() }
+        findViewById<TextView>(R.id.built_in_uwb).text = builtInUwbSentence(
+            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB),
+        )
+        app.hub?.let { wireModule(it) }
         status.setOnClickListener {
             val text = lastStatusFullText.ifBlank { status.text?.toString().orEmpty() }
             if (text.isNotBlank()) {
@@ -505,6 +514,7 @@ class RecordingActivity : Activity() {
         if (intent.action == RecordingService.ACTION_EXIT) {
             requestExit()
         }
+        app.hub?.deliverUsb(intent)
         val named = intent.getStringExtra(EXTRA_PAGE)
         if (!named.isNullOrEmpty()) showNamedPage(named)
         takeShared(intent)
@@ -580,6 +590,8 @@ class RecordingActivity : Activity() {
         if (app.ui === onRecorded) app.ui = null
         if (app.stopAr === stopThisAr) app.stopAr = null
         if (app.hub?.onLine === onRecorded) app.hub?.onLine = null
+        app.hub?.onModuleNotice = null
+        app.hub?.onAskOwnAddress = null
         if (app.recorder.onPlaced != null) app.recorder.onPlaced = null
         super.onDestroy()
     }
@@ -641,6 +653,58 @@ class RecordingActivity : Activity() {
         }
     }
 
+    private fun wireModule(hub: SourceHub) {
+        hub.onModuleNotice = { text ->
+            moduleLine = text
+            if (!isDestroyed) paintModuleLine()
+        }
+        hub.onAskOwnAddress = { if (!isDestroyed) askModuleAddress() }
+        val live = hub.moduleLine()
+        if (live.isNotBlank()) {
+            moduleLine = live
+            paintModuleLine()
+        }
+    }
+
+    /** The module line is not the status line. Map and GPS notes do not write it. */
+    private fun paintModuleLine() {
+        if (!::moduleStatus.isInitialized) return
+        moduleStatus.text = moduleLine.orEmpty()
+    }
+
+    private fun onModuleLineClick() {
+        val before = moduleLine.orEmpty()
+        if (before.isBlank()) return
+        if (app.hub?.dismissModuleFailure() == true) return
+        AlertDialog.Builder(this)
+            .setMessage(before)
+            .setPositiveButton(S("OK"), null)
+            .show()
+    }
+
+    private fun askModuleAddress() {
+        if (askingAddress || isDestroyed) return
+        askingAddress = true
+        val input = EditText(this)
+        input.hint = moduleAddressPrompt()
+        val dialog = AlertDialog.Builder(this)
+            .setMessage(moduleOwnAddressMessage())
+            .setView(input)
+            .setPositiveButton(S("Save")) { _, _ ->
+                val hex = deviceHex(input.text?.toString().orEmpty())
+                if (hex == null || hex in BLOCKED_ANCHOR) {
+                    notice = moduleAddressPrompt()
+                    refresh()
+                    return@setPositiveButton
+                }
+                app.hub?.saveModuleAddress(hex)
+            }
+            .setNegativeButton(S("Cancel"), null)
+            .create()
+        dialog.setOnDismissListener { askingAddress = false }
+        dialog.show()
+    }
+
     private fun beginRecording() {
         notice = null
         if (!granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
@@ -675,6 +739,7 @@ class RecordingActivity : Activity() {
         val sdkNow = Build.VERSION.SDK_INT
         val base = readCapabilities(this)
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
+        wireModule(hub)
         val ntrip = WalkSettings.ntrip(this)
         val frozenPlan = freezeChannelPlan(
             this,
@@ -1809,6 +1874,7 @@ class RecordingActivity : Activity() {
         frozenDrawing = null
         app.arGeneration.onSessionCreated()
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
+        wireModule(hub)
         hub.onLine = onRecorded
         hub.start(currentSession())
         if (arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()

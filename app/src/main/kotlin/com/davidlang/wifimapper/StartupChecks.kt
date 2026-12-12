@@ -3,6 +3,7 @@ package com.davidlang.wifimapper
 import android.Manifest
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
@@ -27,6 +28,7 @@ data class StartupCheckInput(
     val batteryUnrestricted: Boolean,
     val throttleOn: Boolean,
     val ntripEnabled: Boolean = false,
+    val builtInUwb: Boolean = false,
 )
 
 enum class ArcoreAvailability {
@@ -54,7 +56,7 @@ enum class StartupRowKind {
     MOBILE_DATA,
 }
 
-/** Run-line `checks`. A null [arcoreInstalled] omits that key. */
+/** Run-line `checks`. A null [arcoreInstalled] or [builtInUwb] omits that key. */
 data class StartupChecks(
     val locationPermission: Boolean,
     val cameraPermission: Boolean,
@@ -66,6 +68,7 @@ data class StartupChecks(
     val bluetoothOn: Boolean,
     val batteryUnrestricted: Boolean,
     val arcoreInstalled: Boolean? = null,
+    val builtInUwb: Boolean? = null,
 ) {
     fun writeInto(o: JSONObject) {
         val checks = JSONObject()
@@ -79,6 +82,7 @@ data class StartupChecks(
         checks.put("bluetooth_on", bluetoothOn)
         checks.put("battery_unrestricted", batteryUnrestricted)
         if (arcoreInstalled != null) checks.put("arcore_installed", arcoreInstalled)
+        if (builtInUwb != null) checks.put("built_in_uwb", builtInUwb)
         o.put("checks", checks)
     }
 
@@ -94,6 +98,7 @@ data class StartupChecks(
             bluetoothOn = o.optBoolOrNull("bluetooth_on") ?: false,
             batteryUnrestricted = o.optBoolOrNull("battery_unrestricted") ?: false,
             arcoreInstalled = o.optBoolOrNull("arcore_installed"),
+            builtInUwb = o.optBoolOrNull("built_in_uwb"),
         )
     }
 }
@@ -138,6 +143,12 @@ fun startupRows(input: StartupCheckInput): List<StartupRowKind> {
     return rows
 }
 
+internal fun builtInUwbSentence(builtInUwb: Boolean): String = if (builtInUwb) {
+    S("This phone has built-in UWB.")
+} else {
+    S("This phone has no built-in UWB. Phone-to-phone ranging is unavailable.")
+}
+
 fun startupChecksOf(input: StartupCheckInput): StartupChecks = StartupChecks(
     locationPermission = input.fineLocationGranted,
     cameraPermission = input.cameraGranted,
@@ -156,6 +167,7 @@ fun startupChecksOf(input: StartupCheckInput): StartupChecks = StartupChecks(
         ArcoreAvailability.UNSUPPORTED,
         -> false
     },
+    builtInUwb = input.builtInUwb,
 )
 
 fun readArcoreAvailability(context: Context): ArcoreAvailability {
@@ -198,6 +210,7 @@ fun readStartupCheckInput(
         batteryUnrestricted = batteryUnrestricted(context),
         throttleOn = throttleOn(wifi),
         ntripEnabled = WalkSettings.ntrip(context).host.isNotBlank(),
+        builtInUwb = context.packageManager.hasSystemFeature(PackageManager.FEATURE_UWB),
     )
 }
 

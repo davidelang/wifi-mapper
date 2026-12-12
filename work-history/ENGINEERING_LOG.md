@@ -1122,3 +1122,7 @@
 ## 2026-12-11 - Drop unit tests
 
 - The suite cannot run the app. An empty test task succeeds, and project-facts records that and the commit path.
+
+## 2026-12-11 - Ebyte module
+
+- The module is read off the Wi-Fi scan thread, fills five slots, and is a tag until a walk makes it a base. The recording screen shows the module line and whether the phone has built-in UWB.

@@ -26,6 +26,8 @@ class WifiMapperApp : Application() {
         val catalog = LevelCatalog(File(filesDir, "levels.json"))
         runs = DirectoryRuns(File(filesDir, "runs"))
         recorder = WalkRecorder(runs, catalog, DeviceId.get(this))
+        hub = SourceHub(this, recorder)
+        hub?.ensureModule()
     }
 
     /** Stop flushes, closes, and ends the one open run. The screen turning off does not. */
