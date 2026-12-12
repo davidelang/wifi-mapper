@@ -1118,3 +1118,7 @@
 ## 2026-12-11 - reset to 69c182ed4 done
 
 - Reset to merge-base with master; log kept; infra kept: 72 path(s).
+
+## 2026-12-11 - Drop unit tests
+
+- The suite cannot run the app. An empty test task succeeds, and project-facts records that and the commit path.

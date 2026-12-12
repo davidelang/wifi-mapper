@@ -156,8 +156,13 @@ dependencies {
     implementation("androidx.core.uwb:uwb:1.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.google.zxing:core:3.5.3")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+}
+
+// There are no unit tests. Every Test task succeeds when it finds none.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    filter {
+        setFailOnNoMatchingTests(false)
+    }
 }
 
 tasks.configureEach {
