@@ -102,7 +102,7 @@ After Master merge is complete, from orchestration root:
 - **Directory Naming:** Physical worktrees are named `agent-1`, `agent-2`, etc., to allow for re-use. Use the branch-name symlinks for navigation.
 - **Shared Infrastructure:** Agent rules and mandates are physical copies synced via `./update-rules.sh`.
 - **Sandbox Access:** Access the sandbox using the absolute path: `/home/dlang/git/VehicleExpenses-automated/dev-ai-interaction/`.
-- **Build/Deploy:** Always run `./build_app` and `./deploy` from **inside** the specific agent directory/symlink. They are branch-aware. Agents run the Build line from that worktree's project-facts.md: `./build_app --standard --unit-test ...`, plus `--test` only where it declares a `- **Test build:**` other than `none`; never `--play` (bare `./build_app` includes the Play build, which needs David at a terminal for the signing passwords).
+- **Build/Deploy:** Always run `./build_app` and `./deploy` from **inside** the specific agent directory/symlink. They are branch-aware. Agents finish with the Commit line from that worktree's project-facts.md: `./build_app --standard --unit-test "<message>" <every changed path>`, plus `--test` only where it declares a `- **Test build:**` other than `none`; never `--play` (bare `./build_app` includes the Play build, which needs David at a terminal for the signing passwords).
 
 ### 2.5. Infrastructure Constraints (CRITICAL)
 
@@ -119,8 +119,8 @@ when a role is planner or orchestrator. `--dry-run` shows the change first.
 
 ## Headless dispatcher (run-script-grok-*, run-script-antigravity-*)
 `./run-script-antigravity-coder|-reviewer|-tester` are the same with Antigravity (agy); untested, see `docs/dispatch-wrappers.md`.
-`./run-script-grok-coder|-reviewer|-tester` run the pinned channel dispatcher
-(`third_party/agent-coordination-tickets/artifact/dispatch/dispatch`) for the executor,
+`./run-script-grok-coder|-reviewer|-tester` run canon's channel dispatcher
+(`orch/dispatch/dispatch`, built on the pinned channel's modes) for the executor,
 reviewer or tester role with no human at the keyboard. Each wrapper switches once to
 project.config `coder_user` (sudo -u, as run-grok-coder), so the dispatcher and every job run as
 that user; each job is a fresh grok started by `orch/dispatch-launch-hook` under agent-landlock

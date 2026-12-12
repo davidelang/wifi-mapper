@@ -636,3 +636,485 @@
 - Converted Placement settings and LevelMapActivity to focus loss / IME Done save model with validation and collapsible Placement helper; removed apply buttons.
 - Updated user manual to reflect drawer Exit, Stop & Exit confirmation, 15-second grace period, scan clock, and source row badges.
 - Added unit tests in WalkUiTest for source row states, W/R/L badges, tap reasons, ArGeneration pause/jump, scan clock label, and country validation.
+
+## 2026-12-02 - UWB position records
+
+- Implementing uwb-position-records-20261202-1859-plan.md: each phone-UWB sighting and each Ebyte range line is its own track record. The scan keeps one position. The module reader runs on the location side of SourceHub, not on the wifi-scan thread.
+
+## 2026-12-02 - UWB responder slots
+
+- Implementing uwb-responder-slots-20261202-1859-plan.md: the location-side module thread fills all five destination slots, repeating devices when fewer than five are present, and sets INTV 80 with RN 5. A matching connect does not reset. A refused set does not reset. Writes stay at or above the proven floors.
+
+## 2026-12-03 - project-facts done check
+
+- The Build and Commit lines now say a coder finishes with ./build_app <flags> "<message>" <every changed path>, then ./orch/done-check. <flags> is --standard --test. The Build line alone is never a commit.
+
+## 2026-12-03 - separate GPS and ARCore samples
+
+- Approved plan: sandbox/plans/uwb-separate-samples-20261203-1047-plan.md
+- Work: a GPS provider fix is its own gps track record and an ARCore pose is its own position record; the 500 ms tick does not store both; a phone-UWB offer and a scan offer both stay in the live anchor
+
+## 2026-12-03 - detached GPS fixes anchor the current pose
+
+- Review of uwb-separate-samples: a gps record anchors the AR or steps stretch that was current within two seconds, and a fresh last-known GPS fix is written as its own gps record.
+
+## 2026-12-03 - Retry a failed Ebyte configure
+
+- Approved plan: sandbox/plans/uwb-configure-retry-20261203-1057-plan.md
+- Work: remember a configure only when it succeeded on this open, and leave AT mode when AT+RESET is refused.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-03 - Back off a failed Ebyte configure
+
+- Approved plan: sandbox/plans/uwb-configure-backoff-20261203-1331-plan.md
+- Work: a configure that fails for a reason other than a refusal waits 5 seconds before the next try on that open, and a missing AT+RESET reply leaves AT mode.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Pose records during a walk
+
+- Approved plan: sandbox/plans/uwb-record-policy-20261204-0927-plan.md
+- Work: store an ARCore pose only at a significant point, store the net change as a breadcrumb, and keep a debug setting that stores every camera frame. During the walk the position file is append-only except a back-fill of the current unanchored segment. A live range leaves the offer when a newer range for that target arrives or when it is older than two seconds.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Pose record review fix
+
+- Review sandbox/connect/uwb-support/dispatch/coder/20261204-101724-IMPLEMENT/review-1.md on sandbox/plans/uwb-record-policy-20261204-0927-plan.md
+- A new walk resets the pose policy and the last good pose, so still, distance, and the previous pose do not carry into it.
+- An empty live-range pack replaces the native offer, so a removed or expired range leaves it. The packed stride stays four doubles.
+
+## 2026-12-04 - Example venue file
+
+- Approved plan: sandbox/plans/venue-example-20261204-1118-plan.md
+- Work: add a placeholder entries venue example and sidecar, and document that example and the entries schema in the file-format notes. The real venue file stays outside the repo.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Live range expiry and the pose that opens a segment
+
+- Approved plan: sandbox/plans/uwb-live-range-expiry-20261204-1143-plan.md
+- Work: the 500 ms position tick drops a live range older than two seconds and offers what remains, including an empty pack. A GPS fix, phone-UWB sighting, Ebyte line, or manual anchor that finds no open segment is the seq on the next pose or breadcrumb that opens the segment. A later anchor fills from the record after that pose. An ARCore generation change in a camera sample is a section break, so a breadcrumb does not cross it.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Start and restore the walker's Ebyte module
+
+- Approved plan: sandbox/plans/ebyte-walk-module-20261204-1416-plan.md
+- Work: read the attached module before writing, save a restore profile by USB serial, set role 1 and source 0001 for one to five venue anchors, and restore the module before the port closes when the walk stops.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Restore gives up at 15 seconds
+
+- Review fix for sandbox/plans/ebyte-walk-module-20261204-1416-plan.md: the restore checks its 15s limit during the read, the write, and the read-back, sends AT+EXIT when it gives up, and the reader does not close the port while that exchange is still running.
+
+## 2026-12-04 - Restore after a cut-off reset
+
+- Approved plan: sandbox/plans/ebyte-walk-module-20261204-1416-plan.md
+- Work: a stop after AT+RESET is sent and before +OK is read stores the needs-restore flag and still runs the restore while the port is open. baseLive is not required.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Ebyte module review fixes
+
+- Approved plan: sandbox/plans/ebyte-module-review-fixes-20261204-1801-plan.md
+- Work: require the module memory argument and move the in-memory double to tests; store the tag profile, needs-restore flag, and time when the module becomes the base, and restore a record newer than four hours on process start and on port open; when a venue has no anchor, range the first five heard uwbXXXX modules and rebuild that list when the level changes; point the venue test at a classpath example.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Aged module notice and restore time
+
+- Review fix for sandbox/plans/ebyte-module-review-fixes-20261204-1801-plan.md: walk start keeps the aged-record notice when another serial still needs restore, and a failed stop after a cleared restore stores the time so the next start can apply that record.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Record a coordinate-system segment, and expire a range after one pass
+
+- Approved plan: sandbox/plans/uwb-segment-record-20261204-1653-plan.md
+- Work: a live range stays for one pass over that source's current targets plus one extra pass. An ARCore generation is the segment id copied onto pose, breadcrumb, anchor, and heading records written while it is current. An anchor outside a segment stores no segment id. The held anchor and the in-place fill go away.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Segment id follows the live generation, and an Ebyte set has a dwell
+
+- Review fix for sandbox/plans/uwb-segment-record-20261204-1653-plan.md: a stored pose no longer puts a generation back after tracking is lost, the anchor and its pose share the generation current for that call, and a multi-set Ebyte pass uses one second per set.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Expire ranges by the loop, and rename the north record
+
+- Approved plan: sandbox/plans/uwb-offer-lifetime-20261204-2135-plan.md
+- Work: an Ebyte range stays until the sorted loop passes that address, a Wi-Fi or phone-UWB range stays until the next scan or ranging round leaves it out, stored headings wait for five degrees or one second, and the magnetic-north record is north_align.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-04 - Sort Ebyte slots by address
+
+- Approved plan: sandbox/plans/ebyte-slot-order-20261204-2316-plan.md
+- Work: sort the chosen Ebyte addresses by address before they are stored or written into the five slots, and repeat that cycle. The same addresses in another input order do not rewrite the module, and a report in that slot order does not drop a target the module did not skip.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - Identify an Ebyte module by plugging it in
+
+- Approved plan: sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md
+- Work: a saved serial opens on attach. A new module is the one Ebyte device plugged in during the 20 seconds after the instruction, and that serial is saved. Each open stage is recorded. Nothing waits for an unplug.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - Plug-in window ignores a late attach and a departed name
+
+- Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: an Ebyte attach after the 20s deadline does not join the window while permission is still waiting, and a detach drops that device name so one module that leaves and enumerates again is one arrival.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - Two plug-in arrivals stay rejected after one unplugs
+
+- Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: once two Ebyte devices have attached in the window, a detach no longer drops that name, so the one that remains is not saved or opened. A lone detach still drops its name so one module that leaves and enumerates again is one arrival.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - Read a plug-in arrival after the serial read passes the window
+
+- Approved plan: sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md
+- Work: a device that attached before the 20s deadline is still read when the first serial read runs past the window. A lone detach during that read leaves the one remaining pre-deadline arrival to be read and saved.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - A saved serial does not skip the unread plug-in arrival
+
+- Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: when the device just read detaches during that read and exactly one other Ebyte attached before the deadline, that remaining device is read and saved even if the serial just read was already saved.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - A saved serial stays closed while two arrivals remain
+
+- Review fix for sandbox/plans/ebyte-plug-identify-20261205-1728-plan.md: a saved serial is not opened while two Ebyte arrivals are still on the plug-in list, including after one of them detaches. The test no longer expects that open.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - A heard Ebyte list stays until the level changes
+
+- Keep the first heard module list on a walk with no venue anchors. Later scans do not reconfigure it. A level change, or a venue that has anchors, replaces it.
+- Plan: sandbox/plans/ebyte-heard-list-stable-20261204-1920-plan.md
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-05 - uwb rejoin
+
+- Plan: sandbox/plans/uwb-rejoin-20261205-2145-plan.md
+- Phone UWB clears the session and advertises a fresh hello when ranging ends or 15 seconds pass with no distance
+- The mobile-data startup row appears only when NTRIP is set, the phone has mobile data, and mobile_data_always_on is off
+
+## 2026-12-05 - UWB re-pair advertises hello before the next session
+
+- Review fix for sandbox/plans/uwb-rejoin-20261205-2145-plan.md: endSession keeps the session closed while it joins the old ranging job and advertises a fresh hello, and only then marks the phase undecided so a scan cannot open a session on a stale advert and have that hello replace it.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-06 - Probe each plugged-in UWB module
+
+- Approved plan: sandbox/plans/ebyte-plug-probe-20261206-0300-plan.md
+- Work: probe and open each module that attaches during the plug window, leave an already-attached unknown device alone, and show built-in UWB on the recording screen without holding prepare.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-06 - Probe an arrival that lands during a serial read
+
+- Review fix for sandbox/plans/ebyte-plug-probe-20261206-0300-plan.md: an Ebyte device that attaches while another serial is being read is probed on the next pass. The plug window no longer sleeps until the deadline, and a failed first read no longer ends the window with that second device still unprobed.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-06 - Pace a failed phone-UWB re-pair
+
+- Plan: sandbox/plans/uwb-rejoin-pace-20261206-0302-plan.md
+- An error close waits 15 seconds before pairing starts again. A flow end or a no-range close still advertises hello and pairs at once.
+- A throw while opening the session, or while advertising, leaves the phase undecided instead of closed or half-open.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-06 - An attach does not replace an open module
+
+- Review fix for sandbox/plans/ebyte-plug-probe-20261206-0300-plan.md: an attach while a module is open does not assign offered. The open read loop stays on that device, so closePort does not run and permittedKnown does not open the second module while the port is held. The second serial is still probed and saved.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-07 - Probe a second module off the walk thread
+
+- Approved plan: sandbox/plans/ebyte-second-probe-20261207-2112-plan.md
+- Work: a second module that attaches during a walk is probed on its own thread, so the open module keeps ranging while the USB permission dialog is up. If the first module later unplugs, that second serial stays saved and is not opened for the rest of that walk. An old walk with no built-in UWB key stays unknown. A serial read does not start after the reader has stopped.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-07 - Scan in parallel and reopen from the walk file
+
+- Approved plan: sandbox/plans/scan-file-reopen-20261207-2112-plan.md
+- Work: open an old walk from the placement stored in the .wm and point the compass at the drawn map's north. Write gps, position, and phone-UWB sightings into the .wm with reserved slots a torn fill cannot drop. Run the other sensors during the Wi-Fi scan and its RTT, and start the pause when that RTT ends.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - review-1 scan window location and compass yaw
+
+- An RTT fill now places the scan it closes and puts that window's compass on the live solve.
+- The review needle follows the open drawing, and the recording needle stays a slash until that drawing is north-up.
+
+## 2026-12-08 - review-2 scan slot and review needle
+
+- Review fix for sandbox/plans/scan-file-reopen-20261207-2112-plan.md: the scan slot stores the RTT and the closed window, and information elements stay on the scan line, so a scan the writer already stored does not end the walk. An unplaced step drawing on the review map draws the slash.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Map needle yaw and a compass spread of 0
+
+- Resume of sandbox/plans/scan-file-reopen-20261207-2112-plan.md from the map-needle and compass-spread step.
+- Each map needle uses the yaw of the drawing that map is showing, including compare OTHER and each beside picture's base stretch.
+- A compass spread of 0 is stored and used. choose_direction weights the compass with the other directions even when they already agree.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Walks and venue files in one granted folder
+
+- Approved plan: sandbox/plans/shared-walk-venue-files-20261207-2324-plan.md
+- Work: record walks and venue JSON in one persistable read-write folder on this phone, name walks from venue, levels, and start time, and keep the run id as a UUID behind an index. Move the private copies once. Scan attempts stay in filesDir.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - review-1 walk index, combined token, and rename
+
+- Review fix for sandbox/plans/shared-walk-venue-files-20261207-2324-plan.md: the manual describes the run-id index. A combined walk places combined after the levels and before the date, including when the date token is first. A failed level rename puts the index back on the document that is still there, so the run stays in the list.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - review-2 private walk move is retried
+
+- Review fix for sandbox/plans/shared-walk-venue-files-20261207-2324-plan.md: a private walk whose copy fails stays indexed, is copied again on the next attempt, and recording_migrated is set only after every private walk and venue file has landed.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - private files land before the folder is migrated
+
+- Resume of sandbox/plans/shared-walk-venue-files-20261207-2324-plan.md from the migrated-folder and mapped-document step.
+- A private walk whose read throws, and a recorded walk already indexed under another name, stay unmigrated until the bytes are in the granted folder.
+- Live placement, open, and re-solve read that mapped document. When the shared-storage path is not readable they use the descriptor the file open already has, and a failed path open does not keep the previous placements.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Show module status and record a failed read-back
+
+- Approved plan: sandbox/plans/module-status-20261207-2324-plan.md
+- Work: give the Ebyte module its own line under built-in UWB, driven by reader state, and store the read-back or why it failed. Warn only when a read-back shows the settings are wrong. A missed read-back does not set needs_restore.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Module line leaves ranging when a later reset is not confirmed
+
+- Review fix for sandbox/plans/module-status-20261207-2324-plan.md: a configure whose reset finished no longer stays on the old ranging targets, and the old anchor watch cannot replace the new failure. An unacked AT+RESET does not set needs_restore; a missed restore read-back leaves that flag unchanged.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Saved module skips the plug line
+
+- Resume of sandbox/plans/module-status-20261207-2324-plan.md from the saved-module and needs-restore step.
+- A saved permitted module already attached does not show "Plug the module in." needs_restore is set only when a restore read-back misses the profile. A later configure leaves that flag and its sentence in place.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Filter the map by SSID, AP, and band
+
+- Approved plan: sandbox/plans/wifi-map-filters-20261207-2112-plan.md
+- Work: replace the Show spinner with SSID, AP, and Band multi-select pickers. Firm radios stay the AP. A MAC-plus-signal guess is its own AP row. The display filter stops at the map, so recording and saveBuilding keep every radio.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-08 - Live map keeps firm radios and an RNR pair updates the stored entry
+
+- Review fix for sandbox/plans/wifi-map-filters-20261207-2112-plan.md: a colocated pair already saved as two radios becomes that one venue entry, and an open recording's map filter still sees mbssid, mld, rnr, and ap_name.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-09 - Venue save review, hide filter, and zoom
+
+- Approved plan: sandbox/plans/venue-map-review-20261209-0016-plan.md
+- Work: a venue file changes only on Save, a joined or replaced row stays marked superseded, hiding a radio is a display filter, and pinch-in stops at three blob diameters.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-09 - Hide filter pins and unsaved venue marks
+
+- Review fix for sandbox/plans/venue-map-review-20261209-0016-plan.md: a hidden SSID or BSSID is left out of walk and venue pins, two stored rows farther apart than PIN_AGREE_M are not joined through a nearer keeper, and dismissing a venue dialog or switching level no longer drops unsaved marks or leaves Save aimed at the other file.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-09 - Plain walk files and session Continue
+
+- Approved plan: sandbox/plans/walk-folder-files-20261209-0016-plan.md
+- Work: walks and venue files stay in the granted folder; remove share, import, export, and private-walk migration; Continue reopens the file open in this session
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - Continue notices a missing walk file
+
+- Review fix for sandbox/plans/walk-folder-files-20261209-0016-plan.md: the design doc's compare paragraph no longer describes venue import or `filesDir/venue/`. A cached folder child is rechecked by name, and Continue says the file is missing when that file has no records instead of resuming on a leftover level.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - radio roles
+
+- Approved plan: sandbox/plans/radio-roles-20261209-0016-plan.md
+- Phone UWB answers while the app is in the foreground and probes during a walk. An Ebyte module is a tag with no walk and a base during a walk.
+
+## 2026-12-09 - Module line keeps a still-true warning
+
+- Review fix for sandbox/plans/radio-roles-20261209-0016-plan.md: a module-line failure that is still true, including an aged restore record, stays when no-anchor is reported and when a configure is refused. A new configure sentence replaces only the previous configure sentence.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - Walk file is WALK 2
+
+- A new walk is WALK 2 only. The scan is written once when the range window ends, with a fixed range blank on each heard BSSID and a stray block after them. A segment block is reserved at the start and at each ARCore restart. Scan compass heading is the north-alignment offset, and a phone UWB range stores the hello hash.
+
+## 2026-12-09 - Walk file WALK 2 continue
+
+- Continuing sandbox/plans/walk-file-format-20261209-0016-plan.md after the stopped executor
+- The scan stays open until RTT and phone UWB finish, a phone range that matches a heard BSSID goes in that section, and the format and design docs describe WALK 2
+
+## 2026-12-09 - Segment sources and reloaded ranges
+
+- Review fix for sandbox/plans/walk-file-format-20261209-0016-plan.md: the segment block records RTT, phone UWB, module UWB, a landmark, and the bridge from the previous segment. A reloaded range status of 1 still places. A phone range with no hello hash is not stored as the session address. Tracking loss does not write later fixes into segment 0.
+
+## 2026-12-09 - Stop closes the scan window
+
+- Review fix for sandbox/plans/walk-file-format-20261209-0016-plan.md: stop and close write the staged scan with the window compass and the Ebyte blanks and strays. A phone range stays held until its hello hash is known, then is stored under that hash.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - Post-Stop screen and live title
+
+- Review fix for sandbox/plans/walk-folder-files-20261209-0016-plan.md: after Stop the screen checks the session file by name and does not list the folder. A title during a recording is written on the recorder lock with the recorder's next seq. A closed walk is still titled in that file only.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - Manual test drops the walk index
+
+- The walk-page test was still requiring an index sentence the manual no longer has. It now checks that the list reads the folder and that the manual does not name walk-index.json.
+
+## 2026-12-09 - Answer-only UWB advert
+
+- Review fix for sandbox/plans/radio-roles-20261209-0016-plan.md: a probing phone becomes controller against an answer-only advert without the hello tie-break, and the controller advert is sent only while probing is still on.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - Absent range blank and hello-hash drop
+
+- Review fix for sandbox/plans/walk-file-format-20261209-0016-plan.md: a missing range-blank distance standard deviation or responder altitude stays absent on reload, and the live UWB anchor set drops a peer by its hello hash.
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-09 - walk position records execution start
+
+- Approved plan: sandbox/plans/walk-position-records-20261209-1607-plan.md
+- Work: one self-contained sample record and one fixed field block per segment; explicit unknown instead of zero; ranges on the sample; pose trail and stops stay out of the walk file
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - walk position records review 1
+
+- Plan: sandbox/plans/walk-position-records-20261209-1607-plan.md
+- Store the RTCM payload on the differential GPS track line, write the location-block compass on scans and marks, leave a missing segment-bridge time unknown, and drop the stray and separate uwb/ble wording from the format and design docs.
+
+## 2026-12-09 - walk position records review 2
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a failed RTT try records its error on the sample still open for that scan, a success does not, and a try that arrives after the sample is closed is not inserted. A BLE advertisement in rest does not turn on the per-BSSID range blank.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test
+
+## 2026-12-09 - walk position records review 3
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: NAN sightings move into the rest of the sample, Android network and fused fixes are not stored, and the format doc states the reserved corrected pose and the differential-correction split.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test
+
+## 2026-12-09 - walk position records review fix
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a code-differential GPS fix stores its coordinate shift on the segment entry and the gps object, and the format doc describes the 1777-byte segment block and the presence-encoded location fields this build writes.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test
+
+## 2026-12-09 - walk position records differential hold
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a code-differential GPS fix keeps its coordinate shift until a newer differential fix replaces it, the sample location omits the GNSS epoch, and the scan field order matches the format doc.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - walk position records segment GPS and scan order
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a new ARCore segment receives the held code-differential GPS fix, and the scan field order follows the format doc.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-09 - walk position records segment GPS pose
+
+- Review fix for sandbox/plans/walk-position-records-20261209-1607-plan.md: a new segment copies the held code-differential GPS fix, and the first tracking pose of that generation fills the ARCore pose on that entry.
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test --unit-test
+
+## 2026-12-09 - Walk and track records
+
+- Approved plan: sandbox/plans/walk-track-records-20261209-2312-plan.md
+- Work: store the walk and track records from the two research specs, with sentinel unknowns and no per-value flag byte; readers of the old kinds follow the new records
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Finish walk and track tests
+
+- Approved plan: sandbox/plans/walk-track-readers-20261210-0048-plan.md
+- Work: keep the uncommitted walk and track layout and update the unit tests that still expect the old records so they match what that layout writes
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Heading read-back
+
+- Approved plan: sandbox/plans/heading-readback-20261210-1002-plan.md
+- Work: one heading sample round-trips with the magnetic heading in radians and declination beside it
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Clean stale walk tests
+
+- Approved plan: sandbox/plans/clean-stale-walk-tests-20261210-1052-plan.md
+- Work: drop the three tests that do not check a current behavior, and point the placer at a segment direction heading in radians
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Finish clean stale walk tests
+
+- Continuing sandbox/plans/clean-stale-walk-tests-20261210-1052-plan.md after the first session left the segment-heading placer change uncommitted
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Write the record docs
+
+- Approved plan: sandbox/plans/format-doc-records-20261210-1104-plan.md
+- Work: install the walk and track record notes into the format doc and the design doc so those docs are the record description
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - Position stores no delta
+
+- Approved plan: sandbox/plans/position-omits-delta-20261210-1104-plan.md
+- Work: a position record keeps the ARCore pose and its uncertainty, and does not store the change since the previous pose
+- First action per standard-plan-compliance-block.md; build path is ./build_app --standard --test
+
+## 2026-12-10 - remaining record rules execution start
+
+- Approved plan: sandbox/plans/remaining-record-rules-20261210-1215-plan.md
+- Work: drop position delta fields, replace a segment GPS entry only when the total error is smaller, stop writing the BLE filter on a level line, delete the three stale walk tests, and place from a segment heading
+- First action per STANDARD BLOCK: exec-preflight and append-to-engineering-log
+
+## 2026-12-10 - Start compass-and-gps-total-20261210-1253-plan (dispatcher job 20261210-185232-IMPLEMENT)
+
+## 2026-12-10 - Start gps-fill-only-on-segment-20261210-1925-plan (dispatcher job 20261210-203507-IMPLEMENT)
+
+## 2026-12-11 - Start gps-fill-leftovers-20261210-2126-plan (dispatcher job 20261211-092911-IMPLEMENT)
+
+## 2026-12-11 - Start gps-fill-all-unit-tests-20261211-1156-plan (dispatcher job 20261211-120058-IMPLEMENT)
+
+## 2026-12-11 - Start test-text-checks-20261210-1930-plan (dispatcher job 20261211-124942-IMPLEMENT)
+
+## 2026-12-11 - Start disable-unit-tests-20261211-1307-plan (dispatcher job 20261211-132203-IMPLEMENT)
+
+## 2026-12-11 - Start delete-unit-tests-20261211-1347-plan (dispatcher job 20261211-134837-IMPLEMENT)
+
+## 2026-12-11 - Start qa-test-build-20261211-1535-plan (dispatcher job 20261211-155503-IMPLEMENT)
+
+## 2026-12-11 - Start qa-harness-review-20261211-1718-plan (dispatcher job 20261211-175517-IMPLEMENT)
+
+## 2026-12-11 - history rewrite started (backup tag backup-uwb-support)
+
+- Branch uwb-support, reference backup-uwb-support (047f83ffc).
+
+## 2026-12-11 - reset to 69c182ed4 done
+
+- Reset to merge-base with master; log kept; infra kept: 72 path(s).
+
+## 2026-12-11 - Drop unit tests
+
+- The suite cannot run the app. An empty test task succeeds, and project-facts records that and the commit path.
+
+## 2026-12-11 - Ebyte module
+
+- The module is read off the Wi-Fi scan thread, fills five slots, and is a tag until a walk makes it a base. The recording screen shows the module line and whether the phone has built-in UWB.
+
+## 2026-12-11 - history rewrite redo (backup tag backup-uwb-support kept)
+
+- Branch uwb-support, reference backup-uwb-support (047f83ffc).
+
+## 2026-12-11 - reset to 69c182ed4 done
+
+- Reset to merge-base with master; log kept; infra kept: 72 path(s).
+
+## 2026-12-11 - Drop unit tests
+
+- The suite cannot run the app. An empty test task succeeds, and project-facts records that and the commit path.
+
+## 2026-12-11 - Ebyte module
+
+- The module is read off the Wi-Fi scan thread, fills five slots, and is a tag until a walk makes it a base. The recording screen shows the module line and whether the phone has built-in UWB.
+
+## 2026-12-11 - Phone UWB session
+
+- The phone answers while the app is in front and probes only during a walk. A failed re-pair waits, and an answer-only advert does not take the hello tie-break.
+
+## 2026-12-11 - Granted folder
+
+- Walks and venue files live in one folder granted on this phone. Continue opens that file, and a missing file is reported as missing. The records inside the file are unchanged.
+
+## 2026-12-11 - history rewrite redo (backup tag backup-uwb-support kept)
+
+- Branch uwb-support, reference backup-uwb-support (047f83ffc).
+
+## 2026-12-11 - reset to 69c182ed4 done
+
+- Reset to merge-base with master; log kept; infra kept: 72 path(s).

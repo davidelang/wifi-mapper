@@ -1,67 +1,18 @@
 name = "agent-coordination-tickets"
 git_https = "https://github.com/davidelang/agent-coordination-tickets.git"
 git_ssh = "git@github.com:davidelang/agent-coordination-tickets.git"
-git_sha = "074b4a42d4df7d21d2af23e04ffe45acd83d0093"
-git_describe = "074b4a4"
+git_sha = "dc9459eb0ece2f9dbe5e920be37ec7ef8ab6ef91"
+git_describe = "dc9459e"
 track_branch = "master"
 reproducible = true
 build_time = "minutes"
 requires_writable_src = false
 # GOCACHE and GOTMPDIR (go build's work dir) in src/build, the pin's writable build scratch, never /tmp; removed after the build.
 build = ["mkdir -p src/build && d=$(mktemp -d \"$PWD/src/build/gocache.XXXXXX\") && cd src/go && GOCACHE=$d GOTMPDIR=$d GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=off go build -trimpath -buildvcs=false -ldflags '-s -w' -o channel . ; rc=$?; rm -rf \"$d\"; exit $rc"]
-consumer_note = "Channel handoff tools. The built go/channel is committed as artifact/channel (multi-call: artifact/channel-{setup,arm,send,ping,status,rebind} are symlinks to it); agents run only those from the repo root and never need src/. src/bin/channel (POSIX sh) and src/bin/channel.py are alternative implementations of the same tool, kept in step by the connector tests; agents do not run them. Consumers do not rerun the connector's tests. artifact/dispatch/ holds the headless dispatcher (dispatch/dispatch plus its lib, backends, hooks and roles), copied unchanged from src/dispatch/."
+consumer_note = "Channel handoff tools. The built go/channel is committed as artifact/channel (multi-call: artifact/channel-{setup,arm,send,ping,status,rebind,claim,claimed,parse,allow,wait,drop,answer-ping} are symlinks to it); agents and canon's orch/dispatch run only those from the repo root and never need src/. src/bin/channel (POSIX sh) and src/bin/channel.py are alternative implementations of the same tool, kept in step by the connector tests; nothing here runs them. Consumers do not rerun the connector's tests. The dispatcher is not in this pin: it is canon policy (orch/dispatch/)."
 
 [[artifact]]
 # Static Go binary (CGO_ENABLED=0, -trimpath, -buildvcs=false: same bytes from any checkout): committed, so a new worktree needs no library checkout.
 path = "artifact/channel"
 from = "src/go/channel"
-sha256 = "66e63404aa42259255eb0165d52bccd0dc752d30abd72bda2a559faec33ef93e"
-
-# dispatch/: the headless dispatcher (docs/dispatch.md upstream). Plain copies of source files, no build;
-# they keep their layout under artifact/dispatch/ because dispatch/dispatch finds the rest from its own path.
-
-[[artifact]]
-path = "artifact/dispatch/backends/antigravity.sh"
-from = "src/dispatch/backends/antigravity.sh"
-sha256 = "75465c6c508d8fd0bdcd087a5fa1d3b3f72f64868f7d13febbd8030d337c4e6d"
-
-[[artifact]]
-path = "artifact/dispatch/backends/grok-build.sh"
-from = "src/dispatch/backends/grok-build.sh"
-sha256 = "3e4a6b213b6222260f4bfe993018c2719c1dcc7dc8212617dcd45006e1506ed0"
-
-[[artifact]]
-path = "artifact/dispatch/backends/grokbot-webhook.sh"
-from = "src/dispatch/backends/grokbot-webhook.sh"
-sha256 = "8ea9ac0a98993326f3aa11f25cc4977233dd2c25b4f3173bfe58735f62276ade"
-
-[[artifact]]
-path = "artifact/dispatch/dispatch"
-from = "src/dispatch/dispatch"
-sha256 = "cbd467997ba5156dff27f617c54a75958ae03df68f6a7b0787def066274c1821"
-
-[[artifact]]
-path = "artifact/dispatch/hooks/direct"
-from = "src/dispatch/hooks/direct"
-sha256 = "d998cf6cd006361a77d771084569563ab5b54bffef92e5824b96916fa611da77"
-
-[[artifact]]
-path = "artifact/dispatch/lib/common.sh"
-from = "src/dispatch/lib/common.sh"
-sha256 = "98081b04c25bea808a95e1513a6c5bfb7d79fa8d4c238a5555441356a5084f28"
-
-[[artifact]]
-path = "artifact/dispatch/roles/executor.md"
-from = "src/dispatch/roles/executor.md"
-sha256 = "ad1e50a42a4e3bf5156a629922e1670e2f6af7f19918c1536d63f8ed04161f9c"
-
-[[artifact]]
-path = "artifact/dispatch/roles/reviewer.md"
-from = "src/dispatch/roles/reviewer.md"
-sha256 = "c34af5f7c5d811463590d30735f86da0505c72936fedb2cf64dbb5ff89d36192"
-
-[[artifact]]
-path = "artifact/dispatch/roles/tester.md"
-from = "src/dispatch/roles/tester.md"
-sha256 = "608c805669f3605f53359327551848036079f1cac7b939cf8da6eddacc4d414d"
-
+sha256 = "028ffe310662f3271ffd7cfebd1e6c3d59281f588ef92f4e7a83cb5caad190f7"
