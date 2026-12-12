@@ -1162,3 +1162,7 @@
 ## 2026-12-11 - Host walk engine
 
 - The host compile of `wm_clock.c` uses `_DEFAULT_SOURCE`, so `clock_gettime` and `usleep` are declared under `gcc -std=c11`.
+
+## 2026-12-11 - Manual keeps master's settings
+
+- The manual keeps the folder and the map filter, and it also keeps the camera-permission sentence, the approximate-position setting, the UWB ranging setting, and the longer privacy section from master. The Play versionCode base stays 9, which is ahead of master's 4.
