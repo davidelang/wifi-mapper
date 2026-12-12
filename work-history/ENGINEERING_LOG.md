@@ -1154,3 +1154,11 @@
 ## 2026-12-11 - Walk, folder, map, and qa docs
 
 - The manual, the design note, and the file-format note describe the finished walk records, the one granted folder, the map, and the qa build.
+
+## 2026-12-11 - Local PR
+
+- Prepared the local PR at sandbox/PRs/PR-uwb-support.md. Original tip remains backup-uwb-support.
+
+## 2026-12-11 - Host walk engine
+
+- The host compile of `wm_clock.c` uses `_DEFAULT_SOURCE`, so `clock_gettime` and `usleep` are declared under `gcc -std=c11`.
