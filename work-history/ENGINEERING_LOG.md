@@ -1068,3 +1068,5 @@
 ## 2026-12-11 - Start delete-unit-tests-20261211-1347-plan (dispatcher job 20261211-134837-IMPLEMENT)
 
 ## 2026-12-11 - Start qa-test-build-20261211-1535-plan (dispatcher job 20261211-155503-IMPLEMENT)
+
+## 2026-12-11 - Start qa-harness-review-20261211-1718-plan (dispatcher job 20261211-175517-IMPLEMENT)

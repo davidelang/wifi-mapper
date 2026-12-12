@@ -3725,7 +3725,11 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     internal fun finishInjectedScan() {
         if (recorder.openRunId == null) return
         try {
-            recorder.finishScanWindow(snapshot(), lastHeading, lastHeadingAccuracy, emptyList())
+            val start = recorder.openScanStartUs()
+            val end = AppClock.monoNs() / 1_000L
+            val (heading, uncertainty) = recorder.compassInWindow(start ?: end, end)
+            val reports = recorder.moduleReportsInWindow(start ?: end, end)
+            recorder.finishScanWindow(snapshot(), heading, uncertainty, reports)
         } catch (_: Throwable) {
         }
     }

@@ -85,6 +85,17 @@ class DirectoryRuns(
         cachedRows = null
     }
 
+    /** Recording stays off, and the private runs folder is no longer the store. */
+    fun dropStore() {
+        bound = false
+        sessionRunId = null
+        sessionFileName = null
+        cachedRows = null
+        openSessions.clear()
+        dir = File("/dev/null")
+        store = FileFolder(dir)
+    }
+
     fun noteSession(runId: String, fileName: String) {
         sessionRunId = runId
         sessionFileName = fileName
@@ -1383,6 +1394,13 @@ class WalkRecorder(
         held.compassHeading = heading
         held.compassUncertainty = uncertainty
         held.reports = reports
+    }
+
+    /** Monotonic start of the scan still open, or null when nothing is staged. */
+    @Synchronized
+    fun openScanStartUs(): Long? {
+        val held = staged ?: return null
+        return held.requestedUs ?: held.clocks.monoUs
     }
 
     /** The scan is still staged. This writes it once. A location already captured stays. */

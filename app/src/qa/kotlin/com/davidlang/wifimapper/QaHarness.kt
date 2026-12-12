@@ -78,6 +78,9 @@ class QaHarness : QaHooks {
     @Volatile private var waiting: String? = null
     @Volatile private var fatal: String? = null
     @Volatile private var clientOut: BufferedWriter? = null
+    private val fatalGate = Object()
+    private val wakeLock = Object()
+    private val wakes = java.util.IdentityHashMap<Object, Int>()
     private var app: WifiMapperApp? = null
     private var activity: RecordingActivity? = null
     private var caps = RunInfo(
@@ -107,12 +110,12 @@ class QaHarness : QaHooks {
     @Volatile private var heldPrompt: String? = null
 
     fun startSocket() {
+        val server = try {
+            LocalServerSocket(QA_SOCKET)
+        } catch (_: Throwable) {
+            return
+        }
         Thread({
-            val server = try {
-                LocalServerSocket(QA_SOCKET)
-            } catch (_: Throwable) {
-                return@Thread
-            }
             while (true) {
                 val client = try {
                     server.accept()
@@ -128,8 +131,10 @@ class QaHarness : QaHooks {
         client.use { socket ->
             val reader = socket.inputStream.bufferedReader(Charsets.UTF_8)
             val writer = socket.outputStream.bufferedWriter(Charsets.UTF_8)
-            clientOut = writer
-            val pending = fatal
+            val pending = synchronized(commandLock) {
+                clientOut = writer
+                fatal
+            }
             if (pending != null) {
                 writeLine(writer, pending)
                 Process.killProcess(Process.myPid())
@@ -203,11 +208,23 @@ class QaHarness : QaHooks {
     }
 
     private fun failDirectory() {
-        fatal = "error recordingDirectory"
-        val out = clientOut
+        app?.runs?.dropStore()
+        val line = "error recordingDirectory"
+        val out = synchronized(commandLock) {
+            fatal = line
+            clientOut
+        }
         if (out != null) {
-            writeLine(out, fatal!!)
+            writeLine(out, line)
             Process.killProcess(Process.myPid())
+        }
+        synchronized(fatalGate) {
+            while (true) {
+                try {
+                    fatalGate.wait()
+                } catch (_: InterruptedException) {
+                }
+            }
         }
     }
 
@@ -270,13 +287,15 @@ class QaHarness : QaHooks {
     override fun sleep(ms: Long) {
         if (ms <= 0L) return
         val poke = Object()
-        schedule(mono + ms, Runnable { synchronized(poke) { poke.notifyAll() } }, false)
+        schedule(mono + ms, Runnable { signalWake(poke) }, false)
         parkExecutor()
         try {
             synchronized(poke) {
-                try {
-                    poke.wait()
-                } catch (_: InterruptedException) {
+                while (!takeWake(poke)) {
+                    try {
+                        poke.wait()
+                    } catch (_: InterruptedException) {
+                    }
                 }
             }
         } finally {
@@ -295,11 +314,18 @@ class QaHarness : QaHooks {
 
     override fun wait(lock: Object, timeoutMs: Long) {
         if (timeoutMs <= 0L) return
-        val item = schedule(mono + timeoutMs, Runnable { synchronized(lock) { lock.notifyAll() } }, false)
+        val item = schedule(mono + timeoutMs, Runnable { signalWake(lock) }, false)
         parkExecutor()
         try {
-            lock.wait()
-        } catch (_: InterruptedException) {
+            synchronized(lock) {
+                if (!takeWake(lock)) {
+                    try {
+                        lock.wait()
+                    } catch (_: InterruptedException) {
+                    }
+                    takeWake(lock)
+                }
+            }
         } finally {
             unparkExecutor()
             synchronized(gate) { work.remove(item) }
@@ -315,13 +341,15 @@ class QaHarness : QaHooks {
         val ready = queue.poll()
         if (ready != null || timeoutMs <= 0L) return ready
         val poke = Object()
-        val item = schedule(mono + timeoutMs, Runnable { synchronized(poke) { poke.notifyAll() } }, false)
+        val item = schedule(mono + timeoutMs, Runnable { signalWake(poke) }, false)
         parkExecutor()
         try {
             synchronized(poke) {
-                try {
-                    poke.wait()
-                } catch (_: InterruptedException) {
+                while (!takeWake(poke)) {
+                    try {
+                        poke.wait()
+                    } catch (_: InterruptedException) {
+                    }
                 }
             }
         } finally {
@@ -329,6 +357,25 @@ class QaHarness : QaHooks {
         }
         synchronized(gate) { work.remove(item) }
         return queue.poll()
+    }
+
+    /** A wake that arrives before [lock]'s waiter is counted under that same lock. */
+    private fun signalWake(lock: Object) {
+        synchronized(lock) {
+            synchronized(wakeLock) {
+                wakes[lock] = (wakes[lock] ?: 0) + 1
+            }
+            lock.notifyAll()
+        }
+    }
+
+    /** Caller holds [lock]. One remembered wake is consumed, or false when none is waiting. */
+    private fun takeWake(lock: Object): Boolean {
+        synchronized(wakeLock) {
+            val count = wakes[lock] ?: return false
+            if (count <= 1) wakes.remove(lock) else wakes[lock] = count - 1
+            return true
+        }
     }
 
     override fun executor(real: ExecutorService): ExecutorService = HarnessExecutor(real)
