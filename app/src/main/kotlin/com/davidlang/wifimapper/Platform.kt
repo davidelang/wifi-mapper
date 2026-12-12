@@ -1060,7 +1060,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     fun applyBle(on: Boolean, allow: List<String>) {
         bleRecord = on
         bleAllow = allow.toSet()
-        if (!running) return
+        if (!running || QaBridge.qa) return
         AppClock.removeCallbacks(main, bleRestart)
         haltBleScan()
         if (!bleScanWanted(on, allow)) {
@@ -1072,7 +1072,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     fun setGpsEnabled(on: Boolean) {
         gpsOn = on
-        if (!running) return
+        if (!running || QaBridge.qa) return
         if (on) {
             startLocation()
             return
@@ -1083,7 +1083,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     fun setStepsEnabled(on: Boolean) {
         stepsOn = on
-        if (!running) return
+        if (!running || QaBridge.qa) return
         val sm = sensors ?: return
         if (on) registerSteps(sm) else unregisterSteps(sm)
     }
@@ -1284,18 +1284,30 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
     }
 
+    internal fun notePhoneOrientation(orient: PhoneQuaternion) {
+        lastOrient = orient
+    }
+
     fun onUwbSighting(sighting: UwbSighting) {
         guardSensor {
             val orient = lastOrient
+            val qx = orient?.x ?: sighting.orientQx
+            val qy = orient?.y ?: sighting.orientQy
+            val qz = orient?.z ?: sighting.orientQz
+            val qw = orient?.w ?: sighting.orientQw
             recorder.addUwb(
                 clocks(),
                 sighting.copy(
-                    heading = lastHeading,
-                    orientQx = orient?.x,
-                    orientQy = orient?.y,
-                    orientQz = orient?.z,
-                    orientQw = orient?.w,
-                    orientFrame = if (orient != null) "magnetic" else null,
+                    heading = lastHeading ?: sighting.heading,
+                    orientQx = qx,
+                    orientQy = qy,
+                    orientQz = qz,
+                    orientQw = qw,
+                    orientFrame = when {
+                        orient != null -> "magnetic"
+                        qw != null -> sighting.orientFrame ?: "magnetic"
+                        else -> null
+                    },
                 ),
             )
         }
@@ -3104,10 +3116,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         scanner = null
         val worker = bleWorker
         worker?.interrupt()
-        try {
-            worker?.join()
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+        if (worker != null) {
+            try {
+                AppClock.join(worker)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
         bleWorker = null
         sealBleQueue()
@@ -3708,6 +3722,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (running) writeLine { recorder.addAssociation(clocks(), sample) }
     }
 
+    internal fun finishInjectedScan() {
+        if (recorder.openRunId == null) return
+        try {
+            recorder.finishScanWindow(snapshot(), lastHeading, lastHeadingAccuracy, emptyList())
+        } catch (_: Throwable) {
+        }
+    }
+
     internal fun deliverWifi(body: org.json.JSONObject) {
         if (recorder.openRunId == null) return
         val outcome = body.optStringOrNull("outcome")
@@ -3718,7 +3740,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     outcome,
                     body.optBoolean("throttled", false),
                     lastAssociation,
-                    body.optLongOrNull("scanTimeoutMs"),
+                    body.optLongOrNull("scanTimeoutMs") ?: body.optLongOrNull("scan_timeout_ms"),
                 )
             }
             return
@@ -3728,21 +3750,23 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val nowUs = clocks().monoUs
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
-            obs.add(
-                BssidObs(
-                    bssid = row.optString("bssid"),
-                    rssi = row.optInt("rssi", 0),
-                    freqMhz = row.optInt("freqMhz", 0),
-                    heardUs = row.optLong("heardUs", nowUs),
-                    ssid = row.optStringOrNull("ssid"),
-                ),
-            )
+            obs.add(bssidOf(row, nowUs))
         }
+        val close = jsonBool(body, "close") == true
         try {
-            recorder.stageScan(clocks(), obs, snapshot(), association = lastAssociation, how = SCAN_HOW_PLATFORM)
-            if (body.optBoolean("close", true)) {
-                recorder.finishScanWindow(snapshot(), lastHeading, lastHeadingAccuracy, emptyList())
-            }
+            recorder.stageScan(
+                clocks(),
+                obs,
+                snapshot(),
+                association = lastAssociation,
+                cached = jsonBool(body, "cached"),
+                resultsUpdated = jsonBool(body, "resultsUpdated", "results_updated"),
+                requestedUs = jsonLong(body, "requestedUs", "requested_us"),
+                how = body.optStringOrNull("how") ?: SCAN_HOW_PLATFORM,
+                durationUs = jsonLong(body, "durationUs", "duration_us"),
+                dropped = jsonInt(body, "dropped"),
+            )
+            if (close) finishInjectedScan()
         } catch (_: Throwable) {
         }
         onLine?.let { line -> AppClock.post(main, Runnable { line() }) }
@@ -3750,15 +3774,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     internal fun deliverRtt(body: org.json.JSONObject) {
         if (recorder.openRunId == null) return
-        val fix = RttFix(
-            status = body.optString("status", "success"),
-            distanceM = if (body.has("distanceM")) body.optDouble("distanceM") else null,
-            distanceStddevM = if (body.has("distanceStddevM")) body.optDouble("distanceStddevM") else null,
-            attempts = body.optIntOrNull("attempts"),
-            successes = body.optIntOrNull("successes"),
-        )
+        val fix = rttOf(body)
         val now = clocks()
-        val seq = body.optIntOrNull("scanSeq")
+        val seq = jsonInt(body, "scanSeq", "scan_seq")
         try {
             recorder.noteRtt(now, body.optString("bssid"), fix, snapshot(), seq)
             recorder.addRttAttempt(now, body.optString("bssid"), fix, seq)
@@ -3822,5 +3840,159 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         var tries: Int,
         val id: Int,
         val scanSnap: LocationSnapshot?,
+    )
+}
+
+private fun jsonDouble(body: org.json.JSONObject, vararg keys: String): Double? {
+    for (key in keys) {
+        if (body.has(key) && !body.isNull(key)) return body.optDouble(key)
+    }
+    return null
+}
+
+private fun jsonLong(body: org.json.JSONObject, vararg keys: String): Long? {
+    for (key in keys) {
+        if (body.has(key) && !body.isNull(key)) return body.optLong(key)
+    }
+    return null
+}
+
+private fun jsonInt(body: org.json.JSONObject, vararg keys: String): Int? {
+    for (key in keys) {
+        if (body.has(key) && !body.isNull(key)) return body.optInt(key)
+    }
+    return null
+}
+
+private fun jsonBool(body: org.json.JSONObject, vararg keys: String): Boolean? {
+    for (key in keys) {
+        if (!body.has(key) || body.isNull(key)) continue
+        when (val value = body.opt(key)) {
+            is Boolean -> return value
+            is Number -> return value.toInt() != 0
+            is String -> if (value == "true" || value == "false") return value.toBoolean()
+        }
+    }
+    return null
+}
+
+private fun jsonText(body: org.json.JSONObject, vararg keys: String): String? {
+    for (key in keys) {
+        val value = body.optStringOrNull(key)
+        if (value != null) return value
+    }
+    return null
+}
+
+private fun bssidOf(row: org.json.JSONObject, nowUs: Long): BssidObs {
+    val rttBody = row.optJSONObject("rtt")
+    val uwbBody = row.optJSONObject("rangeUwb") ?: row.optJSONObject("range_uwb")
+    return BssidObs(
+        bssid = row.optString("bssid"),
+        rssi = row.optInt("rssi", 0),
+        freqMhz = jsonInt(row, "freqMhz", "freq_mhz", "freq") ?: 0,
+        heardUs = jsonLong(row, "heardUs", "heard_us") ?: nowUs,
+        ssid = jsonText(row, "ssid"),
+        channelWidth = jsonText(row, "channelWidth", "channel_width"),
+        centerFreq0Mhz = jsonInt(row, "centerFreq0Mhz", "center_freq0_mhz"),
+        centerFreq1Mhz = jsonInt(row, "centerFreq1Mhz", "center_freq1_mhz"),
+        standard = jsonText(row, "standard"),
+        capabilities = jsonText(row, "capabilities"),
+        chains = chainList(row),
+        rnr = rnrList(row),
+        mbssid = mbssidList(row),
+        mld = jsonText(row, "mld"),
+        rtt = if (rttBody != null) rttOf(rttBody) else null,
+        rangeUwb = if (uwbBody != null) rangeUwbOf(uwbBody) else null,
+        vendor = ieList(row, "vendor"),
+        ies = ieList(row, "ies"),
+        apName = jsonText(row, "apName", "ap_name"),
+        apNameSource = jsonText(row, "apNameSource", "ap_name_source"),
+        beaconRadio = jsonText(row, "beaconRadio", "beacon_radio"),
+        beaconLabel = jsonText(row, "beaconLabel", "beacon_label"),
+        beaconX = jsonDouble(row, "beaconX", "beacon_x"),
+        beaconY = jsonDouble(row, "beaconY", "beacon_y"),
+        beaconFloor = jsonText(row, "beaconFloor", "beacon_floor"),
+        beaconVersion = jsonText(row, "beaconVersion", "beacon_version"),
+        beaconPosition = jsonText(row, "beaconPosition", "beacon_position"),
+        beaconPositionReason = jsonText(row, "beaconPositionReason", "beacon_position_reason"),
+        outOfPlan = jsonBool(row, "outOfPlan", "out_of_plan")?.takeIf { it },
+        punctBitmap = jsonInt(row, "punctBitmap", "punct_bitmap"),
+    )
+}
+
+private fun chainList(row: org.json.JSONObject): List<ChainRssi>? {
+    val rows = row.optJSONArray("chains") ?: return null
+    val out = ArrayList<ChainRssi>()
+    for (i in 0 until rows.length()) {
+        val item = rows.optJSONObject(i) ?: continue
+        out.add(ChainRssi(item.optInt("id"), item.optInt("rssi")))
+    }
+    return out.takeIf { it.isNotEmpty() }
+}
+
+private fun rnrList(row: org.json.JSONObject): List<RnrNeighbor>? {
+    val rows = row.optJSONArray("rnr") ?: return null
+    val out = ArrayList<RnrNeighbor>()
+    for (i in 0 until rows.length()) {
+        val item = rows.optJSONObject(i) ?: continue
+        out.add(
+            RnrNeighbor(
+                bssid = jsonText(item, "bssid"),
+                shortSsid = jsonLong(item, "shortSsid", "short_ssid"),
+                opClass = jsonInt(item, "opClass", "op_class") ?: 0,
+                channel = item.optInt("channel", 0),
+                colocated = jsonBool(item, "colocated"),
+                sameSsid = jsonBool(item, "sameSsid", "same_ssid"),
+                essColocated = jsonBool(item, "essColocated", "ess_colocated"),
+            ),
+        )
+    }
+    return out.takeIf { it.isNotEmpty() }
+}
+
+private fun mbssidList(row: org.json.JSONObject): List<MbssidProfile>? {
+    val rows = row.optJSONArray("mbssid") ?: return null
+    val out = ArrayList<MbssidProfile>()
+    for (i in 0 until rows.length()) {
+        val item = rows.optJSONObject(i) ?: continue
+        out.add(MbssidProfile(item.optString("bssid"), jsonText(item, "ssid")))
+    }
+    return out.takeIf { it.isNotEmpty() }
+}
+
+private fun ieList(row: org.json.JSONObject, key: String): List<VendorIe>? {
+    val rows = row.optJSONArray(key) ?: return null
+    val out = ArrayList<VendorIe>()
+    for (i in 0 until rows.length()) {
+        val item = rows.optJSONObject(i) ?: continue
+        out.add(VendorIe(item.optInt("id"), item.optString("hex")))
+    }
+    return out.takeIf { it.isNotEmpty() }
+}
+
+private fun rangeUwbOf(body: org.json.JSONObject): RangeUwb = RangeUwb(
+    distanceM = jsonDouble(body, "distanceM", "distance_m"),
+    accuracyM = jsonDouble(body, "accuracyM", "accuracy_m"),
+    azimuthDeg = jsonDouble(body, "azimuthDeg", "azimuth_deg"),
+    azimuthAccuracyDeg = jsonDouble(body, "azimuthAccuracyDeg", "azimuth_accuracy_deg"),
+    elevationDeg = jsonDouble(body, "elevationDeg", "elevation_deg"),
+    elevationAccuracyDeg = jsonDouble(body, "elevationAccuracyDeg", "elevation_accuracy_deg"),
+)
+
+private fun rttOf(body: org.json.JSONObject): RttFix {
+    val loc = body.optJSONObject("responderLocation") ?: body.optJSONObject("responder_location")
+    return RttFix(
+        status = body.optString("status", "success"),
+        distanceM = jsonDouble(body, "distanceM", "distance_m"),
+        distanceStddevM = jsonDouble(body, "distanceStddevM", "distance_stddev_m"),
+        attempts = jsonInt(body, "attempts"),
+        successes = jsonInt(body, "successes"),
+        mc = jsonBool(body, "mc", "11mc"),
+        az = jsonBool(body, "az", "11az"),
+        latitude = jsonDouble(loc ?: body, "latitude", "lat"),
+        longitude = jsonDouble(loc ?: body, "longitude", "lon"),
+        altitudeM = jsonDouble(loc ?: body, "altitudeM", "altitude_m"),
+        viaBssid = jsonText(body, "viaBssid", "via_bssid"),
     )
 }

@@ -169,6 +169,10 @@ class DgpsActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        if (QaBridge.qa) {
+            paintStatus()
+            return
+        }
         val lm = getSystemService(LocationManager::class.java)
         location = lm
         if (lm == null || !granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {

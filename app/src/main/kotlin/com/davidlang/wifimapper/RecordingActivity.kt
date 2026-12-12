@@ -1075,14 +1075,7 @@ class RecordingActivity : Activity() {
     }
 
     private fun askAtAp(detail: String, others: List<Pair<Int, String>>): SourceHub.AtApAsk {
-        if (QaBridge.qa) {
-            val queued = QaBridge.hooks?.takeAnswer("at_ap")
-            if (queued == null) {
-                QaBridge.hooks?.noteWaiting("at_ap")
-                return SourceHub.AtApAsk("leave")
-            }
-            return SourceHub.AtApAsk(queued.optString("kind", "leave"), queued.optInt("index", 0))
-        }
+        if (QaBridge.qa) return askAtApQueued()
         runOnUiThread { showAtApCard(detail, others) }
         synchronized(atApLock) {
             while (atApAnswer == null) {
@@ -1095,6 +1088,42 @@ class RecordingActivity : Activity() {
             val answer = atApAnswer ?: SourceHub.AtApAsk("leave")
             atApAnswer = null
             return answer
+        }
+    }
+
+    private fun askAtApQueued(): SourceHub.AtApAsk {
+        fun from(body: org.json.JSONObject) =
+            SourceHub.AtApAsk(body.optString("kind", "leave"), body.optInt("index", 0))
+        QaBridge.hooks?.takeAnswer("at_ap")?.let { return from(it) }
+        synchronized(atApLock) {
+            atApAnswer?.let {
+                atApAnswer = null
+                return it
+            }
+        }
+        val hooks = QaBridge.hooks
+        hooks?.holdPrompt("at_ap")
+        if (hooks?.answerQueued("at_ap") != true) hooks?.noteWaiting("at_ap")
+        try {
+            synchronized(atApLock) {
+                while (atApAnswer == null) {
+                    hooks?.takeAnswer("at_ap")?.let {
+                        hooks.clearPrompt("at_ap")
+                        return from(it)
+                    }
+                    try {
+                        AppClock.wait(atApLock)
+                    } catch (_: InterruptedException) {
+                        return SourceHub.AtApAsk("leave")
+                    }
+                }
+                val answer = atApAnswer ?: SourceHub.AtApAsk("leave")
+                atApAnswer = null
+                hooks?.clearPrompt("at_ap")
+                return answer
+            }
+        } finally {
+            hooks?.releasePrompt("at_ap")
         }
     }
 

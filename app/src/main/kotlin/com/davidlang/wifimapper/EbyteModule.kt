@@ -2241,7 +2241,7 @@ internal class EbyteReader(
         } catch (_: Throwable) {
         }
         val worker = thread
-        worker?.join(20_000L)
+        if (worker != null) AppClock.join(worker, 20_000L)
         dismissPlug()
         val stillExchanging = worker != null && worker.isAlive
         if (stopOwesRestore(baseLive, resetUnacked)) noteStop(null, false, READ_BACK_HALTED)
@@ -2913,7 +2913,7 @@ internal class EbyteReader(
             } finally {
                 synchronized(wake) { wake.notifyAll() }
                 try {
-                    probe.join()
+                    AppClock.join(probe)
                 } catch (_: InterruptedException) {
                 }
             }

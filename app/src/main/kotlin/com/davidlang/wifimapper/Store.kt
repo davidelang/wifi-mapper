@@ -1129,7 +1129,7 @@ class WalkRecorder(
         return 1
     }
 
-    /** One GNSS epoch. Azimuth and elevation stay off the line. */
+    /** One GNSS epoch. The track line keeps carrier phase, azimuth, and elevation when they are set. */
     @Synchronized
     fun addGnss(clocks: Clocks, fix: GnssFix): Int {
         check(session != null) { "no open run" }

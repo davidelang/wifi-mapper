@@ -406,13 +406,13 @@ fun attachLinkNames(context: Context, association: Association): Association {
     ptrThread.isDaemon = true
     ptrThread.start()
     try {
-        ptrThread.join(PTR_WAIT_MS + 500L)
+        AppClock.join(ptrThread, PTR_WAIT_MS + 500L)
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
     }
     LinkNames.stop()
     try {
-        ptrThread.join(500)
+        AppClock.join(ptrThread, 500)
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
     }
@@ -466,7 +466,7 @@ internal class JoinedDhcp(
     fun await(): DhcpFacts {
         val thread = worker ?: return facts.get() ?: DhcpFacts(outcome = "not_available", unavailable = true)
         try {
-            thread.join(DHCP_WAIT_MS + 1_000L)
+            AppClock.join(thread, DHCP_WAIT_MS + 1_000L)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -475,16 +475,21 @@ internal class JoinedDhcp(
 
     fun cancel() {
         DhcpListen.stop()
-        try {
-            worker?.join(500)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+        val running = worker
+        if (running != null) {
+            try {
+                AppClock.join(running, 500)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
         DhcpListen.stop()
-        try {
-            worker?.join(500)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+        if (running != null) {
+            try {
+                AppClock.join(running, 500)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
     }
 }
@@ -766,7 +771,7 @@ private object DhcpListen {
         } finally {
             end(proc)
             try {
-                reader.join(200)
+                AppClock.join(reader, 200)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             }

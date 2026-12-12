@@ -283,6 +283,8 @@ internal object FileShape {
                 doubleOf(sat["adr_m"])?.let { row["adr"] = it }
                 doubleOf(sat["adr_uncertainty_m"])?.let { row["adr_unc"] = it }
                 doubleOf(sat["carrier_hz"])?.let { row["carrier"] = it }
+                doubleOf(sat["azimuth_deg"])?.let { row["azimuth"] = it }
+                doubleOf(sat["elevation_deg"])?.let { row["elevation"] = it }
                 sats += row
             }
         }
@@ -605,6 +607,11 @@ internal object FileShape {
                 1 -> copy["used"] = true
                 0 -> copy["used"] = false
             }
+            doubleOf(sat["adr"])?.let { copy["adr_m"] = it }
+            doubleOf(sat["adr_unc"])?.let { copy["adr_uncertainty_m"] = it }
+            doubleOf(sat["carrier"])?.let { copy["carrier_hz"] = it }
+            doubleOf(sat["azimuth"])?.let { copy["azimuth_deg"] = it }
+            doubleOf(sat["elevation"])?.let { copy["elevation_deg"] = it }
             grouped.getOrPut(name) { ArrayList() }.add(copy)
         }
         for ((name, list) in grouped) gnss[name] = list

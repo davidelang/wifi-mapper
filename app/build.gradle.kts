@@ -269,6 +269,7 @@ val checkPlatformClocks = tasks.register("checkPlatformClocks") {
             Regex("""\.post\s*\{"""),
             Regex("""(?<!AppClock\.)\bdelay\s*\("""),
             Regex("""(?<!AppClock\.)\bwithTimeout\s*\("""),
+            Regex("""\.join\s*\("""),
         )
         fun scanKotlin(file: File) {
             if (file.name == "Clock.kt") return

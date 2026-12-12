@@ -727,7 +727,7 @@ class UwbRanger(
         if (ranging != null && ranging != current) {
             ranging.cancel()
             try {
-                ranging.join()
+                AppClock.join(ranging)
             } catch (_: CancellationException) {
                 if (stopped) return
             }

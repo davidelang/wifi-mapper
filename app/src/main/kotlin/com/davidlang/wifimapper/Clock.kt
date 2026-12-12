@@ -154,4 +154,29 @@ object AppClock {
         if (hooks != null) return hooks.withTimeout(ms, block)
         return kotlinx.coroutines.withTimeout(ms, block)
     }
+
+    fun join(thread: Thread) {
+        if (QaBridge.hooks != null) {
+            while (thread.isAlive) sleep(20L)
+            return
+        }
+        thread.join()
+    }
+
+    fun join(thread: Thread, timeoutMs: Long) {
+        if (QaBridge.hooks != null) {
+            val end = monoMs() + timeoutMs
+            while (thread.isAlive && monoMs() < end) sleep(20L)
+            return
+        }
+        thread.join(timeoutMs)
+    }
+
+    suspend fun join(job: Job) {
+        if (QaBridge.hooks != null) {
+            while (job.isActive) delay(20L)
+            return
+        }
+        job.join()
+    }
 }

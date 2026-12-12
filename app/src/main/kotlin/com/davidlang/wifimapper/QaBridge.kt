@@ -41,6 +41,9 @@ internal interface QaHooks {
     fun takeAnswer(what: String): org.json.JSONObject?
     fun answerQueued(what: String): Boolean
     fun noteWaiting(what: String)
+    fun clearPrompt(what: String)
+    fun holdPrompt(what: String)
+    fun releasePrompt(what: String)
     fun settingsStore(): android.content.SharedPreferences
 }
 

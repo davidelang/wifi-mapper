@@ -100,6 +100,11 @@ class QaHarness : QaHooks {
     private val settingsJson = JSONObject()
     private val settings = QaSettingsStore(settingsJson) { writeSettings() }
     private val dispatcher = HarnessDispatcher()
+    private val progress = Object()
+    private val executorThreads = HashSet<Thread>()
+    private var executorActive = 0
+    private var executorParked = 0
+    @Volatile private var heldPrompt: String? = null
 
     fun startSocket() {
         Thread({
@@ -266,25 +271,37 @@ class QaHarness : QaHooks {
         if (ms <= 0L) return
         val poke = Object()
         schedule(mono + ms, Runnable { synchronized(poke) { poke.notifyAll() } }, false)
-        synchronized(poke) {
-            try {
-                poke.wait()
-            } catch (_: InterruptedException) {
+        parkExecutor()
+        try {
+            synchronized(poke) {
+                try {
+                    poke.wait()
+                } catch (_: InterruptedException) {
+                }
             }
+        } finally {
+            unparkExecutor()
         }
     }
 
     override fun wait(lock: Object) {
-        lock.wait()
+        parkExecutor()
+        try {
+            lock.wait()
+        } finally {
+            unparkExecutor()
+        }
     }
 
     override fun wait(lock: Object, timeoutMs: Long) {
         if (timeoutMs <= 0L) return
         val item = schedule(mono + timeoutMs, Runnable { synchronized(lock) { lock.notifyAll() } }, false)
+        parkExecutor()
         try {
             lock.wait()
         } catch (_: InterruptedException) {
         } finally {
+            unparkExecutor()
             synchronized(gate) { work.remove(item) }
         }
     }
@@ -299,11 +316,16 @@ class QaHarness : QaHooks {
         if (ready != null || timeoutMs <= 0L) return ready
         val poke = Object()
         val item = schedule(mono + timeoutMs, Runnable { synchronized(poke) { poke.notifyAll() } }, false)
-        synchronized(poke) {
-            try {
-                poke.wait()
-            } catch (_: InterruptedException) {
+        parkExecutor()
+        try {
+            synchronized(poke) {
+                try {
+                    poke.wait()
+                } catch (_: InterruptedException) {
+                }
             }
+        } finally {
+            unparkExecutor()
         }
         synchronized(gate) { work.remove(item) }
         return queue.poll()
@@ -384,9 +406,23 @@ class QaHarness : QaHooks {
         if (waiting == null) waiting = what
     }
 
+    override fun clearPrompt(what: String) {
+        if (waiting == what) waiting = null
+    }
+
+    override fun holdPrompt(what: String) {
+        heldPrompt = what
+    }
+
+    override fun releasePrompt(what: String) {
+        if (heldPrompt == what) heldPrompt = null
+        if (waiting == what) waiting = null
+    }
+
     private fun schedule(time: Long, run: Runnable, main: Boolean): Work {
         val item = Work(time, nextSeq(), "timer", null, null, run, main)
         synchronized(gate) { work.add(item) }
+        synchronized(progress) { progress.notifyAll() }
         return item
     }
 
@@ -436,6 +472,7 @@ class QaHarness : QaHooks {
         if (time < mono) return "error event is before the clock"
         val item = Work(time, nextSeq(), "event", parts[1], parts[2], null, true)
         synchronized(gate) { work.add(item) }
+        synchronized(progress) { progress.notifyAll() }
         return "ok $mono"
     }
 
@@ -443,13 +480,18 @@ class QaHarness : QaHooks {
 
     private fun runIdle(): String {
         requireOrigin()?.let { return it }
-        return drain() ?: "ok $mono"
+        val status = drain()
+        if (status != null) return status
+        val held = heldPrompt
+        if (held != null && !answerDue(held)) return "waiting $mono $held"
+        releaseScan()
+        return "ok $mono"
     }
 
     private fun runNext(): String {
         requireOrigin()?.let { return it }
         val next = synchronized(gate) { work.filter { it.time > mono }.minOfOrNull { it.time } }
-        if (next == null) return drain() ?: "ok $mono"
+        if (next == null) return runIdle()
         return runUntil(next.toString())
     }
 
@@ -460,11 +502,21 @@ class QaHarness : QaHooks {
         while (true) {
             val status = drain()
             if (status != null) return status
+            val held = heldPrompt
+            val answerAt = if (held != null) answerTime(held) else null
+            if (held != null && !answerDue(held) && (answerAt == null || answerAt > target)) {
+                return "waiting $mono $held"
+            }
             val next = synchronized(gate) { work.filter { it.time > mono }.minOfOrNull { it.time } }
             if (next == null || next > target) {
                 mono = target
                 publish()
-                return drain() ?: "ok $mono"
+                val done = drain()
+                if (done != null) return done
+                val still = heldPrompt
+                if (still != null && !answerDue(still)) return "waiting $mono $still"
+                releaseScan()
+                return "ok $mono"
             }
             mono = next
             publish()
@@ -479,23 +531,158 @@ class QaHarness : QaHooks {
 
     private fun drain(): String? {
         var steps = 0
+        var ran = false
         while (true) {
-            waiting?.let { return "waiting $mono $it" }
-            val next = synchronized(gate) {
-                work.filter { it.time <= mono }.minByOrNull { it.seq }
-            } ?: return null
+            if (executorBusy()) {
+                awaitProgress()
+                continue
+            }
+            val blocked = stopForPrompt()
+            val next = dueWork()
+            if (blocked != null) {
+                val handoff = dueHandoff()
+                if (handoff != null) {
+                    if (steps >= QA_STEPS) return "not-finished $mono"
+                    synchronized(gate) { work.remove(handoff) }
+                    steps++
+                    ran = true
+                    runWork(handoff)
+                    continue
+                }
+                if (ran) {
+                    ran = false
+                    if (!confirmIdle()) continue
+                    continue
+                }
+                if (executorBusy()) continue
+                return "waiting $mono $blocked"
+            }
+            if (next == null) {
+                if (ran && !confirmIdle()) continue
+                if (stopForPrompt() != null || executorBusy() || dueWork() != null) continue
+                return null
+            }
             if (steps >= QA_STEPS) return "not-finished $mono"
             synchronized(gate) { work.remove(next) }
             steps++
+            ran = true
             runWork(next)
-            noteLevelPrompt()
-            waiting?.let { return "waiting $mono $it" }
         }
     }
 
-    private fun noteLevelPrompt() {
-        val open = app?.recorder?.promptOpen == true
-        if (open && !answerQueued("level")) noteWaiting("level")
+    private fun dueWork(): Work? = synchronized(gate) {
+        work.filter { it.time <= mono }.minByOrNull { it.seq }
+    }
+
+    private fun dueHandoff(): Work? = synchronized(gate) {
+        work.filter { it.time <= mono && it.kind != "event" }.minByOrNull { it.seq }
+    }
+
+    private fun stopForPrompt(): String? {
+        val held = heldPrompt
+        if (held != null && !answerQueued(held)) return held
+        if (app?.recorder?.promptOpen == true && !answerQueued("level")) return "level"
+        val noted = waiting
+        if (!noted.isNullOrEmpty() && noted != held && !answerQueued(noted)) return noted
+        return null
+    }
+
+    private fun answerWhat(item: Work): String? = try {
+        JSONObject(item.json ?: return null).optString("what").takeIf { it.isNotEmpty() }
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun answerTime(what: String): Long? = synchronized(gate) {
+        work.filter { it.kind == "event" && it.eventKind == "answer" && answerWhat(it) == what }
+            .minOfOrNull { it.time }
+    }
+
+    private fun answerDue(what: String): Boolean {
+        if (synchronized(answers) { answers.containsKey(what) }) return true
+        return synchronized(gate) {
+            work.any { it.time <= mono && it.kind == "event" && it.eventKind == "answer" && answerWhat(it) == what }
+        }
+    }
+
+    private fun rttQueued(): Boolean = synchronized(gate) {
+        work.any { it.kind == "event" && it.eventKind == "rtt" }
+    }
+
+    private fun releaseScan() {
+        if (rttQueued()) return
+        try {
+            app?.hub?.finishInjectedScan()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun executorBusy(): Boolean = synchronized(progress) { executorActive > executorParked }
+
+    private fun awaitProgress() {
+        synchronized(progress) {
+            if (executorActive > executorParked) {
+                try {
+                    progress.wait(50)
+                } catch (_: InterruptedException) {
+                }
+            }
+        }
+    }
+
+    private fun confirmIdle(): Boolean {
+        if (executorBusy()) return false
+        if (synchronized(progress) { executorActive } == 0) return true
+        synchronized(progress) {
+            try {
+                progress.wait(30)
+            } catch (_: InterruptedException) {
+            }
+        }
+        return !executorBusy()
+    }
+
+    private fun parkExecutor() {
+        val thread = Thread.currentThread()
+        synchronized(progress) {
+            if (!executorThreads.contains(thread)) return
+            executorParked++
+            progress.notifyAll()
+        }
+    }
+
+    private fun unparkExecutor() {
+        val thread = Thread.currentThread()
+        synchronized(progress) {
+            if (!executorThreads.contains(thread)) return
+            if (executorParked > 0) executorParked--
+            progress.notifyAll()
+        }
+    }
+
+    private fun beginExecutor(real: ExecutorService, command: Runnable) {
+        synchronized(progress) { executorActive++ }
+        try {
+            real.execute {
+                val thread = Thread.currentThread()
+                synchronized(progress) { executorThreads.add(thread) }
+                try {
+                    command.run()
+                } finally {
+                    synchronized(progress) {
+                        executorThreads.remove(thread)
+                        executorActive--
+                        if (executorParked > executorActive) executorParked = executorActive.coerceAtLeast(0)
+                        progress.notifyAll()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            synchronized(progress) {
+                executorActive--
+                progress.notifyAll()
+            }
+        }
     }
 
     private fun runWork(item: Work) {
@@ -529,6 +716,10 @@ class QaHarness : QaHooks {
                 val what = body.optString("what")
                 if (what.isNotEmpty()) synchronized(answers) { answers[what] = body }
                 activity?.runHarnessAnswer(body)
+                if (what.isNotEmpty()) {
+                    synchronized(answers) { answers.remove(what) }
+                    clearPrompt(what)
+                }
             }
             "press" -> activity?.runHarnessPress(body.optString("control"), body)
             "capabilities" -> caps = parseCaps(body)
@@ -542,12 +733,15 @@ class QaHarness : QaHooks {
         when (kind) {
             "arcore" -> hub?.let { it.ar = arFixOf(body) }
             "steps" -> hub?.deliverSteps(body.optLong("raw", body.optLong("steps", 0L)))
-            "heading", "compass" -> hub?.deliverHeading(
-                body.optDouble("heading", 0.0),
-                if (body.has("accuracy")) body.optDouble("accuracy") else null,
-                if (body.has("phoneTopYaw")) body.optDouble("phoneTopYaw") else null,
-                if (body.has("phoneTopUp")) body.optDouble("phoneTopUp") else null,
-            )
+            "heading", "compass" -> {
+                quaternionOf(body)?.let { hub?.notePhoneOrientation(it) }
+                hub?.deliverHeading(
+                    body.optDouble("heading", 0.0),
+                    if (body.has("accuracy")) body.optDouble("accuracy") else null,
+                    if (body.has("phoneTopYaw")) body.optDouble("phoneTopYaw") else null,
+                    if (body.has("phoneTopUp")) body.optDouble("phoneTopUp") else null,
+                )
+            }
             "magnetic", "barometer_field" -> hub?.deliverField(body.optDouble("ut", body.optDouble("fieldUt", 0.0)))
             "barometer", "baro" -> hub?.deliverPressure(
                 body.optDouble("tSeconds", 0.0),
@@ -565,7 +759,10 @@ class QaHarness : QaHooks {
             "rtt" -> hub?.deliverRtt(body)
             "ble" -> hub?.deliverBle(bleOf(body))
             "screen" -> hub?.deliverScreen(body.optString("reason", body.optString("state", "screen_on")))
-            "uwb" -> hub?.onUwbSighting(uwbOf(body))
+            "uwb" -> {
+                quaternionOf(body)?.let { hub?.notePhoneOrientation(it) }
+                hub?.onUwbSighting(uwbOf(body))
+            }
             "uwb_ranging" -> hub?.onUwbRanging(body.optBoolean("ranging", true))
             "uwb_probe" -> hub?.onUwbProbeDone(body.optString("address"))
             "uwb_peer" -> hub?.deliverPeer(body.optString("hello", body.optString("address")), body.optBoolean("present", true))
@@ -609,7 +806,8 @@ class QaHarness : QaHooks {
     private inner class HarnessExecutor(private val real: ExecutorService) : java.util.concurrent.AbstractExecutorService() {
         private val stopped = AtomicBoolean(false)
         override fun execute(command: Runnable) {
-            schedule(mono, Runnable { real.execute(command) }, false)
+            val pool = real
+            schedule(mono, Runnable { beginExecutor(pool, command) }, false)
         }
         override fun shutdown() {
             stopped.set(true)
@@ -655,13 +853,20 @@ private fun arFixOf(body: JSONObject): ArFix {
 private fun fixOf(body: JSONObject): Fix = Fix(
     lat = body.optDouble("lat", body.optDouble("latitude", 0.0)),
     lon = body.optDouble("lon", body.optDouble("longitude", 0.0)),
-    accuracyM = if (body.has("accuracyM")) body.optDouble("accuracyM") else null,
-    altitudeM = if (body.has("altitudeM")) body.optDouble("altitudeM") else null,
-    speedMps = if (body.has("speedMps")) body.optDouble("speedMps") else null,
-    bearingDeg = if (body.has("bearingDeg")) body.optDouble("bearingDeg") else null,
-    timeMs = body.optLongOrNull("timeMs"),
-    elapsedRealtimeMs = body.optLongOrNull("elapsedRealtimeMs"),
+    accuracyM = body.optDoubleOrNull("accuracyM") ?: body.optDoubleOrNull("accuracy_m"),
+    altitudeM = body.optDoubleOrNull("altitudeM") ?: body.optDoubleOrNull("altitude_m"),
+    speedMps = body.optDoubleOrNull("speedMps") ?: body.optDoubleOrNull("speed_mps"),
+    bearingDeg = body.optDoubleOrNull("bearingDeg") ?: body.optDoubleOrNull("bearing_deg"),
+    timeMs = body.optLongOrNull("timeMs") ?: body.optLongOrNull("time_ms"),
+    verticalAccuracyM = body.optDoubleOrNull("verticalAccuracyM") ?: body.optDoubleOrNull("vertical_accuracy_m"),
+    speedAccuracyMps = body.optDoubleOrNull("speedAccuracyMps") ?: body.optDoubleOrNull("speed_accuracy_mps"),
+    bearingAccuracyDeg = body.optDoubleOrNull("bearingAccuracyDeg") ?: body.optDoubleOrNull("bearing_accuracy_deg"),
+    mock = body.optBoolOrNull("mock"),
     source = body.optStringOrNull("source"),
+    elapsedRealtimeMs = body.optLongOrNull("elapsedRealtimeMs") ?: body.optLongOrNull("elapsed_realtime_ms"),
+    rtcmShiftEastM = body.optDoubleOrNull("rtcmShiftEastM") ?: body.optDoubleOrNull("rtcm_shift_east_m"),
+    rtcmShiftNorthM = body.optDoubleOrNull("rtcmShiftNorthM") ?: body.optDoubleOrNull("rtcm_shift_north_m"),
+    rtcmShiftUpM = body.optDoubleOrNull("rtcmShiftUpM") ?: body.optDoubleOrNull("rtcm_shift_up_m"),
 )
 
 private fun gnssOf(body: JSONObject): GnssFix {
@@ -673,14 +878,22 @@ private fun gnssOf(body: JSONObject): GnssFix {
         sats.getOrPut(name) { ArrayList() }.add(
             GnssSat(
                 svid = row.optInt("svid", i + 1),
-                signalDbhz = row.optDouble("signalDbhz", 0.0),
-                pseudorangeM = row.optDouble("pseudorangeM", 0.0),
-                pseudorangeRateMps = row.optDouble("pseudorangeRateMps", 0.0),
-                receivedSvTimeNs = row.optLong("receivedSvTimeNs", 0L),
-                receivedSvTimeUncertaintyNs = row.optLong("receivedSvTimeUncertaintyNs", 0L),
+                signalDbhz = row.optDouble("signalDbhz", row.optDouble("signal_dbhz", 0.0)),
+                pseudorangeM = row.optDouble("pseudorangeM", row.optDouble("pseudorange_m", 0.0)),
+                pseudorangeRateMps = row.optDouble("pseudorangeRateMps", row.optDouble("pseudorange_rate_mps", 0.0)),
+                receivedSvTimeNs = row.optLong("receivedSvTimeNs", row.optLong("received_sv_time_ns", 0L)),
+                receivedSvTimeUncertaintyNs = row.optLong(
+                    "receivedSvTimeUncertaintyNs",
+                    row.optLong("received_sv_time_uncertainty_ns", 0L),
+                ),
                 state = row.optInt("state", 0),
-                timeOffsetNs = row.optDouble("timeOffsetNs", 0.0),
+                timeOffsetNs = row.optDouble("timeOffsetNs", row.optDouble("time_offset_ns", 0.0)),
                 used = if (row.has("used")) row.optBoolean("used") else null,
+                adrM = row.optDoubleOrNull("adrM") ?: row.optDoubleOrNull("adr_m"),
+                adrUncertaintyM = row.optDoubleOrNull("adrUncertaintyM") ?: row.optDoubleOrNull("adr_uncertainty_m"),
+                carrierHz = row.optDoubleOrNull("carrierHz") ?: row.optDoubleOrNull("carrier_hz"),
+                azimuthDeg = row.optDoubleOrNull("azimuthDeg") ?: row.optDoubleOrNull("azimuth_deg"),
+                elevationDeg = row.optDoubleOrNull("elevationDeg") ?: row.optDoubleOrNull("elevation_deg"),
             ),
         )
     }
@@ -710,14 +923,33 @@ private fun bleOf(body: JSONObject): BleSighting = BleSighting(
     eventMonoUs = body.optLongOrNull("eventMonoUs"),
 )
 
-private fun uwbOf(body: JSONObject): UwbSighting = UwbSighting(
-    address = body.optString("address"),
-    distanceM = if (body.has("distanceM")) body.optDouble("distanceM") else null,
-    rssi = body.optIntOrNull("rssi"),
-    azimuthDeg = if (body.has("azimuthDeg")) body.optDouble("azimuthDeg") else null,
-    elevationDeg = if (body.has("elevationDeg")) body.optDouble("elevationDeg") else null,
-    heading = if (body.has("heading")) body.optDouble("heading") else null,
-)
+private fun quaternionOf(body: JSONObject): PhoneQuaternion? {
+    val nested = body.optJSONObject("orient") ?: body.optJSONObject("orientation")
+    val src = nested ?: body
+    val x = src.optDoubleOrNull("orientQx") ?: src.optDoubleOrNull("orient_qx") ?: if (nested != null) src.optDoubleOrNull("x") else null
+    val y = src.optDoubleOrNull("orientQy") ?: src.optDoubleOrNull("orient_qy") ?: if (nested != null) src.optDoubleOrNull("y") else null
+    val z = src.optDoubleOrNull("orientQz") ?: src.optDoubleOrNull("orient_qz") ?: if (nested != null) src.optDoubleOrNull("z") else null
+    val w = src.optDoubleOrNull("orientQw") ?: src.optDoubleOrNull("orient_qw") ?: if (nested != null) src.optDoubleOrNull("w") else null
+    if (x == null || y == null || z == null || w == null) return null
+    return PhoneQuaternion(x, y, z, w)
+}
+
+private fun uwbOf(body: JSONObject): UwbSighting {
+    val orient = quaternionOf(body)
+    return UwbSighting(
+        address = body.optString("address"),
+        distanceM = body.optDoubleOrNull("distanceM") ?: body.optDoubleOrNull("distance_m"),
+        rssi = body.optIntOrNull("rssi"),
+        azimuthDeg = body.optDoubleOrNull("azimuthDeg") ?: body.optDoubleOrNull("azimuth_deg"),
+        elevationDeg = body.optDoubleOrNull("elevationDeg") ?: body.optDoubleOrNull("elevation_deg"),
+        heading = body.optDoubleOrNull("heading"),
+        orientQx = orient?.x,
+        orientQy = orient?.y,
+        orientQz = orient?.z,
+        orientQw = orient?.w,
+        orientFrame = if (orient != null) body.optStringOrNull("orientFrame") ?: body.optStringOrNull("orient_frame") ?: "magnetic" else null,
+    )
+}
 
 private class QaSettingsStore(
     private val json: JSONObject,
