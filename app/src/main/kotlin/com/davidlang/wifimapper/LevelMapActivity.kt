@@ -495,7 +495,7 @@ class LevelMapActivity : Activity() {
             null
         }
         otherMap.visibility = if (compare == CompareMode.BESIDE) View.VISIBLE else View.GONE
-        map.compassHeading = lines.lastOrNull { it.level == level && it.anchor?.heading != null }?.anchor?.heading
+        map.compassHeading = lines.lastOrNull { it.level == level && it.northAlignment?.heading != null }?.northAlignment?.heading
         map.show(
             shown,
             thresholds,
@@ -2091,8 +2091,7 @@ class LevelMapActivity : Activity() {
                 return@execute
             }
             val wrote = try {
-                val stored = library.storeLines(S("Combined walk"), combined)
-                (application as WifiMapperApp).recorder.importFile(stored.readBytes(), stored)
+                library.storeLines(S("Combined walk"), combined)
                 if (replace) {
                     for (item in sources) library.delete(item, null)
                 }

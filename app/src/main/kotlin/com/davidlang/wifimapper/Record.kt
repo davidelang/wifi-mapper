@@ -194,6 +194,13 @@ data class RttFix(
     companion object
 }
 
+/**
+ * A filled range distance. "success" is the live radio status.
+ * "1" is the range-blank code reloaded from the file, including a fix at zero.
+ * "2" was attempted and has no distance.
+ */
+internal fun rttFilled(status: String?): Boolean = status == "success" || status == "1"
+
 /** Map and live summary copy. Information elements stay in the walk file. */
 internal fun retainedForMap(line: RecordedLine): RecordedLine {
     if (line.type != "scan") return line
@@ -221,6 +228,7 @@ data class BssidObs(
     val mbssid: List<MbssidProfile>? = null,
     val mld: String? = null,
     val rtt: RttFix? = null,
+    val rangeUwb: RangeUwb? = null,
     val vendor: List<VendorIe>? = null,
     val ies: List<VendorIe>? = null,
     val apName: String? = null,
@@ -253,6 +261,9 @@ data class Fix(
     val mock: Boolean? = null,
     val source: String? = null,
     val elapsedRealtimeMs: Long? = null,
+    val rtcmShiftEastM: Double? = null,
+    val rtcmShiftNorthM: Double? = null,
+    val rtcmShiftUpM: Double? = null,
 ) {
     companion object
 }
@@ -312,9 +323,9 @@ data class ArFix(
 
 /**
  * Magnetic north offset of one ARCore generation: phone-top heading minus that axis's yaw in the session.
- * Consumers subtract it. Declination is not baked in. It does not rotate poses by itself.
+ * Consumers use this value as the yaw offset and do not negate it again. Declination is not baked in.
  */
-data class NorthAnchor(
+data class NorthAlignment(
     val generation: Int,
     val heading: Double?,
     val headingFrame: String,
@@ -358,6 +369,77 @@ private const val UWB_AZIMUTH_IN_RADIANS = false
 
 data class NanSighting(val address: String, val distanceM: Double? = null, val rssi: Int? = null)
 
+/**
+ * Compass in a location block. It has no position.
+ * [heading] is the phone-top magnetic heading minus the ARCore phone-top yaw.
+ * A missing number stays absent. A stored 0 is a known zero.
+ */
+data class CompassReading(
+    val heading: Double? = null,
+    val accuracyRad: Double? = null,
+    val generation: Int? = null,
+    val fieldUt: Double? = null,
+    val spreadRad: Double? = null,
+) {
+    fun isEmpty(): Boolean =
+        heading == null && accuracyRad == null && generation == null && fieldUt == null && spreadRad == null
+
+    fun write(o: JSONObject) {
+        if (isEmpty()) return
+        val body = JSONObject()
+        body.putValue("heading", heading)
+        body.putValue("accuracy_rad", accuracyRad)
+        body.putValue("generation", generation)
+        body.putValue("field_ut", fieldUt)
+        body.putValue("spread_rad", spreadRad)
+        o.put("compass", body)
+    }
+
+    companion object {
+        fun parse(o: JSONObject): CompassReading? {
+            val body = o.optJSONObject("compass") ?: return null
+            val reading = CompassReading(
+                heading = body.optDoubleOrNull("heading"),
+                accuracyRad = body.optDoubleOrNull("accuracy_rad"),
+                generation = body.optIntOrNull("generation"),
+                fieldUt = body.optDoubleOrNull("field_ut"),
+                spreadRad = body.optDoubleOrNull("spread_rad"),
+            )
+            return reading.takeUnless { it.isEmpty() }
+        }
+    }
+}
+
+/** Net change since the previous record. A position line stays an absolute pose. */
+data class Breadcrumb(
+    val dxM: Double,
+    val dyM: Double,
+    val dzM: Double,
+    val headingChangeRad: Double,
+    val elapsedNs: Long,
+    val uncertaintyM: Double,
+) {
+    fun write(o: JSONObject) {
+        o.put("dx_m", dxM)
+        o.put("dy_m", dyM)
+        o.put("dz_m", dzM)
+        o.put("heading_change_rad", headingChangeRad)
+        o.put("elapsed_ns", elapsedNs)
+        o.put("uncertainty_m", uncertaintyM)
+    }
+
+    companion object {
+        fun parse(o: JSONObject): Breadcrumb = Breadcrumb(
+            dxM = o.optDouble("dx_m", 0.0),
+            dyM = o.optDouble("dy_m", 0.0),
+            dzM = o.optDouble("dz_m", 0.0),
+            headingChangeRad = o.optDouble("heading_change_rad", 0.0),
+            elapsedNs = o.optLong("elapsed_ns", 0L),
+            uncertaintyM = o.optDouble("uncertainty_m", 0.0),
+        )
+    }
+}
+
 data class LocationSnapshot(
     val gps: Fix? = null,
     val network: Fix? = null,
@@ -387,8 +469,194 @@ data class LocationSnapshot(
     val stepDriftM: Double? = null,
     val gpsEastM: Double? = null,
     val gpsNorthM: Double? = null,
+    val anchorErrorM: Double? = null,
+    val arBacktrackM: Double? = null,
+    val compass: CompassReading? = null,
 ) {
     companion object
+}
+
+/** A UWB range stored in one BSSID's fixed blank. Absent angles stay absent. */
+data class RangeUwb(
+    val distanceM: Double? = null,
+    val accuracyM: Double? = null,
+    val azimuthDeg: Double? = null,
+    val azimuthAccuracyDeg: Double? = null,
+    val elevationDeg: Double? = null,
+    val elevationAccuracyDeg: Double? = null,
+) {
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+        o.putValue("distance_m", distanceM)
+        o.putValue("accuracy_m", accuracyM)
+        o.putValue("azimuth_deg", azimuthDeg)
+        o.putValue("azimuth_accuracy_deg", azimuthAccuracyDeg)
+        o.putValue("elevation_deg", elevationDeg)
+        o.putValue("elevation_accuracy_deg", elevationAccuracyDeg)
+        return o
+    }
+
+    companion object {
+        fun parse(o: JSONObject): RangeUwb = RangeUwb(
+            distanceM = o.optDoubleOrNull("distance_m"),
+            accuracyM = o.optDoubleOrNull("accuracy_m"),
+            azimuthDeg = o.optDoubleOrNull("azimuth_deg"),
+            azimuthAccuracyDeg = o.optDoubleOrNull("azimuth_accuracy_deg"),
+            elevationDeg = o.optDoubleOrNull("elevation_deg"),
+            elevationAccuracyDeg = o.optDoubleOrNull("elevation_accuracy_deg"),
+        )
+    }
+}
+
+/**
+ * One item in the rest of a sample: a phone range, a module range, a BLE advert, or NAN.
+ * [name] is the hello hash, the module address, or the advertiser. A missing number is omitted.
+ */
+data class SampleRest(
+    val kind: String,
+    val name: String,
+    val distanceM: Double? = null,
+    val accuracyM: Double? = null,
+    val azimuthDeg: Double? = null,
+    val azimuthAccuracyDeg: Double? = null,
+    val elevationDeg: Double? = null,
+    val elevationAccuracyDeg: Double? = null,
+    val compassHeadingRad: Double? = null,
+    val orientQx: Double? = null,
+    val orientQy: Double? = null,
+    val orientQz: Double? = null,
+    val orientQw: Double? = null,
+    val orientFrame: String? = null,
+    val rssi: Int? = null,
+    val adv: String? = null,
+    val monoUs: Long? = null,
+    val txPower: Int? = null,
+    val placement: BlePlacement? = null,
+    val connectable: Boolean? = null,
+    val primaryPhy: Int? = null,
+    val secondaryPhy: Int? = null,
+    val advertisingSid: Int? = null,
+    val scanTxPower: Int? = null,
+    val periodicInterval: Int? = null,
+    val dataStatus: Int? = null,
+    val duringPause: Boolean? = null,
+) {
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+        o.put("kind", kind)
+        o.put("name", name)
+        o.putValue("distance_m", distanceM)
+        o.putValue("accuracy_m", accuracyM)
+        o.putValue("azimuth_deg", azimuthDeg)
+        o.putValue("azimuth_accuracy_deg", azimuthAccuracyDeg)
+        o.putValue("elevation_deg", elevationDeg)
+        o.putValue("elevation_accuracy_deg", elevationAccuracyDeg)
+        o.putValue("compass_heading_rad", compassHeadingRad)
+        o.putValue("orient_qx", orientQx)
+        o.putValue("orient_qy", orientQy)
+        o.putValue("orient_qz", orientQz)
+        o.putValue("orient_qw", orientQw)
+        o.putValue("orient_frame", orientFrame)
+        o.putValue("rssi", rssi)
+        o.putValue("adv", adv)
+        o.putValue("mono_us", monoUs)
+        o.putValue("tx_power", txPower)
+        if (placement != null) o.put("placement", placement.toJson())
+        o.putValue("is_connectable", connectable)
+        o.putValue("primary_phy", primaryPhy)
+        o.putValue("secondary_phy", secondaryPhy)
+        o.putValue("advertising_sid", advertisingSid)
+        o.putValue("scan_tx_power", scanTxPower)
+        o.putValue("periodic_advertising_interval", periodicInterval)
+        o.putValue("data_status", dataStatus)
+        if (duringPause == true) o.put("during_pause", true)
+        return o
+    }
+
+    companion object {
+        fun parse(o: JSONObject): SampleRest? {
+            val kind = o.optStringOrNull("kind") ?: return null
+            val name = o.optStringOrNull("name") ?: return null
+            return SampleRest(
+                kind = kind,
+                name = name,
+                distanceM = o.optDoubleOrNull("distance_m"),
+                accuracyM = o.optDoubleOrNull("accuracy_m"),
+                azimuthDeg = o.optDoubleOrNull("azimuth_deg"),
+                azimuthAccuracyDeg = o.optDoubleOrNull("azimuth_accuracy_deg"),
+                elevationDeg = o.optDoubleOrNull("elevation_deg"),
+                elevationAccuracyDeg = o.optDoubleOrNull("elevation_accuracy_deg"),
+                compassHeadingRad = o.optDoubleOrNull("compass_heading_rad"),
+                orientQx = o.optDoubleOrNull("orient_qx"),
+                orientQy = o.optDoubleOrNull("orient_qy"),
+                orientQz = o.optDoubleOrNull("orient_qz"),
+                orientQw = o.optDoubleOrNull("orient_qw"),
+                orientFrame = o.optStringOrNull("orient_frame"),
+                rssi = o.optIntOrNull("rssi"),
+                adv = o.optStringOrNull("adv"),
+                monoUs = o.optLongOrNull("mono_us"),
+                txPower = o.optIntOrNull("tx_power"),
+                placement = if (o.has("placement")) BlePlacement.parse(o.getJSONObject("placement")) else null,
+                connectable = o.optBoolOrNull("is_connectable"),
+                primaryPhy = o.optIntOrNull("primary_phy"),
+                secondaryPhy = o.optIntOrNull("secondary_phy"),
+                advertisingSid = o.optIntOrNull("advertising_sid"),
+                scanTxPower = o.optIntOrNull("scan_tx_power"),
+                periodicInterval = o.optIntOrNull("periodic_advertising_interval"),
+                dataStatus = o.optIntOrNull("data_status"),
+                duringPause = if (o.optBoolOrNull("during_pause") == true) true else null,
+            )
+        }
+    }
+}
+
+/** One fixed entry in a segment-start block. A null number was never filled. A stored 0 is a real zero. */
+data class SegmentEntry(
+    val kind: String? = null,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val x: Double? = null,
+    val y: Double? = null,
+    val z: Double? = null,
+    val accuracy: Double? = null,
+    val azimuth: Double? = null,
+    val azimuthAccuracy: Double? = null,
+    val elevation: Double? = null,
+    val elevationAccuracy: Double? = null,
+    val timeUs: Long? = null,
+    val arX: Double? = null,
+    val arY: Double? = null,
+    val arZ: Double? = null,
+    val arQx: Double? = null,
+    val arQy: Double? = null,
+    val arQz: Double? = null,
+    val arQw: Double? = null,
+    val arError: Double? = null,
+    val generation: Int? = null,
+    val fieldUt: Double? = null,
+    val headingSpread: Double? = null,
+    val rtcmShiftEastM: Double? = null,
+    val rtcmShiftNorthM: Double? = null,
+    val rtcmShiftUpM: Double? = null,
+    val heading: Double? = null,
+) {
+    fun hasPosition(): Boolean = when (kind) {
+        "gps" -> lat != null && lon != null
+        "direction", "bridge", null -> x != null || y != null || z != null
+        else -> x != null || y != null || z != null
+    }
+}
+
+data class ModuleReport(val address: String, val distanceM: Double) {
+    fun toJson(): JSONObject = JSONObject().put("address", address).put("distance_m", distanceM)
+
+    companion object {
+        fun parse(o: JSONObject): ModuleReport? {
+            val address = o.optStringOrNull("address") ?: return null
+            val distance = o.optDoubleOrNull("distance_m") ?: return null
+            return ModuleReport(address, distance)
+        }
+    }
 }
 
 data class RecordedLine(
@@ -418,6 +686,8 @@ data class RecordedLine(
     val rtt: RttFix? = null,
     val uwbResult: UwbSighting? = null,
     val uwbRanging: Boolean? = null,
+    val moduleRange: ModuleRange? = null,
+    val moduleNote: ModuleNote? = null,
     val mapX: Double? = null,
     val mapY: Double? = null,
     val sourceRun: String? = null,
@@ -435,7 +705,7 @@ data class RecordedLine(
     val bleError: Int? = null,
     val bleAllow: List<String>? = null,
     val unplaced: Boolean? = null,
-    val anchor: NorthAnchor? = null,
+    val northAlignment: NorthAlignment? = null,
     val placement: StretchPlacement? = null,
     val scanAgeMs: Long? = null,
     val proposedBssid: String? = null,
@@ -477,6 +747,16 @@ data class RecordedLine(
     val durationUs: Long? = null,
     val dropped: Int? = null,
     val mapId: String? = null,
+    val breadcrumb: Breadcrumb? = null,
+    val segmentId: Int? = null,
+    val uncertaintyM: Double? = null,
+    val compassHeadingRad: Double? = null,
+    val compassUncertaintyRad: Double? = null,
+    val moduleReports: List<ModuleReport>? = null,
+    val ranging: Boolean? = null,
+    val rest: List<SampleRest>? = null,
+    val blockBytes: Int? = null,
+    val segmentEntries: List<SegmentEntry>? = null,
 ) {
     /** Field values for the native writer. This does not go through [toJson]. */
     fun toWalkMap(): LinkedHashMap<String, Any?> {
@@ -502,6 +782,7 @@ data class RecordedLine(
         association?.write(o)
         if (cached == true) o.put("cached", true)
         if (resultsUpdated != null) o.put("results_updated", resultsUpdated)
+        if (type == "scan") o.putValue("error", errorText)
         if (type == "placement_error") {
             o.putValue("error_class", errorClass)
             o.putValue("error", errorText)
@@ -514,6 +795,8 @@ data class RecordedLine(
         o.putValue("bssid", rttBssid)
         rtt?.let { o.put("rtt", it.toJson()) }
         if (type == "uwb" && uwbResult != null) uwbResult.writeResult(o)
+        if (type == "uwb_range" && moduleRange != null) moduleRange.write(o)
+        if (type == "uwb_module" && moduleNote != null) moduleNote.write(o)
         if (uwbRanging != null) o.put("uwb_ranging", uwbRanging)
         o.putValue("map_x", mapX)
         o.putValue("map_y", mapY)
@@ -541,21 +824,21 @@ data class RecordedLine(
             o.putValue("reason", bleReason)
             o.putValue("error", bleError)
         }
-        if (type == "scan") {
-            o.putValue("how", how)
-            o.putValue("duration_us", durationUs)
-            o.putValue("dropped", dropped)
-            o.putValue("grade", stretchGrade)
-            o.putValue("yaw_rad", stretchYaw)
-            o.putValue("stop_n", stopN)
-            o.putValue("stop_n_eff", stopNEff)
-            o.putValue("stop_rho", stopRho)
-            o.putValue("stop_source", stopSource)
-            o.putValue("stop_span_s", stopSpanS)
+        if (type == "scan" || type == "scan_fill") {
+            if (type == "scan") {
+                o.putValue("how", how)
+                o.putValue("duration_us", durationUs)
+                o.putValue("dropped", dropped)
+                o.putValue("grade", stretchGrade)
+                o.putValue("yaw_rad", stretchYaw)
+            }
+            o.putValue("compass_heading_rad", compassHeadingRad)
+            o.putValue("compass_uncertainty_rad", compassUncertaintyRad)
+            if (ranging == true) o.put("ranging", true)
+            if (!rest.isNullOrEmpty()) {
+                o.put("rest", JSONArray().apply { rest.forEach { put(it.toJson()) } })
+            }
         }
-        if (type == "level" && levelBleRecord != null) o.put("ble_record", levelBleRecord)
-        if (type == "level" && bleAllow != null) o.put("ble_allow", jsonStrings(bleAllow))
-        if (type == "level") o.putValue("ble_reason", bleReason)
         if (type == "level") {
             if (venueNone == true) {
                 o.put("venue_none", true)
@@ -570,7 +853,7 @@ data class RecordedLine(
             o.putValue("map_id", mapId)
         }
         if (unplaced == true) o.put("unplaced", true)
-        if (type == "anchor" && anchor != null) anchor.write(o)
+        if (type == "north_align" && northAlignment != null) northAlignment.write(o)
         if (type == "placement" && placement != null) placement.write(o)
         if (type == "placement_save" && placeSave != null) placeSave.writeOnto(o)
         o.putValue("scan_age_ms", scanAgeMs)
@@ -592,12 +875,47 @@ data class RecordedLine(
             posStart.write(child)
             o.put("pos_start", child)
         }
-        if (type == "rtcm") {
+        if (type == "rtcm" || type == "gps" || type == "gnss") {
             o.putValue("received_ms", rtcmReceivedMs)
             o.putValue("age_ms", rtcmAgeMs)
             o.putValue("payload_hex", payloadHex)
             o.putValue("error", rtcmError)
             o.putValue("gga", rtcmGga)
+        }
+        if ((type == "breadcrumb" || type == "position") && breadcrumb != null) breadcrumb.write(o)
+        o.putValue("segment_id", segmentId)
+        o.putValue("uncertainty_m", uncertaintyM)
+        if (type == "segment" && segmentEntries != null) {
+            val rows = JSONArray()
+            for (entry in segmentEntries) {
+                val e = JSONObject()
+                e.putValue("x", entry.x)
+                e.putValue("y", entry.y)
+                e.putValue("z", entry.z)
+                e.putValue("accuracy", entry.accuracy)
+                e.putValue("azimuth", entry.azimuth)
+                e.putValue("heading", entry.heading)
+                e.putValue("azimuth_accuracy", entry.azimuthAccuracy)
+                e.putValue("elevation", entry.elevation)
+                e.putValue("elevation_accuracy", entry.elevationAccuracy)
+                e.putValue("time_us", entry.timeUs)
+                e.putValue("ar_x", entry.arX)
+                e.putValue("ar_y", entry.arY)
+                e.putValue("ar_z", entry.arZ)
+                e.putValue("ar_qx", entry.arQx)
+                e.putValue("ar_qy", entry.arQy)
+                e.putValue("ar_qz", entry.arQz)
+                e.putValue("ar_qw", entry.arQw)
+                e.putValue("ar_error", entry.arError)
+                e.putValue("generation", entry.generation)
+                e.putValue("field_ut", entry.fieldUt)
+                e.putValue("heading_spread", entry.headingSpread)
+                e.putValue("rtcm_shift_east_m", entry.rtcmShiftEastM)
+                e.putValue("rtcm_shift_north_m", entry.rtcmShiftNorthM)
+                e.putValue("rtcm_shift_up_m", entry.rtcmShiftUpM)
+                rows.put(e)
+            }
+            o.put("entries", rows)
         }
         return jsonToMap(o)
     }
@@ -634,7 +952,7 @@ data class RecordedLine(
                 bssids = bssids,
                 location = LocationSnapshot.parse(
                     o,
-                    type != "anchor" && type != "run" && type != "placement" && type != "placement_save",
+                    type != "north_align" && type != "run" && type != "placement" && type != "placement_save",
                 ),
                 association = if (o.has("association")) Association.parse(o.getJSONObject("association")) else null,
                 cached = if (o.optBoolOrNull("cached") == true) true else null,
@@ -647,6 +965,8 @@ data class RecordedLine(
                 rtt = if ((type == "rtt" || type == "rtt_attempt") && o.has("rtt")) RttFix.parse(o.getJSONObject("rtt")) else null,
                 uwbResult = if (type == "uwb" && o.has("address")) UwbSighting.parseResult(o) else null,
                 uwbRanging = if (type == "run") null else o.optBoolOrNull("uwb_ranging"),
+                moduleRange = if (type == "uwb_range") ModuleRange.parse(o) else null,
+                moduleNote = if (type == "uwb_module") ModuleNote.parse(o) else null,
                 mapX = o.optDoubleOrNull("map_x"),
                 mapY = o.optDoubleOrNull("map_y"),
                 sourceRun = o.optStringOrNull("source_run"),
@@ -668,7 +988,7 @@ data class RecordedLine(
                 bleError = if (type == "ble_state") o.optIntOrNull("error") else null,
                 bleAllow = if (type == "level" && o.has("ble_allow")) readStrings(o.getJSONArray("ble_allow")) else null,
                 unplaced = if (o.optBoolOrNull("unplaced") == true) true else null,
-                anchor = if (type == "anchor") NorthAnchor.parse(o) else null,
+                northAlignment = if (type == "north_align") NorthAlignment.parse(o) else null,
                 placement = if (type == "placement") StretchPlacement.parse(o) else null,
                 scanAgeMs = o.optLongOrNull("scan_age_ms"),
                 proposedBssid = o.optStringOrNull("proposed_bssid"),
@@ -688,11 +1008,11 @@ data class RecordedLine(
                     null
                 },
                 posStart = if (o.has("pos_start")) LocationSnapshot.parse(o.getJSONObject("pos_start"), true) else null,
-                rtcmReceivedMs = if (type == "rtcm") o.optLongOrNull("received_ms") else null,
-                rtcmAgeMs = if (type == "rtcm") o.optLongOrNull("age_ms") else null,
-                payloadHex = if (type == "rtcm") o.optStringOrNull("payload_hex") else null,
-                rtcmError = if (type == "rtcm") o.optStringOrNull("error") else null,
-                rtcmGga = if (type == "rtcm") o.optStringOrNull("gga") else null,
+                rtcmReceivedMs = if (type == "rtcm" || type == "gps" || type == "gnss") o.optLongOrNull("received_ms") else null,
+                rtcmAgeMs = if (type == "rtcm" || type == "gps" || type == "gnss") o.optLongOrNull("age_ms") else null,
+                payloadHex = if (type == "rtcm" || type == "gps" || type == "gnss") o.optStringOrNull("payload_hex") else null,
+                rtcmError = if (type == "rtcm" || type == "gps" || type == "gnss") o.optStringOrNull("error") else null,
+                rtcmGga = if (type == "rtcm" || type == "gps" || type == "gnss") o.optStringOrNull("gga") else null,
                 venueId = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_id") else null,
                 venueName = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optStringOrNull("venue_name") else null,
                 venueSavedMs = if (type == "level" && o.optBoolOrNull("venue_none") != true) o.optLongOrNull("venue_saved_ms") else null,
@@ -703,7 +1023,7 @@ data class RecordedLine(
                 mapId = if (type == "level" || type == "run") o.optStringOrNull("map_id") else null,
                 levelBleRecord = if (type == "level") o.optBoolOrNull("ble_record") else null,
                 errorClass = if (type == "placement_error") o.optStringOrNull("error_class") else null,
-                errorText = if (type == "placement_error") o.optStringOrNull("error") else null,
+                errorText = if (type == "placement_error" || type == "scan") o.optStringOrNull("error") else null,
                 placeSave = if (type == "placement_save") placeSettingsFromSave(o) else null,
                 stretchGrade = if (type == "scan") o.optStringOrNull("grade") else null,
                 stretchYaw = if (type == "scan") o.optDoubleOrNull("yaw_rad") else null,
@@ -715,6 +1035,63 @@ data class RecordedLine(
                 how = if (type == "scan") o.optStringOrNull("how") else null,
                 durationUs = if (type == "scan") o.optLongOrNull("duration_us") else null,
                 dropped = if (type == "scan") o.optIntOrNull("dropped") else null,
+                breadcrumb = if (type == "breadcrumb" || (type == "position" && o.has("dx_m"))) Breadcrumb.parse(o) else null,
+                segmentId = o.optIntOrNull("segment_id"),
+                uncertaintyM = o.optDoubleOrNull("uncertainty_m"),
+                compassHeadingRad = if (type == "scan" || type == "scan_fill") o.optDoubleOrNull("compass_heading_rad") else null,
+                compassUncertaintyRad = if (type == "scan" || type == "scan_fill") o.optDoubleOrNull("compass_uncertainty_rad") else null,
+                ranging = if (type == "scan" && o.optBoolOrNull("ranging") == true) true else null,
+                rest = if (type == "scan" && o.has("rest")) {
+                    val arr = o.getJSONArray("rest")
+                    (0 until arr.length()).mapNotNull { SampleRest.parse(arr.getJSONObject(it)) }
+                } else {
+                    null
+                },
+                blockBytes = if (type == "segment") o.optIntOrNull("block_bytes") else null,
+                segmentEntries = if (type == "segment" && o.has("entries")) {
+                    val arr = o.getJSONArray("entries")
+                    (0 until arr.length()).map { row ->
+                        val e = arr.getJSONObject(row)
+                        SegmentEntry(
+                            kind = e.optStringOrNull("kind"),
+                            lat = e.optDoubleOrNull("lat"),
+                            lon = e.optDoubleOrNull("lon"),
+                            x = e.optDoubleOrNull("x"),
+                            y = e.optDoubleOrNull("y"),
+                            z = e.optDoubleOrNull("z") ?: e.optDoubleOrNull("alt"),
+                            accuracy = e.optDoubleOrNull("accuracy") ?: e.optDoubleOrNull("err_horizontal"),
+                            azimuth = e.optDoubleOrNull("azimuth"),
+                            heading = e.optDoubleOrNull("heading"),
+                            azimuthAccuracy = e.optDoubleOrNull("azimuth_accuracy") ?: e.optDoubleOrNull("err"),
+                            generation = e.optIntOrNull("generation")
+                                ?: if (e.optString("kind") == "direction" && e.has("azimuth")) o.optIntOrNull("segment_id") else null,
+                            elevation = e.optDoubleOrNull("elevation"),
+                            elevationAccuracy = e.optDoubleOrNull("elevation_accuracy"),
+                            timeUs = e.optLongOrNull("time_us"),
+                            arX = e.optDoubleOrNull("ar_x"),
+                            arY = e.optDoubleOrNull("ar_y"),
+                            arZ = e.optDoubleOrNull("ar_z"),
+                            arQx = e.optDoubleOrNull("ar_qx"),
+                            arQy = e.optDoubleOrNull("ar_qy"),
+                            arQz = e.optDoubleOrNull("ar_qz"),
+                            arQw = e.optDoubleOrNull("ar_qw"),
+                            arError = e.optDoubleOrNull("ar_error"),
+                            fieldUt = e.optDoubleOrNull("field_ut"),
+                            headingSpread = e.optDoubleOrNull("heading_spread"),
+                            rtcmShiftEastM = e.optDoubleOrNull("rtcm_shift_east_m") ?: e.optDoubleOrNull("shift_east"),
+                            rtcmShiftNorthM = e.optDoubleOrNull("rtcm_shift_north_m") ?: e.optDoubleOrNull("shift_north"),
+                            rtcmShiftUpM = e.optDoubleOrNull("rtcm_shift_up_m") ?: e.optDoubleOrNull("shift_up"),
+                        )
+                    }
+                } else {
+                    null
+                },
+                moduleReports = if ((type == "scan" || type == "scan_fill") && o.has("module_report")) {
+                    val arr = o.getJSONArray("module_report")
+                    (0 until arr.length()).mapNotNull { ModuleReport.parse(arr.getJSONObject(it)) }
+                } else {
+                    null
+                },
             )
         }
     }
@@ -986,6 +1363,7 @@ private fun BssidObs.toJson(): JSONObject {
     }
     o.putValue("mld", mld)
     rtt?.let { o.put("rtt", it.toJson()) }
+    rangeUwb?.let { o.put("range_uwb", it.toJson()) }
     if (!vendor.isNullOrEmpty()) {
         o.put("vendor", JSONArray().apply {
             vendor.forEach { put(JSONObject().put("id", it.id).put("hex", it.hex)) }
@@ -1051,6 +1429,7 @@ private fun BssidObs.Companion.parse(o: JSONObject): BssidObs {
         mbssid = mbssid,
         mld = o.optStringOrNull("mld"),
         rtt = if (o.has("rtt")) RttFix.parse(o.getJSONObject("rtt")) else null,
+        rangeUwb = if (o.has("range_uwb")) RangeUwb.parse(o.getJSONObject("range_uwb")) else null,
         vendor = if (o.has("vendor")) {
             val arr = o.getJSONArray("vendor")
             (0 until arr.length()).map {
@@ -1157,6 +1536,9 @@ private fun Fix.toJson(): JSONObject {
     if (mock != null) o.put("mock", mock)
     o.putValue("source", source)
     o.putValue("elapsed_realtime_ms", elapsedRealtimeMs)
+    o.putValue("rtcm_shift_east_m", rtcmShiftEastM)
+    o.putValue("rtcm_shift_north_m", rtcmShiftNorthM)
+    o.putValue("rtcm_shift_up_m", rtcmShiftUpM)
     return o
 }
 
@@ -1174,6 +1556,9 @@ private fun Fix.Companion.parse(o: JSONObject) = Fix(
     mock = o.optBoolOrNull("mock"),
     source = o.optStringOrNull("source"),
     elapsedRealtimeMs = o.optLongOrNull("elapsed_realtime_ms"),
+    rtcmShiftEastM = o.optDoubleOrNull("rtcm_shift_east_m"),
+    rtcmShiftNorthM = o.optDoubleOrNull("rtcm_shift_north_m"),
+    rtcmShiftUpM = o.optDoubleOrNull("rtcm_shift_up_m"),
 )
 
 private fun GnssFix.toJson(): JSONObject {
@@ -1267,7 +1652,7 @@ private fun ArFix.Companion.parse(o: JSONObject): ArFix {
     )
 }
 
-private fun NorthAnchor.write(o: JSONObject) {
+private fun NorthAlignment.write(o: JSONObject) {
     o.put("generation", generation)
     o.putValue("heading", heading)
     o.put("heading_frame", headingFrame)
@@ -1390,7 +1775,7 @@ private fun StretchPlacement.Companion.parse(o: JSONObject): StretchPlacement {
     )
 }
 
-private fun NorthAnchor.Companion.parse(o: JSONObject) = NorthAnchor(
+private fun NorthAlignment.Companion.parse(o: JSONObject) = NorthAlignment(
     generation = o.getInt("generation"),
     heading = o.optDoubleOrNull("heading"),
     headingFrame = o.optString("heading_frame", "magnetic"),
@@ -1556,28 +1941,17 @@ private fun UwbSighting.Companion.parseResult(o: JSONObject) = UwbSighting(
     orientFrame = o.optStringOrNull("orient_frame"),
 )
 
-private fun NanSighting.toJson(): JSONObject {
-    val o = JSONObject()
-    o.put("address", address)
-    o.putValue("distance_m", distanceM)
-    o.putValue("rssi", rssi)
-    return o
-}
-
 private fun LocationSnapshot.write(o: JSONObject) {
     if (gpsUpdating == false) o.put("gps_updating", false)
     if (arcoreUpdating == false) o.put("arcore_updating", false)
     if (stepsUpdating == false) o.put("steps_updating", false)
     gps?.let { o.put("gps", it.toJson()) }
-    network?.let { o.put("network", it.toJson()) }
-    fused?.let { o.put("fused", it.toJson()) }
     gnss?.let { o.put("gnss", it.toJson()) }
     arcore?.let { o.put("arcore", it.toJson()) }
     steps?.let { o.put("steps", it.toJson()) }
     o.putValue("baro", baroHpa)
     if (uwb != null) o.put("uwb", JSONArray().apply { uwb.forEach { put(it.toJson()) } })
     if (ble != null) o.put("ble", JSONArray().apply { ble.forEach { put(it.toJson()) } })
-    if (nan != null) o.put("nan", JSONArray().apply { nan.forEach { put(it.toJson()) } })
     o.putValue("heading", heading)
     o.putValue("heading_frame", headingFrame ?: if (heading != null) "magnetic" else null)
     o.putValue("heading_accuracy_rad", headingAccuracyRad)
@@ -1593,6 +1967,9 @@ private fun LocationSnapshot.write(o: JSONObject) {
     o.putValue("step_drift_m", stepDriftM)
     o.putValue("gps_east_m", gpsEastM)
     o.putValue("gps_north_m", gpsNorthM)
+    o.putValue("anchor_error_m", anchorErrorM)
+    o.putValue("ar_backtrack_m", arBacktrackM)
+    compass?.write(o)
 }
 
 private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true): LocationSnapshot? {
@@ -1625,27 +2002,15 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
     } else {
         null
     }
-    val nan = if (o.opt("nan") is JSONArray) {
-        val arr = o.getJSONArray("nan")
-        (0 until arr.length()).map {
-            val n = arr.getJSONObject(it)
-            NanSighting(n.getString("address"), n.optDoubleOrNull("distance_m"), n.optIntOrNull("rssi"))
-        }
-    } else {
-        null
-    }
     val headingFrame = if (pose) o.optStringOrNull("heading_frame") else null
     val snap = LocationSnapshot(
         gps = if (o.opt("gps") is JSONObject) Fix.parse(o.getJSONObject("gps")) else null,
-        network = if (o.opt("network") is JSONObject) Fix.parse(o.getJSONObject("network")) else null,
-        fused = if (o.opt("fused") is JSONObject) Fix.parse(o.getJSONObject("fused")) else null,
         gnss = gnss,
         arcore = if (o.opt("arcore") is JSONObject) ArFix.parse(o.getJSONObject("arcore")) else null,
         steps = if (o.opt("steps") is JSONObject) StepSample.parse(o.getJSONObject("steps")) else null,
         baroHpa = o.optDoubleOrNull("baro"),
         uwb = uwb,
         ble = ble,
-        nan = nan,
         gpsUpdating = o.optBoolOrNull("gps_updating"),
         arcoreUpdating = o.optBoolOrNull("arcore_updating"),
         stepsUpdating = o.optBoolOrNull("steps_updating"),
@@ -1664,13 +2029,17 @@ private fun LocationSnapshot.Companion.parse(o: JSONObject, pose: Boolean = true
         stepDriftM = if (pose) o.optDoubleOrNull("step_drift_m") else null,
         gpsEastM = if (pose) o.optDoubleOrNull("gps_east_m") else null,
         gpsNorthM = if (pose) o.optDoubleOrNull("gps_north_m") else null,
+        anchorErrorM = if (pose) o.optDoubleOrNull("anchor_error_m") else null,
+        arBacktrackM = if (pose) o.optDoubleOrNull("ar_backtrack_m") else null,
+        compass = if (pose) CompassReading.parse(o) else null,
     )
-    val empty = snap.gps == null && snap.network == null && snap.fused == null && snap.gnss == null &&
+    val empty = snap.gps == null && snap.gnss == null &&
         snap.arcore == null && snap.steps == null && snap.baroHpa == null && snap.uwb == null &&
-        snap.ble == null && snap.nan == null && snap.gpsUpdating == null &&
+        snap.ble == null && snap.gpsUpdating == null &&
         snap.arcoreUpdating == null && snap.stepsUpdating == null &&
         snap.heading == null && snap.headingFrame == null && snap.goodSource == null &&
         snap.stepDriftM == null && snap.gpsEastM == null && snap.gpsNorthM == null &&
+        snap.anchorErrorM == null && snap.arBacktrackM == null && snap.compass == null &&
         snap.declinationDeg == null && snap.declinationLat == null && snap.declinationLon == null &&
         snap.declinationAltM == null && snap.declinationTimeMs == null &&
         snap.declinationSource == null && snap.declinationAccuracyM == null && !snap.declinationUnknown

@@ -72,7 +72,7 @@ internal class PlaceBook {
     fun placementIndex(): PlacementIndex {
         val yaw = HashMap<StretchRef, Double>(compass.size)
         for ((key, magnetic) in compass) {
-            yaw[key] = magneticYawPlusDeclination(magnetic, finiteDeclinationDeg(lines, key.run, key.level))
+            yaw[key] = magnetic
         }
         return PlacementIndex(HashMap(drawn), yaw, opening)
     }
@@ -279,15 +279,20 @@ internal class PlaceBook {
 
     private fun fitYaw(key: StretchRef): Double {
         if (key.frame == "steps" || key.frame == "gps") return 0.0
-        val magnetic = compass[key] ?: return 0.0
-        return magneticYawPlusDeclination(magnetic, finiteDeclinationDeg(lines, key.run, key.level))
+        return compass[key] ?: 0.0
     }
 
-    /** Minus the stored magnetic offset. A finite declination is added in [fitYaw], not here. */
+    /** The compass offset for this generation. The stored heading is already the magnetic minus yaw difference. */
+    fun noteHeading(run: String, level: String, generation: Int, heading: Double) {
+        if (!heading.isFinite()) return
+        compass[StretchRef(run, level, "ar:$generation")] = heading
+    }
+
+    /** The stored north-alignment offset. */
     private fun noteCompass(line: RecordedLine) {
-        val anchor = line.anchor ?: return
+        val anchor = line.northAlignment ?: return
         val heading = anchor.heading ?: return
-        compass[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = -heading
+        compass[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = heading
     }
 
     private fun placeKey(line: RecordedLine): StretchRef? {

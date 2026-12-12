@@ -867,6 +867,7 @@ class RecordingActivity : Activity() {
             uwbElevation = uwbAngles?.second,
         )
         val started = try {
+            app.recorder.nameFormat = WalkSettings.walkNameFormat(this)
             app.recorder.start(
                 id,
                 caps,
@@ -875,7 +876,6 @@ class RecordingActivity : Activity() {
                 choice.second,
                 WalkSettings.fsyncOn(this),
                 WalkSettings.recordAttempts(this),
-                WalkSettings.walkNameFormat(this),
             )
         } catch (_: IllegalStateException) {
             notice = S("A run is already open.")

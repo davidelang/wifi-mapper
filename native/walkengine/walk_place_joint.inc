@@ -97,9 +97,9 @@ static vector<Reject> keep_residual(const vector<Reject> &base, const vector<Rej
     return out;
 }
 
-static vector<WPoint> gps_points(const Ref &key, const vector<Line> &members, const Settings &settings, const Venue &venue) {
+static vector<WPoint> gps_points(const Ref &key, const vector<Line> &members, const vector<Line> &lines, const Settings &settings, const Venue &venue) {
     vector<WPoint> out;
-    for (const FixObs &fix : collapse_times(gps_observations(members, settings, venue, &key.frame))) {
+    for (const FixObs &fix : collapse_times(gps_observations(members, settings, venue, &key.frame, lines))) {
         WPoint point;
         point.seq = fix.seq;
         point.lx = fix.lx;
@@ -167,7 +167,7 @@ static Refit refit_stretch(const Ref &key, const Groups &groups, const vector<Li
     bool omit_gps = venue.gps.empty() && !survey_accepted.empty();
     vector<WPoint> gps;
     if (!omit_gps) {
-        for (const WPoint &point : gps_points(key, members, settings, venue)) {
+        for (const WPoint &point : gps_points(key, members, lines, settings, venue)) {
             if (!held.count(point.seq)) gps.push_back(drifted_point(point, rate));
         }
     }
@@ -306,7 +306,8 @@ static std::optional<Placed> uwb_local(const Line &line, const vector<Line> &lin
 
 static std::optional<string> usable_rtt_bssid(const Line &line, const Settings &settings) {
     if (line.type != "rtt" || !line.rtt.ok) return std::nullopt;
-    if (!ieq(line.rtt.status, "success")) return std::nullopt;
+    /* "1" is a reloaded range blank that stored a distance, including zero. */
+    if (!ieq(line.rtt.status, "success") && line.rtt.status != "1") return std::nullopt;
     if (!line.rtt.dist.ok || !line.rtt.stddev.ok || !line.rtt.successes) return std::nullopt;
     double distance = line.rtt.dist.v;
     double stddev = line.rtt.stddev.v;
@@ -1064,8 +1065,7 @@ static std::optional<Ref> direct_stretch(const Line &line, const vector<Line> &l
     auto placed = place_sample(line);
     if (!placed && line.type == "uwb") placed = trail_at(lines, line.level, line.mono);
     if (placed) return Ref{source_run(line), line.level, placed->key};
-    if (!line.anchor.ok) return std::nullopt;
-    return Ref{source_run(line), line.level, "ar:" + std::to_string(line.anchor.generation)};
+    return std::nullopt;
 }
 
 static std::pair<std::set<string>, std::set<string>> range_ids(const Ref &key, const vector<Line> &lines, const Settings &settings) {
@@ -1251,6 +1251,9 @@ static std::map<Ref, bool> touched_closure(const vector<Line> &lines, const Grou
     for (const Line &line : fresh) {
         auto direct = direct_stretch(line, lines);
         if (direct) dirty[*direct] = true;
+        if (!detached_gps_fix(line)) continue;
+        string anchored = detached_anchor_frame(line, lines);
+        if (anchored != "gps") dirty[Ref{source_run(line), line.level, anchored}] = true;
     }
     bool grew = true;
     while (grew) {

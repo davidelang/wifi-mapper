@@ -735,6 +735,72 @@ internal fun usableAnchors(entries: Iterable<VenueEntry>, ownHex: String? = null
 
 private val UWB_SSID = Regex("""(?i)^uwb([0-9a-f]{4})$""")
 
+/**
+ * Put one module range on every heard section of that module.
+ * A module the scan did not hear stays in the rest of the sample, named by its address. Angles stay absent.
+ */
+internal fun applyModuleRanges(bssids: MutableList<BssidObs>, reports: List<ModuleReport>, heardUs: Long): List<SampleRest> {
+    val rest = ArrayList<SampleRest>()
+    for (report in reports) {
+        val hex = report.address.removePrefix("ebyte:").uppercase()
+        val members = HashSet<String>()
+        if (hex.length == 4) {
+            for (obs in bssids) {
+                if (moduleSsidHex(obs.ssid) != hex) continue
+                members += obs.bssid.lowercase()
+                obs.mbssid?.forEach { members += it.bssid.lowercase() }
+            }
+        }
+        if (members.isEmpty()) {
+            rest += SampleRest(kind = "module", name = report.address, distanceM = report.distanceM, monoUs = heardUs)
+            continue
+        }
+        val uwb = RangeUwb(distanceM = report.distanceM)
+        for (i in bssids.indices) {
+            if (bssids[i].bssid.lowercase() in members) bssids[i] = bssids[i].copy(rangeUwb = uwb)
+        }
+    }
+    return rest
+}
+
+/**
+ * A phone range whose venue `uwb` is this hello hash and whose BSSID was heard.
+ * Angles are stored when the sighting has them. Accuracy stays absent.
+ * A phone that matches no heard BSSID returns false so the caller can keep a rest entry.
+ */
+internal fun placePhoneRange(bssids: MutableList<BssidObs>, sighting: UwbSighting, venue: VenueMap): Boolean {
+    val hello = sighting.address.trim()
+    val distance = sighting.distanceM
+    if (hello.isEmpty() || hello.startsWith("ebyte:") || distance == null) return false
+    val macs = HashSet<String>()
+    for (entry in venue.entries) {
+        if (entry.kind == "planned") continue
+        val uwb = entry.uwb.trim()
+        if (uwb.isEmpty() || uwb.startsWith("ebyte:")) continue
+        if (!uwb.equals(hello, ignoreCase = true)) continue
+        val bssid = realMac(entry.bssid)
+        if (bssid != null) macs += bssid
+        for (member in entry.members) {
+            val mac = realMac(member) ?: continue
+            macs += mac
+        }
+    }
+    if (macs.isEmpty()) return false
+    val range = RangeUwb(
+        distanceM = distance,
+        azimuthDeg = sighting.azimuthDeg,
+        elevationDeg = sighting.elevationDeg,
+    )
+    var hit = false
+    for (i in bssids.indices) {
+        val mac = realMac(bssids[i].bssid) ?: continue
+        if (mac !in macs) continue
+        bssids[i] = bssids[i].copy(rangeUwb = range)
+        hit = true
+    }
+    return hit
+}
+
 /** Four hex digits after `uwb`. Anything else is not a heard module address. */
 internal fun moduleSsidHex(ssid: String?): String? {
     val text = unquotedSsid(ssid) ?: return null

@@ -9,7 +9,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-private val TRACK_TYPES = setOf("position", "gps", "gnss")
+private val TRACK_TYPES = setOf(
+    "position", "steps", "heading", "baro", "gnss", "uwb", "uwb_range", "uwb_module", "stop",
+)
 
 /** Official `.wm` plus the sibling track. Pending frames stay off disk until [sync]. */
 class WalkSession(
@@ -26,6 +28,8 @@ class WalkSession(
     private val track: WalkWriter = WalkWriter(trackFile, trackHeader, openTrack)
 
     var fsyncOn: Boolean = true
+    private var t0Utc: Long? = null
+    private var t0Mono: Long? = null
 
     fun pendingCount(): Int = official.pendingCount() + track.pendingCount()
 
@@ -48,16 +52,24 @@ class WalkSession(
     }
 
     /** Official records only. The debug track is not merged. */
-    fun readOfficial(): List<RecordedLine> = framesToLines(official.readMaps())
+    fun readOfficial(): List<RecordedLine> = framesToLines(official.readMaps(), null)
 
     /** Raw fixes. Empty when the track was not recorded. */
     fun readTrackOnly(): List<RecordedLine> {
         if (track.pendingCount() == 0 && !trackFile.isFile) return emptyList()
-        return framesToLines(track.readMaps())
+        return framesToLines(track.readMaps(), t0Utc)
     }
 
     /** Poses of scans written so far. The caller drops the list. */
     fun livePoses(): ByteArray? = official.livePoses()
+
+    fun reserveSlot(kind: Int, link: Int, cap: Int) = official.reserveSlot(kind, link, cap)
+
+    fun fillSlot(kind: Int, link: Int, score: Int, values: Map<String, Any?>) = official.fillSlot(kind, link, score, values)
+
+    fun reserveSegment(segmentId: Int) = official.reserveSegment(segmentId)
+
+    fun updateSegment(segmentId: Int, entry: Int, packed: DoubleArray) = official.updateSegment(segmentId, entry, packed)
 
     /** Assembled records, including bytes not yet synced. A new list each call. */
     fun readRecords(): List<RecordedLine> {
@@ -69,23 +81,36 @@ class WalkSession(
     }
 
     private fun write(type: String, values: Map<String, Any?>) {
-        if (type in TRACK_TYPES) {
-            val fitted = fitFields(trackHeader.byName.getValue(type).fields, values)
-            track.append(type, fitted)
-        } else {
-            val rec = officialHeader.byName[type] ?: return
-            official.append(type, fitFields(rec.fields, values))
+        if (type == "run") {
+            val utc = (values["utc_ms"] as? Number)?.toLong()
+            val mono = (values["mono_us"] as? Number)?.toLong()
+            if (utc != null) t0Utc = utc
+            if (mono != null) t0Mono = mono
         }
+        val shaped = FileShape.shape(type, values, t0Utc, t0Mono)
+        if (type in TRACK_TYPES) {
+            val rec = trackHeader.byName[type] ?: return
+            track.append(type, fitFields(rec.fields, shaped))
+            return
+        }
+        val officialRec = officialHeader.byName[type]
+        if (officialRec != null) {
+            official.append(type, fitFields(officialRec.fields, shaped))
+            return
+        }
+        val trackRec = trackHeader.byName[type] ?: return
+        track.append(type, fitFields(trackRec.fields, shaped))
     }
 }
 
 fun readWalk(official: File, track: File?): List<RecordedLine> {
     val rows = ArrayList<RecordedLine>()
     if (official.isFile && WalkFile.isWalk(official.readBytes())) {
-        rows.addAll(framesToLines(WalkFile.open(official).frames()))
+        rows.addAll(framesToLines(WalkFile.open(official).frames(), null))
     }
+    val t0 = rows.firstOrNull { it.type == "run" }?.clocks?.utcMs
     if (track != null && track.isFile && WalkFile.isWalk(track.readBytes())) {
-        rows.addAll(framesToLines(WalkFile.open(track).frames()))
+        rows.addAll(framesToLines(WalkFile.open(track).frames(), t0))
     }
     rows.sortWith(compareBy({ it.clocks.monoUs }, { it.seq }))
     return rows
@@ -93,8 +118,9 @@ fun readWalk(official: File, track: File?): List<RecordedLine> {
 
 fun readWalkBytes(official: ByteArray?, track: ByteArray?): List<RecordedLine> {
     val rows = ArrayList<RecordedLine>()
-    if (official != null && WalkFile.isWalk(official)) rows.addAll(framesToLines(WalkFile.open(official).frames()))
-    if (track != null && WalkFile.isWalk(track)) rows.addAll(framesToLines(WalkFile.open(track).frames()))
+    if (official != null && WalkFile.isWalk(official)) rows.addAll(framesToLines(WalkFile.open(official).frames(), null))
+    val t0 = rows.firstOrNull { it.type == "run" }?.clocks?.utcMs
+    if (track != null && WalkFile.isWalk(track)) rows.addAll(framesToLines(WalkFile.open(track).frames(), t0))
     rows.sortWith(compareBy({ it.clocks.monoUs }, { it.seq }))
     return rows
 }
@@ -182,7 +208,7 @@ private fun locationFromPose(row: MappedPose): LocationSnapshot? {
 }
 
 internal fun linesFromIndex(bytes: ByteArray): List<RecordedLine> {
-    return framesToLines(com.davidlang.walkformat.Bags.unpackRecords(bytes))
+    return framesToLines(com.davidlang.walkformat.Bags.unpackRecords(bytes), null)
 }
 
 internal class MappedPose(
@@ -262,11 +288,17 @@ internal fun heardFromPoses(rows: List<MappedPose>, hiddenSsids: Set<String>, hi
 
 internal var decodeFailures: Int = 0
 
-private fun framesToLines(rows: List<com.davidlang.walkformat.RawFrame>): List<RecordedLine> {
-    val out = ArrayList<RecordedLine>(rows.size)
-    for (row in rows) {
+private fun framesToLines(rows: List<com.davidlang.walkformat.RawFrame>, seedT0: Long?): List<RecordedLine> {
+    val maps = rows.map { row ->
+        val copy = LinkedHashMap(row.map)
+        if (copy["type"] == null) copy["type"] = row.type
+        copy
+    }
+    FileShape.inflate(maps, seedT0)
+    val out = ArrayList<RecordedLine>(maps.size)
+    for (map in maps) {
         try {
-            out += RecordedLine.parse(mapToJson(row.map))
+            out += RecordedLine.parse(mapToJson(map))
         } catch (_: Exception) {
             decodeFailures += 1
         }

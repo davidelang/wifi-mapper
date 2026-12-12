@@ -19,6 +19,12 @@ object Engine {
     @JvmStatic external fun open(path: String, header: String, reserve: Long): Long
     @JvmStatic external fun openFd(fd: Int, key: String, header: String, reserve: Long): Long
     @JvmStatic external fun append(handle: Long, typeCode: Int, bag: java.nio.ByteBuffer, len: Int): Int
+    @JvmStatic external fun reserveSlot(handle: Long, kind: Int, link: Int, cap: Int): Int
+    @JvmStatic external fun fillSlot(handle: Long, kind: Int, link: Int, bag: java.nio.ByteBuffer, len: Int, score: Int): Int
+    @JvmStatic external fun reserveSegment(handle: Long, segmentId: Int): Int
+    @JvmStatic external fun updateSegment(handle: Long, segmentId: Int, entry: Int, packed: DoubleArray): Int
+    @JvmStatic external fun rangeBlankBytes(): Int
+    @JvmStatic external fun segmentBytes(): Int
     @JvmStatic external fun note(handle: Long, type: String, bag: java.nio.ByteBuffer, len: Int)
     @JvmStatic external fun records(handle: Long): ByteArray?
     @JvmStatic external fun pending(handle: Long): Int
@@ -54,6 +60,8 @@ object Engine {
     ): Int
 
     @JvmStatic external fun offerAnchorPose(packed: DoubleArray)
+
+    @JvmStatic external fun anchorOfferCount(): Int
     @JvmStatic external fun refilterOpen(count: Int): Long
     @JvmStatic external fun refilterStep(handle: Long, budgetMs: Int, out: IntArray): Int
     @JvmStatic external fun refilterClose(handle: Long)
@@ -81,6 +89,7 @@ object Engine {
     @JvmStatic external fun solve(bag: ByteArray): ByteArray?
     @JvmStatic external fun solveFile(wmPath: String, trackPath: String?, extra: ByteArray): ByteArray?
     @JvmStatic external fun solveLive(wmPath: String, extra: ByteArray): ByteArray?
+    @JvmStatic external fun solveLiveFd(fd: Int, wmPath: String, extra: ByteArray): ByteArray?
     @JvmStatic external fun dupFd(fd: Int): Int
     @JvmStatic external fun openRead(path: String): Int
     @JvmStatic external fun closeFd(fd: Int)

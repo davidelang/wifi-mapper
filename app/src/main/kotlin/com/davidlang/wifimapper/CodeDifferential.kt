@@ -449,6 +449,20 @@ internal fun solveCodeDifferential(
     if (com.davidlang.walkformat.Engine.solveDiff(rtcm, packed, n, ageMs.toDouble(), out) != com.davidlang.walkformat.Engine.OK) {
         return null
     }
+    val shiftEast: Double?
+    val shiftNorth: Double?
+    val shiftUp: Double?
+    if (seed != null) {
+        val (east, north) = localMeters(out[0], out[1], seed.lat, seed.lon)
+        shiftEast = east
+        shiftNorth = north
+        val seedAlt = seed.altitudeM
+        shiftUp = if (seedAlt != null && seedAlt.isFinite() && out[2].isFinite()) out[2] - seedAlt else null
+    } else {
+        shiftEast = null
+        shiftNorth = null
+        shiftUp = null
+    }
     return Fix(
         lat = out[0],
         lon = out[1],
@@ -457,6 +471,9 @@ internal fun solveCodeDifferential(
         timeMs = approx?.timeMs,
         verticalAccuracyM = out[4],
         source = "differential",
+        rtcmShiftEastM = shiftEast,
+        rtcmShiftNorthM = shiftNorth,
+        rtcmShiftUpM = shiftUp,
     )
 }
 

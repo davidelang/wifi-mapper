@@ -60,6 +60,7 @@ class WifiMapperApp : Application() {
                     onState = { ranging -> hub?.onUwbRanging(ranging) },
                     onResult = { sighting -> hub?.onUwbSighting(sighting) },
                     onProbeDone = { address -> hub?.onUwbProbeDone(address) },
+                    onPeerGone = { hello -> recorder.dropAnchorPhone(hello) },
                 ).also {
                     uwbRanger = it
                     it.start()

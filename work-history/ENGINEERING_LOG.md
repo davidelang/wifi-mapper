@@ -1134,3 +1134,7 @@
 ## 2026-12-11 - Granted folder
 
 - Walks and venue files live in one folder granted on this phone. Continue opens that file, and a missing file is reported as missing. The records inside the file are unchanged.
+
+## 2026-12-11 - Walk records
+
+- A walk stores one sample, one GPS fix, and one pose, in the final rules. A missing accuracy stays unknown on the fix. A module or phone range is stored with the scan that heard it.

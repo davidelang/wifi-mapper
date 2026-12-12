@@ -379,6 +379,47 @@ static uint32_t ru32b(const uint8_t *p) {
 }
 static int ru16b(const uint8_t *p) { return p[0] | (p[1] << 8); }
 
+static void apply_scan_fill(Line &scan, const Line &fill) {
+    if (fill.has_loc) {
+        scan.has_loc = true;
+        scan.gps = fill.gps;
+        scan.ar = fill.ar;
+        scan.steps = fill.steps;
+        scan.uwb = fill.uwb;
+        scan.heading = fill.heading;
+        scan.step_drift = fill.step_drift;
+        scan.east = fill.east;
+        scan.north = fill.north;
+        scan.good_source = fill.good_source;
+        if (!fill.good_source.empty()) scan.unplaced = false;
+    }
+    if (fill.compass_heading.ok) scan.compass_heading = fill.compass_heading;
+    if (fill.compass_uncertainty.ok) scan.compass_uncertainty = fill.compass_uncertainty;
+    for (const Obs &extra : fill.bssids) {
+        if (!extra.rtt.ok) continue;
+        for (Obs &obs : scan.bssids) {
+            if (obs.bssid == extra.bssid) obs.rtt = extra.rtt;
+        }
+    }
+}
+
+static vector<Line> merge_scan_fills(vector<Line> raw) {
+    std::map<int, Line> fills;
+    for (const Line &line : raw) {
+        if (line.type == "scan_fill") fills[line.seq] = line;
+    }
+    if (fills.empty()) return raw;
+    vector<Line> out;
+    out.reserve(raw.size());
+    for (Line line : raw) {
+        if (line.type == "scan_fill") continue;
+        auto it = fills.find(line.seq);
+        if (line.type == "scan" && it != fills.end()) apply_scan_fill(line, it->second);
+        out.push_back(line);
+    }
+    return out;
+}
+
 static vector<Line> lines_from_records(const uint8_t *p, int n) {
     vector<Line> out;
     if (p == NULL || n < 4) return out;
@@ -400,29 +441,53 @@ static vector<Line> lines_from_records(const uint8_t *p, int n) {
         val_free(val);
         off += (int)bag_len;
     }
-    return out;
+    return merge_scan_fills(out);
 }
 
-static vector<Line> lines_for_path(const string &path) {
-    bool cached = false;
-    vector<Line> copy;
+static int lines_from_reader(WalkRead *reader, vector<Line> *out) {
+    uint8_t *bytes = NULL;
+    int n = 0;
+    int rc;
+    if (reader == NULL || out == NULL) {
+        walk_read_close(reader);
+        return WALK_IO;
+    }
+    rc = walk_read_bags(reader, &bytes, &n);
+    walk_read_close(reader);
+    if (rc != WALK_OK) return rc;
+    *out = lines_from_records(bytes, n);
+    std::free(bytes);
+    return WALK_OK;
+}
+
+/* The caller's descriptor stays open. A failed read is not an empty walk. */
+static int lines_from_fd(int fd, vector<Line> *out) {
+    int owned;
+    WalkRead *reader = NULL;
+    if (fd < 0 || out == NULL) return WALK_IO;
+    owned = dup(fd);
+    if (owned < 0) return WALK_IO;
+    if (walk_read_open_fd(&reader, owned) != WALK_OK) return WALK_IO;
+    return lines_from_reader(reader, out);
+}
+
+static int lines_from_path_open(const string &path, vector<Line> *out) {
+    WalkRead *reader = NULL;
+    if (out == NULL || path.empty()) return WALK_IO;
     {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_open.count(path)) {
-            cached = true;
-            copy = g_lines[path];
+            *out = g_lines[path];
+            return WALK_OK;
         }
     }
-    if (cached) return copy;
-    WalkRead *reader = NULL;
-    if (walk_read_open(&reader, path.c_str()) != WALK_OK) return {};
-    uint8_t *bytes = NULL;
-    int n = 0;
-    int rc = walk_read_bags(reader, &bytes, &n);
-    walk_read_close(reader);
-    if (rc != WALK_OK) return {};
-    vector<Line> lines = lines_from_records(bytes, n);
-    std::free(bytes);
+    if (walk_read_open(&reader, path.c_str()) != WALK_OK) return WALK_IO;
+    return lines_from_reader(reader, out);
+}
+
+static vector<Line> lines_for_path(const string &path) {
+    vector<Line> lines;
+    if (lines_from_path_open(path, &lines) != WALK_OK) return {};
     return lines;
 }
 
@@ -432,6 +497,8 @@ static vector<Line> prepare_lines(vector<Line> lines, const vector<Line> *raw) {
 }
 
 static int solve_prepared(const vector<Line> &lines, const std::map<string, Venue> &venues, const Settings &settings, const Val *root, uint8_t **out, int *out_len) {
+    AnchorBatch batch(lines);
+    (void)batch;
     bool ok = false;
     string mode = gets(root, "mode", &ok);
     if (mode == "touched") {
@@ -455,6 +522,60 @@ static int solve_prepared(const vector<Line> &lines, const std::map<string, Venu
     }
     val_put(bag, "solved", rows);
     return bag_out(bag, out, out_len);
+}
+
+static std::unordered_map<string, std::map<int, Line>> g_scan_fills;
+
+/* Latest scan_fill for one seq. Applied on the next live solve, under g_mu. */
+extern "C" void walk_place_apply_fill(void *walk, const uint8_t *bag, int bag_len) {
+    if (walk == NULL || bag == NULL || bag_len < 0) return;
+    Val *val = NULL;
+    int used = 0;
+    if (bag_parse(bag, bag_len, &val, &used) != 0 || val == NULL) return;
+    Line line = line_from_val(val, "scan_fill");
+    val_free(val);
+    std::lock_guard<std::mutex> lock(g_mu);
+    auto it = g_walk_path.find(walk);
+    if (it == g_walk_path.end()) return;
+    g_scan_fills[it->second][line.seq] = std::move(line);
+}
+
+/* Copy queued fills onto the scan in g_lines, and onto a side row already consumed. Caller holds g_mu. */
+static vector<Line> apply_pending_scan_fills(const string &path) {
+    vector<Line> revived;
+    auto pending = g_scan_fills.find(path);
+    if (pending == g_scan_fills.end()) return revived;
+    auto lines_it = g_lines.find(path);
+    if (lines_it == g_lines.end()) return revived;
+    size_t consumed = 0;
+    auto mark = g_live_at.find(path);
+    if (mark != g_live_at.end()) consumed = mark->second;
+    if (consumed > lines_it->second.size()) consumed = lines_it->second.size();
+    LiveKeep *live = nullptr;
+    auto kept = g_keep.find(path);
+    if (kept != g_keep.end()) live = &kept->second;
+    std::map<int, Line> left;
+    for (const auto &item : pending->second) {
+        bool matched = false;
+        for (size_t i = 0; i < lines_it->second.size(); i++) {
+            Line &scan = lines_it->second[i];
+            if (scan.type != "scan" || scan.seq != item.first) continue;
+            apply_scan_fill(scan, item.second);
+            matched = true;
+            if (i < consumed) {
+                if (live != nullptr) {
+                    for (Line &aside : live->side) {
+                        if (aside.type == "scan" && aside.seq == item.first) apply_scan_fill(aside, item.second);
+                    }
+                }
+                revived.push_back(scan);
+            }
+        }
+        if (!matched) left[item.first] = item.second;
+    }
+    if (left.empty()) g_scan_fills.erase(pending);
+    else pending->second.swap(left);
+    return revived;
 }
 
 extern "C" void walk_place_bind(void *walk, const char *path) {
@@ -481,6 +602,8 @@ extern "C" void walk_place_unbind(void *walk) {
         g_lines.erase(key);
         g_keep.erase(key);
         g_live_at.erase(key);
+        g_scan_fills.erase(key);
+        anchor_index_clear_live();
     }
 }
 
@@ -519,6 +642,7 @@ extern "C" void walk_place_note(void *walk, const char *type, const uint8_t *bag
     Line line = line_from_val(val, type);
     val_free(val);
     std::lock_guard<std::mutex> lock(g_mu);
+    remember_for_anchor(line);
     auto it = g_walk_path.find(walk);
     if (it == g_walk_path.end()) return;
     const string &path = it->second;
@@ -571,7 +695,11 @@ extern "C" int walk_place_solve_files(const char *wm_path, const char *track_pat
 }
 
 extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, int extra_len, uint8_t **out, int *out_len) {
-    if (wm_path == NULL || out == NULL || out_len == NULL) return WALK_ENCODE;
+    return walk_place_solve_live_fd(wm_path, -1, extra, extra_len, out, out_len);
+}
+
+extern "C" int walk_place_solve_live_fd(const char *wm_path, int fd, const uint8_t *extra, int extra_len, uint8_t **out, int *out_len) {
+    if ((wm_path == NULL && fd < 0) || out == NULL || out_len == NULL) return WALK_ENCODE;
     *out = NULL;
     *out_len = 0;
     Val *root = NULL;
@@ -581,13 +709,15 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
     } else {
         root = vmap();
     }
-    string key(wm_path);
+    string key = wm_path == NULL ? string() : string(wm_path);
     vector<Line> incoming = lines_of_list(getm(root, "lines"), NULL);
     bool open = false;
     vector<Line> delta;
+    vector<Line> revived;
     {
         std::lock_guard<std::mutex> lock(g_mu);
-        if (g_open.count(key)) {
+        if (!key.empty() && g_open.count(key)) {
+            revived = apply_pending_scan_fills(key);
             auto &src = g_lines[key];
             size_t at = 0;
             auto mark = g_live_at.find(key);
@@ -595,6 +725,7 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
             if (at > src.size()) at = 0;
             delta.insert(delta.end(), src.begin() + (ptrdiff_t)at, src.end());
             for (const Line &line : incoming) {
+                /* Position, GPS, and phone UWB live in the track. Direction is the segment entry. */
                 if (track_type(line.type)) delta.push_back(line);
             }
             LiveKeep &live = g_keep[key];
@@ -623,6 +754,7 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
         for (const Line &line : delta) {
             if (fresh_seqs.count(line.seq)) fresh.push_back(line);
         }
+        fresh.insert(fresh.end(), revived.begin(), revived.end());
         Touched touched = solve_touched(live.side, venues_of(root), settings_of(root), fresh_seqs, places_of(root, "closed"), places_of(root, "drawn"), &live.groups, &fresh, &live.opening);
         Val *bag = vmap();
         Val *closed = vlist();
@@ -635,7 +767,15 @@ extern "C" int walk_place_solve_live(const char *wm_path, const uint8_t *extra, 
         val_free(root);
         return rc;
     }
-    vector<Line> lines = carried(lines_for_path(key));
+    vector<Line> lines;
+    int got = WALK_IO;
+    if (fd >= 0) got = lines_from_fd(fd, &lines);
+    if (got != WALK_OK) got = lines_from_path_open(key, &lines);
+    if (got != WALK_OK) {
+        val_free(root);
+        return WALK_IO;
+    }
+    lines = carried(lines);
     int rc = solve_prepared(lines, venues_of(root), settings_of(root), root, out, out_len);
     val_free(root);
     return rc;

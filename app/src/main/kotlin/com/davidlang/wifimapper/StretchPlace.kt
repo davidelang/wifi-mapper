@@ -227,11 +227,20 @@ fun placementIndexFrom(lines: List<RecordedLine>, solved: Map<StretchRef, Stretc
 internal fun compassYawForDraw(lines: List<RecordedLine>): Map<StretchRef, Double> {
     val yaw = HashMap<StretchRef, Double>()
     for (line in lines) {
-        val anchor = line.anchor ?: continue
-        val heading = anchor.heading ?: continue
+        val anchor = line.northAlignment
+        val heading = anchor?.heading
+        if (heading != null && heading.isFinite()) {
+            yaw[StretchRef(sourceRunOf(line), line.level, "ar:" + anchor.generation)] = heading
+        }
+        if (line.type != "segment") continue
+        val compass = line.segmentEntries?.getOrNull(1) ?: continue
+        val offset = compass.azimuth ?: continue
+        if (!offset.isFinite()) continue
+        val generation = compass.generation ?: line.segmentId ?: continue
         val run = sourceRunOf(line)
-        val key = StretchRef(run, line.level, "ar:" + anchor.generation)
-        yaw[key] = magneticYawPlusDeclination(-heading, finiteDeclinationDeg(lines, run, line.level))
+        if (run.isEmpty() || line.level.isEmpty()) continue
+        val ref = StretchRef(run, line.level, "ar:$generation")
+        if (!yaw.containsKey(ref)) yaw[ref] = offset
     }
     return yaw
 }

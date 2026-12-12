@@ -206,32 +206,6 @@ static vector<Reading> largest_agreeing(const vector<Reading> &readings, double 
     return best;
 }
 
-static bool two_independent(const vector<Reading> &readings) {
-    for (size_t i = 0; i < readings.size(); i++) {
-        for (size_t j = i + 1; j < readings.size(); j++) {
-            bool share = false;
-            for (int seq : readings[i].seqs) {
-                if (seq_in(readings[j].seqs, seq)) share = true;
-            }
-            if (!share) return true;
-        }
-    }
-    return false;
-}
-
-static std::optional<vector<Reading>> independent_agreeing(const vector<Reading> &readings, double limit) {
-    std::optional<vector<Reading>> best;
-    for (const Reading &seed : readings) {
-        vector<Reading> group;
-        for (const Reading &row : readings) {
-            if (ang_diff(row.yaw, seed.yaw) <= limit) group.push_back(row);
-        }
-        if (!group_agree(group, limit) || !two_independent(group)) continue;
-        if (!best || group.size() > best->size()) best = group;
-    }
-    return best;
-}
-
 static vector<Reading> direction_readings(vector<Constraint> rows) {
     std::sort(rows.begin(), rows.end(), [](const Constraint &a, const Constraint &b) {
         if (a.utc != b.utc) return a.utc < b.utc;
@@ -255,7 +229,28 @@ static vector<Reading> direction_readings(vector<Constraint> rows) {
     return out;
 }
 
-static DirChoice choose_direction(const vector<Reading> &readings, D compass, double compass_q, const Settings &settings) {
+static D measured_compass(const vector<Line> &lines, const Ref &key, double *sigma_out) {
+    double x = 0;
+    double y = 0;
+    double wsum = 0;
+    for (const Line &line : lines) {
+        if (line.type != "scan" || line.level != key.level || source_run(line) != key.run) continue;
+        auto placed = place_sample(line);
+        if (!placed || placed->key != key.frame) continue;
+        if (!line.compass_heading.ok || !line.compass_uncertainty.ok) continue;
+        if (!is_finite(line.compass_uncertainty.v) || line.compass_uncertainty.v < 0) continue;
+        double sigma = std::max(line.compass_uncertainty.v, 1e-3);
+        double w = 1.0 / (sigma * sigma);
+        x += w * std::cos(line.compass_heading.v);
+        y += w * std::sin(line.compass_heading.v);
+        wsum += w;
+    }
+    if (!(wsum > 0)) return D::no();
+    *sigma_out = std::max(1.0 / std::sqrt(wsum), 1e-3);
+    return D::yes(std::atan2(y, x));
+}
+
+static DirChoice choose_direction(const vector<Reading> &readings, D compass, double compass_q, double compass_sigma, const Settings &settings) {
     double limit = settings.disagree * PI / 180.0;
     DirChoice choice;
     if (!compass.ok) {
@@ -278,36 +273,27 @@ static DirChoice choose_direction(const vector<Reading> &readings, D compass, do
         choice.chosen = true;
         return choice;
     }
-    vector<Reading> disagree;
+    // No other direction: the compass stands, and the file omits a yaw that is that compass.
+    if (readings.empty()) {
+        choice.chosen = true;
+        return choice;
+    }
+    // Weight the compass with every other reading, including ones already inside the disagree limit.
+    double sigma = compass_sigma;
+    if (!is_finite(sigma) || sigma < 0) sigma = 1.0 / std::max(compass_q, 0.25);
+    if (sigma < 1e-3) sigma = 1e-3;
+    double x = std::cos(compass.v) / (sigma * sigma);
+    double y = std::sin(compass.v) / (sigma * sigma);
     for (const Reading &r : readings) {
-        if (ang_diff(r.yaw, compass.v) > limit) disagree.push_back(r);
+        double reading_sigma = 1.0 / std::max(r.quality, 1e-6);
+        if (reading_sigma < 1e-3) reading_sigma = 1e-3;
+        double w = 1.0 / (reading_sigma * reading_sigma);
+        x += w * std::cos(r.yaw);
+        y += w * std::sin(r.yaw);
     }
-    if (disagree.empty()) {
-        choice.chosen = true;
-        return choice;
-    }
-    auto independent = independent_agreeing(disagree, limit);
-    if (independent) {
-        vector<double> yaws;
-        for (const Reading &r : *independent) yaws.push_back(r.yaw);
-        choice.yaw = D::yes(circ_mean(yaws));
-        choice.rejected = true;
-        choice.reason = "two_directions";
-        choice.chosen = true;
-        return choice;
-    }
-    const Reading *best = NULL;
-    for (const Reading &r : disagree) {
-        if (best == NULL || r.quality > best->quality) best = &r;
-    }
-    if (best != NULL && best->quality >= 2.0 * compass_q) {
-        choice.yaw = D::yes(best->yaw);
-        choice.rejected = true;
-        choice.reason = "quality";
-        choice.chosen = true;
-        return best == NULL ? choice : choice;
-    }
-    choice.undecided = true;
+    choice.yaw = D::yes(std::atan2(y, x));
+    choice.chosen = true;
+    choice.rejected = false;
     return choice;
 }
 
@@ -616,7 +602,7 @@ static bool earlier_stretch(const Ref &key, const vector<Line> &members, const v
     int start = members[0].seq;
     for (const Line &line : members) start = std::min(start, line.seq);
     for (const Line &line : lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan") continue;
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "ble" || line.type == "scan" || line.type == "breadcrumb") continue;
         if (line.level != key.level) continue;
         if (line.seq >= start) continue;
         auto placed = place_sample(line);
@@ -683,8 +669,8 @@ static Place opening_placement(const Ref &key, const Line &first, const vector<L
         ty = -turned.second;
     }
     vector<int> seqs;
-    const Line *anchor = anchor_line(lines, key);
-    if (anchor != NULL) seqs.push_back(anchor->seq);
+    const Line *north = north_align_line(lines, key);
+    if (north != NULL) seqs.push_back(north->seq);
     seqs.push_back(first.seq);
     return base_place(key, GRADE_WEAK, tx, ty, 1, uniq_sorted(seqs), D::no(), field, spread, NULL);
 }
@@ -878,7 +864,7 @@ static SurveyDec survey_decision(const Line &line, const Ref &key, const vector<
 }
 
 static vector<Constraint> absolute_constraints(const Ref &key, const vector<Line> &members, const vector<Line> &lines, const Venue &venue, const Settings &settings, const std::map<string, Venue> &venues) {
-    vector<FixObs> fixes = collapse_times(gps_observations(members, settings, venue, NULL));
+    vector<FixObs> fixes = collapse_times(gps_observations(members, settings, venue, &key.frame, lines));
     vector<Constraint> gps = assemble_gps(fixes, members, settings);
     bool tied = !venue.gps.empty();
     vector<Constraint> survey;
@@ -919,7 +905,7 @@ static vector<Constraint> absolute_constraints(const Ref &key, const vector<Line
 
 static Place fit_constraints(const Ref &key, const vector<Line> &members, const vector<Line> &lines, const Settings &settings, D field, D spread, const vector<Constraint> &constraints, const string &into, bool opening) {
     D compass = compass_yaw(lines, key);
-    double compass_q = compass_quality(field, anchor_spread(lines, key, spread), anchor_accuracy(lines, key), settings.field_min, settings.field_max);
+    double compass_q = compass_quality(field, north_align_spread(lines, key, spread), north_align_accuracy(lines, key), settings.field_min, settings.field_max);
     std::function<Place(const vector<Constraint> &, const vector<Reject> &, bool)> closed_fit;
     closed_fit = [&](const vector<Constraint> &rows, const vector<Reject> &rejected, bool allow_exclude) -> Place {
         D drift = D::no();
@@ -932,7 +918,12 @@ static Place fit_constraints(const Ref &key, const vector<Line> &members, const 
         auto dropped_pair = drop_gps_outliers(fit_rows, key, settings);
         const vector<Constraint> &kept = dropped_pair.first;
         vector<Reject> dropped = dropped_pair.second;
-        DirChoice choice = choose_direction(direction_readings(kept), compass, compass_q, settings);
+        double measured_sigma = 0;
+        D measured = measured_compass(lines, key, &measured_sigma);
+        D compass_now = measured.ok ? measured : compass;
+        double compass_sigma = measured.ok ? measured_sigma : 1.0 / std::max(compass_q, 0.25);
+        if (compass_sigma < 1e-3) compass_sigma = 1e-3;
+        DirChoice choice = choose_direction(direction_readings(kept), compass_now, compass_q, compass_sigma, settings);
         bool undirected = starts_ar(key.frame) && kept.size() < 2 && !choice.chosen;
         if (kept.empty() || (undirected && !opening)) {
             Place un = base_place(key, GRADE_UNPLACED, 0, 0, 1, {}, D::no(), field, spread, NULL);
@@ -940,7 +931,7 @@ static Place fit_constraints(const Ref &key, const vector<Line> &members, const 
             un.rejected.insert(un.rejected.end(), dropped.begin(), dropped.end());
             return un;
         }
-        double geometry_yaw = choice.yaw.ok ? choice.yaw.v : (compass.ok ? compass.v : 0);
+        double geometry_yaw = choice.yaw.ok ? choice.yaw.v : (compass_now.ok ? compass_now.v : 0);
         double solved_scale = (kept.size() >= 2 && key.frame != "gps") ? farthest_scale(kept) : 1;
         D rejected_scale = D::no();
         if (scale_gated_frame(key.frame) && is_finite(solved_scale) && (solved_scale < settings.ar_min || solved_scale > settings.ar_max)) {
@@ -1006,7 +997,9 @@ static Place fit_constraints(const Ref &key, const vector<Line> &members, const 
         for (const Constraint &row : kept) {
             if (row.gps && !row.stop) moving += 1;
         }
-        Place place = base_place(key, grade, xy.first, xy.second, scale, listed_seqs(kept), choice.yaw, field, spread, stop);
+        D stored_yaw = choice.yaw;
+        if (stored_yaw.ok && compass.ok && ang_diff(stored_yaw.v, compass.v) <= 1e-6) stored_yaw = D::no();
+        Place place = base_place(key, grade, xy.first, xy.second, scale, listed_seqs(kept), stored_yaw, field, spread, stop);
         place.residual = gps_residual.ok ? gps_residual : other_residual;
         place.rejected_scale = rejected_scale;
         if (choice.rejected) place.compass_rejected = true;
@@ -1033,7 +1026,7 @@ Place solve_one(const Ref &key, const vector<Line> &members, const vector<Line> 
         if (line.heading.ok) headings.push_back(line.heading.v);
     }
     D spread = heading_spread(headings);
-    D field = anchor_field(lines, key);
+    D field = north_align_field(lines, key);
     vector<Constraint> absolute = absolute_constraints(key, members, lines, venue, settings, venues);
     vector<int> used;
     for (const Constraint &row : absolute) used.insert(used.end(), row.seqs.begin(), row.seqs.end());
@@ -1152,7 +1145,8 @@ static void note_group_seq(Groups &groups, const Ref &key, int seq) {
 }
 
 static bool kept_aside(const Line &line) {
-    return line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan";
+    return line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "ble" || line.type == "scan" ||
+        line.type == "breadcrumb";
 }
 
 static void group_append_line(Groups &groups, vector<Line> &side, const Line &line) {
@@ -1208,7 +1202,7 @@ std::map<Ref, bool> opening_set(const vector<Line> &lines) {
     std::map<string, int> best_seq;
     std::map<string, Ref> best;
     for (const Line &line : lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue;
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue;
         auto placed = place_sample(line);
         if (!placed) continue;
         string run = source_run(line);

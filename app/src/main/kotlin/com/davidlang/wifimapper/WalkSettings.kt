@@ -129,6 +129,39 @@ object WalkSettings {
 
     fun setRecordAttempts(context: Context, value: Boolean) = putBool(context, "record_attempts", value)
 
+    fun recordEveryFrame(context: Context): Boolean = storedBool(context, "record_every_frame") ?: WalkConstants.POSE_RECORD_EVERY_FRAME
+
+    fun poseDistanceM(context: Context): Double = positive(context, "pose_distance_m", WalkConstants.POSE_DISTANCE_M)
+
+    fun poseElapsedS(context: Context): Double = positive(context, "pose_elapsed_s", WalkConstants.POSE_ELAPSED_S)
+
+    fun poseHeadingDeg(context: Context): Double = positive(context, "pose_heading_deg", WalkConstants.POSE_HEADING_DEG)
+
+    fun sectionJumpM(context: Context): Double = positive(context, "section_jump_m", WalkConstants.SECTION_JUMP_M)
+
+    fun stillEnterM(context: Context): Double = positive(context, "still_enter_m", WalkConstants.STILL_ENTER_M)
+
+    fun stillWindowS(context: Context): Double = positive(context, "still_window_s", WalkConstants.STILL_WINDOW_S)
+
+    fun stillLeaveM(context: Context): Double = positive(context, "still_leave_m", WalkConstants.STILL_LEAVE_M)
+
+    fun stillAccelStd(context: Context): Double = positive(context, "still_accel_std", WalkConstants.STILL_ACCEL_STD)
+
+    fun uncertaintyGrowthM(context: Context): Double = positive(context, "uncertainty_growth_m", WalkConstants.UNCERTAINTY_GROWTH_M)
+
+    internal fun poseRecordSettings(context: Context): PoseRecordSettings = PoseRecordSettings(
+        recordEveryFrame = recordEveryFrame(context),
+        distanceM = poseDistanceM(context),
+        elapsedS = poseElapsedS(context),
+        headingDeg = poseHeadingDeg(context),
+        sectionJumpM = sectionJumpM(context),
+        stillEnterM = stillEnterM(context),
+        stillWindowS = stillWindowS(context),
+        stillLeaveM = stillLeaveM(context),
+        stillAccelStd = stillAccelStd(context),
+        uncertaintyGrowthM = uncertaintyGrowthM(context),
+    )
+
     fun walkNameFormat(context: Context): WalkNameFormat =
         WalkNameFormat.parse(prefs(context).getString("walk_name_format", null))
 

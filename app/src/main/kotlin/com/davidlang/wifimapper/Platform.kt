@@ -47,7 +47,6 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import java.net.Socket
-import java.util.LinkedHashSet
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -382,6 +381,9 @@ fun toPending(result: ScanResult): PendingAp? {
     return PendingAp(obs, mac, responder)
 }
 
+/** Segment GPS horizontal error when the receiver omits one. Any later fix replaces that fill. */
+internal const val FILLED_GPS_ACCURACY_M = 1000.0
+
 fun fixOf(location: Location): Fix {
     val mock = if (Build.VERSION.SDK_INT >= 31) location.isMock else {
         @Suppress("DEPRECATION")
@@ -677,6 +679,93 @@ fun scanClockLabel(clock: ScanClock, now: Long, paused: Boolean = false): String
     }
 }
 
+/**
+ * The walk-file GPS entry. A code-differential fix stays, with its coordinate shift, until a newer
+ * differential fix replaces it. A provider fix does not take its place.
+ */
+internal fun walkFileGps(differential: Fix?, provider: Fix?): Fix? = differential ?: provider
+
+/** A GPS provider fix. Heading may sit beside it. The ARCore pose and steps do not. */
+internal fun gpsTrackSnapshot(fix: Fix, around: LocationSnapshot = LocationSnapshot()): LocationSnapshot {
+    return around.copy(
+        gps = fix,
+        network = null,
+        fused = null,
+        gnss = null,
+        arcore = null,
+        steps = null,
+        uwb = null,
+        ble = null,
+        nan = null,
+        arcoreUpdating = null,
+        stepsUpdating = null,
+        goodSource = null,
+        stepDriftM = null,
+    )
+}
+
+/** An ARCore pose. A fresh step sample may sit beside it. The GPS fix does not. */
+internal fun arTrackSnapshot(fix: ArFix, around: LocationSnapshot = LocationSnapshot()): LocationSnapshot {
+    return around.copy(
+        gps = null,
+        network = null,
+        fused = null,
+        gnss = null,
+        arcore = fix,
+        uwb = null,
+        ble = null,
+        nan = null,
+        gpsUpdating = null,
+        goodSource = null,
+    )
+}
+
+/**
+ * The 500 ms trail record. GPS fixes and ARCore poses are written when they arrive.
+ * This record is steps only, and it never holds both a GPS fix and an ARCore pose.
+ */
+internal fun positionTickRecord(snap: LocationSnapshot): LocationSnapshot? {
+    if (snap.arcore != null || snap.steps == null) return null
+    val stored = snap.copy(
+        gps = null,
+        network = null,
+        fused = null,
+        gnss = null,
+        arcore = null,
+        uwb = null,
+        ble = null,
+        nan = null,
+        gpsUpdating = null,
+        arcoreUpdating = null,
+        goodSource = null,
+    )
+    if (stored.gps != null || stored.arcore != null) return null
+    return stored
+}
+
+/**
+ * Segment notes for one ARCore update.
+ * A generation that is tracking is current before the north alignment of that update, so the
+ * alignment and the pose written with it share that id. Tracking loss writes the alignment first, then clears.
+ */
+internal data class ArSegmentNotes(
+    val beforeNorthAlignment: Int?,
+    val finishNorthAlignment: Boolean,
+    val afterNorthAlignment: Int?,
+)
+
+internal fun arSegmentNotes(previous: ArFix?, next: ArFix?): ArSegmentNotes {
+    val generation = next?.generation
+    val tracking = next != null && next.tracking == "TRACKING"
+    val sameGeneration = next != null && previous?.generation == next.generation
+    val breaking = !tracking || !sameGeneration
+    return ArSegmentNotes(
+        beforeNorthAlignment = if (breaking && tracking) generation else null,
+        finishNorthAlignment = breaking,
+        afterNorthAlignment = if (tracking) generation else null,
+    )
+}
+
 class SourceHub(private val context: Context, private val recorder: WalkRecorder) {
     private val main = Handler(Looper.getMainLooper())
     private val callbacks: ExecutorService = Executors.newSingleThreadExecutor()
@@ -714,6 +803,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     @Volatile private var lastSubmittedSeq = -1
     @Volatile private var gps: Fix? = null
     @Volatile private var gpsElapsed: Long = 0L
+    @Volatile private var differentialFix: Fix? = null
     @Volatile private var networkFix: Fix? = null
     @Volatile private var networkElapsed: Long = 0L
     @Volatile private var gnss: GnssFix? = null
@@ -743,9 +833,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val nan = mutableListOf<NanSighting>()
     @Volatile private var arFix: ArFix? = null
     @Volatile private var arElapsed: Long = 0L
+    private val posePolicy = PoseRecordPolicy { WalkSettings.poseRecordSettings(context) }
+    private var lastGoodFix: ArFix? = null
+    private var anchorWindowStartNs = 0L
     private val positionTick: Runnable = object : Runnable {
         override fun run() {
             if (!running) return
+            recorder.expireLiveRanges(SystemClock.elapsedRealtimeNanos())
             writePositionNow()
             publishDueGnss()
             if (running) main.postDelayed(this, WalkConstants.POSITION_INTERVAL_MS)
@@ -759,13 +853,16 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             arElapsed = if (value != null) SystemClock.elapsedRealtimeNanos() else 0L
             val fix = value
             val sameGeneration = fix != null && previous?.generation == fix.generation
-            if (fix == null || fix.tracking != "TRACKING" || !sameGeneration) finishAnchorEarly()
-            if (fix != null && fix.tracking == "TRACKING" &&
-                (previous?.tracking != "TRACKING" || !sameGeneration)
-            ) {
+            val tracking = fix != null && fix.tracking == "TRACKING"
+            val notes = arSegmentNotes(previous, fix)
+            if (notes.beforeNorthAlignment != null) recorder.noteLiveSegment(notes.beforeNorthAlignment)
+            if (notes.finishNorthAlignment) finishNorthAlignmentEarly()
+            recorder.noteLiveSegment(notes.afterNorthAlignment)
+            if (fix != null && tracking && (previous?.tracking != "TRACKING" || !sameGeneration)) {
                 beginAnchor(fix.generation)
             }
-            if (fix != null && fix.tracking == "TRACKING") offerAnchorSample()
+            if (tracking) offerAnchorSample()
+            if (fix != null && running) recordCamera(fix)
             if (previous?.tracking != fix?.tracking || previous?.generation != fix?.generation) {
                 writePositionNow()
             }
@@ -839,7 +936,19 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     val hpa = event.values[0].toDouble()
                     baro = hpa
                     val t = event.timestamp / 1_000_000_000.0
-                    if (recorder.onPressure(t, hpa)) onLine?.let { main.post(it) }
+                    if (recorder.onPressure(t, hpa)) {
+                        onLine?.let { main.post(it) }
+                        recordFloorChange()
+                    }
+                }
+                Sensor.TYPE_ACCELEROMETER -> {
+                    if (event.values.size < 3) return
+                    posePolicy.onAccel(
+                        event.timestamp,
+                        event.values[0].toDouble(),
+                        event.values[1].toDouble(),
+                        event.values[2].toDouble(),
+                    )
                 }
                 Sensor.TYPE_STEP_COUNTER -> {
                     lastRaw = event.values[0].toLong()
@@ -855,6 +964,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     phoneTopUp = phoneTopUpComponent(r)
                     lastOrient = rotationVectorQuaternion(event.values)
                     recorder.noteHeading(heading)
+                    val yaw = arFix?.phoneTopYaw
+                    val top = phoneTopHeading
+                    if (yaw != null && top != null && yaw.isFinite() && top.isFinite()) {
+                        var offset = top - yaw
+                        while (offset > Math.PI) offset -= 2.0 * Math.PI
+                        while (offset < -Math.PI) offset += 2.0 * Math.PI
+                        recorder.noteCompassOffset(clocks().monoUs, offset)
+                    }
+                    if (running) writeLine { recorder.addHeading(clocks(), heading, lastHeadingAccuracy) }
                     if (stepsOn) publishSteps()
                     offerAnchorSample()
                 }
@@ -877,8 +995,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         override fun onLocationChanged(location: Location) {
             when (location.provider) {
                 LocationManager.GPS_PROVIDER -> {
-                    gps = fixOf(location)
+                    val fix = fixOf(location)
+                    gps = fix
                     gpsElapsed = location.elapsedRealtimeNanos
+                    if (running && gpsOn) writeGpsFix(fix)
                 }
                 LocationManager.NETWORK_PROVIDER -> {
                     networkFix = fixOf(location)
@@ -898,6 +1018,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     fun start(options: SessionOptions) {
         val gen = synchronized(sleepLock) {
             if (running) return
+            posePolicy.reset()
+            lastGoodFix = null
+            differentialFix = null
             running = true
             generation += 1
             generation
@@ -1103,7 +1226,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     fun stop() {
         uwbProbe = false
         walkPaused = false
-        finishAnchorEarly()
+        finishNorthAlignmentEarly()
         scanPhase = ScanPhase.IDLE
         pauseEndsAt = 0L
         pauseTotalMs = 0L
@@ -1117,8 +1240,11 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 return
             }
             running = false
+            differentialFix = null
             generation += 1
             sleepLock.notifyAll()
+            posePolicy.reset()
+            lastGoodFix = null
         }
         recorder.wakeLldp()
         main.removeCallbacks(positionTick)
@@ -1150,6 +1276,82 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         stop()
         callbacks.shutdown()
         rangeExecutor.shutdown()
+    }
+
+    /**
+     * One ranger for the foreground app. A walk reuses it and turns probing on.
+     * This does not create a second ranger when the app already has one.
+     */
+    private fun bindWalkUwb() {
+        val app = context.applicationContext as? WifiMapperApp
+        if (app != null) {
+            app.refreshUwb()
+            return
+        }
+        if (uwbProbe) startUwb()
+    }
+
+    /** The foreground answerer, used while a walk is probing. Does not replace a ranger the app already holds. */
+    fun attachUwb(ranger: UwbRanger) {
+        val same = uwbRanger === ranger
+        uwbRanger = ranger
+        ranger.setProbing(true)
+        if (!same) RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, true)
+    }
+
+    /** The app left the foreground. Drop the reference. The caller stops the ranger. */
+    fun forgetUwb(ranger: UwbRanger) {
+        if (uwbRanger !== ranger) return
+        uwbRanger = null
+        RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, false)
+    }
+
+    fun onUwbRanging(rangingNow: Boolean) {
+        if (guardSensor { recorder.addUwbState(clocks(), rangingNow) }) {
+            onLine?.let { main.post(it) }
+        }
+    }
+
+    fun onUwbSighting(sighting: UwbSighting) {
+        guardSensor {
+            val orient = lastOrient
+            recorder.addUwb(
+                clocks(),
+                sighting.copy(
+                    heading = lastHeading,
+                    orientQx = orient?.x,
+                    orientQy = orient?.y,
+                    orientQz = orient?.z,
+                    orientQw = orient?.w,
+                    orientFrame = if (orient != null) "magnetic" else null,
+                ),
+            )
+        }
+        onLine?.let { main.post(it) }
+    }
+
+    fun onUwbProbeDone(address: String) {
+        guardSensor { recorder.noteUwbProbe(address) }
+    }
+
+    private fun startUwb() {
+        if (Build.VERSION.SDK_INT < 31) return
+        if (uwbRanger != null) {
+            uwbRanger?.setProbing(true)
+            return
+        }
+        val ranger = UwbRanger(
+            context = context,
+            deviceId = recorder.deviceId,
+            onState = { onUwbRanging(it) },
+            onResult = { onUwbSighting(it) },
+            onProbeDone = { onUwbProbeDone(it) },
+            onPeerGone = { hello -> recorder.dropAnchorPhone(hello) },
+        )
+        uwbRanger = ranger
+        RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, true)
+        ranger.setProbing(true)
+        ranger.start()
     }
 
     /** Tag list for the Ebyte module. The uwb-module thread writes it. wifi-scan does not. */
@@ -1222,8 +1424,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         if (module != null) return
         val reader = EbyteReader(
             context,
-            onRange = {
-                onLine?.let { main.post(it) }
+            onRange = { range ->
+                if (guardSensor { recorder.addModuleRange(clocks(), range) }) {
+                    onLine?.let { main.post(it) }
+                }
+            },
+            onNote = { note ->
+                if (guardSensor { recorder.addModuleNote(clocks(), note) }) {
+                    onLine?.let { main.post(it) }
+                }
             },
             onNotice = { text -> main.post { onModuleNotice?.invoke(text) } },
             onAsk = { main.post { onAskOwnAddress?.invoke() } },
@@ -1247,92 +1456,17 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         module?.deliver(intent)
     }
 
-    /**
-     * One ranger for the foreground app. A walk reuses it and turns probing on.
-     * This does not create a second ranger when the app already has one.
-     */
-    private fun bindWalkUwb() {
-        val app = context.applicationContext as? WifiMapperApp
-        if (app != null) {
-            app.refreshUwb()
-            return
-        }
-        if (uwbProbe) startUwb()
-    }
-
-    /** The foreground answerer, used while a walk is probing. Does not replace a ranger the app already holds. */
-    fun attachUwb(ranger: UwbRanger) {
-        val same = uwbRanger === ranger
-        uwbRanger = ranger
-        ranger.setProbing(true)
-        if (!same) RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, true)
-    }
-
-    /** The app left the foreground. Drop the reference. The caller stops the ranger. */
-    fun forgetUwb(ranger: UwbRanger) {
-        if (uwbRanger !== ranger) return
-        uwbRanger = null
-        RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, false)
-    }
-
-    fun onUwbRanging(rangingNow: Boolean) {
-        if (guardSensor { recorder.addUwbState(clocks(), rangingNow) }) {
-            onLine?.let { main.post(it) }
-        }
-    }
-
-    fun onUwbSighting(sighting: UwbSighting) {
-        guardSensor {
-            val orient = lastOrient
-            recorder.addUwb(
-                clocks(),
-                sighting.copy(
-                    heading = lastHeading,
-                    orientQx = orient?.x,
-                    orientQy = orient?.y,
-                    orientQz = orient?.z,
-                    orientQw = orient?.w,
-                    orientFrame = if (orient != null) "magnetic" else null,
-                ),
-            )
-        }
-        onLine?.let { main.post(it) }
-    }
-
-    fun onUwbProbeDone(address: String) {
-        guardSensor { recorder.noteUwbProbe(address) }
-    }
-
-    private fun startUwb() {
-        if (Build.VERSION.SDK_INT < 31) return
-        if (uwbRanger != null) {
-            uwbRanger?.setProbing(true)
-            return
-        }
-        val ranger = UwbRanger(
-            context = context,
-            deviceId = recorder.deviceId,
-            onState = { onUwbRanging(it) },
-            onResult = { onUwbSighting(it) },
-            onProbeDone = { onUwbProbeDone(it) },
-        )
-        uwbRanger = ranger
-        RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, true)
-        ranger.setProbing(true)
-        ranger.start()
-    }
-
     fun snapshot(): LocationSnapshot {
         val nanCopy = if (nan.isEmpty()) null else nan.toList()
         nan.clear()
         val done = lastAttemptDoneElapsed
-        val (gpsOut, gpsUpdating) = fresh(gpsOn, gps, gpsElapsed, done)
+        val (providerOut, gpsUpdating) = fresh(gpsOn, gps, gpsElapsed, done)
+        val gpsOut = walkFileGps(differentialFix, providerOut)
         val (arOut, arUpdating) = fresh(arcoreOn, arFix, arElapsed, done)
         val (stepsOut, stepsUpdating) = fresh(stepsOn, steps, stepsElapsed, done)
         return withPose(
             LocationSnapshot(
                 gps = gpsOut,
-                gnss = gnss,
                 arcore = arOut,
                 steps = stepsOut,
                 baroHpa = baro,
@@ -1368,6 +1502,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val heading = lastHeading
         val place = chooseDeclinationPlace(base.gps, freshNetworkFix(), lastKnownFix(), venueFix())
         val declination = if (place != null) geomagneticDeclination(place) else null
+        recorder.noteDeclination(declination?.first)
         return base.copy(
             heading = heading,
             headingFrame = if (heading != null) "magnetic" else null,
@@ -1389,6 +1524,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         synchronized(anchorLock) {
             if (anchorWindow.openGeneration() == generation) return
             anchorWindow.begin(generation, now)
+            anchorWindowStartNs = now
         }
         anchorExpireGeneration = generation
         main.removeCallbacks(anchorExpire)
@@ -1411,7 +1547,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         writeAnchor(fix.generation, mean)
     }
 
-    private fun finishAnchorEarly() {
+    private fun finishNorthAlignmentEarly() {
         val generation: Int
         val mean: Double?
         synchronized(anchorLock) {
@@ -1424,9 +1560,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun writeAnchor(generation: Int, heading: Double) {
         if (!running || !heading.isFinite()) return
-        if (guardSensor { recorder.addAnchor(clocks(), generation, heading, lastHeadingAccuracy) }) {
-            onLine?.let { main.post(it) }
+        var wrote = false
+        val ok = guardSensor {
+            wrote = recorder.addNorthAlignment(clocks(), generation, heading, lastHeadingAccuracy) != null
         }
+        if (!ok || !wrote) return
+        onLine?.let { main.post(it) }
+        val now = SystemClock.elapsedRealtimeNanos()
+        val timing = if (anchorWindowStartNs > 0L) (now - anchorWindowStartNs) / 1_000_000_000.0 else 0.0
+        recordAnchorPose(0.0, timing.coerceAtLeast(0.0), null)
     }
 
     private data class DeclinationInputs(val lat: Double, val lon: Double, val alt: Double, val timeMs: Long)
@@ -1471,12 +1613,89 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private val poseFields = DoubleArray(16)
 
+    private fun writeGpsFix(fix: Fix) {
+        val around = withPose(LocationSnapshot(gps = fix, baroHpa = baro))
+        writeLine { recorder.addGpsFix(clocks(), gpsTrackSnapshot(fix, around)) }
+        val elapsed = fix.elapsedRealtimeMs
+        val timing = if (elapsed != null) {
+            val age = SystemClock.elapsedRealtimeNanos() - elapsed * 1_000_000L
+            kotlin.math.abs(age) / 1_000_000_000.0
+        } else {
+            0.0
+        }
+        recordAnchorPose(fix.accuracyM ?: 0.0, timing, fix.speedMps)
+    }
+
+    /** The pose just set, with fresh steps when there are some, and without the GPS fix. */
+    private fun writeArPose(fix: ArFix, uncertaintyM: Double? = null, adoptSegment: Boolean = true) {
+        val around = trailSnapshot().copy(arcore = fix)
+        writeLine { recorder.addPosition(clocks(), arTrackSnapshot(fix, around), uncertaintyM, adoptSegment) }
+    }
+
+    private fun poseSample(fix: ArFix): PoseSample {
+        val placed = recorder.placementAccuracyM(fix.generation)
+        val uncertainty = if (placed.isFinite()) placed else posePolicy.heldUncertainty()
+        return PoseSample(
+            timeNs = SystemClock.elapsedRealtimeNanos(),
+            tracking = fix.tracking == "TRACKING",
+            x = fix.pose.tx,
+            y = fix.pose.ty,
+            z = fix.pose.tz,
+            yawRad = poseYaw(fix.pose),
+            uncertaintyM = uncertainty,
+            generation = fix.generation,
+        )
+    }
+
+    private fun recordCamera(fix: ArFix) {
+        val pending = synchronized(sleepLock) {
+            if (!running) return
+            val walk = generation
+            val writes = posePolicy.onCamera(poseSample(fix))
+            val previous = lastGoodFix
+            if (fix.tracking == "TRACKING") lastGoodFix = fix
+            Triple(writes, previous, walk)
+        }
+        if (pending.third != generation) return
+        storePoseWrites(pending.first, fix, pending.second)
+    }
+
+    private fun recordFloorChange() {
+        if (!running) return
+        val fix = arFix ?: return
+        storePoseWrites(posePolicy.onFloor(poseSample(fix)), fix)
+    }
+
+    private fun recordAnchorPose(sourceM: Double, timingErrorS: Double, speedMps: Double?) {
+        if (!running) return
+        val fix = arFix ?: return
+        if (fix.tracking != "TRACKING") return
+        storePoseWrites(posePolicy.onAnchor(poseSample(fix), sourceM, timingErrorS, speedMps), fix)
+    }
+
+    private fun storePoseWrites(writes: List<PoseWrite>, current: ArFix, lastGood: ArFix? = null) {
+        for (write in writes) {
+            val fix = if (write.slot == PoseSlot.LAST_GOOD) lastGood ?: continue else current
+            val crumb = write.breadcrumb
+            if (crumb != null) {
+                writeLine {
+                    recorder.addBreadcrumb(
+                        clocks(),
+                        Breadcrumb(crumb.dx, crumb.dy, crumb.dz, crumb.headingChangeRad, crumb.elapsedNs, crumb.uncertaintyM),
+                    )
+                }
+            }
+            writeArPose(fix, write.uncertaintyM, adoptSegment = write.slot == PoseSlot.CURRENT)
+        }
+    }
+
     private fun writePositionNow() {
         if (!running) return
         if (!gpsOn && !stepsOn && !arcoreOn) return
         val snap = trailSnapshot()
         publishPose(snap)
-        writeLine { recorder.addPosition(clocks(), snap) }
+        val stored = positionTickRecord(snap) ?: return
+        writeLine { recorder.addSteps(clocks(), stored) }
     }
 
     /** Fresh sources only. A stale source is already absent from [snap] and adds no pose. Fields 6–9 are the location row. */
@@ -1618,7 +1837,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val captured = captureArrived(windowStartUs)
             val cached = if (deliveryCached(previousKey, captured.pairs)) true else null
             previousKey = resultListKey(captured.pairs)
-            val snap = snapshot()
             finishAttempt()
             val plan = channelPlanOf(recorder.runInfo)
             val labelled = captured.pending
@@ -1626,7 +1844,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 recorder.stageScan(
                     clocks(),
                     labelled.map { it.obs },
-                    snap,
+                    snapshot(),
                     association = sample,
                     cached = cached,
                     resultsUpdated = updated,
@@ -1638,16 +1856,28 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             }
             if (cycle == null) return
             val rangeRows = labelled.filter { !skipRanging(it.obs.freqMhz, plan) }
-            val waitRtt = if (rttHardware()) ranging.submit(cycle, rangeRows, snap) else false
-            val uwbPeers = uwbRanger?.peerAddresses().orEmpty()
-            if (uwbPeers.isNotEmpty()) recorder.armUwbProbes(uwbPeers)
+            val waitRtt = if (rttHardware()) ranging.submit(cycle, rangeRows, null) else false
             lastSubmittedSeq = cycle
-            awaitProbes(gen, cycle, waitRtt, uwbPeers.isNotEmpty())
-            uwbRanger?.noteRound(recorder.uwbHeard())
-            awaitBleWindow(gen)
-            val seq = writeSeq { recorder.commitStaged() }
+            val ranger = uwbRanger
+            val sessions = ranger?.peerAddresses().orEmpty()
+            val hellos = ranger?.peerHelloHashes().orEmpty()
+            if (ranger != null) recorder.armUwbProbes(hellos, SystemClock.elapsedRealtimeNanos(), sessions)
+            val waitUwb = sessions.isNotEmpty()
+            if (waitRtt || waitUwb || rttHardware()) recorder.noteScanRanging()
+            if (waitRtt && sample.associated && !sample.ssid.isNullOrBlank()) {
+                try {
+                    wifi?.reconnect()
+                } catch (_: Throwable) {
+                }
+            }
+            if (waitRtt || waitUwb) awaitProbes(gen, cycle, waitRtt, waitUwb)
+            val closedUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+            val (heading, uncertainty) = recorder.compassInWindow(windowStartUs, closedUs)
+            val reports = recorder.moduleReportsInWindow(windowStartUs, closedUs)
+            val seq = writeSeq { recorder.finishScanWindow(null, heading, uncertainty, reports) }
             if (seq == null) return
             if (waitRtt) ranging.alias(cycle, seq)
+            uwbRanger?.noteRound(recorder.uwbHeard())
             main.post { refreshModuleDevices() }
             synchronized(sleepLock) { sleepLock.notifyAll() }
             sleepMs(pauseMs, gen)
@@ -2156,6 +2386,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         sm.getDefaultSensor(Sensor.TYPE_PRESSURE)?.let {
             sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
+        sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+            sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
         sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
             sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
@@ -2188,8 +2421,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             if (gps == null) {
                 val known = lastKnown(lm, LocationManager.GPS_PROVIDER)
                 if (known != null && sourceSampleFresh(true, known.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos())) {
-                    gps = fixOf(known)
+                    val fix = fixOf(known)
+                    gps = fix
                     gpsElapsed = known.elapsedRealtimeNanos
+                    if (running) writeGpsFix(fix)
                 }
             }
         }
@@ -2372,7 +2607,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         synchronized(correctionLock) {
             lastDiffSolvedAt = now.utcMs
         }
-        if (!guardSensor { recorder.addDifferential(now, fix, trailSnapshot()) }) return
+        val previous = differentialFix
+        differentialFix = fix
+        if (!guardSensor { recorder.addDifferential(now, fix, trailSnapshot()) }) {
+            differentialFix = previous
+            return
+        }
         onLine?.let { main.post(it) }
     }
 
@@ -3422,7 +3662,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             val now = clocks()
             val location = snap ?: trailSnapshot()
             recorder.guardWrite { recorder.noteRtt(now, bssid, fix, location, scanSeq) }
-            if (attempt) recorder.guardWrite { recorder.addRttAttempt(now, bssid, fix) }
+            if (attempt) recorder.guardWrite { recorder.addRttAttempt(now, bssid, fix, scanSeq) }
         }
 
     }

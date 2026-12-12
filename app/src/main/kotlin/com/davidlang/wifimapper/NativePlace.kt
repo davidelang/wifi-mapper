@@ -47,9 +47,31 @@ internal fun nativeSolveLive(
     closedKnown: Map<StretchRef, StretchPlacement>,
     drawnKnown: Map<StretchRef, StretchPlacement>,
     batch: List<RecordedLine>,
+    openFd: (() -> Int)? = null,
 ): TouchedPlacements {
     val root = solveBag(batch, venues, settings, null, "touched", freshSeqs, closedKnown, drawnKnown)
-    val out = Engine.solveLive(wmPath, Bags.packMap(root)) ?: return TouchedPlacements(closedKnown, drawnKnown)
+    val packed = Bags.packMap(root)
+    val file = java.io.File(wmPath)
+    val readable = file.isFile && file.canRead()
+    var out = Engine.solveLive(wmPath, packed)
+    if (out == null && openFd != null) {
+        val fd = try {
+            openFd()
+        } catch (_: Exception) {
+            -1
+        }
+        if (fd >= 0) {
+            try {
+                out = Engine.solveLiveFd(fd, wmPath, packed)
+            } finally {
+                Engine.closeFd(fd)
+            }
+        }
+    }
+    if (out == null) {
+        if (readable) return TouchedPlacements(closedKnown, drawnKnown)
+        return TouchedPlacements(emptyMap(), emptyMap())
+    }
     return touchedOf(Bags.unpackRoot(out), closedKnown, drawnKnown)
 }
 
