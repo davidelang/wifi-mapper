@@ -197,13 +197,9 @@ class LevelMapActivity : Activity() {
         }
         wireWalkButtons(transfer, walksView)
         transfer.refresh(walksView)
-        val shared = savedInstanceState == null &&
-            (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND) &&
-            intent.data != null
-        if (shared) transfer.ingest(intent.data!!, walksView)
         val key = intent.getStringExtra(EXTRA_KEY)
         if (key.isNullOrEmpty()) {
-            if (!shared) mapEmpty.visibility = View.VISIBLE
+            mapEmpty.visibility = View.VISIBLE
             return
         }
         mapEmpty.visibility = View.GONE
@@ -279,7 +275,17 @@ class LevelMapActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (::transfer.isInitialized && transfer.onActivityResult(requestCode, resultCode, data, walksView)) return
+        if (requestCode == PhoneFolder.REQ && resultCode == RESULT_OK) {
+            val taken = data?.data
+            if (taken != null) {
+                when (PhoneFolder.take(this, taken)) {
+                    FolderTake.NOT_PHONE -> detail.text = S("The folder has to be on this phone.")
+                    FolderTake.FAILED -> detail.text = S("Could not write that file.")
+                    FolderTake.OK -> if (::transfer.isInitialized) transfer.refresh(walksView)
+                }
+            }
+            return
+        }
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         if (requestCode == REQ_VENUE_IMPORT) {
@@ -1430,7 +1436,7 @@ class LevelMapActivity : Activity() {
         venueSimByLevel[level] = next
     }
 
-    private fun venueDir(): File = File(filesDir, "venue")
+    private fun venueDir(): NamedDir = (application as WifiMapperApp).runs.venueDir()
 
     /** One full solve for this opened file, off the main thread. Later renders reuse it and do not write the file. */
     private fun startOpenSolve() {

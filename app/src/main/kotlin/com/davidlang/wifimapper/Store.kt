@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.time.ZoneId
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.UUID
@@ -58,18 +59,66 @@ class LevelCatalog(private val file: File) {
     }
 }
 
-class DirectoryRuns(val dir: File) {
+class DirectoryRuns(
+    initial: File,
+    private val attemptsRoot: File = File(initial.parentFile ?: initial, "attempts"),
+    boundInitially: Boolean = true,
+) {
+    var dir: File = initial
+        private set
+    private var store: FolderIo = FileFolder(initial)
+    private var bound = boundInitially
     private val openSessions = HashMap<String, WalkSession>()
+    /** The walk file this process has open. Not written to preferences. */
+    var sessionRunId: String? = null
+        private set
+    var sessionFileName: String? = null
+        private set
+    private var cachedRows: List<Pair<String, RunRow>>? = null
 
-    fun file(runId: String): File = File(dir, "$runId.wm")
+    fun live(): Boolean = bound && store.live()
 
-    fun trackFile(runId: String): File = File(dir, "$runId.track")
+    fun bind(io: FolderIo, display: File) {
+        store = io
+        dir = display
+        bound = true
+        sessionRunId = null
+        sessionFileName = null
+        cachedRows = null
+    }
 
-    fun attemptsFile(runId: String): File = File(File(dir.parentFile, "attempts"), "$runId.attempts")
+    fun noteSession(runId: String, fileName: String) {
+        sessionRunId = runId
+        sessionFileName = fileName
+    }
+
+    fun existsName(name: String): Boolean = live() && name.isNotEmpty() && store.exists(name)
+
+    fun file(runId: String): File {
+        val name = fileName(runId) ?: return store.file("$runId.wm")
+        return store.file(name)
+    }
+
+    fun trackFile(runId: String): File {
+        val name = fileName(runId) ?: return store.file("$runId.track")
+        return store.file(trackNameOf(name))
+    }
+
+    fun attemptsFile(runId: String): File = File(attemptsRoot, "$runId.attempts")
+
+    fun documentExists(runId: String): Boolean {
+        val name = fileName(runId) ?: return false
+        return store.exists(name)
+    }
+
+    fun row(runId: String): RunRow? = if (live()) rows().firstOrNull { it.first == runId }?.second else null
+
+    fun venueDir(): NamedDir = if (!live()) EmptyNamedDir else FolderNamedDir(store.subdir("venue"))
 
     fun open(runId: String): WalkSession {
-        dir.mkdirs()
-        val session = WalkSession(file(runId), trackFile(runId))
+        val name = sessionFileName.takeIf { runId == sessionRunId } ?: fileName(runId)
+        check(!name.isNullOrEmpty()) { "no walk file" }
+        val session = store.openSession(name)
         synchronized(openSessions) { openSessions[runId] = session }
         return session
     }
@@ -78,26 +127,227 @@ class DirectoryRuns(val dir: File) {
         synchronized(openSessions) { openSessions.remove(runId) }
     }
 
+    fun allocate(runId: String, base: String): String {
+        val name = uniqueWalkName(base, takenNames())
+        noteSession(runId, name)
+        cachedRows = null
+        return name
+    }
+
+    /** Renames only a file this app created. A missing mark keeps the current name. */
+    fun renameForLevels(
+        runId: String,
+        levels: List<Pair<String, String?>>,
+        format: WalkNameFormat,
+        stamp: String,
+        venue: String?,
+        device: String?,
+        combined: Boolean,
+    ) {
+        if (sessionRunId != runId) return
+        val current = sessionFileName ?: return
+        if (!store.exists(current)) return
+        val lines = try {
+            readWalkBytes(store.readBytes(current), null)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (!appCreatedOf(lines)) return
+        val base = walkFileBase(format, venue, levels, stamp, device, combined)
+        val name = if (stemMatches(current, base)) current else uniqueWalkName(base, takenNames(), current)
+        if (name == current) return
+        if (!store.rename(current, name)) return
+        val oldTrack = trackNameOf(current)
+        if (store.exists(oldTrack) && !store.rename(oldTrack, trackNameOf(name))) {
+            if (!store.rename(name, current)) sessionFileName = name
+            cachedRows = null
+            return
+        }
+        sessionFileName = name
+        cachedRows = null
+    }
+
+    fun setTitle(runId: String, title: String?) {
+        if (!live()) return
+        val name = fileName(runId) ?: return
+        val lines = readRecorded(runId)
+        val first = lines.firstOrNull { it.type == "run" && it.run.isNotEmpty() } ?: return
+        val nextSeq = (lines.maxOfOrNull { it.seq } ?: first.seq) + 1
+        val line = RecordedLine(
+            seq = nextSeq,
+            type = "run",
+            device = first.device,
+            run = first.run,
+            level = first.level,
+            clocks = first.clocks,
+            runInfo = RunInfo(title = title?.takeIf { it.isNotBlank() }, appCreated = first.runInfo?.appCreated),
+        )
+        val open = synchronized(openSessions) { openSessions[runId] }
+        if (open != null) {
+            open.append(line)
+            open.sync()
+        } else {
+            val session = store.openSession(name)
+            try {
+                session.append(line)
+                session.sync()
+            } finally {
+                session.close()
+            }
+        }
+        cachedRows = null
+    }
+
+    fun deleteDocument(runId: String) {
+        val name = fileName(runId) ?: return
+        store.delete(name)
+        val track = trackNameOf(name)
+        if (store.exists(track)) store.delete(track)
+        if (sessionRunId == runId) {
+            sessionRunId = null
+            sessionFileName = null
+        }
+        cachedRows = null
+    }
+
+    fun listed(): List<Pair<String, RunRow>> {
+        cachedRows = null
+        return rows()
+    }
+
     fun readAttemptLines(runId: String): List<String> {
         val file = attemptsFile(runId)
         if (!file.isFile) return emptyList()
         return readWalk(file, null).map { it.text() }
     }
 
-    fun readLines(runId: String): List<String> {
+    fun readRecorded(runId: String): List<RecordedLine> {
         synchronized(openSessions) { openSessions[runId] }?.sync()
-        return readWalk(file(runId), trackFile(runId)).map { it.text() }
+        val name = fileName(runId) ?: return emptyList()
+        if (!store.exists(name)) return emptyList()
+        val track = trackNameOf(name)
+        val trackBytes = if (store.exists(track)) store.readBytes(track) else null
+        return readWalkBytes(store.readBytes(name), trackBytes)
+    }
+
+    fun readLines(runId: String): List<String> = readRecorded(runId).map { it.text() }
+
+    fun openReadFd(name: String): Int {
+        if (!live() || name.isEmpty()) return -1
+        return store.openReadFd(name)
+    }
+
+    fun mapOpen(runId: String): Long {
+        if (!live()) return 0L
+        val name = fileName(runId) ?: return 0L
+        if (!store.exists(name)) return 0L
+        val path = store.file(name)
+        if (path.isFile && path.canRead()) return com.davidlang.walkformat.Engine.mapOpen(path.absolutePath)
+        val fd = store.openReadFd(name)
+        if (fd < 0) return 0L
+        return try {
+            com.davidlang.walkformat.Engine.mapOpenFd(fd)
+        } finally {
+            try {
+                android.os.ParcelFileDescriptor.adoptFd(fd).close()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun readBytes(runId: String): ByteArray {
         synchronized(openSessions) { openSessions[runId] }?.sync()
-        val f = file(runId)
-        return if (f.isFile) f.readBytes() else ByteArray(0)
+        val name = fileName(runId) ?: return ByteArray(0)
+        return if (store.exists(name)) store.readBytes(name) else ByteArray(0)
+    }
+
+    fun readTrackBytes(runId: String): ByteArray? {
+        val name = fileName(runId) ?: return null
+        val track = trackNameOf(name)
+        return if (store.exists(track)) store.readBytes(track) else null
     }
 
     fun files(): List<File> {
-        val found = dir.listFiles() ?: return emptyList()
-        return found.filter { it.isFile && isWalkName(it.name) }.sortedBy { it.name }
+        if (!live()) return emptyList()
+        return store.list(".wm").map { store.file(it) }.sortedBy { it.name }
+    }
+
+    fun storeCombined(lines: List<RecordedLine>, format: WalkNameFormat, zone: ZoneId, title: String?): File {
+        val facts = factsOf(lines) ?: return store.file("combined.wm")
+        val started = facts.startedMs.takeIf { it != 0L } ?: System.currentTimeMillis()
+        val stamp = localWalkStamp(started, zone)
+        allocate(
+            facts.runId,
+            walkFileBase(format, facts.venue, facts.levels, stamp, facts.device, combined = true),
+        )
+        val session = open(facts.runId)
+        try {
+            for (line in lines) {
+                val written = if (line.type == "run") {
+                    val info = line.runInfo ?: RunInfo()
+                    line.copy(runInfo = info.copy(appCreated = true, title = title?.takeIf { it.isNotBlank() } ?: info.title))
+                } else {
+                    line
+                }
+                session.append(written)
+            }
+            session.sync()
+        } finally {
+            session.close()
+            release(facts.runId)
+        }
+        cachedRows = null
+        return file(facts.runId)
+    }
+
+    private fun fileName(runId: String): String? {
+        if (!live()) return sessionFileName.takeIf { runId == sessionRunId }
+        rows().firstOrNull { it.first == runId }?.second?.file?.let { return it }
+        return sessionFileName.takeIf { runId == sessionRunId }
+    }
+
+    private fun rows(): List<Pair<String, RunRow>> {
+        if (!live()) return emptyList()
+        cachedRows?.let { return it }
+        val out = ArrayList<Pair<String, RunRow>>()
+        val seen = HashSet<String>()
+        for (name in store.list(".wm")) {
+            val body = try {
+                readWalkBytes(store.readBytes(name), null)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val facts = factsOf(body) ?: continue
+            if (!seen.add(facts.runId)) continue
+            out.add(facts.runId to rowFrom(name, facts, body))
+        }
+        cachedRows = out
+        return out
+    }
+
+    private fun rowFrom(name: String, facts: WalkFacts, body: List<RecordedLine>): RunRow {
+        val levels = facts.levels
+        val started = facts.startedMs
+        return RunRow(
+            file = name,
+            stamp = if (started == 0L) "" else localWalkStamp(started, ZoneId.systemDefault()),
+            venue = facts.venue,
+            levels = locationGroup(null, levels),
+            levelCount = levels.size,
+            device = facts.device,
+            combined = false,
+            title = walkTitle(body),
+            format = WalkNameFormat.DEFAULT.encode(),
+            appCreated = appCreatedOf(body),
+            startedMs = started,
+        )
+    }
+
+    private fun takenNames(): Set<String> {
+        val names = HashSet<String>()
+        if (live()) names.addAll(store.list(".wm"))
+        sessionFileName?.let { names.add(it) }
+        return names
     }
 }
 
@@ -213,6 +463,9 @@ class WalkRecorder(
         private set
     @Volatile var walkFull: Boolean = false
         private set
+    @Volatile var fileMissing: Boolean = false
+        private set
+    var nameFormat: WalkNameFormat = WalkNameFormat.DEFAULT
     @Volatile var encodeFailure: String? = null
         private set
     private var encodeNoted = false
@@ -260,6 +513,13 @@ class WalkRecorder(
     @Synchronized
     fun importFile(bytes: ByteArray, dest: File) {
         importRecording(bytes, catalog, dest)
+    }
+
+    fun adoptLevels(lines: List<RecordedLine>) {
+        for (line in lines) {
+            if (line.level.isEmpty()) continue
+            catalog.add(line.level, line.levelLabel)
+        }
     }
 
     @Synchronized
@@ -314,8 +574,10 @@ class WalkRecorder(
         venue: VenueMap = VenueMap.empty(),
         fsync: Boolean = true,
         recordAttempts: Boolean = false,
+        nameFormat: WalkNameFormat = WalkNameFormat.DEFAULT,
     ): Boolean {
         check(session == null) { "a run is already open" }
+        if (!runs.live()) return false
         walkFull = false
         segmentRunId = null
         steps.reset()
@@ -350,6 +612,7 @@ class WalkRecorder(
             gpsCorrTimeS = info.gpsCorrTimeS ?: 30.0,
             stopCorrMinFixes = info.stopCorrMinFixes ?: 10,
             mapId = info.mapId ?: level,
+            appCreated = true,
         )
         runInfo = stamped
         suppressTrail = false
@@ -391,6 +654,17 @@ class WalkRecorder(
         solvingNow = false
         val stamp = venueLive
         if (stamp != null) venueMaps[level] = if (stamp.none) VenueMap.empty() else venue
+        runs.allocate(
+            run,
+            walkFileBase(
+                nameFormat,
+                info.venueName,
+                listOf(level to catalog.label(level)),
+                localWalkStamp(clocks.utcMs, ZoneId.systemDefault()),
+                info.deviceLabel ?: info.model,
+                combined = false,
+            ),
+        )
         val opened = runs.open(run)
         lastFsync = fsync
         opened.fsyncOn = fsync
@@ -412,12 +686,25 @@ class WalkRecorder(
      * PlaceBook, and resets per-segment motion and drift state.
      */
     @Synchronized
-    fun resume(run: String): Boolean {
+    fun resume(run: String, fileName: String? = null): Boolean {
         check(session == null) { "a run is already open" }
-        if (run.isBlank()) return false
+        fileMissing = false
+        val name = fileName?.takeIf { it.isNotEmpty() }
+            ?: runs.sessionFileName.takeIf { runs.sessionRunId == run }
+        if (run.isBlank() || name.isNullOrEmpty() || !runs.live() || !runs.existsName(name)) {
+            fileMissing = true
+            return false
+        }
+        runs.noteSession(run, name)
         val opened = runs.open(run)
-        val onDisk = readWalk(opened.file, opened.trackFile)
-        val existing = if (onDisk.isNotEmpty()) onDisk else opened.readRecords()
+        val recorded = runs.readRecorded(run)
+        val existing = if (recorded.isNotEmpty()) recorded else readWalk(opened.file, opened.trackFile)
+        if (existing.isEmpty()) {
+            opened.close()
+            runs.release(run)
+            fileMissing = true
+            return false
+        }
         if (levelId == null) {
             levelId = existing.lastOrNull { it.type == "level" }?.level
         }

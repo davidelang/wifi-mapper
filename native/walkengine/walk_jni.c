@@ -1,9 +1,11 @@
 #include "walk_engine.h"
 #include "walk_place.h"
 
+#include <fcntl.h>
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static jbyteArray bytes_of(JNIEnv *env, uint8_t *p, int n) {
     jbyteArray arr = (*env)->NewByteArray(env, n);
@@ -16,19 +18,9 @@ static jbyteArray bytes_of(JNIEnv *env, uint8_t *p, int n) {
     return arr;
 }
 
-JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_open(JNIEnv *env, jclass cls, jstring path, jstring header, jlong reserve) {
-    const char *cpath;
-    const char *cheader;
-    Walk *w = NULL;
-    int rc;
-    (void)cls;
-    if (path == NULL || header == NULL) return 0;
-    cpath = (*env)->GetStringUTFChars(env, path, NULL);
-    cheader = (*env)->GetStringUTFChars(env, header, NULL);
-    rc = walk_open(&w, cpath, cheader, (uint64_t)reserve);
-    if (rc == WALK_OK) walk_place_bind(w, cpath);
-    (*env)->ReleaseStringUTFChars(env, path, cpath);
-    (*env)->ReleaseStringUTFChars(env, header, cheader);
+static jlong adopt_walk(JNIEnv *env, Walk *w, int rc, const char *key) {
+    (void)env;
+    if (rc == WALK_OK && key != NULL) walk_place_bind(w, key);
     if (rc != WALK_OK) return -((jlong)rc);
     {
         int id = walk_handle_add(w);
@@ -39,6 +31,74 @@ JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_open(JNIEnv *env, j
         }
         return (jlong)id;
     }
+}
+
+JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_open(JNIEnv *env, jclass cls, jstring path, jstring header, jlong reserve) {
+    const char *cpath;
+    const char *cheader;
+    Walk *w = NULL;
+    int rc;
+    (void)cls;
+    if (path == NULL || header == NULL) return 0;
+    cpath = (*env)->GetStringUTFChars(env, path, NULL);
+    cheader = (*env)->GetStringUTFChars(env, header, NULL);
+    rc = walk_open(&w, cpath, cheader, (uint64_t)reserve);
+    {
+        jlong id = adopt_walk(env, w, rc, rc == WALK_OK ? cpath : NULL);
+        (*env)->ReleaseStringUTFChars(env, path, cpath);
+        (*env)->ReleaseStringUTFChars(env, header, cheader);
+        return id;
+    }
+}
+
+JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_openFd(JNIEnv *env, jclass cls, jint fd, jstring key, jstring header, jlong reserve) {
+    const char *ckey;
+    const char *cheader;
+    Walk *w = NULL;
+    int owned;
+    int rc;
+    (void)cls;
+    if (header == NULL || key == NULL || fd < 0) return -((jlong)WALK_IO);
+    owned = dup(fd);
+    if (owned < 0) return -((jlong)WALK_IO);
+    ckey = (*env)->GetStringUTFChars(env, key, NULL);
+    cheader = (*env)->GetStringUTFChars(env, header, NULL);
+    rc = walk_open_fd(&w, owned, cheader, (uint64_t)reserve);
+    (*env)->ReleaseStringUTFChars(env, header, cheader);
+    if (rc != WALK_OK) {
+        (*env)->ReleaseStringUTFChars(env, key, ckey);
+        return -((jlong)rc);
+    }
+    {
+        jlong id = adopt_walk(env, w, WALK_OK, ckey);
+        (*env)->ReleaseStringUTFChars(env, key, ckey);
+        return id;
+    }
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_dupFd(JNIEnv *env, jclass cls, jint fd) {
+    (void)env;
+    (void)cls;
+    if (fd < 0) return -1;
+    return dup(fd);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_openRead(JNIEnv *env, jclass cls, jstring path) {
+    const char *cpath;
+    int fd;
+    (void)cls;
+    if (path == NULL) return -1;
+    cpath = (*env)->GetStringUTFChars(env, path, NULL);
+    if (cpath == NULL) return -1;
+    fd = open(cpath, O_RDONLY);
+    (*env)->ReleaseStringUTFChars(env, path, cpath);
+    return fd;
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_closeFd(JNIEnv *env, jclass cls, jint fd) {
+    (void)env;
+    (void)cls;
+    if (fd >= 0) close(fd);
 }
 
 JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_append(JNIEnv *env, jclass cls, jlong handle, jint type_code, jobject bag, jint len) {
@@ -369,6 +429,18 @@ JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_refilterClose(JNIEnv
     (void)env;
     (void)cls;
     walk_refilter_close((Refilter *)(intptr_t)handle);
+}
+
+JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_mapOpenFd(JNIEnv *env, jclass cls, jint fd) {
+    WalkRead *r = NULL;
+    int owned;
+    (void)env;
+    (void)cls;
+    if (fd < 0) return 0;
+    owned = dup(fd);
+    if (owned < 0) return 0;
+    if (walk_read_open_fd(&r, owned) != WALK_OK) r = NULL;
+    return (jlong)(intptr_t)r;
 }
 
 JNIEXPORT jlong JNICALL Java_com_davidlang_walkformat_Engine_mapOpen(JNIEnv *env, jclass cls, jstring path) {

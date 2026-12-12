@@ -1130,3 +1130,7 @@
 ## 2026-12-11 - Phone UWB session
 
 - The phone answers while the app is in front and probes only during a walk. A failed re-pair waits, and an answer-only advert does not take the hello tie-break.
+
+## 2026-12-11 - Granted folder
+
+- Walks and venue files live in one folder granted on this phone. Continue opens that file, and a missing file is reported as missing. The records inside the file are unchanged.

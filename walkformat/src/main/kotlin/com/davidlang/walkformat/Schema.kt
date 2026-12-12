@@ -506,6 +506,11 @@ private val RUN_RADIO = listOf(
     f("ble_active", "u8", "bool"),
 )
 
+private val RUN_FILE = listOf(
+    f("title", "bytes", "text"),
+    f("app_created", "u8", "bool"),
+)
+
 private val LEVEL = listOf(
     f("level_label", "bytes", "text"),
     f("ble_record", "u8", "bool"),
@@ -652,7 +657,7 @@ sealed class WalkKind(val wire: String, val code: Int) {
     data object RttAttempt : WalkKind("rtt_attempt", 16)
 
     fun schemaFields(): List<Field> = when (this) {
-        Run -> ID + RUN_BODY + RUN_RADIO
+        Run -> ID + RUN_BODY + RUN_RADIO + RUN_FILE
         Level -> ID + LEVEL
         Anchor -> ID + ANCHOR
         Rtcm -> ID + RTCM
