@@ -10,11 +10,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
+#include <unistd.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -140,7 +142,7 @@ struct Gps {
     string source;
 };
 
-struct Anchor {
+struct NorthAlignment {
     bool ok = false;
     int generation = 0;
     D heading, accuracy, field, spread;
@@ -165,8 +167,10 @@ struct Line {
     string mark_label, mark_bssid, mark_source, nfc_uid;
     bool has_mark_label = false, has_mark_bssid = false, has_mark_source = false, has_nfc_uid = false;
     bool unplaced = false;
-    Anchor anchor;
+    NorthAlignment north_align;
     D declination;
+    D compass_heading;
+    D compass_uncertainty;
 };
 
 struct Radio {
@@ -369,6 +373,14 @@ static Obs load_obs(const Val *m) {
     bool hk = false;
     o.rssi = (int)geti(m, "rssi", &hk);
     o.freq = (int)geti(m, "freq_mhz", &hk);
+    if (o.freq == 0) {
+        bool hb = false;
+        bool ho = false;
+        int64_t band = geti(m, "band", &hb);
+        int64_t off = geti(m, "freq", &ho);
+        static const int base[4] = {2400, 4900, 5925, 56000};
+        if (hb && ho && band >= 0 && band <= 3 && off >= 0 && off < 65535) o.freq = base[band] + (int)off;
+    }
     o.heard = geti(m, "heard_us", &hk);
     o.out_of_plan = getb(m, "out_of_plan");
     o.beacon_x = getd(m, "beacon_x");
@@ -463,13 +475,36 @@ static Line line_from_val(const Val *m, const char *type_override) {
         line.rtt_bssid = gets(m, "bssid", &ok);
         line.has_rtt_bssid = ok;
     }
-    if (line.type == "anchor") {
-        line.anchor.ok = true;
-        line.anchor.generation = (int)geti(m, "generation", &hk);
-        line.anchor.heading = getd(m, "heading");
-        line.anchor.accuracy = getd(m, "heading_accuracy_rad");
-        line.anchor.field = getd(m, "field_ut");
-        line.anchor.spread = getd(m, "field_spread_rad");
+    if (line.type == "segment") {
+        bool has_id = false;
+        int seg = (int)geti(m, "segment_id", &has_id);
+        const Val *entries = getm(m, "entries");
+        if (has_id && entries != NULL && entries->tag == BAG_LIST && entries->nkids > 1 &&
+            entries->kids[1] != NULL && entries->kids[1]->tag == BAG_MAP) {
+            const Val *compass = entries->kids[1];
+            D heading = getd(compass, "heading");
+            if (heading.ok) {
+                line.north_align.ok = true;
+                line.north_align.generation = seg;
+                line.north_align.heading = heading;
+                line.north_align.field = getd(compass, "field_ut");
+                line.north_align.spread = getd(compass, "heading_spread");
+                // The binary decoder stores this error as err. A Kotlin line still names it azimuth_accuracy. 0 is unknown.
+                D accuracy = getd(compass, "err");
+                if (!accuracy.ok) accuracy = getd(compass, "azimuth_accuracy");
+                if (accuracy.ok && accuracy.v == 0) accuracy = D::no();
+                line.north_align.accuracy = accuracy;
+            }
+        }
+    }
+    if (line.type == "scan" || line.type == "scan_fill") {
+        line.compass_heading = getd(m, "compass_heading_rad");
+        line.compass_uncertainty = getd(m, "compass_uncertainty_rad");
+        // A spread of 0 is a real uncertainty. heading_accuracy_rad of 0 is not this value.
+        if (line.compass_uncertainty.ok &&
+            (!is_finite(line.compass_uncertainty.v) || line.compass_uncertainty.v < 0)) {
+            line.compass_uncertainty = D::no();
+        }
     }
     return line;
 }
@@ -477,34 +512,42 @@ static Line line_from_val(const Val *m, const char *type_override) {
 static std::optional<Placed> place_sample(const Line &line);
 
 static vector<Line> carried(const vector<Line> &lines) {
+    bool has_rtt = false;
+    bool has_uwb = false;
     for (const Line &line : lines) {
-        if (line.type == "rtt" || line.type == "uwb") return lines;
+        if (line.type == "rtt") has_rtt = true;
+        else if (line.type == "uwb") has_uwb = true;
     }
+    if (has_rtt && has_uwb) return lines;
     vector<Line> extra;
     int n = 0;
     for (const Line &line : lines) {
         if (line.type != "scan") continue;
-        for (const Obs &obs : line.bssids) {
-            if (!obs.rtt.ok) continue;
-            n += 1;
-            Line copy = line;
-            copy.seq = 1000000000 + n;
-            copy.type = "rtt";
-            copy.bssids.clear();
-            copy.rtt = obs.rtt;
-            copy.rtt_bssid = obs.bssid;
-            copy.has_rtt_bssid = true;
-            extra.push_back(copy);
+        if (!has_rtt) {
+            for (const Obs &obs : line.bssids) {
+                if (!obs.rtt.ok) continue;
+                n += 1;
+                Line copy = line;
+                copy.seq = 1000000000 + n;
+                copy.type = "rtt";
+                copy.bssids.clear();
+                copy.rtt = obs.rtt;
+                copy.rtt_bssid = obs.bssid;
+                copy.has_rtt_bssid = true;
+                extra.push_back(copy);
+            }
         }
-        for (const Uwb &sight : line.uwb) {
-            n += 1;
-            Line copy = line;
-            copy.seq = 1000000000 + n;
-            copy.type = "uwb";
-            copy.bssids.clear();
-            copy.uwb_result = sight;
-            copy.uwb.clear();
-            extra.push_back(copy);
+        if (!has_uwb) {
+            for (const Uwb &sight : line.uwb) {
+                n += 1;
+                Line copy = line;
+                copy.seq = 1000000000 + n;
+                copy.type = "uwb";
+                copy.bssids.clear();
+                copy.uwb_result = sight;
+                copy.uwb.clear();
+                extra.push_back(copy);
+            }
         }
     }
     if (extra.empty()) return lines;
@@ -513,7 +556,9 @@ static vector<Line> carried(const vector<Line> &lines) {
     return out;
 }
 
-static bool track_type(const string &t) { return t == "position" || t == "gps" || t == "gnss"; }
+static bool track_type(const string &t) {
+    return t == "position" || t == "gps" || t == "gnss" || t == "uwb";
+}
 
 static vector<Line> splice_raw(const vector<Line> &lines, const vector<Line> *raw) {
     if (raw == NULL) return lines;
@@ -652,16 +697,15 @@ static vector<int> uniq_sorted(vector<int> xs) {
     return xs;
 }
 
-static D declination_deg(const vector<Line> &lines, const Ref &key) {
-    for (const Line &line : lines) {
-        if (line.level != key.level || source_run(line) != key.run) continue;
-        if (!line.declination.ok || !is_finite(line.declination.v)) continue;
-        return line.declination;
-    }
-    return D::no();
+static bool compass_line_for(const Line &line, const Ref &key, int gen) {
+    if (!line.north_align.ok || line.north_align.generation != gen) return false;
+    if (line.type != "segment") return false;
+    if (!line.run.empty() && source_run(line) != key.run) return false;
+    if (!line.level.empty() && line.level != key.level) return false;
+    return true;
 }
 
-/** Minus the stored magnetic offset. A finite declination, degrees east, is added. Missing stays magnetic. */
+/** The compass offset on this segment: phone-top magnetic heading minus the ARCore phone-top yaw. Declination is not added. */
 static D compass_yaw(const vector<Line> &lines, const Ref &key) {
     if (key.frame == "steps" || key.frame == "gps") return D::yes(0);
     if (key.frame.rfind("ar:", 0) != 0) return D::no();
@@ -672,18 +716,12 @@ static D compass_yaw(const vector<Line> &lines, const Ref &key) {
         return D::no();
     }
     for (const Line &line : lines) {
-        if (line.level == key.level && source_run(line) == key.run && line.anchor.ok && line.anchor.generation == gen &&
-            line.anchor.heading.ok) {
-            double yaw = -line.anchor.heading.v;
-            D dec = declination_deg(lines, key);
-            if (dec.ok) yaw = wrap_pi(yaw + dec.v * PI / 180.0);
-            return D::yes(yaw);
-        }
+        if (compass_line_for(line, key, gen) && line.north_align.heading.ok) return line.north_align.heading;
     }
     return D::no();
 }
 
-static const Line *anchor_line(const vector<Line> &lines, const Ref &key) {
+static const Line *north_align_line(const vector<Line> &lines, const Ref &key) {
     if (key.frame.rfind("ar:", 0) != 0) return NULL;
     int gen = 0;
     try {
@@ -692,27 +730,24 @@ static const Line *anchor_line(const vector<Line> &lines, const Ref &key) {
         return NULL;
     }
     for (const Line &line : lines) {
-        if (line.type == "anchor" && line.level == key.level && source_run(line) == key.run && line.anchor.ok &&
-            line.anchor.generation == gen) {
-            return &line;
-        }
+        if (compass_line_for(line, key, gen)) return &line;
     }
     return NULL;
 }
 
-static D anchor_field(const vector<Line> &lines, const Ref &key) {
-    const Line *line = anchor_line(lines, key);
-    if (line == NULL || !line->anchor.field.ok || !is_finite(line->anchor.field.v)) return D::no();
-    return line->anchor.field;
+static D north_align_field(const vector<Line> &lines, const Ref &key) {
+    const Line *line = north_align_line(lines, key);
+    if (line == NULL || !line->north_align.field.ok || !is_finite(line->north_align.field.v)) return D::no();
+    return line->north_align.field;
 }
 
-static D anchor_spread(const vector<Line> &lines, const Ref &key, D member) {
-    const Line *line = anchor_line(lines, key);
-    if (line != NULL && line->anchor.spread.ok && is_finite(line->anchor.spread.v)) return line->anchor.spread;
+static D north_align_spread(const vector<Line> &lines, const Ref &key, D member) {
+    const Line *line = north_align_line(lines, key);
+    if (line != NULL && line->north_align.spread.ok && is_finite(line->north_align.spread.v)) return line->north_align.spread;
     return member;
 }
 
-static D anchor_accuracy(const vector<Line> &lines, const Ref &key) {
+static D north_align_accuracy(const vector<Line> &lines, const Ref &key) {
     if (key.frame.rfind("ar:", 0) != 0) return D::no();
     int gen = 0;
     try {
@@ -721,9 +756,7 @@ static D anchor_accuracy(const vector<Line> &lines, const Ref &key) {
         return D::no();
     }
     for (const Line &line : lines) {
-        if (line.level == key.level && source_run(line) == key.run && line.anchor.ok && line.anchor.generation == gen) {
-            return line.anchor.accuracy;
-        }
+        if (compass_line_for(line, key, gen)) return line.north_align.accuracy;
     }
     return D::no();
 }
@@ -1053,7 +1086,107 @@ static std::optional<std::pair<double, double>> paired_local(const Line &line, c
     };
 }
 
-static vector<FixObs> gps_observations(const vector<Line> &members, const Settings &settings, const Venue &venue, const string *frame) {
+/** A gps record that holds the fix and not a pose. A fix stored on a pose line is not this. */
+static bool detached_gps_fix(const Line &line) {
+    if (line.type != "gps" || line.ar.ok || line.steps.ok) return false;
+    auto own = place_sample(line);
+    return own && own->key == "gps";
+}
+
+static int64_t mono_gap(const Line &a, const Line &b) {
+    int64_t d = a.mono - b.mono;
+    return d < 0 ? -d : d;
+}
+
+/**
+ * The pose of [frame] at this fix.
+ * No elapsed time uses the nearest sample inside two seconds.
+ * A bracket wider than two seconds uses that nearest sample.
+ */
+static std::optional<std::pair<double, double>> pose_near(const Line &fix, const vector<Line> &poses, const string &frame) {
+    struct Row {
+        const Line *line;
+        Placed placed;
+    };
+    vector<Row> rows;
+    for (const Line &row : poses) {
+        auto placed = place_sample(row);
+        if (!placed || placed->key != frame) continue;
+        rows.push_back({&row, *placed});
+    }
+    if (rows.empty()) return std::nullopt;
+    const int64_t age = SOURCE_MAX_AGE_NS / 1000LL;
+    if (!fix.gps.has_elapsed) {
+        int64_t target = fix.gps.has_time ? fix.gps.time_ms : fix.utc;
+        const Row *nearest = NULL;
+        int64_t best = 0;
+        for (const Row &row : rows) {
+            if (mono_gap(*row.line, fix) > age) continue;
+            int64_t d = std::llabs(row.line->utc - target);
+            if (nearest == NULL || d < best) {
+                nearest = &row;
+                best = d;
+            }
+        }
+        if (nearest == NULL) return std::nullopt;
+        return std::pair<double, double>{nearest->placed.x, nearest->placed.y};
+    }
+    int64_t target = fix.gps.elapsed * 1000LL;
+    const Row *before = NULL;
+    const Row *after = NULL;
+    for (const Row &row : rows) {
+        if (row.line->mono <= target && (before == NULL || row.line->mono >= before->line->mono)) before = &row;
+        if (row.line->mono >= target && (after == NULL || row.line->mono <= after->line->mono)) after = &row;
+    }
+    if (before != NULL && after != NULL) {
+        int64_t span = after->line->mono - before->line->mono;
+        if (span <= age) {
+            if (span <= 0) return std::pair<double, double>{before->placed.x, before->placed.y};
+            double t = (double)(target - before->line->mono) / (double)span;
+            return std::pair<double, double>{
+                before->placed.x + (after->placed.x - before->placed.x) * t,
+                before->placed.y + (after->placed.y - before->placed.y) * t,
+            };
+        }
+    }
+    const Row *nearest = NULL;
+    int64_t best = 0;
+    for (const Row &row : rows) {
+        int64_t d = mono_gap(*row.line, fix);
+        if (d > age) continue;
+        if (nearest == NULL || d < best) {
+            nearest = &row;
+            best = d;
+        }
+    }
+    if (nearest == NULL) return std::nullopt;
+    return std::pair<double, double>{nearest->placed.x, nearest->placed.y};
+}
+
+static void push_fix(vector<FixObs> &out, const Line &line, const Good &gps, double lx, double ly, const Venue &venue) {
+    auto world = gps_world(line, gps.east, gps.north, venue);
+    FixObs fix;
+    fix.seq = line.seq;
+    fix.utc = line.utc;
+    fix.mono = line.mono;
+    fix.lx = lx;
+    fix.ly = ly;
+    fix.east = world.first;
+    fix.north = world.second;
+    fix.acc = gps.acc;
+    fix.diff = line.gps.source == "differential";
+    fix.has_time = line.gps.has_time;
+    fix.time_ms = line.gps.time_ms;
+    fix.seqs = {line.seq};
+    fix.vert = line.gps.vert;
+    fix.alt = line.gps.alt;
+    out.push_back(fix);
+}
+
+static string detached_anchor_frame(const Line &fix, const vector<Line> &lines);
+static void append_detached_fixes(vector<FixObs> &out, const vector<Line> &members, const vector<Line> &lines, const string &frame, const Settings &settings, const Venue &venue);
+
+static vector<FixObs> gps_observations(const vector<Line> &members, const Settings &settings, const Venue &venue, const string *frame, const vector<Line> &lines) {
     vector<FixObs> out;
     for (const Line &line : members) {
         auto gps = good_fix(line, settings);
@@ -1061,26 +1194,15 @@ static vector<FixObs> gps_observations(const vector<Line> &members, const Settin
         auto own = place_sample(line);
         if (!own) continue;
         if (frame != NULL && own->key != *frame) continue;
+        if (detached_gps_fix(line)) {
+            string solved = frame != NULL ? *frame : own->key;
+            if (detached_anchor_frame(line, lines) != solved) continue;
+        }
         auto local = paired_local(line, members, own->key);
         if (!local) continue;
-        auto world = gps_world(line, gps->east, gps->north, venue);
-        FixObs fix;
-        fix.seq = line.seq;
-        fix.utc = line.utc;
-        fix.mono = line.mono;
-        fix.lx = local->first;
-        fix.ly = local->second;
-        fix.east = world.first;
-        fix.north = world.second;
-        fix.acc = gps->acc;
-        fix.diff = line.gps.source == "differential";
-        fix.has_time = line.gps.has_time;
-        fix.time_ms = line.gps.time_ms;
-        fix.seqs = {line.seq};
-        fix.vert = line.gps.vert;
-        fix.alt = line.gps.alt;
-        out.push_back(fix);
+        push_fix(out, line, *gps, local->first, local->second, venue);
     }
+    if (frame != NULL && *frame != "gps") append_detached_fixes(out, members, lines, *frame, settings, venue);
     return out;
 }
 
@@ -1397,6 +1519,128 @@ struct LiveKeep {
 
 static std::unordered_map<string, LiveKeep> g_keep;
 static const Groups *g_extra_groups = NULL;
+
+struct RecentPose {
+    Line line;
+    string frame;
+    int64_t mono;
+};
+
+/** Poses and fix attachments from the last SOURCE_MAX_AGE_NS. A fix keeps the frame it attached to. */
+struct AnchorIndex {
+    std::deque<RecentPose> poses;
+    std::deque<Line> recent_fixes;
+    std::unordered_map<int, string> frame_of;
+    std::map<string, vector<Line>> fixes_for;
+};
+
+static AnchorIndex g_live_index;
+static AnchorIndex g_batch_index;
+static AnchorIndex *g_anchor_index = &g_live_index;
+
+static string frame_from_ring(const Line &fix, const std::deque<RecentPose> &ring) {
+    const int64_t age = SOURCE_MAX_AGE_NS / 1000LL;
+    string best_ar;
+    int64_t best_ar_d = 0;
+    bool have_ar = false;
+    bool have_steps = false;
+    for (const RecentPose &row : ring) {
+        if (row.line.seq == fix.seq || row.line.level != fix.level || source_run(row.line) != source_run(fix)) continue;
+        int64_t d = mono_gap(row.line, fix);
+        if (d > age) continue;
+        if (row.frame.rfind("ar:", 0) == 0) {
+            if (!have_ar || d < best_ar_d) {
+                have_ar = true;
+                best_ar_d = d;
+                best_ar = row.frame;
+            }
+        } else if (row.frame == "steps" && !have_steps) {
+            have_steps = true;
+        }
+    }
+    if (have_ar) return best_ar;
+    if (have_steps) return "steps";
+    return "gps";
+}
+
+static void set_fix_frame(AnchorIndex &index, const Line &fix, const string &frame) {
+    auto prev = index.frame_of.find(fix.seq);
+    if (prev != index.frame_of.end() && prev->second == frame) return;
+    if (prev != index.frame_of.end() && prev->second != "gps") {
+        vector<Line> &bucket = index.fixes_for[prev->second];
+        bucket.erase(std::remove_if(bucket.begin(), bucket.end(), [&](const Line &line) { return line.seq == fix.seq; }), bucket.end());
+    }
+    index.frame_of[fix.seq] = frame;
+    if (frame != "gps") index.fixes_for[frame].push_back(fix);
+}
+
+static void anchor_index_add(AnchorIndex &index, const Line &line) {
+    const int64_t age = SOURCE_MAX_AGE_NS / 1000LL;
+    while (!index.poses.empty() && line.mono - index.poses.front().mono > age) index.poses.pop_front();
+    while (!index.recent_fixes.empty() && line.mono - index.recent_fixes.front().mono > age) index.recent_fixes.pop_front();
+    auto placed = place_sample(line);
+    if (placed && placed->key != "gps") {
+        index.poses.push_back(RecentPose{line, placed->key, line.mono});
+        for (const Line &fix : index.recent_fixes) set_fix_frame(index, fix, frame_from_ring(fix, index.poses));
+    }
+    if (!detached_gps_fix(line)) return;
+    index.recent_fixes.push_back(line);
+    set_fix_frame(index, line, frame_from_ring(line, index.poses));
+}
+
+static void remember_for_anchor(const Line &line) { anchor_index_add(g_live_index, line); }
+
+static void anchor_index_clear_live(void) { g_live_index = AnchorIndex(); }
+
+static void anchor_index_begin(const vector<Line> &lines) {
+    vector<const Line *> order;
+    order.reserve(lines.size());
+    for (const Line &line : lines) order.push_back(&line);
+    std::sort(order.begin(), order.end(), [](const Line *a, const Line *b) {
+        if (a->mono != b->mono) return a->mono < b->mono;
+        return a->seq < b->seq;
+    });
+    g_batch_index = AnchorIndex();
+    for (const Line *line : order) anchor_index_add(g_batch_index, *line);
+    g_anchor_index = &g_batch_index;
+}
+
+static void anchor_index_end(void) { g_anchor_index = &g_live_index; }
+
+struct AnchorBatch {
+    explicit AnchorBatch(const vector<Line> &lines) { anchor_index_begin(lines); }
+    ~AnchorBatch() { anchor_index_end(); }
+};
+
+/** A detached fix anchors AR within two seconds, else steps, else its own gps stretch. The ring, not every line. */
+static string detached_anchor_frame(const Line &fix, const vector<Line> &lines) {
+    (void)lines;
+    auto it = g_anchor_index->frame_of.find(fix.seq);
+    if (it != g_anchor_index->frame_of.end()) return it->second;
+    return frame_from_ring(fix, g_anchor_index->poses);
+}
+
+static void append_detached_fixes(vector<FixObs> &out, const vector<Line> &members, const vector<Line> &lines, const string &frame, const Settings &settings, const Venue &venue) {
+    (void)lines;
+    if (members.empty()) return;
+    const string run = source_run(members[0]);
+    const string level = members[0].level;
+    std::set<int> have;
+    for (const FixObs &fix : out) have.insert(fix.seq);
+    auto known = g_anchor_index->fixes_for.find(frame);
+    if (known == g_anchor_index->fixes_for.end()) return;
+    for (const Line &line : known->second) {
+        if (!detached_gps_fix(line) || have.count(line.seq)) continue;
+        if (line.level != level || source_run(line) != run) continue;
+        if (detached_anchor_frame(line, lines) != frame) continue;
+        auto gps = good_fix(line, settings);
+        if (!gps) continue;
+        auto local = pose_near(line, members, frame);
+        if (!local) continue;
+        push_fix(out, line, *gps, local->first, local->second, venue);
+        have.insert(line.seq);
+    }
+}
 
 static Venue venue_of(const std::map<string, Venue> &venues, const string &level) {
     auto it = venues.find(level);

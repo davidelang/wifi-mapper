@@ -156,7 +156,7 @@ class RecordingService : Service() {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 service.showForeground()
             } else {
-                service.main.post {
+                AppClock.post(service.main) {
                     if (synchronized(gate) { instance } === service) service.showForeground()
                 }
             }

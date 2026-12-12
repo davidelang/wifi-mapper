@@ -18,6 +18,8 @@ struct Rec {
     int code;
     Field *fields;
     int nfields;
+    /* 1: every field is stored, and an unknown number is the sentinel. 0: an omitted field is unknown. */
+    int fixed;
 };
 
 struct Schema {

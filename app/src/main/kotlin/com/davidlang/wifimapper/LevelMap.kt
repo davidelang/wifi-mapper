@@ -27,12 +27,14 @@ data class RssiThresholds(
     val orange: Int = -82,
 )
 
-/** One applied filter. Empty signal choices stay on All when turned into a [MapQuery]. */
+/**
+ * Display choices for the open review. An empty SSID, AP, or band list means any value.
+ * Those lists live in the bundle. They are not a preference.
+ */
 data class WalkFilter(
-    val mode: ShowMode = ShowMode.ALL,
-    val ssid: String? = null,
-    val bssid: String? = null,
-    val band: String? = null,
+    val ssids: Set<String> = emptySet(),
+    val aps: Set<String> = emptySet(),
+    val bands: Set<String> = emptySet(),
     val channel: String = "",
     val widths: Set<String> = emptySet(),
     val generations: Set<String> = emptySet(),
@@ -66,8 +68,9 @@ fun WalkFilter.toMapQuery(
     hiddenSsids: Set<String>,
     hiddenBssids: Set<String>,
     span: Pair<Long, Long>?,
+    lines: List<RecordedLine> = emptyList(),
+    spacingM: Double = 8.0,
 ): MapQuery {
-    val signal = coverageQuery(mode, ssid, bssid, band, hiddenSsids, hiddenBssids)
     val channelText = channel.trim()
     val channels = when {
         channelText.isEmpty() -> emptySet()
@@ -78,7 +81,15 @@ fun WalkFilter.toMapQuery(
     val min = minSamples.trim().toIntOrNull()?.takeIf { it > 0 }
     val low = rssiFrom.trim().toIntOrNull()
     val high = rssiTo.trim().toIntOrNull()
-    return signal.copy(
+    val allowed = if (aps.isEmpty()) {
+        emptySet()
+    } else {
+        val resolved = resolveApBssids(aps, lines, hiddenSsids, hiddenBssids, spacingM)
+        if (resolved.isEmpty()) setOf("\u0000") else resolved
+    }
+    return MapQuery(
+        mode = ShowMode.ALL,
+        bands = bands,
         channels = channels,
         widths = widths,
         generations = generations,
@@ -86,7 +97,11 @@ fun WalkFilter.toMapQuery(
         rssiMax = high,
         fromUtcMs = from,
         toUtcMs = to,
+        hiddenSsids = hiddenSsids,
+        hiddenBssids = hiddenBssids,
         minSamples = min,
+        ssids = ssids,
+        apBssids = allowed,
     )
 }
 
@@ -105,6 +120,8 @@ data class MapQuery(
     val hiddenSsids: Set<String> = emptySet(),
     val hiddenBssids: Set<String> = emptySet(),
     val minSamples: Int? = null,
+    val ssids: Set<String> = emptySet(),
+    val apBssids: Set<String> = emptySet(),
 )
 
 data class HeardAp(
@@ -238,6 +255,17 @@ private fun packCoverage(rgb: IntArray): Int {
 fun diskRadiusM(spacingM: Double): Float = (spacingM / 2.0).toFloat()
 
 /**
+ * Closest pinch, as a multiple of the fit scale.
+ * Three blob diameters across the narrower side. Fit stays reachable when the walk is already closer.
+ */
+fun maxPinchIn(narrowPx: Float, fitPxPerM: Float, spacingM: Double): Float {
+    val diameter = spacingM.toFloat()
+    if (narrowPx < 2f || !(fitPxPerM > 0f) || !(diameter > 0f)) return 1f
+    val across = narrowPx / (fitPxPerM * 3f * diameter)
+    return if (across < 1f) 1f else across
+}
+
+/**
  * The signal a coverage disk paints. An empty SSID, BSSID, or band does not become [ShowMode.NONE].
  * [ShowMode.NONE] is only the mode a caller asks for.
  */
@@ -316,8 +344,7 @@ fun heardChoices(lines: List<RecordedLine>, hiddenSsids: Set<String>, hiddenBssi
 
 /**
  * Path points are fresh positions on [levelId]. A blob is the strongest observation
- * that passes [query] on a scan. SSID mode keeps that SSID on every band unless a band
- * filter is also set. BSSID mode keeps that radio. Strongest mode keeps the loudest
+ * that passes [query] on a scan. Empty SSID, AP, and band lists keep the loudest
  * observation after the other filters. No fresh position adds no sample.
  * [useStoredMap] false keeps the recorded pose so a similarity can move the walk.
  */
@@ -465,14 +492,23 @@ private fun mapSample(line: RecordedLine, placed: Placed, query: MapQuery, pathO
     )
 }
 
-/** Loudest RSSI on a during-pause Bluetooth line. That RSSI is what the walk circle paints. */
+/** Loudest RSSI on a during-pause Bluetooth advertisement. That RSSI is what the walk circle paints. */
 private fun pauseBleRssi(line: RecordedLine): Int? {
-    if (line.type != "ble") return null
     var best: Int? = null
-    for (ad in line.bleAds.orEmpty()) {
-        if (ad.duringPause != true) continue
+    if (line.type == "ble") {
+        for (ad in line.bleAds.orEmpty()) {
+            if (ad.duringPause != true) continue
+            val current = best
+            if (current == null || ad.rssi > current) best = ad.rssi
+        }
+        return best
+    }
+    if (line.type != "scan") return null
+    for (row in line.rest.orEmpty()) {
+        if (row.kind != "ble" || row.duringPause != true) continue
+        val rssi = row.rssi ?: continue
         val current = best
-        if (current == null || ad.rssi > current) best = ad.rssi
+        if (current == null || rssi > current) best = rssi
     }
     return best
 }
@@ -626,6 +662,14 @@ internal data class TrailPlace(val placed: Placed, val snapshot: LocationSnapsho
  * A pair more than [WalkConstants.SOURCE_MAX_AGE_NS] apart is not a bracket.
  * [timeUs] outside every same-frame pair returns null.
  */
+/** Position lines, plus a GPS record that is only that fix. A pose copied onto a gps line stays off. */
+private fun onPositionTrail(line: RecordedLine): Boolean {
+    if (line.type == "position") return true
+    if (line.type != "gps") return false
+    val loc = line.location ?: return false
+    return loc.arcore == null && loc.steps == null
+}
+
 internal fun trailAt(
     lines: List<RecordedLine>,
     levelId: String,
@@ -636,7 +680,7 @@ internal fun trailAt(
     val before = LinkedHashMap<String, RecordedLine>()
     val after = LinkedHashMap<String, RecordedLine>()
     for (line in lines) {
-        if (line.type != "position" || line.level != levelId) continue
+        if (line.level != levelId || !onPositionTrail(line)) continue
         val key = positionFrameKey(line) ?: continue
         val bracket = sourceRunOf(line) + "\u0000" + key
         val mono = line.clocks.monoUs
@@ -759,11 +803,16 @@ internal fun toHeard(obs: BssidObs) = HeardAp(
 internal fun passes(obs: BssidObs, query: MapQuery): Boolean {
     if (query.mode == ShowMode.NONE) return false
     if (hiddenObs(obs, query.hiddenSsids, query.hiddenBssids)) return false
-    if (query.mode == ShowMode.SSID) {
+    if (query.ssids.isNotEmpty()) {
+        if (obs.ssid !in query.ssids) return false
+    } else if (query.mode == ShowMode.SSID) {
         val want = query.ssid
         if (want.isNullOrEmpty() || obs.ssid != want) return false
     }
-    if (query.mode == ShowMode.BSSID) {
+    if (query.apBssids.isNotEmpty()) {
+        val mac = realMac(obs.bssid) ?: return false
+        if (mac !in query.apBssids) return false
+    } else if (query.mode == ShowMode.BSSID) {
         val want = query.bssid
         if (want.isNullOrEmpty() || !obs.bssid.equals(want, ignoreCase = true)) return false
     }
@@ -823,6 +872,7 @@ internal fun lldpCaption(chassis: String?, port: String?, system: String?): Stri
  * LLDP text comes from the mark or from an lldp line with the same BSSID on this level.
  * An lldp line that only has mark_seq still fills the mark with that seq.
  * The latest non-blank chassis, port, and system name win.
+ * A BSSID on the hidden list, or one heard under a hidden SSID, is left out.
  */
 internal fun apPins(
     lines: List<RecordedLine>,
@@ -830,6 +880,7 @@ internal fun apPins(
     query: MapQuery,
     index: PlacementIndex? = null,
 ): List<ApPin> {
+    val hiddenMacs = macsHiddenOnMap(lines, query.hiddenSsids, query.hiddenBssids)
     val pins = ArrayList<ApPin>()
     for (mark in lines) {
         if (mark.level != levelId || mark.type != "mark") continue
@@ -868,9 +919,30 @@ internal fun apPins(
                 systemAt = i
             }
         }
+        if (realMac(bssid) in hiddenMacs) continue
         pins += ApPin(placed.x, placed.y, bssid, lldpCaption(chassis, port, system), placed.key, sourceRunOf(mark))
     }
     return pins
+}
+
+/** BSSIDs the display filter leaves off the map. An empty hide list hides nothing. */
+private fun macsHiddenOnMap(
+    lines: List<RecordedLine>,
+    hiddenSsids: Set<String>,
+    hiddenBssids: Set<String>,
+): Set<String> {
+    if (hiddenSsids.isEmpty() && hiddenBssids.isEmpty()) return emptySet()
+    val macs = HashSet<String>()
+    for (hidden in hiddenBssids) realMac(hidden)?.let { macs += it }
+    if (hiddenSsids.isEmpty()) return macs
+    for (line in lines) {
+        for (obs in line.bssids.orEmpty()) {
+            val name = obs.ssid
+            if (name.isNullOrEmpty() || name !in hiddenSsids) continue
+            realMac(obs.bssid)?.let { macs += it }
+        }
+    }
+    return macs
 }
 
 private fun indexOf(lines: List<RecordedLine>, line: RecordedLine): Int {

@@ -53,7 +53,7 @@ class ArWalker(
             handler = created
             started = true
             resumed = true
-            created.post {
+            AppClock.post(created) {
                 if (!egl.start()) {
                     publish(null)
                     return@post
@@ -77,9 +77,11 @@ class ArWalker(
             handler = null
             pumpThread = null
         }
-        created?.post {
-            releaseSession()
-            egl.release()
+        created?.let { handlerNow ->
+            AppClock.post(handlerNow) {
+                releaseSession()
+                egl.release()
+            }
         }
         thread?.quitSafely()
     }
@@ -88,14 +90,16 @@ class ArWalker(
         synchronized(life) {
             if (!started || resumed) return
             resumed = true
-            handler?.post {
-                if (session == null) openSession() else {
-                    try {
-                        session?.resume()
-                    } catch (_: Throwable) {
+            handler?.let { pumpHandler ->
+                AppClock.post(pumpHandler) {
+                    if (session == null) openSession() else {
+                        try {
+                            session?.resume()
+                        } catch (_: Throwable) {
+                        }
                     }
+                    pump()
                 }
-                pump()
             }
         }
     }
@@ -104,12 +108,14 @@ class ArWalker(
         synchronized(life) {
             if (!resumed) return
             resumed = false
-            handler?.post {
-                try {
-                    session?.pause()
-                } catch (_: Throwable) {
+            handler?.let { pumpHandler ->
+                AppClock.post(pumpHandler) {
+                    try {
+                        session?.pause()
+                    } catch (_: Throwable) {
+                    }
+                    generation.onTracking(false)
                 }
-                generation.onTracking(false)
             }
         }
     }
@@ -129,7 +135,7 @@ class ArWalker(
         val current = handler
         if (!started || !resumed || current == null) return
         try {
-            current.postDelayed(pumpRunnable, FRAME_MS)
+            AppClock.postDelayed(current, pumpRunnable, FRAME_MS)
         } catch (_: Throwable) {
         }
     }
@@ -151,7 +157,7 @@ class ArWalker(
         )
         val listener = qrListener
         if (listener != null) {
-            val now = SystemClock.elapsedRealtime()
+            val now = AppClock.monoMs()
             if (now - lastQrMs >= 160L) {
                 lastQrMs = now
                 try {

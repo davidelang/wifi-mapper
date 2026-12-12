@@ -247,9 +247,9 @@ private fun remapAxes(inR: FloatArray, xAxis: Int, yAxis: Int, outR: FloatArray)
 }
 
 internal fun arNowMs(): Long = try {
-    android.os.SystemClock.elapsedRealtime()
+    AppClock.monoMs()
 } catch (_: Throwable) {
-    System.nanoTime() / 1_000_000L
+    AppClock.nanoTime() / 1_000_000L
 }
 
 /**

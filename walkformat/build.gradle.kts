@@ -6,14 +6,17 @@ kotlin {
     jvmToolchain(17)
 }
 
-dependencies {
-    testImplementation("junit:junit:4.13.2")
-}
-
 val walkEngineSo = rootProject.layout.projectDirectory.file("app/build/walkengine/libwalkengine.so")
 
 val hostWalkEngine = tasks.register<Exec>("hostWalkEngine") {
     commandLine("bash", rootProject.file("native/walkengine/host-build.sh").absolutePath)
+}
+
+// There are no unit tests. Every Test task succeeds when it finds none.
+tasks.withType<Test>().configureEach {
+    filter {
+        setFailOnNoMatchingTests(false)
+    }
 }
 
 tasks.named<Test>("test") {

@@ -11,6 +11,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Spinner
@@ -51,7 +52,11 @@ fun radioLabel(radio: HeardRadio): String {
     return S("%1\$s, channel %2\$s, %3\$s GHz, %4\$s", ssid, channel, radio.band, radio.bssid)
 }
 
-fun formatSample(sample: MapSample): String {
+fun formatSample(
+    sample: MapSample,
+    hiddenSsids: Set<String> = emptySet(),
+    hiddenBssids: Set<String> = emptySet(),
+): String {
     val parts = ArrayList<String>()
     val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(sample.utcMs))
     parts += S("Time: %1\$s", time)
@@ -74,8 +79,15 @@ fun formatSample(sample: MapSample): String {
     } else {
         for (ap in sample.heard) {
             parts += ""
-            parts += if (ap.ssid.isNullOrEmpty()) S("SSID was not reported") else S("SSID: %1\$s", ap.ssid)
-            parts += S("BSSID: %1\$s", ap.bssid)
+            val hidden = sampleHidden(ap.ssid, ap.bssid, hiddenSsids, hiddenBssids)
+            parts += if (ap.ssid.isNullOrEmpty()) {
+                S("SSID was not reported")
+            } else if (hidden) {
+                S("SSID: %1\$s, hidden", ap.ssid)
+            } else {
+                S("SSID: %1\$s", ap.ssid)
+            }
+            parts += if (hidden) S("BSSID: %1\$s, hidden", ap.bssid) else S("BSSID: %1\$s", ap.bssid)
             parts += S("Band: %1\$s GHz", ap.band)
             parts += if (ap.channel == null) S("Channel was not reported") else S("Channel: %1\$d", ap.channel)
             parts += if (ap.width.isNullOrEmpty()) S("Width was not reported") else S("Width: %1\$s", ap.width)
@@ -96,10 +108,20 @@ fun formatSample(sample: MapSample): String {
         for (radio in sample.contenders) {
             val channel = radio.channel?.toString() ?: S("no channel")
             val name = if (radio.ssid.isNullOrEmpty()) S("SSID was not reported") else radio.ssid
-            parts += S("%1\$s, channel %2\$s, %3\$d dBm, %4\$s", name, channel, radio.rssi, radio.bssid)
+            val hidden = sampleHidden(radio.ssid, radio.bssid, hiddenSsids, hiddenBssids)
+            parts += if (hidden) {
+                S("%1\$s, channel %2\$s, %3\$d dBm, %4\$s, hidden", name, channel, radio.rssi, radio.bssid)
+            } else {
+                S("%1\$s, channel %2\$s, %3\$d dBm, %4\$s", name, channel, radio.rssi, radio.bssid)
+            }
         }
     }
     return parts.joinToString("\n")
+}
+
+private fun sampleHidden(ssid: String?, bssid: String, hiddenSsids: Set<String>, hiddenBssids: Set<String>): Boolean {
+    if (ssid != null && ssid in hiddenSsids) return true
+    return hiddenBssids.any { it.equals(bssid, ignoreCase = true) }
 }
 
 fun formatEstimate(estimate: RadioEstimate, fileRun: String? = null): String {
@@ -345,6 +367,29 @@ fun addSolverSettings(context: Context, parent: LinearLayout) {
         body.addView(signedField({ WalkSettings.rssiMinDbm(context).toDouble() }, { WalkSettings.setRssiMinDbm(context, it) }))
         body.addView(caption(S("RSSI agree")))
         body.addView(placeField({ WalkSettings.rssiAgreeDb(context) }, { WalkSettings.setRssiAgreeDb(context, it) }))
+        val everyFrame = CheckBox(context)
+        everyFrame.text = S("Record every camera frame")
+        everyFrame.isChecked = WalkSettings.recordEveryFrame(context)
+        everyFrame.setOnCheckedChangeListener { _, checked -> WalkSettings.setRecordEveryFrame(context, checked) }
+        body.addView(everyFrame)
+        body.addView(caption(S("Pose distance")))
+        body.addView(placeField({ WalkSettings.poseDistanceM(context) }, { WalkSettings.setPoseDistanceM(context, it) }))
+        body.addView(caption(S("Pose elapsed")))
+        body.addView(placeField({ WalkSettings.poseElapsedS(context) }, { WalkSettings.setPoseElapsedS(context, it) }))
+        body.addView(caption(S("Heading change")))
+        body.addView(placeField({ WalkSettings.poseHeadingDeg(context) }, { WalkSettings.setPoseHeadingDeg(context, it) }))
+        body.addView(caption(S("Section jump")))
+        body.addView(placeField({ WalkSettings.sectionJumpM(context) }, { WalkSettings.setSectionJumpM(context, it) }))
+        body.addView(caption(S("Still enter")))
+        body.addView(placeField({ WalkSettings.stillEnterM(context) }, { WalkSettings.setStillEnterM(context, it) }))
+        body.addView(caption(S("Still window")))
+        body.addView(placeField({ WalkSettings.stillWindowS(context) }, { WalkSettings.setStillWindowS(context, it) }))
+        body.addView(caption(S("Still leave")))
+        body.addView(placeField({ WalkSettings.stillLeaveM(context) }, { WalkSettings.setStillLeaveM(context, it) }))
+        body.addView(caption(S("Still accel")))
+        body.addView(placeField({ WalkSettings.stillAccelStd(context) }, { WalkSettings.setStillAccelStd(context, it) }))
+        body.addView(caption(S("Uncertainty growth")))
+        body.addView(placeField({ WalkSettings.uncertaintyGrowthM(context) }, { WalkSettings.setUncertaintyGrowthM(context, it) }))
     }
 }
 

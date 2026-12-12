@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- WCH CH9102 on the Ebyte EWM550 board. The serial string, not this id, is the identity. -->
+    <usb-device vendor-id="6790" product-id="21972" />
+</resources>

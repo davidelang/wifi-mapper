@@ -8,7 +8,7 @@ data class Field(
     val kids: List<Field> = emptyList(),
 )
 
-data class RecordDef(val name: String, val code: Int, val fields: List<Field>)
+data class RecordDef(val name: String, val code: Int, val fields: List<Field>, val layout: String = "omit")
 
 data class Header(
     val version: Int,
@@ -63,6 +63,9 @@ private val FIX = listOf(
     f("mock", "u8", "bool"),
     f("source", "bytes", "text"),
     f("elapsed_realtime_ms", "bytes", "i64"),
+    f("rtcm_shift_east_m", "f64", "m"),
+    f("rtcm_shift_north_m", "f64", "m"),
+    f("rtcm_shift_up_m", "f64", "m"),
 )
 
 private val SAT = listOf(
@@ -142,6 +145,34 @@ private val UWB = listOf(
     f("orient_frame", "bytes", "text"),
 )
 
+private val MODULE_RANGE = listOf(
+    f("raw", "bytes", "text"),
+    f("qual", "bytes", "text"),
+    f("address", "bytes", "text"),
+    f("distance_cm", "i32", "cm"),
+    f("distance_m", "f64", "m"),
+    f("db", "i32", "db"),
+    f("slot", "i32", "count"),
+    f("role", "bytes", "text"),
+    f("buffered", "u8", "bool"),
+    f("stale", "u8", "bool"),
+    f("set_id", "bytes", "text"),
+)
+
+private val MODULE_NOTE = listOf(
+    f("phase", "bytes", "text"),
+    f("serial", "bytes", "text"),
+    f("version", "bytes", "text"),
+    f("fields_read", "bytes", "text"),
+    f("fields_written", "bytes", "text"),
+    f("read_back", "bytes", "text"),
+    f("read_back_reason", "bytes", "text"),
+    f("result", "bytes", "text"),
+    f("profile_saved", "u8", "bool"),
+    f("needs_restore", "u8", "bool"),
+    f("set_id", "bytes", "text"),
+)
+
 private val BLE_PLACE = listOf(
     f("kind", "bytes", "text"),
     f("uuid", "bytes", "text"),
@@ -178,10 +209,42 @@ private val BLE = listOf(
     f("during_pause", "u8", "bool"),
 )
 
-private val NAN = listOf(
-    f("address", "bytes", "text"),
-    f("distance_m", "f64", "m"),
-    f("rssi", "i32", "dbm"),
+private val SEGMENT_ID = f("segment_id", "i32", "count")
+
+private val POSE_TAIL = listOf(
+    f("uncertainty_m", "f64", "m"),
+    SEGMENT_ID,
+)
+
+private val BREADCRUMB_BODY = listOf(
+    f("dx_m", "f64", "m"),
+    f("dy_m", "f64", "m"),
+    f("dz_m", "f64", "m"),
+    f("heading_change_rad", "f64", "rad"),
+    f("elapsed_ns", "bytes", "i64"),
+    f("uncertainty_m", "f64", "m"),
+    SEGMENT_ID,
+)
+
+private val HEADING_SAMPLE = listOf(
+    f("heading", "f64", "rad"),
+    f("heading_frame", "bytes", "text"),
+    f("heading_accuracy_rad", "f64", "rad"),
+    SEGMENT_ID,
+)
+
+private val RESERVED_POS = listOf(
+    f("x", "f64", "m"),
+    f("y", "f64", "m"),
+    f("z", "f64", "m"),
+    f("time_us", "bytes", "i64"),
+    f("accuracy_m", "f64", "m"),
+    f("ar_error_m", "f64", "m"),
+    f("azimuth", "f64", "rad"),
+    f("azimuth_accuracy", "f64", "rad"),
+    f("elevation", "f64", "rad"),
+    f("elevation_accuracy", "f64", "rad"),
+    obj("ar_pose", POSE),
 )
 
 private val LOC = listOf(
@@ -189,15 +252,22 @@ private val LOC = listOf(
     f("arcore_updating", "u8", "bool"),
     f("steps_updating", "u8", "bool"),
     obj("gps", FIX),
-    obj("network", FIX),
-    obj("fused", FIX),
-    obj("gnss", GNSS),
     obj("arcore", AR),
+    obj("corrected_pose", POSE),
+    obj(
+        "compass",
+        listOf(
+            f("heading", "f64", "rad"),
+            f("accuracy_rad", "f64", "rad"),
+            f("generation", "i32", "count"),
+            f("field_ut", "f64", "ut"),
+            f("spread_rad", "f64", "rad"),
+        ),
+    ),
     obj("steps", STEPS),
     f("baro", "f64", "hpa"),
     listObj("uwb", UWB),
     listObj("ble", BLE),
-    listObj("nan", NAN),
     f("heading", "f64", "rad"),
     f("heading_frame", "bytes", "text"),
     f("heading_accuracy_rad", "f64", "rad"),
@@ -213,6 +283,14 @@ private val LOC = listOf(
     f("step_drift_m", "f64", "m"),
     f("gps_east_m", "f64", "m"),
     f("gps_north_m", "f64", "m"),
+    f("anchor_error_m", "f64", "m"),
+    f("ar_backtrack_m", "f64", "m"),
+    obj("rtt_position", RESERVED_POS),
+    obj("phone_uwb_position", RESERVED_POS),
+    obj("module_uwb_position", RESERVED_POS),
+    obj("anchor_position", RESERVED_POS),
+    obj("walk_position", RESERVED_POS),
+    obj("composite_position", RESERVED_POS),
 )
 
 private val ADDR = listOf(
@@ -257,6 +335,7 @@ private val CHECKS = listOf(
     f("bluetooth_on", "u8", "bool"),
     f("battery_unrestricted", "u8", "bool"),
     f("arcore_installed", "u8", "bool"),
+    f("built_in_uwb", "u8", "bool"),
 )
 
 private val RTT = listOf(
@@ -281,6 +360,15 @@ private val RTT = listOf(
 private val IE = listOf(
     f("id", "i32", "count"),
     f("hex", "bytes", "hex"),
+)
+
+private val RANGE_UWB = listOf(
+    f("distance_m", "f64", "m"),
+    f("accuracy_m", "f64", "m"),
+    f("azimuth_deg", "f64", "deg"),
+    f("azimuth_accuracy_deg", "f64", "deg"),
+    f("elevation_deg", "f64", "deg"),
+    f("elevation_accuracy_deg", "f64", "deg"),
 )
 
 private val BSSID = listOf(
@@ -314,6 +402,7 @@ private val BSSID = listOf(
     listObj("mbssid", listOf(f("bssid", "bytes", "text"), f("ssid", "bytes", "text"))),
     f("mld", "bytes", "text"),
     obj("rtt", RTT),
+    obj("range_uwb", RANGE_UWB),
     listObj("vendor", IE),
     listObj("ies", IE),
     f("ap_name", "bytes", "text"),
@@ -498,6 +587,11 @@ private val RUN_BODY = listOf(
     f("map_id", "bytes", "text"),
 ) + SAVE
 
+private val RUN_FILE = listOf(
+    f("title", "bytes", "text"),
+    f("app_created", "u8", "bool"),
+)
+
 private val RUN_RADIO = listOf(
     f("dwell_ms", "bytes", "i64"),
     f("rtt_retry_ms", "bytes", "i64"),
@@ -508,9 +602,6 @@ private val RUN_RADIO = listOf(
 
 private val LEVEL = listOf(
     f("level_label", "bytes", "text"),
-    f("ble_record", "u8", "bool"),
-    texts("ble_allow"),
-    f("ble_reason", "bytes", "text"),
     f("venue_id", "bytes", "text"),
     f("venue_name", "bytes", "text"),
     f("venue_saved_ms", "bytes", "i64"),
@@ -524,7 +615,7 @@ private val LEVEL = listOf(
     f("map_id", "bytes", "text"),
 )
 
-private val ANCHOR = listOf(
+private val NORTH_ALIGN = listOf(
     f("generation", "i32", "count"),
     f("heading", "f64", "rad"),
     f("heading_frame", "bytes", "text"),
@@ -532,6 +623,7 @@ private val ANCHOR = listOf(
     f("heading_accuracy_rad", "f64", "rad"),
     f("field_ut", "f64", "ut"),
     f("field_spread_rad", "f64", "rad"),
+    SEGMENT_ID,
 )
 
 private val RTCM = listOf(
@@ -542,30 +634,78 @@ private val RTCM = listOf(
     f("gga", "bytes", "text"),
 )
 
-private enum class ScanStoredName { how, duration_us, dropped }
-
-private fun scanStoredField(name: ScanStoredName): Field = when (name) {
-    ScanStoredName.how -> f(name.name, "bytes", "text")
-    ScanStoredName.duration_us -> f(name.name, "bytes", "i64")
-    ScanStoredName.dropped -> f(name.name, "i32", "count")
+private val SCAN_HEADER: List<Field> = ID.filter {
+    it.name != "source_run" && it.name != "map_x" && it.name != "map_y"
+}.flatMap { field ->
+    if (field.name == "level_prompt") listOf(field, SEGMENT_ID) else listOf(field)
 }
 
-private val SCAN = ScanStoredName.entries.map { scanStoredField(it) } + listOf(
-    listObj("bssids", BSSID),
-    obj("association", ASSOC),
+private val SCAN_SAMPLE = listOf(
+    f("how", "bytes", "text"),
+    f("duration_us", "bytes", "i64"),
+    f("dropped", "i32", "count"),
+    f("requested_us", "bytes", "i64"),
     f("cached", "u8", "bool"),
     f("results_updated", "u8", "bool"),
-    f("requested_us", "bytes", "i64"),
+    f("ranging", "u8", "bool"),
+    f("compass_heading_rad", "f64", "rad"),
+    f("compass_uncertainty_rad", "f64", "rad"),
+    obj("association", ASSOC),
+)
+
+/** End of the scan location block: after the shared fields, before the BSSID sections. */
+private val SCAN_LOC_TAIL = listOf(
     f("unplaced", "u8", "bool"),
-    f("grade", "bytes", "text"),
-    f("yaw_rad", "f64", "rad"),
-    f("scan_seq", "i32", "count"),
-    f("stop_n", "i32", "count"),
-    f("stop_n_eff", "f64", "count"),
-    f("stop_rho", "f64", "count"),
-    f("stop_source", "bytes", "text"),
-    f("stop_span_s", "f64", "s"),
-) + LOC
+    f("source_run", "bytes", "text"),
+    f("map_x", "f64", "m"),
+    f("map_y", "f64", "m"),
+)
+
+private val REST = listOf(
+    f("kind", "bytes", "text"),
+    f("name", "bytes", "text"),
+    f("distance_m", "f64", "m"),
+    f("accuracy_m", "f64", "m"),
+    f("azimuth_deg", "f64", "deg"),
+    f("azimuth_accuracy_deg", "f64", "deg"),
+    f("elevation_deg", "f64", "deg"),
+    f("elevation_accuracy_deg", "f64", "deg"),
+    f("compass_heading_rad", "f64", "rad"),
+    f("orient_qx", "f64", "count"),
+    f("orient_qy", "f64", "count"),
+    f("orient_qz", "f64", "count"),
+    f("orient_qw", "f64", "count"),
+    f("orient_frame", "bytes", "text"),
+    f("rssi", "i32", "dbm"),
+    f("adv", "bytes", "hex"),
+    f("mono_us", "bytes", "i64"),
+    f("tx_power", "i32", "dbm"),
+    obj("placement", BLE_PLACE),
+    f("is_connectable", "u8", "bool"),
+    f("primary_phy", "i32", "count"),
+    f("secondary_phy", "i32", "count"),
+    f("advertising_sid", "i32", "count"),
+    f("scan_tx_power", "i32", "dbm"),
+    f("periodic_advertising_interval", "i32", "count"),
+    f("data_status", "i32", "count"),
+    f("during_pause", "u8", "bool"),
+)
+
+private val LLDP_FIELDS = listOf(
+    f("mark_bssid", "bytes", "text"),
+    f("lldp_chassis", "bytes", "text"),
+    f("lldp_port", "bytes", "text"),
+    f("lldp_system", "bytes", "text"),
+    f("lldp_iface", "bytes", "text"),
+    f("lldp_src", "bytes", "text"),
+    f("lldp_ssid", "bytes", "text"),
+)
+
+private val SCAN = SCAN_SAMPLE + LOC + SCAN_LOC_TAIL + listOf(
+    listObj("bssids", BSSID),
+    listObj("rest", REST),
+    f("error", "bytes", "text"),
+)
 
 private val ATTEMPT = listOf(
     f("outcome", "bytes", "text"),
@@ -604,7 +744,7 @@ private val MARK = listOf(
     f("unplaced", "u8", "bool"),
     listObj("candidates", CANDIDATE),
     obj("pos_start", LOC),
-) + LOC
+) + LOC + listOf(SEGMENT_ID)
 
 private val LLDP = listOf(
     f("mark_bssid", "bytes", "text"),
@@ -621,6 +761,142 @@ private val BLE_LINE = listOf(
     listObj("ads", BLE),
 ) + BLE.filter { it.name != "mono_us" } + LOC
 
+private fun stored(field: Field): Field {
+    val kids = field.kids.map { stored(it) }
+    val next = if (kids == field.kids) field else field.copy(kids = kids)
+    return when {
+        next.name == "venue_saved_ms" || next.name == "t0" -> Field(next.name, "ms", "ms", next.kids)
+        next.name == "gps_corr_time_s" -> Field(next.name, "sec", "s", next.kids)
+        next.type == "object" || next.type == "list" -> next
+        next.unit == "text" || next.unit == "hex" -> Field(next.name, "text", "text")
+        next.unit == "i64" && next.name.endsWith("_ms") -> Field(next.name, "dt", "ms")
+        next.unit == "i64" -> Field(next.name, "ms", "ms")
+        next.unit == "m" -> Field(next.name, "cm", "m")
+        next.unit == "deg" -> Field(next.name, "cdeg", "deg")
+        next.unit == "dbm" -> Field(next.name, "rssi", "dbm")
+        next.unit == "db" -> Field(next.name, "cdb", "db")
+        next.unit == "ut" -> Field(next.name, "ut", "ut")
+        next.type == "f64" && next.unit == "count" -> Field(next.name, "milli", "count")
+        else -> next
+    }
+}
+
+private val FILE_HEAD = listOf(
+    f("v", "u8", "count"),
+    f("seq", "i32", "count"),
+    f("device", "text", "text"),
+    f("run", "text", "text"),
+    f("level", "text", "text"),
+    f("t", "dt", "ms"),
+)
+
+private val RUN_HEAD = FILE_HEAD + f("t0", "ms", "ms")
+
+private val POSE_CM = listOf(
+    f("tx", "cm", "m"), f("ty", "cm", "m"), f("tz", "cm", "m"),
+    f("qx", "q", "count"), f("qy", "q", "count"), f("qz", "q", "count"), f("qw", "q", "count"),
+)
+
+private val GPS_FIX = listOf(
+    f("lat", "ll", "deg"), f("lon", "ll", "deg"), f("alt", "cm", "m"),
+    f("err_east", "cmu", "m"), f("err_north", "cmu", "m"), f("err_up", "cmu", "m"), f("err_horizontal", "cmu", "m"),
+    f("shift_east", "cm", "m"), f("shift_north", "cm", "m"), f("shift_up", "cm", "m"),
+    f("shift_err_east", "cm", "m"), f("shift_err_north", "cm", "m"), f("shift_err_up", "cm", "m"),
+    f("time", "dt", "ms"),
+)
+
+private val DIR_SCAN = listOf(f("heading", "cdeg", "deg"), f("err", "cdegu", "deg"))
+
+private val STEPS_SCAN = listOf(
+    f("x", "cm", "m"), f("y", "cm", "m"), f("heading", "cdeg", "deg"), f("err", "cmu", "m"), f("raw", "i32", "count"),
+)
+
+private val RTT_SLOT = listOf(
+    f("status", "u8", "count"), f("distance_m", "cmu", "m"), f("distance_stddev_m", "cmu", "m"),
+    f("attempts", "u16u", "count"), f("successes", "u16u", "count"), f("mc", "u8", "count"), f("az", "u8", "count"),
+)
+
+private val UWB_SLOT = listOf(
+    f("distance_m", "cmu", "m"), f("accuracy_m", "cmu", "m"),
+    f("azimuth", "cdeg", "deg"), f("elevation", "cdeg", "deg"),
+    f("azimuth_err", "cdegu", "deg"), f("elevation_err", "cdegu", "deg"),
+)
+
+private val BSSID_FILE = listOf(
+    f("bssid", "mac", "mac"), f("rssi", "rssi", "dbm"), f("band", "u8", "count"), f("freq", "off", "mhz"),
+    f("ssid", "text", "text"), f("channel", "u8", "count"), f("width", "u8", "count"),
+    obj("rtt", RTT_SLOT), obj("uwb", UWB_SLOT),
+)
+
+private val REST_FILE = listOf(
+    f("kind", "u8", "count"), f("name", "text", "text"), obj("uwb", UWB_SLOT),
+    f("distance_m", "cmu", "m"), f("rssi", "rssi", "dbm"), f("adv", "text", "text"), f("t", "dt", "ms"),
+)
+
+private val SCAN_FILE = FILE_HEAD + listOf(
+    f("segment_id", "i32", "count"),
+    obj("pose", POSE_CM + f("cumulative_err", "cmu", "m")),
+    obj("corrected", POSE_CM + f("err", "cmu", "m")),
+    obj("gps", GPS_FIX),
+    obj("direction", DIR_SCAN),
+    obj("steps", STEPS_SCAN),
+    f("pressure_hpa", "hpa", "hpa"),
+    listObj("bssids", BSSID_FILE),
+    listObj("rest", REST_FILE),
+    f("error", "text", "text"),
+)
+
+private val LEVEL_FILE = listOf(
+    f("level_label", "text", "text"), f("map_id", "text", "text"),
+    f("venue_id", "text", "text"), f("venue_name", "text", "text"), f("venue_saved_ms", "ms", "ms"),
+    f("venue_source", "text", "text"), f("venue_none", "u8", "bool"),
+    f("gps_origin_lat", "ll", "deg"), f("gps_origin_lon", "ll", "deg"),
+)
+
+private val ASSOC_FILE = listOf(
+    f("segment_id", "i32", "count"), f("associated", "u8", "bool"), f("ssid", "text", "text"),
+    f("bssid", "mac", "mac"), f("rssi", "rssi", "dbm"), f("band", "u8", "count"), f("freq", "off", "mhz"),
+    f("ptr", "text", "text"), f("ptr_outcome", "text", "text"), f("ptr_reason", "text", "text"),
+    f("domains", "text", "text"), f("dhcp_outcome", "text", "text"), f("dhcp_hostname", "text", "text"),
+    f("dhcp_hostname_unavailable", "text", "text"),
+    f("lldp_chassis", "text", "text"), f("lldp_port", "text", "text"), f("lldp_system", "text", "text"),
+    f("lldp_iface", "text", "text"), f("lldp_src", "mac", "mac"),
+)
+
+private val MARK_POSE = listOf(
+    obj("pose", POSE_CM), obj("gps", GPS_FIX), obj("steps", STEPS_SCAN),
+)
+
+private val MARK_FILE = listOf(
+    f("segment_id", "i32", "count"), f("mark_label", "text", "text"), f("mark_source", "text", "text"),
+    f("nfc_uid", "text", "text"), f("mark_bssid", "mac", "mac"), f("proposed_bssid", "mac", "mac"),
+    f("chosen_bssid", "mac", "mac"), f("rank", "text", "text"), f("override", "u8", "bool"),
+    f("identity_method", "text", "text"), f("moved", "u8", "bool"),
+) + MARK_POSE.map { if (it.name == "pose") it.copy(name = "press_pose") else it.copy(name = "press_" + it.name) } +
+    MARK_POSE.map { it.copy(name = "end_" + it.name) }
+
+private val TRACK_HEAD = listOf(
+    f("seq", "i32", "count"), f("t", "dt", "ms"), f("segment_id", "i32", "count"),
+)
+
+private val SAT_FILE = listOf(
+    f("constellation", "u8", "count"), f("svid", "u8", "count"), f("cn0", "cdb", "dbhz"),
+    f("pseudorange", "cm64", "m"), f("rate", "cms", "mps"),
+    f("received_sv_time", "ns", "ns"), f("received_sv_time_unc", "ns", "ns"), f("state", "u32", "count"),
+    f("time_offset", "ps", "ps"), f("used", "u8", "count"), f("adr", "mm64", "m"), f("adr_unc", "mmu", "m"),
+    f("carrier", "hz", "hz"), f("azimuth", "cdeg", "deg"), f("elevation", "cdeg", "deg"),
+)
+
+private val GNSS_FIX = GPS_FIX + listOf(
+    f("bearing", "cdeg", "deg"), f("bearing_err", "cdegu", "deg"),
+    f("speed", "cms16", "mps"), f("speed_err", "cms16", "mps"),
+    f("mock", "u8", "bool"), f("source", "u8", "count"),
+)
+
+private val STOP_OUT = listOf(
+    f("seq", "i32", "count"), f("residual", "cmu", "m"), f("reason", "u8", "count"),
+)
+
 object Schema {
     const val PAGE = 65536
 
@@ -628,98 +904,112 @@ object Schema {
 
     fun track(pageSize: Int = PAGE): Header = header(pageSize, trackRecords())
 
-    fun officialRecords(): List<RecordDef> = walkKinds().map { RecordDef(it.wire, it.code, it.schemaFields()) }
+    fun officialRecords(): List<RecordDef> = walkKinds().map { RecordDef(it.wire, it.code, it.schemaFields(), it.layout) }
 
-    fun trackRecords(): List<RecordDef> = trackKinds().map { RecordDef(it.wire, it.code, it.schemaFields()) }
+    fun trackRecords(): List<RecordDef> = trackKinds().map { RecordDef(it.wire, it.code, it.schemaFields(), "fixed") }
 }
 
-sealed class WalkKind(val wire: String, val code: Int) {
-    data object Run : WalkKind("run", 1)
-    data object Level : WalkKind("level", 2)
-    data object Anchor : WalkKind("anchor", 3)
-    data object Rtcm : WalkKind("rtcm", 4)
-    data object Scan : WalkKind("scan", 5)
-    data object ScanAttempt : WalkKind("scan_attempt", 6)
-    data object Association : WalkKind("association", 7)
-    data object UwbState : WalkKind("uwb_state", 8)
-    data object Mark : WalkKind("mark", 9)
-    data object Lldp : WalkKind("lldp", 10)
-    data object Ble : WalkKind("ble", 11)
-    data object BleState : WalkKind("ble_state", 12)
-    data object Placement : WalkKind("placement", 13)
-    data object PlacementSave : WalkKind("placement_save", 14)
-    data object PlacementError : WalkKind("placement_error", 15)
-    data object RttAttempt : WalkKind("rtt_attempt", 16)
+sealed class WalkKind(val wire: String, val code: Int, val layout: String) {
+    data object Run : WalkKind("run", 1, "omit")
+    data object Level : WalkKind("level", 2, "omit")
+    data object Scan : WalkKind("scan", 5, "fixed")
+    data object Association : WalkKind("association", 7, "omit")
+    data object UwbState : WalkKind("uwb_state", 8, "omit")
+    data object Mark : WalkKind("mark", 9, "omit")
+    data object BleState : WalkKind("ble_state", 12, "omit")
 
     fun schemaFields(): List<Field> = when (this) {
-        Run -> ID + RUN_BODY + RUN_RADIO
-        Level -> ID + LEVEL
-        Anchor -> ID + ANCHOR
-        Rtcm -> ID + RTCM
-        Scan -> ID + SCAN
-        ScanAttempt -> ID + ATTEMPT
-        Association -> ID + listOf(obj("association", ASSOC))
-        UwbState -> ID + listOf(f("uwb_ranging", "u8", "bool"))
-        Mark -> ID + MARK
-        Lldp -> ID + LLDP
-        Ble -> ID + BLE_LINE
-        BleState -> ID + listOf(f("reason", "bytes", "text"), f("error", "i32", "count"))
-        Placement -> ID + PLACE
-        PlacementSave -> ID + SAVE
-        PlacementError -> ID + listOf(f("error_class", "bytes", "text"), f("error", "bytes", "text"))
-        RttAttempt -> ID + RTT_ATTEMPT
+        Run -> (RUN_HEAD + RUN_BODY + RUN_RADIO + RUN_FILE).map { stored(it) }.map { field ->
+            if (field.name == "association") obj("association", ASSOC_FILE.filter { it.name != "segment_id" }) else field
+        }
+        Level -> FILE_HEAD + LEVEL_FILE
+        Scan -> SCAN_FILE
+        Association -> FILE_HEAD + ASSOC_FILE
+        UwbState -> FILE_HEAD + f("uwb_ranging", "u8", "bool")
+        Mark -> FILE_HEAD + MARK_FILE
+        BleState -> FILE_HEAD + listOf(f("reason", "text", "text"), f("error", "i32", "count"))
     }
 }
 
 fun walkKinds(): List<WalkKind> = listOf(
-    WalkKind.Run, WalkKind.Level, WalkKind.Anchor, WalkKind.Rtcm, WalkKind.Scan, WalkKind.ScanAttempt,
-    WalkKind.Association, WalkKind.UwbState, WalkKind.Mark, WalkKind.Lldp, WalkKind.Ble, WalkKind.BleState,
-    WalkKind.Placement, WalkKind.PlacementSave, WalkKind.PlacementError, WalkKind.RttAttempt,
+    WalkKind.Run, WalkKind.Level, WalkKind.Scan, WalkKind.Association, WalkKind.UwbState, WalkKind.Mark,
+    WalkKind.BleState,
 )
 
-fun encodeWalkKind(kind: WalkKind): List<Field> = when (kind) {
-    WalkKind.Run -> kind.schemaFields()
-    WalkKind.Level -> kind.schemaFields()
-    WalkKind.Anchor -> kind.schemaFields()
-    WalkKind.Rtcm -> kind.schemaFields()
-    WalkKind.Scan -> kind.schemaFields()
-    WalkKind.ScanAttempt -> kind.schemaFields()
-    WalkKind.Association -> kind.schemaFields()
-    WalkKind.UwbState -> kind.schemaFields()
-    WalkKind.Mark -> kind.schemaFields()
-    WalkKind.Lldp -> kind.schemaFields()
-    WalkKind.Ble -> kind.schemaFields()
-    WalkKind.BleState -> kind.schemaFields()
-    WalkKind.Placement -> kind.schemaFields()
-    WalkKind.PlacementSave -> kind.schemaFields()
-    WalkKind.PlacementError -> kind.schemaFields()
-    WalkKind.RttAttempt -> kind.schemaFields()
-}
+fun encodeWalkKind(kind: WalkKind): List<Field> = kind.schemaFields()
 
 sealed class TrackKind(val wire: String, val code: Int) {
     data object Position : TrackKind("position", 1)
-    data object Gps : TrackKind("gps", 2)
-    data object Gnss : TrackKind("gnss", 3)
+    data object Steps : TrackKind("steps", 2)
+    data object Heading : TrackKind("heading", 3)
+    data object Baro : TrackKind("baro", 4)
+    data object Gnss : TrackKind("gnss", 5)
+    data object Uwb : TrackKind("uwb", 6)
+    data object UwbRange : TrackKind("uwb_range", 7)
+    data object UwbModule : TrackKind("uwb_module", 8)
+    data object Stop : TrackKind("stop", 9)
 
     fun schemaFields(): List<Field> = when (this) {
-        Position -> ID + LOC
-        Gps -> ID + LOC
-        Gnss -> ID + listOf(obj("gnss", GNSS))
+        Position -> TRACK_HEAD + POSE_CM + listOf(
+            f("uncertainty", "cmu", "m"), f("tracking", "u8", "count"), f("failure", "u8", "count"),
+        )
+        Steps -> TRACK_HEAD + listOf(
+            f("x", "cm", "m"), f("y", "cm", "m"), f("heading", "cdeg", "deg"), f("err", "cmu", "m"), f("raw", "i32", "count"),
+        )
+        Heading -> TRACK_HEAD + listOf(
+            f("heading", "cdeg", "deg"), f("err", "cdegu", "deg"), f("field", "ut", "ut"), f("declination", "cdeg", "deg"),
+        )
+        Baro -> TRACK_HEAD + f("pressure", "hpa", "hpa")
+        Gnss -> TRACK_HEAD + listOf(
+            f("time_nanos", "ns", "ns"), f("full_bias_nanos", "ns", "ns"), f("bias", "ps", "ps"), f("leap_s", "i8", "s"),
+            listObj("sats", SAT_FILE), f("age", "dt", "ms"), f("payload", "blob", "hex"), f("gga", "u8", "count"),
+            f("error", "text", "text"), obj("fix", GNSS_FIX),
+        )
+        Uwb -> TRACK_HEAD + listOf(
+            f("address", "b8", "hex"), f("distance", "cmu", "m"), f("accuracy", "cmu", "m"),
+            f("azimuth", "cdeg", "deg"), f("elevation", "cdeg", "deg"),
+            f("azimuth_err", "cdegu", "deg"), f("elevation_err", "cdegu", "deg"),
+            f("heading", "cdeg", "deg"),
+            f("qx", "q", "count"), f("qy", "q", "count"), f("qz", "q", "count"), f("qw", "q", "count"),
+            f("rssi", "rssi", "dbm"),
+        )
+        UwbRange -> TRACK_HEAD + listOf(
+            f("address", "b2", "hex"), f("distance", "cmu", "m"), f("db", "i8", "dbm"), f("role", "u8", "count"),
+            f("slot", "u8", "count"), f("qual", "u8", "count"), f("buffered", "u8", "bool"), f("stale", "u8", "bool"),
+            f("set_id", "text", "text"), f("raw", "text", "text"),
+        )
+        UwbModule -> TRACK_HEAD + listOf(
+            f("phase", "text", "text"), f("result", "text", "text"), f("serial", "text", "text"),
+            f("version", "text", "text"), f("fields_read", "text", "text"), f("fields_written", "text", "text"),
+            f("read_back", "text", "text"), f("read_back_reason", "text", "text"), f("set_id", "text", "text"),
+            f("profile_saved", "u8", "bool"), f("needs_restore", "u8", "bool"),
+        )
+        Stop -> TRACK_HEAD + listOf(
+            f("lat", "ll", "deg"), f("lon", "ll", "deg"), f("alt", "cm", "m"),
+            f("x", "cm", "m"), f("y", "cm", "m"), f("z", "cm", "m"),
+            f("err_east", "cmu", "m"), f("err_north", "cmu", "m"), f("err_up", "cmu", "m"), f("err_horizontal", "cmu", "m"),
+            f("source", "u8", "count"), ints("inputs"), f("t0", "dt", "ms"), f("t1", "dt", "ms"), f("n", "u16", "count"),
+            f("stddev_east", "cmu", "m"), f("stddev_north", "cmu", "m"), f("stddev_up", "cmu", "m"),
+            f("stddev_horizontal", "cmu", "m"),
+            f("claimed_east", "cmu", "m"), f("claimed_north", "cmu", "m"), f("claimed_up", "cmu", "m"),
+            f("claimed_horizontal", "cmu", "m"),
+            f("method", "u8", "count"), f("corr_time", "dt", "ms"), f("rho", "milli", "count"), f("n_eff", "centi", "count"),
+            listObj("outliers", STOP_OUT),
+        )
     }
 }
 
-fun trackKinds(): List<TrackKind> = listOf(TrackKind.Position, TrackKind.Gps, TrackKind.Gnss)
+fun trackKinds(): List<TrackKind> = listOf(
+    TrackKind.Position, TrackKind.Steps, TrackKind.Heading, TrackKind.Baro, TrackKind.Gnss,
+    TrackKind.Uwb, TrackKind.UwbRange, TrackKind.UwbModule, TrackKind.Stop,
+)
 
-fun encodeTrackKind(kind: TrackKind): List<Field> = when (kind) {
-    TrackKind.Position -> kind.schemaFields()
-    TrackKind.Gps -> kind.schemaFields()
-    TrackKind.Gnss -> kind.schemaFields()
-}
+fun encodeTrackKind(kind: TrackKind): List<Field> = kind.schemaFields()
 
 @Suppress("UNUSED_PARAMETER")
 fun header(pageSize: Int, records: List<RecordDef>): Header {
     val body = StringBuilder()
-    body.append("WMAP 2\n")
+    body.append("WALK 2\n")
     body.append("byte_order little-endian\n")
     body.append("endian little\n")
     body.append("length_counts payload_bytes\n")
@@ -727,11 +1017,12 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("checksum crc32 of the type u16 and the payload; the length is not covered\n")
     body.append("end_offset dual_slot u64le end, u32le crc32 of those 8 bytes, u32le generation; two slots; the higher valid generation wins\n")
     body.append("end_slots begin immediately after the header text\n")
-    body.append("presence bitmap little-endian; bit 0 of byte 0 is field 0; a set bit means the field follows\n")
+    body.append("presence bitmap little-endian on an omit record; a fixed record stores every field and an unknown number is the sentinel\n")
     body.append("compact u8 u16 u32 u64 i8 i16 i32 i64 f32 f64\n")
     body.append("bytes u32le count then octets\n")
     body.append("list u32le count then items\n")
     body.append("unknown_record skip by frame length when the checksum matches\n")
+    body.append("reserved_slot kind u16 link u32 cap u32; two banks; each bank u32le len, octets[cap], u32le crc32, u32le score, u32le generation; generation 0 is empty; the higher score with a valid crc is the best payload; a torn bank leaves the other\n")
     body.append("bssid 6 octets\n")
     body.append("ssid u8 length then octets; 255 means omitted\n")
     body.append("rssi i8 dBm\n")
@@ -741,10 +1032,13 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("escape three u32le kHz values freq, centre0, centre1; 0 means none; 5935 is 6 GHz channel 2; 5960 and 60 GHz escape\n")
     body.append("capabilities u16 length then octets; 65535 means omitted; stored in full\n")
     body.append("ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n")
-    body.append("rtt on the bssid: u8 present, then the rtt object\n")
+    body.append("rtt on the bssid is inside the range blank when ranging is set\n")
+    body.append("range_blank each heard bssid stores a 15 byte rtt slot and a 16 byte uwb slot; an unheard band has no bssid\n")
+    body.append("rest variable list after the bssids; a phone entry names the hello hash, a module entry names the module, and ble and nan sit here when they belong to no heard bssid\n")
+    body.append("segment_block type 31, u32le segment id then nine entries of 60, 7, 18, 20 and five 32 byte venue slots, 269 bytes, updated in place; an unknown number is the sentinel and a stored 0 is a real zero; the bridge stays unknown\n")
     body.append("bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n")
     for (rec in records) {
-        body.append("record ").append(rec.name).append(' ').append(rec.code)
+        body.append("record ").append(rec.name).append(' ').append(rec.code).append(' ').append(rec.layout)
         for (field in rec.fields) {
             body.append(' ')
             writeField(body, field)
@@ -789,8 +1083,10 @@ private fun writeField(out: StringBuilder, field: Field) {
 
 fun parseHeader(text: String): Header {
     val lines = text.split('\n')
-    if (lines.firstOrNull()?.startsWith("WMAP ") != true) error("missing WMAP")
-    val version = lines[0].removePrefix("WMAP ").trim().toInt()
+    val first = lines.firstOrNull().orEmpty()
+    if (first != "WALK 2") error("missing WALK 2")
+    val version = 1
+    val framed = true
     var pageSize = 0
     var usedOffset = 0
     var pagesBegin = 0
@@ -813,20 +1109,23 @@ fun parseHeader(text: String): Header {
             "byte_order", "length_counts", "checksum", "end_offset", "end_slots",
             "compact", "bytes", "list", "unknown_record", "bssid", "ssid", "rssi",
             "channel", "band", "width", "escape", "capabilities", "ies", "rtt", "bssid_tail",
+            "reserved_slot", "range_blank", "rest", "segment_block",
             -> Unit
             "record" -> {
                 val name = tokens[1]
                 val code = tokens[2].toInt()
-                val (fields, _) = parseFields(tokens, 3)
-                records += RecordDef(name, code, fields)
+                val layout = if (tokens.getOrNull(3) == "fixed" || tokens.getOrNull(3) == "omit") tokens[3] else "omit"
+                val start = if (layout == tokens.getOrNull(3)) 4 else 3
+                val (fields, _) = parseFields(tokens, start)
+                records += RecordDef(name, code, fields, layout)
             }
             else -> error("header line " + line.take(40))
         }
     }
     if (!ended) error("missing END-HEADER")
     val stored = text.substringBefore("END-HEADER\n") + "END-HEADER\n"
-    if (version >= 2 && pagesBegin <= 0) pagesBegin = stored.toByteArray(Charsets.UTF_8).size
-    if (version < 2 && (pageSize <= 0 || pagesBegin <= 0)) error("page header")
+    if (framed && pagesBegin <= 0) pagesBegin = stored.toByteArray(Charsets.UTF_8).size
+    if (!framed && (pageSize <= 0 || pagesBegin <= 0)) error("page header")
     return Header(version, pageSize, usedOffset, pagesBegin, records, stored)
 }
 

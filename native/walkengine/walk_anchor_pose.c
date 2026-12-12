@@ -215,3 +215,21 @@ void walk_pos_anchor_offer(const double *packed, int n) {
     pthread_cond_signal(&pose_cv);
     pthread_mutex_unlock(&pose_mu);
 }
+
+void walk_pos_anchor_clear(void) {
+    pthread_mutex_lock(&pose_mu);
+    pose_n = 0;
+    if (pose_started) {
+        pose_dirty = 1;
+        pthread_cond_signal(&pose_cv);
+    }
+    pthread_mutex_unlock(&pose_mu);
+}
+
+int walk_pos_anchor_count(void) {
+    int n;
+    pthread_mutex_lock(&pose_mu);
+    n = pose_n;
+    pthread_mutex_unlock(&pose_mu);
+    return n;
+}

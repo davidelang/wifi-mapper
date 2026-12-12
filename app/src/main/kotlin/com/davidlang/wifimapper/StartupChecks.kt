@@ -3,10 +3,13 @@ package com.davidlang.wifimapper
 import android.Manifest
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.location.LocationManager
+import android.provider.Settings
+import android.telephony.TelephonyManager
 import org.json.JSONObject
 
 /** What a fresh recording screen can see. Rows and the run-line `checks` object both come from this. */
@@ -27,6 +30,9 @@ data class StartupCheckInput(
     val batteryUnrestricted: Boolean,
     val throttleOn: Boolean,
     val ntripEnabled: Boolean = false,
+    val hasMobileData: Boolean = false,
+    val mobileDataAlwaysOn: Boolean = false,
+    val builtInUwb: Boolean = false,
 )
 
 enum class ArcoreAvailability {
@@ -54,7 +60,7 @@ enum class StartupRowKind {
     MOBILE_DATA,
 }
 
-/** Run-line `checks`. A null [arcoreInstalled] omits that key. */
+/** Run-line `checks`. A null [arcoreInstalled] or [builtInUwb] omits that key. */
 data class StartupChecks(
     val locationPermission: Boolean,
     val cameraPermission: Boolean,
@@ -66,6 +72,7 @@ data class StartupChecks(
     val bluetoothOn: Boolean,
     val batteryUnrestricted: Boolean,
     val arcoreInstalled: Boolean? = null,
+    val builtInUwb: Boolean? = null,
 ) {
     fun writeInto(o: JSONObject) {
         val checks = JSONObject()
@@ -79,6 +86,7 @@ data class StartupChecks(
         checks.put("bluetooth_on", bluetoothOn)
         checks.put("battery_unrestricted", batteryUnrestricted)
         if (arcoreInstalled != null) checks.put("arcore_installed", arcoreInstalled)
+        if (builtInUwb != null) checks.put("built_in_uwb", builtInUwb)
         o.put("checks", checks)
     }
 
@@ -94,6 +102,7 @@ data class StartupChecks(
             bluetoothOn = o.optBoolOrNull("bluetooth_on") ?: false,
             batteryUnrestricted = o.optBoolOrNull("battery_unrestricted") ?: false,
             arcoreInstalled = o.optBoolOrNull("arcore_installed"),
+            builtInUwb = o.optBoolOrNull("built_in_uwb"),
         )
     }
 }
@@ -134,8 +143,16 @@ fun startupRows(input: StartupCheckInput): List<StartupRowKind> {
     if (input.arcore == ArcoreAvailability.NOT_INSTALLED) rows += StartupRowKind.ARCORE_NOT_INSTALLED
     if (input.arcore == ArcoreAvailability.TOO_OLD) rows += StartupRowKind.ARCORE_TOO_OLD
     if (input.sdk in 26..30) rows += StartupRowKind.GNSS_FULL
-    if (input.ntripEnabled) rows += StartupRowKind.MOBILE_DATA
+    if (input.ntripEnabled && input.hasMobileData && !input.mobileDataAlwaysOn) {
+        rows += StartupRowKind.MOBILE_DATA
+    }
     return rows
+}
+
+internal fun builtInUwbSentence(builtInUwb: Boolean): String = if (builtInUwb) {
+    S("This phone has built-in UWB.")
+} else {
+    S("This phone has no built-in UWB. Phone-to-phone ranging is unavailable.")
 }
 
 fun startupChecksOf(input: StartupCheckInput): StartupChecks = StartupChecks(
@@ -156,6 +173,7 @@ fun startupChecksOf(input: StartupCheckInput): StartupChecks = StartupChecks(
         ArcoreAvailability.UNSUPPORTED,
         -> false
     },
+    builtInUwb = input.builtInUwb,
 )
 
 fun readArcoreAvailability(context: Context): ArcoreAvailability {
@@ -198,7 +216,37 @@ fun readStartupCheckInput(
         batteryUnrestricted = batteryUnrestricted(context),
         throttleOn = throttleOn(wifi),
         ntripEnabled = WalkSettings.ntrip(context).host.isNotBlank(),
+        hasMobileData = phoneHasMobileData(context),
+        mobileDataAlwaysOn = mobileDataAlwaysOn(context),
+        builtInUwb = context.packageManager.hasSystemFeature(PackageManager.FEATURE_UWB),
     )
+}
+
+/** A ready SIM on a phone. A missing radio, an absent SIM, or a failed read is no mobile data. */
+private fun phoneHasMobileData(context: Context): Boolean {
+    return try {
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return false
+        val tm = context.getSystemService(TelephonyManager::class.java) ?: return false
+        if (Build.VERSION.SDK_INT >= 26) {
+            val slots = tm.phoneCount
+            if (slots <= 0) return false
+            (0 until slots).any { tm.getSimState(it) == TelephonyManager.SIM_STATE_READY }
+        } else {
+            @Suppress("DEPRECATION")
+            tm.simState == TelephonyManager.SIM_STATE_READY
+        }
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+/** Settings.Global mobile_data_always_on. The hidden constant is not in the public SDK stub. */
+private fun mobileDataAlwaysOn(context: Context): Boolean {
+    return try {
+        Settings.Global.getInt(context.contentResolver, "mobile_data_always_on", 0) == 1
+    } catch (_: Throwable) {
+        false
+    }
 }
 
 /** The recording screen and the check screen use the same throttle sentences. */

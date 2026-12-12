@@ -40,6 +40,8 @@ import java.util.concurrent.Executors
 class RecordingActivity : Activity() {
     private lateinit var app: WifiMapperApp
     private lateinit var status: TextView
+    private lateinit var moduleStatus: TextView
+    private var moduleLine: String? = null
     private lateinit var scanClock: TextView
     private lateinit var recordingRoot: View
     private lateinit var startStop: Button
@@ -98,7 +100,7 @@ class RecordingActivity : Activity() {
     private lateinit var arText: TextView
     private lateinit var stepIcon: ImageView
     private lateinit var stepText: TextView
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = AppClock.singleThread()
     private lateinit var mapView: LevelMapView
     private lateinit var mapLevel: TextView
     private lateinit var mapLegend: TextView
@@ -169,6 +171,8 @@ class RecordingActivity : Activity() {
         }
         app = application as WifiMapperApp
         setContentView(R.layout.recording)
+        QaBridge.hooks?.showMarker(this)
+        QaBridge.hooks?.attach(this)
         applySystemBarInsets()
         title = S("Wi-Fi Mapper")
         status = findViewById(R.id.status)
@@ -181,6 +185,9 @@ class RecordingActivity : Activity() {
                     .show()
             }
         }
+        moduleStatus = findViewById(R.id.module_status)
+        moduleStatus.setOnClickListener { onModuleLineClick() }
+        app.hub?.let { wireModule(it) }
         if (intent?.action == RecordingService.ACTION_EXIT) {
             requestExit()
         }
@@ -297,7 +304,10 @@ class RecordingActivity : Activity() {
         uwbOn.text = S("UWB ranging")
         uwbOn.visibility = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31) View.VISIBLE else View.GONE
         uwbOn.isChecked = WalkSettings.uwbRanging(this)
-        uwbOn.setOnCheckedChangeListener { _, checked -> WalkSettings.setUwbRanging(this, checked) }
+        uwbOn.setOnCheckedChangeListener { _, checked ->
+            WalkSettings.setUwbRanging(this, checked)
+            if (app.recorder.openRunId == null) app.refreshUwb()
+        }
         sendPosition.text = S("Send approximate position to the correction service")
         sendPosition.isChecked = WalkSettings.sendApproximatePosition(this)
         sendPosition.setOnCheckedChangeListener { _, checked -> WalkSettings.setSendApproximatePosition(this, checked) }
@@ -408,6 +418,8 @@ class RecordingActivity : Activity() {
         bindTimeout(R.id.pause_caption, R.id.pause, S("Scan interval. The time from the end of one scan to the start of the next."), WalkSettings.pauseChoices(), WalkSettings.pauseMs(this)) {
             WalkSettings.setPauseMs(this, it)
         }
+        bindWalkName()
+        if (!QaBridge.qa && savedInstanceState == null && !PhoneFolder.has(this)) PhoneFolder.ask(this)
         blankCover.setOnClickListener { setBlank(false) }
         walkFilter = if (savedInstanceState != null) {
             savedInstanceState.readWalkFilter(WalkSettings.liveContentionTint(this))
@@ -467,8 +479,8 @@ class RecordingActivity : Activity() {
         if (app.recorder.openRunId != null && arcoreOn.isChecked) ensureAr()
         val opening = savedInstanceState?.getString("page") ?: intent.getStringExtra(EXTRA_PAGE)
         if (!opening.isNullOrEmpty()) showNamedPage(opening)
+        showBuiltInUwb()
         refresh()
-        if (savedInstanceState == null) takeShared(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -494,7 +506,7 @@ class RecordingActivity : Activity() {
         }
         if (!unset) return
         wireArcore()
-        arcoreOn.removeCallbacks(cameraDefaultRetry)
+        AppClock.removeCallbacks(arcoreOn, cameraDefaultRetry)
         cameraChecks = 0
         settleCameraDefault()
     }
@@ -505,9 +517,13 @@ class RecordingActivity : Activity() {
         if (intent.action == RecordingService.ACTION_EXIT) {
             requestExit()
         }
+        if (intent.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED ||
+            intent.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED
+        ) {
+            app.hub?.deliverUsb(intent)
+        }
         val named = intent.getStringExtra(EXTRA_PAGE)
         if (!named.isNullOrEmpty()) showNamedPage(named)
-        takeShared(intent)
     }
 
     override fun onResume() {
@@ -515,7 +531,7 @@ class RecordingActivity : Activity() {
         isResumedActivity = true
         navigatingInternal = false
         if (leaveGracePending) {
-            leaveGraceHandler.removeCallbacks(leaveGraceRunnable)
+            AppClock.removeCallbacks(leaveGraceHandler, leaveGraceRunnable)
             leaveGracePending = false
         }
         arWalker?.onHostResume()
@@ -533,7 +549,7 @@ class RecordingActivity : Activity() {
         isResumedActivity = false
         stopQrScan()
         syncNfcReaderMode()
-        scanClock.removeCallbacks(scanClockTick)
+        AppClock.removeCallbacks(scanClock, scanClockTick)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         saveCountry(showWarning = false)
         saveContention()
@@ -547,7 +563,7 @@ class RecordingActivity : Activity() {
             if (!navigatingInternal && interactive) {
                 if (!leaveGracePending) {
                     leaveGracePending = true
-                    leaveGraceHandler.postDelayed(leaveGraceRunnable, 15_000L)
+                    AppClock.postDelayed(leaveGraceHandler, leaveGraceRunnable, 15_000L)
                 }
             }
         }
@@ -566,20 +582,22 @@ class RecordingActivity : Activity() {
         stopQrScan()
         syncNfcReaderMode()
         if (leaveGracePending) {
-            leaveGraceHandler.removeCallbacks(leaveGraceRunnable)
+            AppClock.removeCallbacks(leaveGraceHandler, leaveGraceRunnable)
             leaveGracePending = false
         }
-        if (::scanClock.isInitialized) scanClock.removeCallbacks(scanClockTick)
-        if (::arcoreOn.isInitialized) arcoreOn.removeCallbacks(cameraDefaultRetry)
+        if (::scanClock.isInitialized) AppClock.removeCallbacks(scanClock, scanClockTick)
+        if (::arcoreOn.isInitialized) AppClock.removeCallbacks(arcoreOn, cameraDefaultRetry)
         arWalker?.stop()
         io.shutdown()
         mapWait?.let { wait ->
-            if (::mapView.isInitialized) mapView.removeCallbacks(wait)
+            if (::mapView.isInitialized) AppClock.removeCallbacks(mapView, wait)
         }
         if (atApRunning) answerAtAp(SourceHub.AtApAsk("leave"))
         if (app.ui === onRecorded) app.ui = null
         if (app.stopAr === stopThisAr) app.stopAr = null
         if (app.hub?.onLine === onRecorded) app.hub?.onLine = null
+        app.hub?.onModuleNotice = null
+        app.hub?.onAskOwnAddress = null
         if (app.recorder.onPlaced != null) app.recorder.onPlaced = null
         super.onDestroy()
     }
@@ -603,13 +621,25 @@ class RecordingActivity : Activity() {
             return
         }
         pendingStart = true
-        val missing = wantedPermissions().filter { !granted(this, it) }
+        val missing = if (QaBridge.qa) emptyList() else wantedPermissions().filter { !granted(this, it) }
         if (missing.isEmpty()) {
             pendingStart = false
             beginRecording()
         } else {
             requestPermissions(missing.toTypedArray(), REQ_PERMISSIONS)
         }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PhoneFolder.REQ || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        when (PhoneFolder.take(this, uri)) {
+            FolderTake.NOT_PHONE -> notice = S("The folder has to be on this phone.")
+            FolderTake.FAILED -> notice = S("Could not write that file.")
+            FolderTake.OK -> notice = null
+        }
+        if (!isDestroyed) refresh()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -641,9 +671,77 @@ class RecordingActivity : Activity() {
         }
     }
 
+    private var askingAddress = false
+
+    private fun wireModule(hub: SourceHub) {
+        hub.onModuleNotice = { text ->
+            moduleLine = text
+            if (!isDestroyed) paintModuleLine()
+        }
+        hub.onAskOwnAddress = { if (!isDestroyed) askModuleAddress() }
+        val live = hub.moduleLine()
+        if (live.isNotBlank()) {
+            moduleLine = live
+            paintModuleLine()
+        }
+    }
+
+    /** The module line is not the status line. Map and GPS notes do not write it. */
+    private fun paintModuleLine() {
+        if (!::moduleStatus.isInitialized) return
+        moduleStatus.text = moduleLine.orEmpty()
+    }
+
+    private fun onModuleLineClick() {
+        val before = moduleLine.orEmpty()
+        if (before.isBlank()) return
+        if (app.hub?.dismissModuleFailure() == true) return
+        AlertDialog.Builder(this)
+            .setMessage(before)
+            .setPositiveButton(S("OK"), null)
+            .show()
+    }
+
+    private fun askModuleAddress() {
+        if (QaBridge.qa) {
+            val queued = QaBridge.hooks?.takeAnswer("module_address")
+            if (queued == null) {
+                QaBridge.hooks?.noteWaiting("module_address")
+                return
+            }
+            val hex = queued.optString("hex")
+            if (hex.isNotEmpty()) app.hub?.saveModuleAddress(hex)
+            return
+        }
+        if (askingAddress || isDestroyed) return
+        askingAddress = true
+        val input = EditText(this)
+        input.hint = moduleAddressPrompt()
+        val dialog = AlertDialog.Builder(this)
+            .setMessage(moduleOwnAddressMessage())
+            .setView(input)
+            .setPositiveButton(S("Save")) { _, _ ->
+                val hex = deviceHex(input.text?.toString().orEmpty())
+                if (hex == null || hex in BLOCKED_ANCHOR) {
+                    notice = moduleAddressPrompt()
+                    refresh()
+                    return@setPositiveButton
+                }
+                app.hub?.saveModuleAddress(hex)
+            }
+            .setNegativeButton(S("Cancel"), null)
+            .create()
+        dialog.setOnDismissListener { askingAddress = false }
+        dialog.show()
+    }
+
     private fun beginRecording() {
         notice = null
-        if (!granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
+        if (!needRecordingFolder(this)) {
+            refresh()
+            return
+        }
+        if (!QaBridge.qa && !granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
             refresh()
             return
         }
@@ -663,19 +761,22 @@ class RecordingActivity : Activity() {
         if (levels.selectedItemPosition > 0) app.recorder.chooseLevel(id, false, null, typed)
         val (bleOnNow, bleAllow) = currentBle(id)
         app.recorder.setBleLive(bleOnNow, bleAllow)
-        val association = try {
-            associationAtStart(sampleAssociation(this))
-        } catch (_: Throwable) {
-            associationAtStart(Association(associated = false))
-        }
-        val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
-        val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
-        val uwbAngles = uwbAngleSupport(this)
-        val identity = readWifiIdentity(this)
-        val sdkNow = Build.VERSION.SDK_INT
-        val base = readCapabilities(this)
+        val qa = QaBridge.qa
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
-        val ntrip = WalkSettings.ntrip(this)
+        val association = if (qa) {
+            associationAtStart(QaBridge.hooks?.association() ?: Association(associated = false))
+        } else {
+            try {
+                associationAtStart(sampleAssociation(this))
+            } catch (_: Throwable) {
+                associationAtStart(Association(associated = false))
+            }
+        }
+        val uwbAngles = if (qa) null else uwbAngleSupport(this)
+        val identity = if (qa) WifiMacRead(wifiMacUnavailable = true) else readWifiIdentity(this)
+        val sdkNow = Build.VERSION.SDK_INT
+        val base = if (qa) (QaBridge.hooks?.capabilities() ?: readCapabilities(this)) else readCapabilities(this)
+        val ntrip = if (qa) NtripConfig("", 0, "", "", "", 0L, 0L) else WalkSettings.ntrip(this)
         val frozenPlan = freezeChannelPlan(
             this,
             WalkSettings.channelPlanMode(this),
@@ -684,7 +785,7 @@ class RecordingActivity : Activity() {
             WalkSettings.channelPlanNonstandard(this),
         )
         val caps = base.copy(
-            gnssMeasurements = hub.ensureGnss(),
+            gnssMeasurements = if (qa) base.gnssMeasurements else hub.ensureGnss(),
             ntripHost = ntrip.host.takeIf { it.isNotBlank() },
             ntripMount = ntrip.mount.takeIf { it.isNotBlank() },
             ntripIntervalMs = ntrip.intervalMs,
@@ -695,7 +796,7 @@ class RecordingActivity : Activity() {
             rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
             pauseMs = WalkSettings.pauseMs(this),
             bleWindowMs = WalkSettings.bleWindowMs(this),
-            bleExtended = leExtendedAdvertising(this),
+            bleExtended = if (qa) base.bleExtended else leExtendedAdvertising(this),
             bleRecord = bleOnNow,
             bleAllow = if (bleOnNow) bleAllow else null,
             bleReason = bleNoListReason(bleOnNow, bleAllow),
@@ -779,11 +880,12 @@ class RecordingActivity : Activity() {
             gpsOff = if (gpsOn.isChecked) null else true,
             stepsOff = if (stepsOn.isChecked) null else true,
             arcoreOff = if (arcoreOn.isChecked) null else true,
-            uwbRanging = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31 && WalkSettings.uwbRanging(this)) null else false,
-            uwbAzimuth = uwbAngles?.first,
-            uwbElevation = uwbAngles?.second,
+            uwbRanging = if (qa) base.uwb else if (uwbReady(this)) null else false,
+            uwbAzimuth = if (qa) base.uwbAzimuth else uwbAngles?.first,
+            uwbElevation = if (qa) base.uwbElevation else uwbAngles?.second,
         )
         val started = try {
+            app.recorder.nameFormat = WalkSettings.walkNameFormat(this)
             app.recorder.start(
                 id,
                 caps,
@@ -806,14 +908,16 @@ class RecordingActivity : Activity() {
         }
         pendingNewWalk = false
         app.shownRunId = app.recorder.openRunId
+        app.shownFileName = app.runs.sessionFileName
         frozenDrawing = null
         hub.onLine = onRecorded
+        wireModule(hub)
         hub.start(
             SessionOptions(
                 gps = gpsOn.isChecked,
                 steps = stepsOn.isChecked,
                 arcore = arcoreOn.isChecked,
-                uwb = uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31 && WalkSettings.uwbRanging(this),
+                uwb = if (qa) base.uwb == true else uwbReady(this),
                 scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
                 rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
                 pauseMs = WalkSettings.pauseMs(this),
@@ -826,8 +930,9 @@ class RecordingActivity : Activity() {
                 bleAllow = bleAllow,
             ),
         )
-        if (arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
-        if (association.associated) {
+        if (!qa) hub.deliverUsb(intent)
+        if (!qa && arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
+        if (!qa && association.associated) {
             val appContext = applicationContext
             val sampled = association
             val runAtLookup = app.recorder.openRunId
@@ -878,6 +983,7 @@ class RecordingActivity : Activity() {
             choice.second,
             choice.first,
         )
+        if (recording) app.hub?.refreshModuleDevices(levelChanged = true)
         reloadLevels(id)
         refresh()
     }
@@ -891,6 +997,63 @@ class RecordingActivity : Activity() {
             app.recorder.addMark(clocks, markLabel.text?.toString(), snap, chosenMarkBssid)
         }
         refresh()
+    }
+
+    internal fun runHarnessPress(control: String, body: org.json.JSONObject) {
+        when (control) {
+            "start", "new" -> onStartClicked()
+            "stop" -> {
+                notice = null
+                app.endRecording()
+                refresh()
+                armScanClock()
+                syncNfcReaderMode()
+            }
+            "mark" -> {
+                val label = body.optStringOrNull("label")
+                if (label != null && ::markLabel.isInitialized) markLabel.setText(label)
+                mark()
+            }
+            "level" -> {
+                val label = body.optStringOrNull("label")
+                if (label != null && ::levelLabel.isInitialized) levelLabel.setText(label)
+                useLevel()
+            }
+            "pause" -> {
+                app.hub?.let { it.setWalkPaused(!it.walkPaused) }
+                refresh()
+            }
+            else -> QaBridge.hooks?.noteWaiting("press")
+        }
+    }
+
+    internal fun runHarnessAnswer(body: org.json.JSONObject) {
+        when (body.optString("what")) {
+            "level" -> runHarnessPress("level", body)
+            "at_ap" -> answerAtAp(SourceHub.AtApAsk(body.optString("kind", "leave"), body.optInt("index", 0)))
+            "module_address" -> {
+                val hex = body.optString("hex")
+                if (hex.isNotEmpty()) app.hub?.saveModuleAddress(hex)
+            }
+        }
+    }
+
+    internal fun deliverNfc(uid: String, label: String) {
+        recordCaptured("nfc", label, uid)
+        if (!isDestroyed) refresh()
+    }
+
+    internal fun deliverQr(text: String) {
+        recordCaptured("qr", text, null)
+        if (!isDestroyed) refresh()
+    }
+
+    private fun recordCaptured(source: String, label: String, uid: String?) {
+        val clocks = app.hub?.clocks() ?: nowClocks(null)
+        val snap = app.hub?.snapshot()
+        app.recorder.guardWrite {
+            app.recorder.addMark(clocks, label, snap, markBssid = null, markSource = source, nfcUid = uid)
+        }
     }
 
     private fun atAp() {
@@ -912,11 +1075,12 @@ class RecordingActivity : Activity() {
     }
 
     private fun askAtAp(detail: String, others: List<Pair<Int, String>>): SourceHub.AtApAsk {
+        if (QaBridge.qa) return askAtApQueued()
         runOnUiThread { showAtApCard(detail, others) }
         synchronized(atApLock) {
             while (atApAnswer == null) {
                 try {
-                    atApLock.wait()
+                    AppClock.wait(atApLock)
                 } catch (_: InterruptedException) {
                     return SourceHub.AtApAsk("leave")
                 }
@@ -924,6 +1088,42 @@ class RecordingActivity : Activity() {
             val answer = atApAnswer ?: SourceHub.AtApAsk("leave")
             atApAnswer = null
             return answer
+        }
+    }
+
+    private fun askAtApQueued(): SourceHub.AtApAsk {
+        fun from(body: org.json.JSONObject) =
+            SourceHub.AtApAsk(body.optString("kind", "leave"), body.optInt("index", 0))
+        QaBridge.hooks?.takeAnswer("at_ap")?.let { return from(it) }
+        synchronized(atApLock) {
+            atApAnswer?.let {
+                atApAnswer = null
+                return it
+            }
+        }
+        val hooks = QaBridge.hooks
+        hooks?.holdPrompt("at_ap")
+        if (hooks?.answerQueued("at_ap") != true) hooks?.noteWaiting("at_ap")
+        try {
+            synchronized(atApLock) {
+                while (atApAnswer == null) {
+                    hooks?.takeAnswer("at_ap")?.let {
+                        hooks.clearPrompt("at_ap")
+                        return from(it)
+                    }
+                    try {
+                        AppClock.wait(atApLock)
+                    } catch (_: InterruptedException) {
+                        return SourceHub.AtApAsk("leave")
+                    }
+                }
+                val answer = atApAnswer ?: SourceHub.AtApAsk("leave")
+                atApAnswer = null
+                hooks?.clearPrompt("at_ap")
+                return answer
+            }
+        } finally {
+            hooks?.releasePrompt("at_ap")
         }
     }
 
@@ -961,18 +1161,6 @@ class RecordingActivity : Activity() {
 
     private fun hideAtApCard() {
         if (::atApCard.isInitialized) atApCard.visibility = View.GONE
-    }
-
-    private fun takeShared(intent: Intent?) {
-        if (intent == null) return
-        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_VIEW) return
-        val uri = streamUri(intent) ?: return
-        val review = Intent(this, LevelMapActivity::class.java)
-        review.action = Intent.ACTION_VIEW
-        review.data = uri
-        review.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        navigatingInternal = true
-        startActivity(review)
     }
 
     private fun wireBle() {
@@ -1015,7 +1203,7 @@ class RecordingActivity : Activity() {
         return bleAllowMacs(map.ble.map { it.address })
     }
 
-    private fun venueDir(): File = File(filesDir, "venue")
+    private fun venueDir(): NamedDir = app.runs.venueDir()
 
     private fun selectedVenueRow(): VenueRow {
         if (!::venuePick.isInitialized) return VenueRow.None
@@ -1052,8 +1240,20 @@ class RecordingActivity : Activity() {
         if (::bleOn.isInitialized) applyBleBox(levelId)
     }
 
+    private fun showBuiltInUwb() {
+        if (isDestroyed || !::arcoreOn.isInitialized) return
+        val input = readStartupCheckInput(
+            this,
+            cameraOn = arcoreOn.isChecked,
+            cameraUnset = !WalkSettings.arcoreStored(this),
+            bluetoothRecordOn = bluetoothRecordWanted(),
+        )
+        findViewById<TextView>(R.id.built_in_uwb)?.text = builtInUwbSentence(input.builtInUwb)
+    }
+
     private fun refreshStartupChecks() {
         if (isDestroyed || !checksReady) return
+        showBuiltInUwb()
         if (checksContinued || app.recorder.openRunId != null) {
             if (app.recorder.openRunId != null) checksContinued = true
             hideStartupChecks()
@@ -1188,6 +1388,7 @@ class RecordingActivity : Activity() {
     }
 
     private fun requestArcoreInstall() {
+        if (QaBridge.qa) return
         if (Build.VERSION.SDK_INT < 24) {
             arInstallRequested = false
             onArcoreInstallFinished(cancelled = true)
@@ -1248,7 +1449,7 @@ class RecordingActivity : Activity() {
                 }
                 cameraChecks += 1
                 cameraPending = true
-                arcoreOn.postDelayed(cameraDefaultRetry, 200)
+                AppClock.postDelayed(arcoreOn, cameraDefaultRetry, 200)
                 refreshStartupChecks()
                 return
             }
@@ -1277,6 +1478,7 @@ class RecordingActivity : Activity() {
     }
 
     private fun ensureAr() {
+        if (QaBridge.qa) return
         if (!arcoreOn.isChecked) return
         val walker = arWalker ?: ArWalker(this, app.arGeneration) { fix ->
             app.hub?.ar = fix
@@ -1525,7 +1727,7 @@ class RecordingActivity : Activity() {
             setOnClickListener {
                 following = false
                 followButton.text = S("Follow")
-                mapWait?.let { wait -> mapView.removeCallbacks(wait) }
+                mapWait?.let { wait -> AppClock.removeCallbacks(mapView, wait) }
                 mapWait = null
                 nextMapDrawAt = 0L
                 mapView.fit()
@@ -1535,7 +1737,7 @@ class RecordingActivity : Activity() {
         followButton.setOnClickListener {
             following = true
             followButton.text = S("Following")
-            mapWait?.let { wait -> mapView.removeCallbacks(wait) }
+            mapWait?.let { wait -> AppClock.removeCallbacks(mapView, wait) }
             mapWait = null
             nextMapDrawAt = 0L
             mapView.resumeFollow()
@@ -1566,6 +1768,14 @@ class RecordingActivity : Activity() {
                 } else {
                     refreshMap()
                 }
+            }
+        }
+        findViewById<CheckBox>(R.id.hide_on_map).apply {
+            text = S("Hide radios on the map")
+            isChecked = WalkSettings.hideOnMap(this@RecordingActivity)
+            setOnCheckedChangeListener { _, checked ->
+                WalkSettings.setHideOnMap(this@RecordingActivity, checked)
+                redrawLiveMap()
             }
         }
         coverageBar = findViewById(R.id.coverage_bar)
@@ -1654,7 +1864,7 @@ class RecordingActivity : Activity() {
         followButton.text = if (following) S("Following") else S("Follow")
         mapView.onSample = {
             mapDetail.visibility = View.VISIBLE
-            mapDetail.text = formatSample(it)
+            mapDetail.text = formatSample(it, WalkSettings.hiddenSsids(this), WalkSettings.hiddenBssids(this))
         }
         mapView.onNavigated = {
             following = false
@@ -1671,8 +1881,28 @@ class RecordingActivity : Activity() {
         }
     }
 
+    private fun redrawLiveMap() {
+        if (app.recorder.openRunId == null && app.shownRunId != null) {
+            frozenDrawing = null
+            refresh()
+        } else {
+            refreshMap()
+        }
+    }
+
     private fun openCriteria() {
-        showFilterSections(this, heard, filterSpan(), walkFilter) { next ->
+        val lines = filterLines()
+        showFilterSections(
+            this,
+            heardChoices(lines, emptySet(), emptySet()),
+            filterSpan(),
+            walkFilter,
+            lines,
+            WalkSettings.walkSpacingM(this),
+            WalkSettings.hiddenSsids(this),
+            WalkSettings.hiddenBssids(this),
+            onHide = { redrawLiveMap() },
+        ) { next ->
             walkFilter = next
             WalkSettings.setLiveContentionTint(this, next.contention)
             val box = findViewById<CheckBox>(R.id.contention_tint)
@@ -1695,7 +1925,7 @@ class RecordingActivity : Activity() {
         val levelId = app.recorder.levelId
         if (runId != null) {
             val window = app.recorder.batchWindowMs.coerceAtLeast(1L)
-            val now = SystemClock.elapsedRealtime()
+            val now = AppClock.monoMs()
             val levelChanged = shownLevel != levelId
             if (!levelChanged && now < nextMapDrawAt) {
                 if (mapWait == null) {
@@ -1704,7 +1934,7 @@ class RecordingActivity : Activity() {
                         refreshMap()
                     }
                     mapWait = wait
-                    mapView.postDelayed(wait, nextMapDrawAt - now)
+                    AppClock.postDelayed(mapView, wait, nextMapDrawAt - now)
                 }
                 return
             }
@@ -1713,13 +1943,14 @@ class RecordingActivity : Activity() {
             nextMapDrawAt = 0L
         }
         val gen = ++mapGen
-        val query = liveQuery()
         val thresholds = WalkSettings.thresholds(this)
         val tintOn = walkFilter.contention
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
+        val spacingM = WalkSettings.walkSpacingM(this)
+        val (hiddenSsids, hiddenBssids) = WalkSettings.hiddenForDisplay(this)
         updateLegend(thresholds)
-        if (tintOn && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) {
+        if (tintOn && walkFilter.ssids.isNotEmpty()) {
             mapLegend.text = contentionLegend()
         }
         mapLevel.text = levelCaption(levelId)
@@ -1747,25 +1978,28 @@ class RecordingActivity : Activity() {
         io.execute {
             try {
                 val drawQuery = walkFilter.toMapQuery(
-                    query.hiddenSsids,
-                    query.hiddenBssids,
+                    hiddenSsids,
+                    hiddenBssids,
                     timeSpan(parsed, levelId),
+                    parsed,
+                    spacingM,
                 )
                 val drawn = drawLevel(parsed, levelId, drawQuery, stored = index)
-                val drawing = if (tintOn && drawQuery.mode == ShowMode.SSID && !drawQuery.ssid.isNullOrEmpty()) {
+                val drawing = if (tintOn && drawQuery.ssids.isNotEmpty()) {
                     highlightContention(
                         drawn,
                         parsed,
                         floorDbm,
                         marginDb,
-                        drawQuery.ssid,
+                        null,
                         drawQuery.hiddenSsids,
                         drawQuery.hiddenBssids,
+                        drawQuery.ssids,
                     )
                 } else {
                     drawn
                 }
-                val names = heardChoices(parsed, query.hiddenSsids, query.hiddenBssids)
+                val names = heardChoices(parsed, hiddenSsids, hiddenBssids)
                 val marker = if (phoneFrame == null) {
                     null
                 } else {
@@ -1774,6 +2008,7 @@ class RecordingActivity : Activity() {
                 runOnUiThread {
                     if (gen != mapGen || isDestroyed) return@runOnUiThread
                     mapView.follow = following
+                    mapView.compassHeading = compassScreenHeading(recordingCompassYaw(parsed, levelId, index))
                     mapView.show(drawing, thresholds, phone = marker)
                     updateChoices(names)
                 }
@@ -1793,16 +2028,18 @@ class RecordingActivity : Activity() {
 
     private fun continueWalk() {
         val run = app.shownRunId ?: return
-        if (!granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
+        val fileName = app.shownFileName
+        if (!QaBridge.qa && !granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {
             refresh()
             return
         }
         val resumed = try {
-            app.recorder.resume(run)
+            app.recorder.resume(run, fileName)
         } catch (_: IllegalStateException) {
             false
         }
         if (!resumed) {
+            if (app.recorder.fileMissing) notice = S("That file is missing.")
             refresh()
             return
         }
@@ -1810,8 +2047,10 @@ class RecordingActivity : Activity() {
         app.arGeneration.onSessionCreated()
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
         hub.onLine = onRecorded
+        wireModule(hub)
         hub.start(currentSession())
-        if (arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
+        if (!QaBridge.qa) hub.deliverUsb(intent)
+        if (!QaBridge.qa && arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
         refresh()
         armScanClock()
         syncNfcReaderMode()
@@ -1820,29 +2059,52 @@ class RecordingActivity : Activity() {
     private fun currentSession(): SessionOptions {
         val id = app.recorder.levelId
         val (bleOnNow, bleAllow) = if (id == null) false to emptyList() else currentBle(id)
-        val association = try {
-            associationAtStart(sampleAssociation(this))
-        } catch (_: Throwable) {
-            associationAtStart(Association(associated = false))
+        val association = if (QaBridge.qa) {
+            associationAtStart(QaBridge.hooks?.association() ?: Association(associated = false))
+        } else {
+            try {
+                associationAtStart(sampleAssociation(this))
+            } catch (_: Throwable) {
+                associationAtStart(Association(associated = false))
+            }
         }
-        val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
-        val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
         return SessionOptions(
             gps = gpsOn.isChecked,
             steps = stepsOn.isChecked,
             arcore = arcoreOn.isChecked,
-            uwb = uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31 && WalkSettings.uwbRanging(this),
+            uwb = if (QaBridge.qa) QaBridge.hooks?.capabilities()?.uwb == true else uwbReady(this),
             scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
             rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
             pauseMs = WalkSettings.pauseMs(this),
             rttRetryMs = WalkSettings.rttRetryMs(this),
             uwbTimeoutMs = WalkSettings.uwbTimeoutMs(this),
             bleWindowMs = WalkSettings.bleWindowMs(this),
-            bleExtended = leExtendedAdvertising(this),
+            bleExtended = if (QaBridge.qa) QaBridge.hooks?.capabilities()?.bleExtended else leExtendedAdvertising(this),
             association = association,
             bleRecord = bleOnNow,
             bleAllow = bleAllow,
         )
+    }
+
+    /** The file this session already holds. A missing name does not list the folder. */
+    private fun heldWalkName(run: String): String? {
+        val session = app.runs.sessionFileName
+        if (!session.isNullOrEmpty() && run == app.runs.sessionRunId) return session
+        val shown = app.shownFileName
+        if (!shown.isNullOrEmpty() && run == app.shownRunId) return shown
+        return null
+    }
+
+    /** The walk just stopped is already in memory. A different file still reads from disk. */
+    private fun linesAfterStop(run: String): List<RecordedLine>? {
+        app.recorder.heldLines(run)?.let { return it }
+        return readHeldWalk(run)
+    }
+
+    private fun readHeldWalk(run: String): List<RecordedLine>? {
+        val name = heldWalkName(run) ?: return null
+        if (!app.runs.existsName(name)) return null
+        return app.runs.readNamed(name)
     }
 
     private fun maybeFreeze() {
@@ -1852,24 +2114,33 @@ class RecordingActivity : Activity() {
         frozenDrawing = drawFrozen(run)
     }
 
+    private var frozenNorth: Double? = null
+
+    private fun recordingNorthYaw(): Double? = frozenNorth
+
     private fun drawFrozen(run: String): LevelDrawing {
+        frozenNorth = null
         val level = app.recorder.levelId ?: return LevelDrawing.EMPTY
         val lines = try {
-            readWalk(app.runs.file(run), app.runs.trackFile(run))
+            linesAfterStop(run) ?: return LevelDrawing.EMPTY
         } catch (_: Throwable) {
             return LevelDrawing.EMPTY
         }
+        val (hiddenSsids, hiddenBssids) = WalkSettings.hiddenForDisplay(this)
         val query = walkFilter.toMapQuery(
-            WalkSettings.hiddenSsids(this),
-            WalkSettings.hiddenBssids(this),
+            hiddenSsids,
+            hiddenBssids,
             timeSpan(lines, level),
+            lines,
+            WalkSettings.walkSpacingM(this),
         )
         val drawn = try {
             drawLevel(lines, level, query)
         } catch (_: Throwable) {
             return LevelDrawing.EMPTY
         }
-        val tint = walkFilter.contention && query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()
+        frozenNorth = recordingCompassYaw(lines, level, placementIndexOf(lines))
+        val tint = walkFilter.contention && query.ssids.isNotEmpty()
         return if (!tint) {
             drawn
         } else {
@@ -1878,9 +2149,10 @@ class RecordingActivity : Activity() {
                 lines,
                 WalkSettings.contentionFloor(this),
                 WalkSettings.contentionMargin(this),
-                query.ssid,
+                null,
                 query.hiddenSsids,
                 query.hiddenBssids,
+                query.ssids,
             )
         }
     }
@@ -1891,13 +2163,14 @@ class RecordingActivity : Activity() {
         updateLegend(thresholds)
         mapLevel.text = levelCaption(app.recorder.levelId)
         if (frozen != null && app.shownRunId != null) {
-            if (walkFilter.contention) {
-                val query = liveQuery()
-                if (query.mode == ShowMode.SSID && !query.ssid.isNullOrEmpty()) mapLegend.text = contentionLegend()
+            if (walkFilter.contention && walkFilter.ssids.isNotEmpty()) {
+                mapLegend.text = contentionLegend()
             }
+            mapView.compassHeading = compassScreenHeading(recordingNorthYaw())
             mapView.show(frozen, thresholds, phone = null)
             return
         }
+        mapView.compassHeading = null
         mapView.show(LevelDrawing.EMPTY, thresholds, phone = null)
     }
 
@@ -1987,6 +2260,22 @@ class RecordingActivity : Activity() {
         text.text = sourceText(badge, meters)
     }
 
+    private fun filterLines(): List<RecordedLine> {
+        if (app.recorder.openRunId != null) {
+            return try {
+                app.recorder.drawSnapshot()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        val run = app.shownRunId ?: return emptyList()
+        return try {
+            linesAfterStop(run) ?: emptyList()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     private fun filterSpan(): Pair<Long, Long>? {
         val level = app.recorder.levelId ?: return null
         if (app.recorder.openRunId != null) {
@@ -1998,18 +2287,11 @@ class RecordingActivity : Activity() {
         }
         val run = app.shownRunId ?: return null
         return try {
-            timeSpan(readWalk(app.runs.file(run), app.runs.trackFile(run)), level)
+            val lines = linesAfterStop(run) ?: return null
+            timeSpan(lines, level)
         } catch (_: Throwable) {
             null
         }
-    }
-
-    private fun liveQuery(): MapQuery {
-        return walkFilter.toMapQuery(
-            WalkSettings.hiddenSsids(this),
-            WalkSettings.hiddenBssids(this),
-            null,
-        )
     }
 
     private fun updateChoices(next: HeardLists) {
@@ -2048,6 +2330,35 @@ class RecordingActivity : Activity() {
     private fun setBlank(blank: Boolean) {
         blanked = blank
         applyScreen()
+    }
+
+    private fun bindWalkName() {
+        val caption = findViewById<TextView>(R.id.walk_name_caption) ?: return
+        val spinner = findViewById<Spinner>(R.id.walk_name) ?: return
+        caption.text = S("Walk name")
+        spinner.styleSpinnerBox()
+        val presets = WalkNameFormat.PRESETS.map { WalkNameFormat.parse(it) }
+        val labels = listOf(
+            S("Venue, levels, date"),
+            S("Venue, levels, date, device"),
+            S("Date, venue, levels"),
+            S("Levels, date"),
+            S("Venue, date"),
+            S("Device, venue, levels, date"),
+        )
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinner.adapter = adapter
+        val current = WalkSettings.walkNameFormat(this).encode()
+        val index = presets.indexOfFirst { it.encode() == current }.let { if (it < 0) 0 else it }
+        spinner.setSelection(index)
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (position in presets.indices) WalkSettings.setWalkNameFormat(this@RecordingActivity, presets[position])
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
     }
 
     private fun bindTimeout(captionId: Int, spinnerId: Int, caption: String, choices: List<Long>, current: Long, save: (Long) -> Unit) {
@@ -2108,14 +2419,14 @@ class RecordingActivity : Activity() {
     /** Start is already resumed, so the countdown cannot wait for the next onResume. */
     private fun armScanClock() {
         if (!::scanClock.isInitialized || isDestroyed) return
-        scanClock.removeCallbacks(scanClockTick)
+        AppClock.removeCallbacks(scanClock, scanClockTick)
         if (app.recorder.openRunId == null) {
             scanClock.text = ""
             if (::scanClockProgress.isInitialized) scanClockProgress.visibility = View.GONE
             return
         }
         paintScanClock()
-        scanClock.postDelayed(scanClockTick, 250)
+        AppClock.postDelayed(scanClock, scanClockTick, 250)
     }
 
     private fun onScanClockTick() {
@@ -2125,19 +2436,19 @@ class RecordingActivity : Activity() {
             return
         }
         paintScanClock()
-        if (!isDestroyed && app.recorder.openRunId != null) scanClock.postDelayed(scanClockTick, 250)
+        if (!isDestroyed && app.recorder.openRunId != null) AppClock.postDelayed(scanClock, scanClockTick, 250)
     }
 
     private fun paintScanClock() {
         if (!::scanClock.isInitialized) return
         val hub = app.hub
         if (app.recorder.openRunId == null || hub == null) {
-            scanClock.removeCallbacks(scanClockTick)
+            AppClock.removeCallbacks(scanClock, scanClockTick)
             scanClock.text = ""
             if (::scanClockProgress.isInitialized) scanClockProgress.visibility = View.GONE
             return
         }
-        val now = SystemClock.elapsedRealtime()
+        val now = AppClock.monoMs()
         val clock = hub.scanClock()
         scanClock.text = scanClockLabel(clock, now, paused = hub.walkPaused)
         if (::scanClockProgress.isInitialized) {
@@ -2152,17 +2463,8 @@ class RecordingActivity : Activity() {
         }
     }
 
-    private fun streamUri(intent: Intent): Uri? {
-        val stream = if (Build.VERSION.SDK_INT >= 33) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_STREAM)
-        }
-        return stream ?: intent.data
-    }
-
     private fun syncNfcReaderMode() {
+        if (QaBridge.qa) return
         if (!packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_NFC)) return
         val adapter = try {
             NfcAdapter.getDefaultAdapter(this)
@@ -2197,12 +2499,8 @@ class RecordingActivity : Activity() {
 
     private fun handleNfcTag(tag: android.nfc.Tag) {
         val resolved = resolveNfcTag(tag)
-        if (!nfcDebouncer.shouldAccept(resolved.uid, SystemClock.elapsedRealtime())) return
-        val clocks = app.hub?.clocks() ?: nowClocks(null)
-        val snap = app.hub?.snapshot()
-        app.recorder.guardWrite {
-            app.recorder.addMark(clocks, resolved.label, snap, markBssid = null, markSource = "nfc", nfcUid = resolved.uid)
-        }
+        if (!nfcDebouncer.shouldAccept(resolved.uid, AppClock.monoMs())) return
+        recordCaptured("nfc", resolved.label, resolved.uid)
         val venue = venueChoice().second
         val currentLevel = app.recorder.levelId
         val matched = matchVenueAnchor(venue, "nfc", resolved.label, resolved.uid)
@@ -2217,6 +2515,7 @@ class RecordingActivity : Activity() {
     }
 
     private fun startQrScan() {
+        if (QaBridge.qa) return
         if (app.recorder.openRunId == null) return
         if (!granted(this, Manifest.permission.CAMERA)) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_QR_CAMERA)
@@ -2226,7 +2525,7 @@ class RecordingActivity : Activity() {
         markCard.visibility = View.GONE
         qrScanCard.visibility = View.VISIBLE
         qrScanning = true
-        val worker = Executors.newSingleThreadExecutor()
+        val worker = AppClock.singleThread()
         qrExecutor = worker
         if (arWalker?.isActive() == true) {
             arWalker?.setQrFrameListener { luma, w, h ->
@@ -2275,11 +2574,7 @@ class RecordingActivity : Activity() {
         runOnUiThread {
             if (!qrScanning || isDestroyed) return@runOnUiThread
             stopQrScan()
-            val clocks = app.hub?.clocks() ?: nowClocks(null)
-            val snap = app.hub?.snapshot()
-            app.recorder.guardWrite {
-                app.recorder.addMark(clocks, rawText, snap, markBssid = null, markSource = "qr", nfcUid = null)
-            }
+            recordCaptured("qr", rawText, null)
             val venue = venueChoice().second
             val currentLevel = app.recorder.levelId
             val matched = matchVenueAnchor(venue, "qr", rawText, null)
@@ -2386,9 +2681,11 @@ class RecordingActivity : Activity() {
         findViewById<TextView>(R.id.contention_floor_caption)?.text = S("Contention floor")
         findViewById<TextView>(R.id.contention_margin_caption)?.text = S("Contention margin")
         findViewById<Button>(R.id.open_dgps)?.text = S("DGPS/NTRIP")
+        showBuiltInUwb()
         findViewById<TextView>(R.id.startup_title)?.text = S("Some checks failed.")
         findViewById<Button>(R.id.startup_continue)?.text = S("Continue")
         findViewById<CheckBox>(R.id.contention_tint)?.text = S("Contention warning")
+        findViewById<CheckBox>(R.id.hide_on_map)?.text = S("Hide radios on the map")
         wireDrawer()
     }
 

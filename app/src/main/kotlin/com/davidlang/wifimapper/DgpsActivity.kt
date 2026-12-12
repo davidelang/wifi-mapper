@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
 
 /** DGPS/NTRIP. Back returns to Settings. Search uses the phone's GPS fix. */
 class DgpsActivity : Activity() {
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = AppClock.singleThread()
     private var location: LocationManager? = null
     private var listener: LocationListener? = null
     private var lastFix: Location? = null
@@ -169,6 +169,10 @@ class DgpsActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        if (QaBridge.qa) {
+            paintStatus()
+            return
+        }
         val lm = getSystemService(LocationManager::class.java)
         location = lm
         if (lm == null || !granted(this, Manifest.permission.ACCESS_FINE_LOCATION)) {

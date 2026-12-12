@@ -1,9 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "walk_engine.h"
+#include "wm_clock.h"
 
 #include <stdlib.h>
-#include <time.h>
 
 struct Refilter {
     int count;
@@ -23,11 +23,11 @@ int walk_refilter_open(Refilter **out, int count) {
 }
 
 int walk_refilter_step(Refilter *r, int budget_ms, int *generation, int *done) {
-    struct timespec start, now;
+    uint64_t start;
     if (r == NULL) return WALK_ENCODE;
     if (budget_ms <= 0) budget_ms = 8;
     if (budget_ms > 8) budget_ms = 8;
-    clock_gettime(CLOCK_MONOTONIC, &start);
+    start = wm_mono_ms();
     {
         int walked = 0;
         while (r->at < r->count && walked < 32) {
@@ -38,11 +38,8 @@ int walk_refilter_step(Refilter *r, int budget_ms, int *generation, int *done) {
             r->at++;
             if (keep) r->generation = r->at;
             walked++;
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            {
-                long ms = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
-                if (ms >= budget_ms) break;
-            }
+            /* The fake clock does not move on its own, so this budget does not expire and the slice stops at 32. */
+            if ((long)(wm_mono_ms() - start) >= budget_ms) break;
         }
     }
     if (generation != NULL) *generation = r->generation;

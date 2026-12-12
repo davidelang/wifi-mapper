@@ -81,8 +81,15 @@ object WalkSettings {
 
     fun setUwbTimeoutMs(context: Context, value: Long) = putLong(context, "uwb_timeout_ms", value)
 
-    /** Meters between samples that should still meet. Not stored in the walk file. */
-    fun walkSpacingM(context: Context): Double = positive(context, "walk_spacing_m", 8.0)
+    /**
+     * Meters between samples that should still meet. Not stored in the walk file.
+     * A stored 0 stays 0. Two scans at one point are not two spots.
+     */
+    fun walkSpacingM(context: Context): Double {
+        val stored = prefs(context).getString("walk_spacing_m", null)?.toDoubleOrNull()
+        if (stored == null || !stored.isFinite() || stored < 0.0) return 8.0
+        return stored
+    }
 
     fun setWalkSpacingM(context: Context, meters: Double) = putPositive(context, "walk_spacing_m", meters)
 
@@ -128,6 +135,28 @@ object WalkSettings {
     fun recordAttempts(context: Context): Boolean = storedBool(context, "record_attempts") ?: false
 
     fun setRecordAttempts(context: Context, value: Boolean) = putBool(context, "record_attempts", value)
+
+    fun walkNameFormat(context: Context): WalkNameFormat =
+        WalkNameFormat.parse(prefs(context).getString("walk_name_format", null))
+
+    fun setWalkNameFormat(context: Context, format: WalkNameFormat) {
+        prefs(context).edit().putString("walk_name_format", format.encode()).apply()
+    }
+
+    fun walkListOrder(context: Context): WalkListOrder = when (prefs(context).getString("walk_list_order", null)) {
+        "date" -> WalkListOrder.DATE
+        "title" -> WalkListOrder.TITLE
+        else -> WalkListOrder.LOCATION
+    }
+
+    fun setWalkListOrder(context: Context, order: WalkListOrder) {
+        val stored = when (order) {
+            WalkListOrder.DATE -> "date"
+            WalkListOrder.TITLE -> "title"
+            WalkListOrder.LOCATION -> "location"
+        }
+        prefs(context).edit().putString("walk_list_order", stored).apply()
+    }
 
     fun channelPlanMode(context: Context): String {
         val stored = prefs(context).getString("channel_plan", "auto") ?: "auto"
@@ -462,6 +491,59 @@ object WalkSettings {
         return if (stored > 0L) stored else WalkConstants.LLDP_TIMEOUT_MS
     }
 
+    fun recordEveryFrame(context: Context): Boolean = storedBool(context, "record_every_frame") ?: WalkConstants.POSE_RECORD_EVERY_FRAME
+
+    fun setRecordEveryFrame(context: Context, value: Boolean) = putBool(context, "record_every_frame", value)
+
+    fun poseDistanceM(context: Context): Double = positive(context, "pose_distance_m", WalkConstants.POSE_DISTANCE_M)
+
+    fun setPoseDistanceM(context: Context, metres: Double) = putPositive(context, "pose_distance_m", metres)
+
+    fun poseElapsedS(context: Context): Double = positive(context, "pose_elapsed_s", WalkConstants.POSE_ELAPSED_S)
+
+    fun setPoseElapsedS(context: Context, seconds: Double) = putPositive(context, "pose_elapsed_s", seconds)
+
+    fun poseHeadingDeg(context: Context): Double = positive(context, "pose_heading_deg", WalkConstants.POSE_HEADING_DEG)
+
+    fun setPoseHeadingDeg(context: Context, degrees: Double) = putPositive(context, "pose_heading_deg", degrees)
+
+    fun sectionJumpM(context: Context): Double = positive(context, "section_jump_m", WalkConstants.SECTION_JUMP_M)
+
+    fun setSectionJumpM(context: Context, metres: Double) = putPositive(context, "section_jump_m", metres)
+
+    fun stillEnterM(context: Context): Double = positive(context, "still_enter_m", WalkConstants.STILL_ENTER_M)
+
+    fun setStillEnterM(context: Context, metres: Double) = putPositive(context, "still_enter_m", metres)
+
+    fun stillWindowS(context: Context): Double = positive(context, "still_window_s", WalkConstants.STILL_WINDOW_S)
+
+    fun setStillWindowS(context: Context, seconds: Double) = putPositive(context, "still_window_s", seconds)
+
+    fun stillLeaveM(context: Context): Double = positive(context, "still_leave_m", WalkConstants.STILL_LEAVE_M)
+
+    fun setStillLeaveM(context: Context, metres: Double) = putPositive(context, "still_leave_m", metres)
+
+    fun stillAccelStd(context: Context): Double = positive(context, "still_accel_std", WalkConstants.STILL_ACCEL_STD)
+
+    fun setStillAccelStd(context: Context, metresPerSecondSquared: Double) = putPositive(context, "still_accel_std", metresPerSecondSquared)
+
+    fun uncertaintyGrowthM(context: Context): Double = positive(context, "uncertainty_growth_m", WalkConstants.UNCERTAINTY_GROWTH_M)
+
+    fun setUncertaintyGrowthM(context: Context, metres: Double) = putPositive(context, "uncertainty_growth_m", metres)
+
+    internal fun poseRecordSettings(context: Context): PoseRecordSettings = PoseRecordSettings(
+        recordEveryFrame = recordEveryFrame(context),
+        distanceM = poseDistanceM(context),
+        elapsedS = poseElapsedS(context),
+        headingDeg = poseHeadingDeg(context),
+        sectionJumpM = sectionJumpM(context),
+        stillEnterM = stillEnterM(context),
+        stillWindowS = stillWindowS(context),
+        stillLeaveM = stillLeaveM(context),
+        stillAccelStd = stillAccelStd(context),
+        uncertaintyGrowthM = uncertaintyGrowthM(context),
+    )
+
     fun placeSettings(context: Context): PlaceSettings = PlaceSettings(
         gpsAnchorM = gpsAnchorAccuracyM(context),
         stepDriftM = stepDriftM(context),
@@ -530,6 +612,19 @@ object WalkSettings {
 
     fun setLiveContentionTint(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(CONTENTION_TINT, enabled).apply()
+    }
+
+    /** Display filter for the hidden lists. Off leaves the lists in place. */
+    fun hideOnMap(context: Context): Boolean = prefs(context).getBoolean(HIDE_ON_MAP, true)
+
+    fun setHideOnMap(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(HIDE_ON_MAP, enabled).apply()
+    }
+
+    /** Hidden lists when the display filter is on. Empty when it is off. */
+    fun hiddenForDisplay(context: Context): Pair<Set<String>, Set<String>> {
+        if (!hideOnMap(context)) return emptySet<String>() to emptySet()
+        return hiddenSsids(context) to hiddenBssids(context)
     }
 
     fun hiddenSsids(context: Context): Set<String> = stringSet(context, HIDDEN_SSIDS)
@@ -604,15 +699,20 @@ object WalkSettings {
         prefs(context).edit().putStringSet(key, HashSet(values)).apply()
     }
 
-    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun prefs(context: Context): SharedPreferences {
+        QaBridge.hooks?.settingsStore()?.let { return it }
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    }
 
     private fun creds(context: Context): SharedPreferences {
+        if (QaBridge.qa) return QaEmptyPrefs
         migrateCredentials(context)
         return context.getSharedPreferences(CRED_PREFS, Context.MODE_PRIVATE)
     }
 
     /** Copies a username or password still stored in walk_settings, then removes those keys. */
     private fun migrateCredentials(context: Context) {
+        if (QaBridge.qa) return
         val stored = prefs(context)
         val hasUser = stored.contains(NTRIP_USERNAME)
         val hasPassword = stored.contains(NTRIP_PASSWORD)
@@ -677,4 +777,5 @@ object WalkSettings {
     private const val CONTENTION_FLOOR = "contention_floor_dbm"
     private const val CONTENTION_MARGIN = "contention_margin_db"
     private const val CONTENTION_TINT = "contention_tint"
+    private const val HIDE_ON_MAP = "hide_on_map"
 }

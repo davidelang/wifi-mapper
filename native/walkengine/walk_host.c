@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include "walk_engine.h"
+#include "wm_clock.h"
 
 #include "walk_bag.h"
 #include "walk_codec.h"
@@ -23,7 +24,7 @@ static void expect(int cond, const char *msg) {
 }
 
 static const char HEADER[] =
-    "WMAP 2\n"
+    "WALK 2\n"
     "byte_order little-endian\n"
     "endian little\n"
     "length_counts payload_bytes\n"
@@ -36,6 +37,7 @@ static const char HEADER[] =
     "bytes u32le count then octets\n"
     "list u32le count then items\n"
     "unknown_record skip by frame length when the checksum matches\n"
+    "reserved_slot kind u16 link u32 cap u32; two banks; each bank u32le len, octets[cap], u32le crc32, u32le score, u32le generation; generation 0 is empty; the higher score with a valid crc is the best payload; a torn bank leaves the other\n"
     "bssid 6 octets\n"
     "ssid u8 length then octets; 255 means omitted\n"
     "rssi i8 dBm\n"
@@ -45,14 +47,18 @@ static const char HEADER[] =
     "escape three u32le kHz values freq, centre0, centre1; 0 means none; 5935 is 6 GHz channel 2; 5960 and 60 GHz escape\n"
     "capabilities u16 length then octets; 65535 means omitted; stored in full\n"
     "ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n"
-    "rtt on the bssid: u8 present, then the rtt object\n"
+    "rtt on the bssid is inside the range blank when ranging is set\n"
+    "range_blank 111 bytes on each bssid when the scan ranging flag is set; status 0 is blank, 1 stores a distance including zero, 2 was attempted with no distance; presence bytes keep a missing distance standard deviation and a missing responder altitude absent\n"
+    "rest variable list after the bssids\n"
+    "segment_block type 31, fixed entries, updated in place\n"
     "bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n"
-    "record scan 5 v u8 count seq i32 count utc_ms bytes i64 mono_us bytes i64 "
+    "record scan 5 v u8 count seq i32 count utc_ms bytes i64 mono_us bytes i64 ranging u8 bool "
     "bssids list object (bssid bytes text rssi i8 dbm freq_mhz u16 mhz ssid bytes text channel_width bytes text "
     "center_freq0_mhz i32 mhz center_freq1_mhz i32 mhz "
     "freq_khz u32 khz centre0_khz u32 khz centre1_khz u32 khz width_khz u32 khz "
     "capabilities bytes text "
     "rtt object (status bytes text distance_m f64 m attempts i32 count successes i32 count) "
+    "range_uwb object (distance_m f64 m) "
     "ies list object (id i32 count hex bytes hex) "
     "heard_us bytes i64) "
     "uwb list object (address bytes text distance_m f64 m bssid bytes text)\n"
@@ -133,6 +139,7 @@ static Val *scan_map(void) {
     uwb->kids[0] = sight;
     uwb->nkids = 1;
     val_put(map, "v", i32(1));
+    val_put(map, "ranging", i32(1));
     val_put(map, "seq", i32(1));
     val_put(map, "utc_ms", i64(1000));
     val_put(map, "mono_us", i64(2000));
@@ -267,7 +274,8 @@ static void expect_known_decode_failure_keeps_the_tail(const char *dir) {
         uint32_t len = ru32(file + frames[1]);
         uint32_t crc;
         file[frames[1] + 4] = 5;
-        file[frames[1] + 6] = 0x10;
+        /* Bit 5 is the bssid list. A count with no item stays a checksum-valid decode failure. */
+        file[frames[1] + 6] = 0x20;
         if (len >= 5) {
             file[frames[1] + 7] = 1;
             file[frames[1] + 8] = 0;
@@ -447,10 +455,151 @@ static void expect_prefix_mismatch_fails(const char *dir) {
         "END-HEADER\n";
     snprintf(path, sizeof(path), "%s/prefix.wm", dir);
     remove(path);
-    expect(walk_open(&w, path, bad, 1 << 20) == WALK_OK, "prefix mismatch opens");
-    expect(append_val(w, "scan", scan_map()) == WALK_ENCODE, "prefix mismatch fails the round trip");
+    expect(walk_open(&w, path, bad, 1 << 20) == WALK_ENCODE, "WMAP 2 is rejected");
     if (w != NULL) walk_close(w);
     remove(path);
+}
+
+static int bag_of(Val *map, Buf *bag) {
+    buf_init(bag);
+    if (val_to_bag(map, bag) != 0) {
+        val_free(map);
+        return -1;
+    }
+    val_free(map);
+    return 0;
+}
+
+static int bags_contain(Walk *w, const char *text) {
+    uint8_t *bags = NULL;
+    int n = 0;
+    int ok;
+    if (walk_records(w, &bags, &n) != WALK_OK) return 0;
+    ok = bags != NULL && n > 0 && memmem(bags, (size_t)n, text, strlen(text)) != NULL;
+    free(bags);
+    return ok;
+}
+
+static void corrupt_idle_bank(uint8_t *file, long n) {
+    long i;
+    for (i = 0; i + 10 < n; i++) {
+        uint32_t length = ru32(file + i);
+        int type = file[i + 4] | (file[i + 5] << 8);
+        uint32_t cap;
+        uint8_t *body;
+        uint32_t g0;
+        uint32_t g1;
+        if (type != 30 || i + 10 + (long)length > n) continue;
+        if (length < 10) continue;
+        cap = ru32(file + i + 12);
+        if (10u + 2u * (cap + 16u) != length) continue;
+        body = file + i + 6;
+        g0 = ru32(body + 10u + 12u + cap);
+        g1 = ru32(body + 10u + (cap + 16u) + 12u + cap);
+        if (g0 == 0 && g1 == 0) continue;
+        if (g1 > g0) body[10u + 4u] ^= 0xff;
+        else body[10u + (cap + 16u) + 4u] ^= 0xff;
+        return;
+    }
+}
+
+static void expect_slots(const char *dir) {
+    char path[512];
+    char *wmap = NULL;
+    Walk *w = NULL;
+    Buf bag;
+    uint8_t *file = NULL;
+    long file_n = 0;
+    FILE *fp;
+    Val *note;
+    snprintf(path, sizeof(path), "%s/slot.wm", dir);
+    remove(path);
+    expect(walk_open(&w, path, HEADER, 1 << 20) == WALK_OK, "slot open");
+    note = val_new(BAG_MAP);
+    val_put(note, "seq", i32(1));
+    val_put(note, "bssids", val_new(BAG_LIST));
+    {
+        Val *list = val_map_get(note, "bssids");
+        list->kids = (Val **)calloc(1, sizeof(Val *));
+        list->kids[0] = bssid("aa:bb:cc:dd:ee:11", -20, 2412, "before-slot");
+        list->nkids = 1;
+    }
+    expect(append_val(w, "scan", note) == WALK_OK, "scan before slot");
+    expect(walk_reserve_slot(w, 1, 5, 64) == WALK_OK, "reserve scan slot");
+    note = val_new(BAG_MAP);
+    val_put(note, "seq", i32(9));
+    val_put(note, "bssids", val_new(BAG_LIST));
+    {
+        Val *list = val_map_get(note, "bssids");
+        list->kids = (Val **)calloc(1, sizeof(Val *));
+        list->kids[0] = bssid("aa:bb:cc:dd:ee:22", -20, 2412, "after-slot");
+        list->nkids = 1;
+    }
+    expect(append_val(w, "scan", note) == WALK_OK, "scan after slot");
+    expect(!bags_contain(w, "best-a"), "empty slot has no payload");
+    expect(bags_contain(w, "before-slot"), "record before the slot loads");
+    expect(bags_contain(w, "after-slot"), "record after the empty slot loads");
+    note = val_new(BAG_MAP);
+    val_put(note, "seq", i32(5));
+    val_put(note, "device", strv("best-a"));
+    expect(bag_of(note, &bag) == 0, "bag a");
+    expect(walk_fill_slot(w, 1, 5, bag.p, bag.n, 2) == WALK_OK, "fill a");
+    buf_free(&bag);
+    expect(bags_contain(w, "best-a"), "fill a is stored");
+    note = val_new(BAG_MAP);
+    val_put(note, "seq", i32(5));
+    val_put(note, "device", strv("worse"));
+    expect(bag_of(note, &bag) == 0, "bag worse");
+    expect(walk_fill_slot(w, 1, 5, bag.p, bag.n, 1) == WALK_OK, "worse score is ignored");
+    buf_free(&bag);
+    expect(!bags_contain(w, "worse"), "worse payload is not the best");
+    expect(bags_contain(w, "best-a"), "best a stays");
+    note = val_new(BAG_MAP);
+    val_put(note, "seq", i32(5));
+    val_put(note, "device", strv("best-b"));
+    expect(bag_of(note, &bag) == 0, "bag b");
+    expect(walk_fill_slot(w, 1, 5, bag.p, bag.n, 3) == WALK_OK, "fill b");
+    buf_free(&bag);
+    expect(bags_contain(w, "best-b"), "better payload replaces");
+    walk_close(w);
+    w = NULL;
+    fp = fopen(path, "r+b");
+    expect(fp != NULL, "reopen slot file");
+    if (fp != NULL) {
+        fseek(fp, 0, SEEK_END);
+        file_n = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        file = (uint8_t *)malloc((size_t)file_n);
+        expect(file != NULL && fread(file, 1, (size_t)file_n, fp) == (size_t)file_n, "read slot file");
+        corrupt_idle_bank(file, file_n);
+        fseek(fp, 0, SEEK_SET);
+        expect(fwrite(file, 1, (size_t)file_n, fp) == (size_t)file_n, "write torn bank");
+        fclose(fp);
+        free(file);
+    }
+    expect(walk_open(&w, path, HEADER, 1 << 20) == WALK_OK, "open after torn bank");
+    expect(bags_contain(w, "best-b"), "torn bank leaves the best payload");
+    expect(bags_contain(w, "before-slot"), "torn fill keeps the earlier record");
+    expect(bags_contain(w, "after-slot"), "torn fill keeps the later record");
+    if (w != NULL) walk_close(w);
+    remove(path);
+
+    wmap = (char *)malloc(sizeof(HEADER));
+    expect(wmap != NULL, "wmap header");
+    if (wmap != NULL) {
+        memcpy(wmap, HEADER, sizeof(HEADER));
+        memcpy(wmap, "WMAP 2\n", 7);
+        snprintf(path, sizeof(path), "%s/wmap2.wm", dir);
+        remove(path);
+        w = NULL;
+        expect(walk_open(&w, path, wmap, 1 << 20) == WALK_ENCODE, "WMAP 2 is rejected");
+        note = val_new(BAG_MAP);
+        val_put(note, "seq", i32(4));
+        val_free(note);
+        if (w != NULL) walk_close(w);
+        remove(path);
+        free(wmap);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -495,7 +644,8 @@ int main(int argc, char **argv) {
         expect(fread(file, 1, (size_t)file_n, fp) == (size_t)file_n, "slurp");
         fclose(fp);
     }
-    expect(file != NULL && memcmp(file, "WMAP 2\n", 7) == 0, "magic");
+    expect(file != NULL && memcmp(file, "WALK 2\n", 7) == 0, "magic");
+    expect(file == NULL || memcmp(file, "WMAP 3", 6) != 0, "magic is not WMAP 3");
     expect(walk_jsonl_scans(file, (int)file_n, &jsonl, &jsonl_n) == WALK_OK, "jsonl");
     expect(jsonl != NULL && strstr(jsonl, "uwb-peer") != NULL, "jsonl uwb");
     expect(jsonl != NULL && strstr(jsonl, "\"bssid\"") != NULL, "jsonl has a bssid on the radio");
@@ -884,6 +1034,23 @@ int main(int argc, char **argv) {
         }
         walk_test_fallocate(0);
         walk_close(sig);
+        snprintf(sigpath, sizeof(sigpath), "%s/refused-fallocate.wm", dir);
+        remove(sigpath);
+        sig = NULL;
+        walk_test_fallocate_refuse(1);
+        expect(walk_open(&sig, sigpath, HEADER, 1 << 20) == WALK_OK, "refused fallocate opens");
+        {
+            Val *note = val_new(BAG_MAP);
+            val_put(note, "seq", i32(1));
+            expect(append_val(sig, "note", note) == WALK_OK, "refused fallocate still reserves");
+        }
+        walk_close(sig);
+        expect(stat(sigpath, &st) == 0 && st.st_size > 0, "refused fallocate grew the file");
+        expect(st.st_blocks > 0, "refused fallocate wrote the reserved bytes");
+        walk_test_fallocate_refuse(0);
+        sig = NULL;
+        expect(walk_open(&sig, sigpath, HEADER, 1 << 20) == WALK_OK, "reopen after written reserve");
+        walk_close(sig);
         free(raw);
         {
             Val *odd = val_new(BAG_MAP);
@@ -933,6 +1100,7 @@ int main(int argc, char **argv) {
         }
         expect_dump_stops_and_resyncs(dir);
         expect_prefix_mismatch_fails(dir);
+        expect_slots(dir);
     }
     {
         double one[4] = {4, 5, 2, 0.2};
@@ -948,7 +1116,7 @@ int main(int argc, char **argv) {
         walk_pos_anchor_offer(anchors, 2);
         for (spins = 0; spins < 200; spins++) {
             if (walk_pos_read(pose, 6) == 1 && pose[4] == 3) break;
-            usleep(1000);
+            wm_sleep_us(1000);
         }
         expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "pose thread publishes the anchor pose");
         {
@@ -957,10 +1125,15 @@ int main(int argc, char **argv) {
             walk_pos_anchor_offer(anchors, 2);
             for (spins = 0; spins < 200; spins++) {
                 if (walk_pos_read(pose, 6) == 1 && pose[4] == 3) break;
-                usleep(1000);
+                wm_sleep_us(1000);
             }
             expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "anchor pose is published over an AR pose");
         }
+        expect(walk_pos_anchor_count() == 2, "two ranges stay in the offer");
+        walk_pos_anchor_clear();
+        expect(walk_pos_anchor_count() == 0, "an empty offer drops every range");
+        walk_pos_anchor_offer(anchors, 2);
+        expect(walk_pos_anchor_count() == 2, "a later offer fills the empty offer");
         walk_pos_anchor_stop();
     }
     free(file);

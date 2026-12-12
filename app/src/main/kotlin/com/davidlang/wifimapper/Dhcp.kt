@@ -406,13 +406,13 @@ fun attachLinkNames(context: Context, association: Association): Association {
     ptrThread.isDaemon = true
     ptrThread.start()
     try {
-        ptrThread.join(PTR_WAIT_MS + 500L)
+        AppClock.join(ptrThread, PTR_WAIT_MS + 500L)
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
     }
     LinkNames.stop()
     try {
-        ptrThread.join(500)
+        AppClock.join(ptrThread, 500)
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
     }
@@ -466,7 +466,7 @@ internal class JoinedDhcp(
     fun await(): DhcpFacts {
         val thread = worker ?: return facts.get() ?: DhcpFacts(outcome = "not_available", unavailable = true)
         try {
-            thread.join(DHCP_WAIT_MS + 1_000L)
+            AppClock.join(thread, DHCP_WAIT_MS + 1_000L)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -475,16 +475,21 @@ internal class JoinedDhcp(
 
     fun cancel() {
         DhcpListen.stop()
-        try {
-            worker?.join(500)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+        val running = worker
+        if (running != null) {
+            try {
+                AppClock.join(running, 500)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
         DhcpListen.stop()
-        try {
-            worker?.join(500)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+        if (running != null) {
+            try {
+                AppClock.join(running, 500)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
     }
 }
@@ -626,7 +631,7 @@ private object PtrDns {
     fun forward(network: Network, name: String, signal: CancellationSignal): List<String>? {
         val box = AtomicReference<List<String>?>()
         val latch = CountDownLatch(1)
-        val executor = Executors.newSingleThreadExecutor()
+        val executor = AppClock.singleThread()
         try {
             DnsResolver.getInstance().query(
                 network,
@@ -647,7 +652,7 @@ private object PtrDns {
                     }
                 },
             )
-            latch.await(PTR_WAIT_MS, TimeUnit.MILLISECONDS)
+            AppClock.await(latch, PTR_WAIT_MS)
         } catch (_: Throwable) {
         } finally {
             executor.shutdownNow()
@@ -658,7 +663,7 @@ private object PtrDns {
     private fun raw(network: Network, query: ByteArray, signal: CancellationSignal): ByteArray? {
         val box = AtomicReference<ByteArray?>()
         val latch = CountDownLatch(1)
-        val executor = Executors.newSingleThreadExecutor()
+        val executor = AppClock.singleThread()
         try {
             DnsResolver.getInstance().rawQuery(
                 network,
@@ -677,7 +682,7 @@ private object PtrDns {
                     }
                 },
             )
-            latch.await(PTR_WAIT_MS, TimeUnit.MILLISECONDS)
+            AppClock.await(latch, PTR_WAIT_MS)
         } catch (_: Throwable) {
         } finally {
             executor.shutdownNow()
@@ -752,12 +757,12 @@ private object DhcpListen {
         reader.isDaemon = true
         reader.start()
         val payloads = ArrayList<ByteArray>()
-        val end = SystemClock.elapsedRealtime() + waitMs
+        val end = AppClock.monoMs() + waitMs
         try {
-            while (SystemClock.elapsedRealtime() < end && !dhcpExchangeComplete(payloads)) {
-                val remain = end - SystemClock.elapsedRealtime()
+            while (AppClock.monoMs() < end && !dhcpExchangeComplete(payloads)) {
+                val remain = end - AppClock.monoMs()
                 if (remain <= 0L) break
-                val line = lines.poll(remain, TimeUnit.MILLISECONDS) ?: break
+                val line = AppClock.poll(lines, remain) ?: break
                 val bytes = hexToBytes(line) ?: continue
                 payloads.add(bytes)
             }
@@ -766,7 +771,7 @@ private object DhcpListen {
         } finally {
             end(proc)
             try {
-                reader.join(200)
+                AppClock.join(reader, 200)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             }

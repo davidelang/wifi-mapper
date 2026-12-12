@@ -51,6 +51,22 @@ object WalkConstants {
     const val FIELD_UT_MAX = 65.0
     const val POSITION_INTERVAL_MS = 500L
     const val SOURCE_MAX_AGE_NS = 2_000_000_000L
+
+    /** Debug only. A normal walk stores significant points, not every camera frame. */
+    const val POSE_RECORD_EVERY_FRAME = false
+    const val POSE_DISTANCE_M = 2.0
+    const val POSE_ELAPSED_S = 5.0
+    const val POSE_HEADING_DEG = 30.0
+    /** Store a heading when it has moved at least this far from the last stored sample. */
+    const val HEADING_RECORD_DEG = 5.0
+    /** Store a heading at least this often when it has not moved [HEADING_RECORD_DEG]. */
+    const val HEADING_RECORD_US = 1_000_000L
+    const val SECTION_JUMP_M = 0.5
+    const val STILL_ENTER_M = 0.3
+    const val STILL_WINDOW_S = 1.0
+    const val STILL_LEAVE_M = 0.6
+    const val STILL_ACCEL_STD = 0.2
+    const val UNCERTAINTY_GROWTH_M = 1.0
     const val NTRIP_INTERVAL_MS = 180_000L
     const val NTRIP_MIN_INTERVAL_MS = 60_000L
     const val NTRIP_MAX_INTERVAL_MS = 30L * 60L * 1000L

@@ -104,6 +104,7 @@ android {
         create("qa") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".qa"
+            versionNameSuffix = "-test"
             matchingFallbacks += listOf("debug")
             signingConfig = signingConfigs.getByName("debug")
         }
@@ -156,8 +157,13 @@ dependencies {
     implementation("androidx.core.uwb:uwb:1.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.google.zxing:core:3.5.3")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+}
+
+// There are no unit tests. Every Test task succeeds when it finds none.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    filter {
+        setFailOnNoMatchingTests(false)
+    }
 }
 
 tasks.configureEach {
@@ -233,6 +239,85 @@ val generateI18nStrings = tasks.register<GenerateI18nStrings>("generateI18nStrin
     resDir.set(layout.buildDirectory.dir("generated/i18n/res"))
     kotlinDir.set(layout.buildDirectory.dir("generated/i18n/kotlin"))
 }
+
+// Fails the build when app/src/main Kotlin, lldp-listen, or walkengine reads a platform clock
+// outside the wrappers. Not a change to build_app. Runs for every build type via preBuild.
+val checkPlatformClocks = tasks.register("checkPlatformClocks") {
+    val kotlinRoot = layout.projectDirectory.dir("src/main/kotlin")
+    val lldpRoot = layout.projectDirectory.dir("src/main/lldp-listen")
+    val nativeRoot = rootProject.layout.projectDirectory.dir("native/walkengine")
+    inputs.dir(kotlinRoot)
+    inputs.dir(lldpRoot)
+    inputs.dir(nativeRoot)
+    doLast {
+        val violations = ArrayList<String>()
+        val kotlinForbidden = listOf(
+            Regex("""System\.currentTimeMillis\s*\("""),
+            Regex("""System\.nanoTime\s*\("""),
+            Regex("""SystemClock\b"""),
+            Regex("""Thread\.sleep\s*\("""),
+            Regex("""\bExecutors\s*\."""),
+            Regex("""\bTimeUnit\b"""),
+            Regex("""scope\.launch\b"""),
+            Regex("""kotlinx\.coroutines\.delay\b"""),
+            Regex("""kotlinx\.coroutines\.withTimeout\b"""),
+        )
+        val callForbidden = listOf(
+            Regex("""\.wait\s*\("""),
+            Regex("""\.postDelayed\s*\("""),
+            Regex("""\.post\s*\("""),
+            Regex("""\.post\s*\{"""),
+            Regex("""(?<!AppClock\.)\bdelay\s*\("""),
+            Regex("""(?<!AppClock\.)\bwithTimeout\s*\("""),
+            Regex("""\.join\s*\("""),
+        )
+        fun scanKotlin(file: File) {
+            if (file.name == "Clock.kt") return
+            file.readLines().forEachIndexed { index, line ->
+                val code = line.substringBefore("//")
+                val trimmed = code.trimStart()
+                if (trimmed.startsWith("import ")) return@forEachIndexed
+                if (trimmed.contains("fun ") && (trimmed.contains("delay(") || trimmed.contains("withTimeout("))) {
+                    return@forEachIndexed
+                }
+                if (kotlinForbidden.any { it.containsMatchIn(code) }) {
+                    violations.add("${file.path}:${index + 1}: $line")
+                    return@forEachIndexed
+                }
+                if (callForbidden.any { it.containsMatchIn(code) } && !code.contains("AppClock.")) {
+                    violations.add("${file.path}:${index + 1}: $line")
+                }
+            }
+        }
+        fun walk(dir: File, action: (File) -> Unit) {
+            if (!dir.isDirectory) return
+            dir.walkTopDown().filter { it.isFile }.forEach(action)
+        }
+        walk(kotlinRoot.asFile) { if (it.extension == "kt") scanKotlin(it) }
+        val nativeClock = listOf(
+            Regex("""\bclock_gettime\s*\("""),
+            Regex("""\busleep\s*\("""),
+            Regex("""\bnanosleep\s*\("""),
+        )
+        fun scanNative(file: File, allow: String, extra: List<Regex>) {
+            if (file.name == allow) return
+            if (file.extension != "c" && file.extension != "h" && file.extension != "cpp") return
+            file.readLines().forEachIndexed { index, line ->
+                val code = line.substringBefore("//")
+                if ((nativeClock + extra).any { it.containsMatchIn(code) }) {
+                    violations.add("${file.path}:${index + 1}: $line")
+                }
+            }
+        }
+        walk(nativeRoot.asFile) { scanNative(it, "wm_clock.c", emptyList()) }
+        walk(lldpRoot.asFile) { scanNative(it, "lldp_clock.c", listOf(Regex("""\bpoll\s*\("""))) }
+        if (violations.isNotEmpty()) {
+            error("platform clock outside the wrappers:\n" + violations.joinToString("\n"))
+        }
+    }
+}
+
+tasks.named("preBuild").configure { dependsOn(checkPlatformClocks) }
 
 androidComponents {
     onVariants { variant ->

@@ -15,6 +15,19 @@ enum {
     WALK_IO = 4
 };
 
+/* Segment block, type 31. No flag byte. Unknown is the sentinel for that field, and a stored 0 is a real zero.
+ * Entries, in order: GPS 60, direction 7, steps 18, bridge 20, then five 32-byte venue entries
+ * (RTT, phone UWB, module UWB, anchor, composite). The bridge is reserved and stays the sentinel.
+ * RANGE_BLANK_BYTES is the old host-test blank. The walk file's range slot is 15 bytes of RTT plus 16 of UWB. */
+enum {
+    RANGE_BLANK_BYTES = 111,
+    RANGE_SLOT_BYTES = 31,
+    SEGMENT_CODE = 31,
+    SEGMENT_ENTRIES = 9,
+    SEGMENT_BYTES = 4 + 60 + 7 + 18 + 20 + 32 * 5,
+    SEG_PACKED = 16
+};
+
 typedef struct Walk Walk;
 typedef struct WalkRead WalkRead;
 
@@ -22,7 +35,17 @@ uint64_t walk_default_reserve(void);
 
 /* reserve 0 selects the production reservation. A finished file is mapped read-only. */
 int walk_open(Walk **out, const char *path, const char *header, uint64_t reserve);
+int walk_open_fd(Walk **out, int fd, const char *header, uint64_t reserve);
 int walk_append_bag(Walk *w, const char *type, const uint8_t *bag, int bag_len);
+/* A fixed slot. kind 1 is a scan fill, kind 2 is a placement. Score 0 is empty. A higher score replaces. */
+int walk_reserve_slot(Walk *w, int kind, uint32_t link, uint32_t cap);
+int walk_fill_slot(Walk *w, int kind, uint32_t link, const uint8_t *payload, int payload_len, uint32_t score);
+/* One fixed block per segment. Not a two-bank slot. A second reserve of the same id leaves the first. */
+int walk_reserve_segment(Walk *w, uint32_t segment_id);
+int walk_update_segment(Walk *w, uint32_t segment_id, int entry, const uint8_t *fixed_entry, int entry_len);
+int walk_update_segment_packed(Walk *w, uint32_t segment_id, int entry, const double *fields, int n);
+int walk_range_blank_bytes(void);
+int walk_segment_bytes(void);
 int walk_append_code(Walk *w, int code, const uint8_t *bag, int bag_len);
 const char *walk_type_name(Walk *w, int code);
 int walk_records(Walk *w, uint8_t **out, int *out_len);
@@ -30,6 +53,7 @@ int walk_handle_add(Walk *w);
 Walk *walk_handle_get(int id);
 void walk_handle_release(int id);
 void walk_test_fallocate(int fail);
+void walk_test_fallocate_refuse(int refuse);
 int walk_decode_failures(void);
 void walk_decode_failures_reset(void);
 int walk_dump(const uint8_t *file, size_t file_len, int resync, char **out, int *out_len);
@@ -40,6 +64,7 @@ int walk_pending(Walk *w);
 void walk_close(Walk *w);
 
 int walk_read_open(WalkRead **out, const char *path);
+int walk_read_open_fd(WalkRead **out, int fd);
 int walk_read_bags(WalkRead *r, uint8_t **out, int *out_len);
 void walk_read_close(WalkRead *r);
 
@@ -116,6 +141,9 @@ int walk_anchor_pose_solve(const double *packed, int n, double *x_out, double *y
 void walk_pos_anchor_start(void);
 void walk_pos_anchor_stop(void);
 void walk_pos_anchor_offer(const double *packed, int n);
+/* Drop every range from the live offer. Does not start the pose thread. */
+void walk_pos_anchor_clear(void);
+int walk_pos_anchor_count(void);
 
 typedef struct Refilter Refilter;
 int walk_refilter_open(Refilter **out, int count);

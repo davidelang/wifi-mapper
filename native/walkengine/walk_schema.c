@@ -207,6 +207,7 @@ static int known_preamble(const char *key) {
         "presence", "compact", "bytes", "list", "unknown_record", "bssid", "ssid", "rssi",
         "channel", "band", "width", "escape", "capabilities", "ies", "rtt", "bssid_tail",
         "page_size", "page_used_offset", "page_used_type", "pages_begin", "bytes_len", "list_count",
+        "reserved_slot", "range_blank", "rest", "segment_block",
         NULL
     };
     int i;
@@ -220,7 +221,7 @@ int schema_parse(const char *text, int len, Schema **out) {
     Schema *s;
     int i = 0;
     int ended = 0;
-    if (len < 6 || strncmp(text, "WMAP ", 5) != 0) return -1;
+    if (len < 7 || strncmp(text, "WALK 2\n", 7) != 0) return -1;
     s = (Schema *)calloc(1, sizeof(Schema));
     if (s == NULL) return -1;
     s->text = dup_n(text, len);
@@ -240,7 +241,7 @@ int schema_parse(const char *text, int len, Schema **out) {
             schema_free(s);
             return -1;
         }
-        if (line[0] == 0 || strncmp(line, "WMAP ", 5) == 0) {
+        if (line[0] == 0 || strncmp(line, "WALK ", 5) == 0) {
             free(line);
             continue;
         }
@@ -272,6 +273,10 @@ int schema_parse(const char *text, int len, Schema **out) {
             }
             rec.name = dup_str(tok.t[1]);
             rec.code = atoi(tok.t[2]);
+            if (at < tok.n && (strcmp(tok.t[at], "fixed") == 0 || strcmp(tok.t[at], "omit") == 0)) {
+                rec.fixed = strcmp(tok.t[at], "fixed") == 0;
+                at++;
+            }
             if (parse_fields(tok.t, tok.n, &at, &fields, &nfields) != 0) {
                 tokens_free(&tok);
                 schema_free(s);
