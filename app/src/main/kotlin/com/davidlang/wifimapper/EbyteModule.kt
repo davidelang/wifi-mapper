@@ -723,7 +723,7 @@ internal fun usableAnchors(entries: Iterable<VenueEntry>, ownHex: String? = null
     val own = ownHex?.uppercase()
     val out = ArrayList<String>()
     for (entry in entries) {
-        if (entry.kind == "planned") continue
+        if (!entry.isCurrent()) continue
         val uwb = entry.uwb.trim()
         if (!uwb.startsWith("ebyte:")) continue
         val hex = deviceHex(uwb) ?: continue
@@ -774,7 +774,7 @@ internal fun placePhoneRange(bssids: MutableList<BssidObs>, sighting: UwbSightin
     if (hello.isEmpty() || hello.startsWith("ebyte:") || distance == null) return false
     val macs = HashSet<String>()
     for (entry in venue.entries) {
-        if (entry.kind == "planned") continue
+        if (!entry.isCurrent()) continue
         val uwb = entry.uwb.trim()
         if (uwb.isEmpty() || uwb.startsWith("ebyte:")) continue
         if (!uwb.equals(hello, ignoreCase = true)) continue

@@ -1138,3 +1138,7 @@
 ## 2026-12-11 - Walk records
 
 - A walk stores one sample, one GPS fix, and one pose, in the final rules. A missing accuracy stays unknown on the fix. A module or phone range is stored with the scan that heard it.
+
+## 2026-12-11 - Map filter
+
+- The map filters by SSID, AP, and band, and a hidden radio stays in the recording and the save. The needle uses the drawing's north. A compass spread of 0 does not grade a wide GPS pair solid.

@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -100,10 +99,15 @@ class LevelMapActivity : Activity() {
     private var groupSsidKey = ""
     private lateinit var buildingSsidPick: Spinner
     private lateinit var buildingBox: CheckBox
+    private lateinit var marksNote: TextView
+    private lateinit var restoreRowButton: Button
     private lateinit var venuePick: Spinner
     private lateinit var venueKnown: TextView
     private var buildingBind = false
     private var venueBind = false
+    private var levelBind = false
+    private var levelHold = false
+    private var stayLevel: String? = null
     private var buildingSsidKey = ""
     private val markedSsids = LinkedHashSet<String>()
     private val venueByLevel = HashMap<String, VenueMap>()
@@ -113,8 +117,6 @@ class LevelMapActivity : Activity() {
     private var venueDocs: List<VenueDoc> = emptyList()
     private var venueRows: List<VenueRow> = listOf(VenueRow.None)
     private var venuePickId: String? = null
-    private var pendingExport: String? = null
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.level_map)
@@ -123,14 +125,18 @@ class LevelMapActivity : Activity() {
         map = findViewById(R.id.level_map)
         otherMap = findViewById(R.id.level_map_other)
         otherMap.follow = false
-        otherMap.onSample = { detail.text = formatSample(it) }
+        otherMap.onSample = {
+            detail.text = formatSample(it, WalkSettings.hiddenSsids(this), WalkSettings.hiddenBssids(this))
+        }
         levelTitle = findViewById(R.id.level_title)
         levelPick = findViewById(R.id.level_pick)
         levelPick.styleSpinnerBox()
         legend = findViewById(R.id.legend)
         detail = findViewById(R.id.detail)
         map.follow = false
-        map.onSample = { detail.text = formatSample(it) }
+        map.onSample = {
+            detail.text = formatSample(it, WalkSettings.hiddenSsids(this), WalkSettings.hiddenBssids(this))
+        }
         map.onEstimate = { detail.text = formatEstimate(it, walkRunId()) }
         otherMap.onEstimate = { detail.text = formatEstimate(it, walkRunId()) }
         map.onLayerNudge = { nudge ->
@@ -196,6 +202,7 @@ class LevelMapActivity : Activity() {
             loadWalk(item.key)
         }
         wireWalkButtons(transfer, walksView)
+        bindWalkOrder(walksView)
         transfer.refresh(walksView)
         val key = intent.getStringExtra(EXTRA_KEY)
         if (key.isNullOrEmpty()) {
@@ -209,29 +216,7 @@ class LevelMapActivity : Activity() {
     private fun loadWalk(key: String) {
         io.execute {
             val parsed = try {
-                val library = WalkLibrary(this)
-                val item = library.list().firstOrNull { it.key == key }
-                val file = item?.appFile
-                if (file == null || !file.isFile) {
-                    null
-                } else {
-                    if (mapHandle != 0L) com.davidlang.walkformat.Engine.mapClose(mapHandle)
-                    val handle = com.davidlang.walkformat.Engine.mapOpen(file.absolutePath)
-                    if (handle == 0L) {
-                        mapHandle = 0L
-                        null
-                    } else {
-                        mapHandle = handle
-                        val index = com.davidlang.walkformat.Engine.mapIndex(handle)
-                        if (index == null) {
-                            com.davidlang.walkformat.Engine.mapClose(handle)
-                            mapHandle = 0L
-                            null
-                        } else {
-                            linesFromIndex(index)
-                        }
-                    }
-                }
+                mappedLines(key, map = true)
             } catch (_: Exception) {
                 null
             }
@@ -275,27 +260,18 @@ class LevelMapActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == PhoneFolder.REQ && resultCode == RESULT_OK) {
-            val taken = data?.data
-            if (taken != null) {
-                when (PhoneFolder.take(this, taken)) {
-                    FolderTake.NOT_PHONE -> detail.text = S("The folder has to be on this phone.")
-                    FolderTake.FAILED -> detail.text = S("Could not write that file.")
-                    FolderTake.OK -> if (::transfer.isInitialized) transfer.refresh(walksView)
-                }
+        if (requestCode == PhoneFolder.REQ) {
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data ?: return
+            when (PhoneFolder.take(this, uri)) {
+                FolderTake.NOT_PHONE -> detail.text = S("The folder has to be on this phone.")
+                FolderTake.FAILED -> detail.text = S("Could not write that file.")
+                FolderTake.OK -> if (::transfer.isInitialized) transfer.refresh(walksView)
             }
             return
         }
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        if (requestCode == REQ_VENUE_IMPORT) {
-            importVenueResult(uri)
-            return
-        }
-        if (requestCode == REQ_VENUE_EXPORT) {
-            exportVenueResult(uri)
-            return
-        }
         if (requestCode != REQ_FLOOR) return
         val level = selectedLevel() ?: return
         io.execute {
@@ -331,6 +307,10 @@ class LevelMapActivity : Activity() {
     private fun showLines(parsed: List<RecordedLine>) {
         mapEmpty.visibility = View.GONE
         lines = parsed
+        val openedRun = parsed.firstOrNull { it.run.isNotEmpty() }?.run
+        if (!openedRun.isNullOrEmpty()) {
+            (application as WifiMapperApp).recorder.noteOpenedFile(openedRun, parsed)
+        }
         linesText = if (parsed.isEmpty()) "" else "open"
         openedIndex = null
         openedDrawn = emptyMap()
@@ -350,7 +330,7 @@ class LevelMapActivity : Activity() {
         }
         levelPick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (ready) render()
+                if (ready && !levelBind) render()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -364,11 +344,21 @@ class LevelMapActivity : Activity() {
         val hiddenBssids = WalkSettings.hiddenBssids(this)
         val heard = if (mapHandle != 0L) {
             val poses = com.davidlang.walkformat.Engine.mapPoses(mapHandle, -1)
-            if (poses == null) heardChoices(lines, hiddenSsids, hiddenBssids) else heardFromPoses(decodeMappedPoses(poses), hiddenSsids, hiddenBssids)
+            if (poses == null) heardChoices(lines, emptySet(), emptySet()) else heardFromPoses(decodeMappedPoses(poses), emptySet(), emptySet())
         } else {
-            heardChoices(lines, hiddenSsids, hiddenBssids)
+            heardChoices(lines, emptySet(), emptySet())
         }
-        showFilterSections(this, heard, span, walkFilter) { next ->
+        showFilterSections(
+            this,
+            heard,
+            span,
+            walkFilter,
+            mapLines(),
+            WalkSettings.walkSpacingM(this),
+            hiddenSsids,
+            hiddenBssids,
+            onHide = { if (ready) render() },
+        ) { next ->
             walkFilter = next
             WalkSettings.setLiveContentionTint(this, next.contention)
             if (ready) onFilterChanged()
@@ -443,7 +433,7 @@ class LevelMapActivity : Activity() {
             }
         }
         syncStretches()
-        val level = selectedLevel()
+        val level = levelToDraw(selectedLevel())
         val thresholds = WalkSettings.thresholds(this)
         paintLegend(compareMode = null, tintContention = false, placing = false)
         if (level == null) {
@@ -483,7 +473,7 @@ class LevelMapActivity : Activity() {
             CompareMode.DIFFERENCE -> differenceDrawing(plain, otherShared)
             else -> aligned
         }
-        val tintContention = contention && filters.mode == ShowMode.SSID && !filters.ssid.isNullOrEmpty()
+        val tintContention = contention && filters.ssids.isNotEmpty()
         paintLegend(compare, tintContention, placing = false)
         val bitmap = floorBitmap
         val floorOverlay = if (
@@ -495,7 +485,11 @@ class LevelMapActivity : Activity() {
             null
         }
         otherMap.visibility = if (compare == CompareMode.BESIDE) View.VISIBLE else View.GONE
-        map.compassHeading = lines.lastOrNull { it.level == level && it.northAlignment?.heading != null }?.northAlignment?.heading
+        val otherYaw = besideNorthYaw()
+        map.compassHeading = compassScreenHeading(
+            reviewMapNeedleYaw(compare == CompareMode.OTHER, reviewNorthYaw(level), otherYaw),
+        )
+        otherMap.compassHeading = compassScreenHeading(otherYaw)
         map.show(
             shown,
             thresholds,
@@ -538,10 +532,13 @@ class LevelMapActivity : Activity() {
     }
 
     private fun query(): MapQuery {
+        val (hiddenSsids, hiddenBssids) = WalkSettings.hiddenForDisplay(this)
         return walkFilter.toMapQuery(
-            WalkSettings.hiddenSsids(this),
-            WalkSettings.hiddenBssids(this),
+            hiddenSsids,
+            hiddenBssids,
             span,
+            mapLines(),
+            WalkSettings.walkSpacingM(this),
         )
     }
 
@@ -725,8 +722,6 @@ class LevelMapActivity : Activity() {
         parent.addView(venuePick)
         venueKnown = caption("")
         parent.addView(venueKnown)
-        parent.addView(button(S("Import venue")) { importVenue() })
-        parent.addView(button(S("Export venue")) { exportVenue() })
         parent.addView(caption(S("Building SSID")))
         buildingSsidPick = spinnerView(emptyList())
         buildingSsidPick.onItemSelectedListener = changeListener {
@@ -742,7 +737,12 @@ class LevelMapActivity : Activity() {
             persistMarks()
         }
         parent.addView(buildingBox)
+        marksNote = caption("")
+        parent.addView(marksNote)
         parent.addView(button(S("Save building radios")) { saveBuilding() }.apply { stylePrimary() })
+        restoreRowButton = button(S("Restore a replaced row")) { chooseRestore() }
+        restoreRowButton.visibility = View.GONE
+        parent.addView(restoreRowButton)
         parent.addView(button(S("Re-solve with current settings")) { resolveWithCurrentSettings() })
         parent.addView(button(S("Save placement")) { saveOpenedPlacement() }.apply { stylePrimary() })
         setGesture(map.gesture)
@@ -795,8 +795,8 @@ class LevelMapActivity : Activity() {
                 if (useStoredMap) stored else null,
             ),
         )
-        val focus = if (filters.mode == ShowMode.SSID) filters.ssid?.takeIf { it.isNotEmpty() } else null
-        val shown = if (!contention || focus == null) {
+        val focus = filters.ssids
+        val shown = if (!contention || focus.isEmpty()) {
             placed
         } else {
             highlightContention(
@@ -804,9 +804,10 @@ class LevelMapActivity : Activity() {
                 source,
                 floorDbm,
                 marginDb,
-                focus,
+                null,
                 filters.hiddenSsids,
                 filters.hiddenBssids,
+                focus,
             )
         }
         return withMappedScans(source, shown, levelId, filters, useStoredMap, stored, contention, floorDbm, marginDb, focus)
@@ -822,7 +823,7 @@ class LevelMapActivity : Activity() {
         contention: Boolean = false,
         floorDbm: Int = CONTENTION_FLOOR_DBM,
         marginDb: Int = CONTENTION_MARGIN_DB,
-        focus: String? = null,
+        focus: Set<String> = emptySet(),
     ): LevelDrawing {
         val handle = when {
             source === lines && mapHandle != 0L -> mapHandle
@@ -846,7 +847,7 @@ class LevelMapActivity : Activity() {
         contention: Boolean = false,
         floorDbm: Int = CONTENTION_FLOOR_DBM,
         marginDb: Int = CONTENTION_MARGIN_DB,
-        focus: String? = null,
+        focus: Set<String> = emptySet(),
     ): List<MapSample> {
         val bytes = com.davidlang.walkformat.Engine.mapPoses(handle, limit) ?: return emptyList()
         val grouped = LinkedHashMap<Int, MutableList<MappedPose>>()
@@ -856,7 +857,7 @@ class LevelMapActivity : Activity() {
             if (query.toUtcMs != null && row.utcMs > query.toUtcMs) continue
             grouped.getOrPut(row.seq) { ArrayList() }.add(row)
         }
-        val radios = if (contention && focus != null) radioIndex(source) else null
+        val radios = if (contention && focus.isNotEmpty()) radioIndex(source) else null
         val out = ArrayList<MapSample>()
         for ((seq, group) in grouped) {
             val head = group[0]
@@ -885,15 +886,16 @@ class LevelMapActivity : Activity() {
                 else -> PlaceFrame.CAMERA
             }
             val unanchored = placement == null || (placement.into ?: INTO_WALK) != INTO_VENUE
-            val hit = if (radios != null && focus != null) {
+            val hit = if (radios != null && focus.isNotEmpty()) {
                 contentionForObservations(
                     radios,
                     observations,
                     floorDbm,
                     marginDb,
-                    focus,
+                    null,
                     query.hiddenSsids,
                     query.hiddenBssids,
+                    focus,
                 )
             } else {
                 null
@@ -973,13 +975,14 @@ class LevelMapActivity : Activity() {
         } else {
             scaleStartsLocked(placedFrames(lines, level), placedFrames(movingLines, movingLevel))
         }
+        val placed = filters.copy(hiddenSsids = emptySet(), hiddenBssids = emptySet())
         return ssidGroupFit(
             lines,
             movingLines,
             level,
             movingLevel,
-            filters,
-            filters.copy(fromUtcMs = null, toUtcMs = null),
+            placed,
+            placed.copy(fromUtcMs = null, toUtcMs = null),
             ssidRoles,
             if (onThisLevel) similarity else Similarity.IDENTITY,
             locked,
@@ -994,11 +997,9 @@ class LevelMapActivity : Activity() {
 
     private fun syncGroupSsids() {
         if (!this::groupSsidPick.isInitialized) return
-        val hiddenSsids = WalkSettings.hiddenSsids(this)
-        val hiddenBssids = WalkSettings.hiddenBssids(this)
         val names = LinkedHashSet<String>()
-        names.addAll(heardChoices(lines, hiddenSsids, hiddenBssids).ssids)
-        if (movingLines.isNotEmpty()) names.addAll(heardChoices(movingLines, hiddenSsids, hiddenBssids).ssids)
+        names.addAll(heardChoices(lines, emptySet(), emptySet()).ssids)
+        if (movingLines.isNotEmpty()) names.addAll(heardChoices(movingLines, emptySet(), emptySet()).ssids)
         val list = names.toList()
         val key = list.joinToString("\u0000")
         if (key == groupSsidKey) return
@@ -1283,27 +1284,7 @@ class LevelMapActivity : Activity() {
     private fun loadMoving(item: WalkItem) {
         io.execute {
             val parsed = try {
-                val file = item.appFile
-                if (file == null || !file.isFile) {
-                    null
-                } else {
-                    if (movingHandle != 0L) com.davidlang.walkformat.Engine.mapClose(movingHandle)
-                    val handle = com.davidlang.walkformat.Engine.mapOpen(file.absolutePath)
-                    if (handle == 0L) {
-                        movingHandle = 0L
-                        null
-                    } else {
-                        movingHandle = handle
-                        val index = com.davidlang.walkformat.Engine.mapIndex(handle)
-                        if (index == null) {
-                            com.davidlang.walkformat.Engine.mapClose(handle)
-                            movingHandle = 0L
-                            null
-                        } else {
-                            linesFromIndex(index)
-                        }
-                    }
-                }
+                mappedLines(item.key, map = false)
             } catch (_: Exception) {
                 null
             }
@@ -1379,7 +1360,14 @@ class LevelMapActivity : Activity() {
         val venue = venueByLevel[level]
         if (venueSim != null && venue != null && venue.hasPlaces()) {
             val raw = presentWalk(mapLines(), level, filters, contention, floorDbm, marginDb, useStoredMap = false)
-            return raw.under(venueSim) to placeVenue(raw, venue, venueSim, level)
+            return raw.under(venueSim) to placeVenue(
+                raw,
+                venue,
+                venueSim,
+                level,
+                filters.hiddenSsids,
+                filters.hiddenBssids,
+            )
         }
         val stored = presentWalk(
             mapLines(),
@@ -1404,8 +1392,6 @@ class LevelMapActivity : Activity() {
             mode = ShowMode.STRONGEST,
             fromUtcMs = filters.fromUtcMs,
             toUtcMs = filters.toUtcMs,
-            hiddenSsids = filters.hiddenSsids,
-            hiddenBssids = filters.hiddenBssids,
         )
     }
 
@@ -1423,6 +1409,34 @@ class LevelMapActivity : Activity() {
         )
     }
 
+    /** Yaw of the picture on the review map. Null when that drawing has no direction. */
+    private fun reviewNorthYaw(level: String): Double? {
+        val venue = venueByLevel[level]
+        val venueYaw = if (venue != null && venue.hasPlaces()) venueSimByLevel[level]?.radians else null
+        val base = baseStretch(lines, level)
+        return reviewDrawingYaw(
+            lines,
+            level,
+            venueYaw,
+            base?.sourceRun,
+            base?.frameKey,
+            fitsOnLevel(openFits, level),
+        )
+    }
+
+    /** Yaw of the beside picture. The moving walk's base stretch is that picture's north. */
+    private fun besideNorthYaw(): Double? {
+        val level = movingLevelId() ?: return null
+        val base = baseStretch(movingLines, level)
+        return besideDrawingYaw(
+            movingLines,
+            level,
+            base?.sourceRun,
+            base?.frameKey,
+            fitsOnLevel(liveMovingFits(), level),
+        )
+    }
+
     private fun displayedSimilarity(): Similarity {
         if (selectedStretch != null) return similarity
         val level = selectedLevel() ?: return similarity
@@ -1437,6 +1451,51 @@ class LevelMapActivity : Activity() {
     }
 
     private fun venueDir(): NamedDir = (application as WifiMapperApp).runs.venueDir()
+
+    private fun mappedLines(key: String, map: Boolean): List<RecordedLine>? {
+        val runs = (application as WifiMapperApp).runs
+        if (!runs.documentExists(key)) return null
+        val slot = if (map) mapHandle else movingHandle
+        if (slot != 0L) com.davidlang.walkformat.Engine.mapClose(slot)
+        val handle = runs.mapOpen(key)
+        if (handle == 0L) {
+            if (map) mapHandle = 0L else movingHandle = 0L
+            val bytes = runs.readBytes(key)
+            return if (bytes.isEmpty()) null else readWalkBytes(bytes, null)
+        }
+        if (map) mapHandle = handle else movingHandle = handle
+        val index = com.davidlang.walkformat.Engine.mapIndex(handle)
+        if (index == null) {
+            com.davidlang.walkformat.Engine.mapClose(handle)
+            if (map) mapHandle = 0L else movingHandle = 0L
+            val bytes = runs.readBytes(key)
+            return if (bytes.isEmpty()) null else readWalkBytes(bytes, null)
+        }
+        return linesFromIndex(index)
+    }
+
+    private fun bindWalkOrder(walks: android.widget.LinearLayout) {
+        val caption = findViewById<android.widget.TextView>(R.id.walk_order_caption) ?: return
+        val spinner = findViewById<Spinner>(R.id.walk_order) ?: return
+        caption.text = S("Order")
+        spinner.styleSpinnerBox()
+        val orders = listOf(WalkListOrder.LOCATION, WalkListOrder.DATE, WalkListOrder.TITLE)
+        val labels = listOf(S("Location"), S("Date"), S("Title"))
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinner.adapter = adapter
+        val index = orders.indexOf(WalkSettings.walkListOrder(this)).let { if (it < 0) 0 else it }
+        spinner.setSelection(index)
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (position !in orders.indices) return
+                WalkSettings.setWalkListOrder(this@LevelMapActivity, orders[position])
+                if (::transfer.isInitialized) transfer.refresh(walks)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+    }
 
     /** One full solve for this opened file, off the main thread. Later renders reuse it and do not write the file. */
     private fun startOpenSolve() {
@@ -1478,10 +1537,11 @@ class LevelMapActivity : Activity() {
         val item = if (key.isNullOrEmpty()) null else library.list().firstOrNull { it.key == key }
         val file = item?.appFile
         val venues = venuesFor(snapshot)
-        if (file != null && file.isFile) {
-            return openWalkFile(file, null, snapshot, venues, settings)
+        if (file != null && file.isFile && file.canRead()) {
+            return openWalkFile(file, trackFileFor(file), snapshot, venues, settings)
         }
-        return openWalkResult(snapshot, venues, settings, null)
+        if (snapshot.isEmpty()) return null
+        return openWalkLines(snapshot, snapshot, venues, settings, drawStored = true)
     }
 
     private fun venuesFor(snapshot: List<RecordedLine>): Map<String, VenueMap> {
@@ -1525,41 +1585,12 @@ class LevelMapActivity : Activity() {
         }
     }
 
-    /** Appends the drawn placements and one placement_save line. Does not rewrite the run line. */
+    /** The segment-start block is the placement. Saving does not append a placement record. */
     private fun saveOpenedPlacement() {
         if (!openedReady || openJob || lines.isEmpty()) return
-        val settings = openSettings ?: placeSettingsFromRun(lines, WalkSettings.placeSettings(this))
-        val drawn = if (openedDrawn.isNotEmpty()) openedDrawn else filePlacements(lines)
-        val clocks = Clocks(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtimeNanos() / 1000L)
-        val extra = placementSaveRecords(lines, drawn, settings, clocks)
-        if (extra.isEmpty()) return
-        val key = intent.getStringExtra(EXTRA_KEY)
-        val generation = openGeneration
-        io.execute {
-            val file = try {
-                if (key == null) null else WalkLibrary(this).list().firstOrNull { it.key == key }?.appFile
-            } catch (_: Exception) {
-                null
-            }
-            if (file != null && file.isFile) {
-                val session = WalkSession(file, trackFileFor(file))
-                try {
-                    for (line in extra) session.append(line)
-                    session.sync()
-                } finally {
-                    session.close()
-                }
-            }
-            runOnUiThread {
-                if (isDestroyed || generation != openGeneration) return@runOnUiThread
-                lines = lines + extra
-                linesText = linesText.trimEnd() + "\n" + extra.joinToString("\n") { it.text() } + "\n"
-                openedIndex = placementIndexOf(lines)
-                openedDrawn = filePlacements(lines)
-                openedReady = true
-                render()
-            }
-        }
+        openedIndex = placementIndexOf(lines)
+        openedDrawn = filePlacements(lines)
+        render()
     }
 
     private fun ensureVenue(level: String) {
@@ -1595,6 +1626,7 @@ class LevelMapActivity : Activity() {
         }
         venueMissing = missing
         showVenueDuplicate(map, missing)
+        refreshVenueChrome()
         if (selectedStretch == null) {
             similarity = venueSimByLevel[level] ?: Similarity.IDENTITY
             if (this::moveEast.isInitialized) writeMoveFields()
@@ -1606,6 +1638,25 @@ class LevelMapActivity : Activity() {
         val row = venueRows.getOrNull(venuePick.selectedItemPosition)
         val doc = (row as? VenueRow.File)?.doc
         if (doc?.id == venuePickId) return
+        if (unsavedVenue()) {
+            warnUnsaved(
+                onSave = {
+                    saveBuilding { wrote ->
+                        if (wrote) commitVenuePick(level, doc) else revertVenueSpinner()
+                    }
+                },
+                onDiscard = {
+                    dropUnsaved()
+                    commitVenuePick(level, doc)
+                },
+                onCancel = { revertVenueSpinner() },
+            )
+            return
+        }
+        commitVenuePick(level, doc)
+    }
+
+    private fun commitVenuePick(level: String, doc: VenueDoc?) {
         venueMissing = false
         venuePickId = doc?.id
         val map = doc?.map ?: VenueMap.empty()
@@ -1615,9 +1666,163 @@ class LevelMapActivity : Activity() {
         buildingSsidKey = ""
         venueSimByLevel.remove(level)
         if (selectedStretch == null) similarity = Similarity.IDENTITY
+        if (this::venuePick.isInitialized) {
+            val index = if (doc == null) {
+                venueRows.indexOfFirst { it is VenueRow.None }
+            } else {
+                venueRows.indexOfFirst { it is VenueRow.File && it.doc.id == doc.id }
+            }
+            if (index >= 0) {
+                venueBind = true
+                venuePick.setSelection(index)
+                venueBind = false
+            }
+        }
         venueKnown.text = unplacedVenueNote(map.radios)
         showVenueDuplicate(map, false)
+        refreshVenueChrome()
         render()
+    }
+
+    private fun revertVenueSpinner() {
+        if (!this::venuePick.isInitialized) return
+        val index = venueRows.indexOfFirst { it is VenueRow.File && it.doc.id == venuePickId }
+            .let { found -> if (found >= 0) found else venueRows.indexOfFirst { it is VenueRow.None } }
+        venueBind = true
+        if (index >= 0) venuePick.setSelection(index)
+        venueBind = false
+    }
+
+    override fun onBackPressed() {
+        if (!unsavedVenue()) {
+            super.onBackPressed()
+            return
+        }
+        warnUnsaved(
+            onSave = {
+                saveBuilding { wrote ->
+                    if (wrote) onBackPressed()
+                }
+            },
+            onDiscard = {
+                dropUnsaved()
+                onBackPressed()
+            },
+            onCancel = {},
+        )
+    }
+
+    private fun warnUnsaved(onSave: () -> Unit, onDiscard: () -> Unit, onCancel: () -> Unit) {
+        var settled = false
+        fun once(block: () -> Unit) {
+            if (settled) return
+            settled = true
+            block()
+        }
+        AlertDialog.Builder(this)
+            .setMessage(S("Building marks are not saved."))
+            .setPositiveButton(S("Save")) { _, _ -> once(onSave) }
+            .setNeutralButton(S("Discard")) { _, _ -> once(onDiscard) }
+            .setNegativeButton(S("Cancel")) { _, _ -> once(onCancel) }
+            .setOnCancelListener { once(onCancel) }
+            .show()
+    }
+
+    private fun levelToDraw(picked: String?): String? {
+        val stay = stayLevel
+        if (stay != null) {
+            if (picked == stay) stayLevel = null
+            return stay
+        }
+        val open = venueLevel
+        if (picked == null || open == null || picked == open || !unsavedOnLevel(open)) return picked
+        if (!levelHold) {
+            levelHold = true
+            warnUnsaved(
+                onSave = {
+                    saveBuilding { wrote ->
+                        levelHold = false
+                        if (!wrote) {
+                            stayLevel = open
+                            revertLevel(open)
+                        }
+                        render()
+                    }
+                },
+                onDiscard = {
+                    levelHold = false
+                    dropUnsaved()
+                    render()
+                },
+                onCancel = {
+                    levelHold = false
+                    stayLevel = open
+                    revertLevel(open)
+                    render()
+                },
+            )
+        }
+        return open
+    }
+
+    private fun revertLevel(levelId: String) {
+        if (!this::levelPick.isInitialized) return
+        val index = levels.indexOfFirst { it.id == levelId }
+        if (index < 0 || levelPick.selectedItemPosition == index) return
+        levelBind = true
+        levelPick.setSelection(index)
+        levelBind = false
+    }
+
+    private fun storedVenueMap(): VenueMap = selectedVenueDoc()?.map ?: VenueMap.empty()
+
+    private fun unsavedVenue(): Boolean = unsavedOnLevel(venueLevel ?: selectedLevel())
+
+    private fun unsavedOnLevel(level: String?): Boolean {
+        if (markedSsids != storedVenueMap().ssids.toSet()) return true
+        if (level == null) return false
+        val open = venueByLevel[level] ?: return false
+        return open.entries != storedVenueMap().entries
+    }
+
+    private fun dropUnsaved() {
+        val level = venueLevel ?: selectedLevel() ?: return
+        val map = storedVenueMap()
+        venueByLevel[level] = map
+        markedSsids.clear()
+        markedSsids.addAll(map.ssids)
+        buildingSsidKey = ""
+        refreshVenueChrome()
+        syncBuildingBox()
+    }
+
+    private fun refreshVenueChrome() {
+        if (this::marksNote.isInitialized) {
+            marksNote.text = if (unsavedVenue()) S("Building marks are not saved.") else ""
+        }
+        if (!this::restoreRowButton.isInitialized) return
+        val level = selectedLevel()
+        val any = level?.let { venueByLevel[it] }?.entries?.any { !it.isCurrent() } == true
+        restoreRowButton.visibility = if (any) View.VISIBLE else View.GONE
+    }
+
+    private fun chooseRestore() {
+        val level = selectedLevel() ?: return
+        val map = venueByLevel[level] ?: return
+        val rows = map.entries.filter { !it.isCurrent() }
+        if (rows.isEmpty()) return
+        val labels = rows.map { venueEntryLabel(it) }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(S("Restore a replaced row"))
+            .setItems(labels) { _, which ->
+                val id = rows[which].id
+                val next = map.entries.map { if (it.id == id) restoreVenueEntry(it) else it }
+                venueByLevel[level] = map.copy(entries = next)
+                refreshVenueChrome()
+                render()
+            }
+            .setNegativeButton(S("Cancel"), null)
+            .show()
     }
 
     private fun venueNoticeShowing(): Boolean =
@@ -1640,27 +1845,25 @@ class LevelMapActivity : Activity() {
     }
 
     private fun persistMarks() {
-        val level = selectedLevel() ?: return
-        val doc = selectedVenueDoc() ?: return
-        val current = venueByLevel[level] ?: doc.map
-        val next = current.copy(ssids = markedSsids.toList())
-        if (!writeVenue(doc, next) && this::residualView.isInitialized) {
-            residualView.text = S("Could not save the building radios.")
-        }
+        refreshVenueChrome()
     }
 
-    private fun saveBuilding() {
-        val level = selectedLevel() ?: return
-        val filters = query()
-        val contention = walkFilter.contention && compareMode() != CompareMode.DIFFERENCE
-        val floorDbm = WalkSettings.contentionFloor(this)
-        val marginDb = WalkSettings.contentionMargin(this)
-        val (plain, _) = openWalk(level, filters, contention, floorDbm, marginDb)
+    private fun saveBuilding(after: ((Boolean) -> Unit)? = null) {
+        if (!needRecordingFolder(this)) {
+            after?.invoke(false)
+            return
+        }
+        val level = venueLevel ?: selectedLevel() ?: run {
+            after?.invoke(false)
+            return
+        }
+        val saveQuery = MapQuery(mode = ShowMode.STRONGEST)
+        val (plain, _) = openWalk(level, saveQuery, false, CONTENTION_FLOOR_DBM, CONTENTION_MARGIN_DB)
         val place = WalkSettings.placeSettings(this)
         val built = buildVenue(
             lines,
             level,
-            filters,
+            saveQuery,
             markedSsids.toList(),
             plain,
             gpsLimit(),
@@ -1670,36 +1873,82 @@ class LevelMapActivity : Activity() {
             unknownZM = place.unknownZM,
         )
         val doc = selectedVenueDoc()
-        val existing = doc?.map ?: VenueMap.empty()
+        val fileMap = doc?.map ?: VenueMap.empty()
+        val openEntries = if (doc != null) venueByLevel[level]?.entries ?: fileMap.entries else fileMap.entries
+        val existing = fileMap.copy(entries = openEntries)
         val kept = mergeVenueFloors(
             existing,
             keepUnplacedAnchors(keepUnplacedRadios(venueWithKeptBle(built.map, existing), existing), existing),
             level,
             WalkConstants.DISPLAY_MERGE_M,
         )
-        val wrote = if (doc == null) {
-            try {
-                val created = VenueFiles.create(
-                    venueDir(),
-                    level,
-                    S("Saved"),
-                    "saved",
-                    System.currentTimeMillis(),
-                    UUID.randomUUID().toString(),
-                    kept,
-                )
-                rememberVenue(created)
-                true
-            } catch (_: Exception) {
-                false
-            }
-        } else {
-            writeVenue(doc, kept)
+        if (doc == null) {
+            val wrote = createVenueFile(level, S("Saved"), kept)
+            finishVenueSave(wrote, kept, built)
+            after?.invoke(wrote)
+            return
         }
+        val edits = venueEdits(fileMap.entries, kept.entries)
+        if (edits.isEmpty()) {
+            val wrote = writeVenue(doc, kept)
+            finishVenueSave(wrote, kept, built)
+            after?.invoke(wrote)
+            return
+        }
+        var settled = false
+        fun report(wrote: Boolean) {
+            if (settled) return
+            settled = true
+            after?.invoke(wrote)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(S("Save building radios"))
+            .setMessage(edits.joinToString("\n") { venueEditLine(it) })
+            .setPositiveButton(S("Save")) { _, _ ->
+                val wrote = writeVenue(doc, kept)
+                finishVenueSave(wrote, kept, built)
+                report(wrote)
+            }
+            .setNeutralButton(S("Save as new version")) { _, _ ->
+                val wrote = createVenueFile(level, versionName(doc), kept)
+                finishVenueSave(wrote, kept, built)
+                report(wrote)
+            }
+            .setNegativeButton(S("Cancel")) { _, _ -> report(false) }
+            .setOnCancelListener { report(false) }
+            .show()
+    }
+
+    private fun versionName(doc: VenueDoc): String {
+        val base = doc.name.ifEmpty { S("Saved") }
+        return S("%1\$s, new version", base)
+    }
+
+    private fun createVenueFile(level: String, name: String, map: VenueMap): Boolean {
+        return try {
+            val created = VenueFiles.create(
+                venueDir(),
+                level,
+                name,
+                "saved",
+                System.currentTimeMillis(),
+                UUID.randomUUID().toString(),
+                map,
+            )
+            rememberVenue(created)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun finishVenueSave(wrote: Boolean, kept: VenueMap, built: VenueBuilt) {
+        if (!this::residualView.isInitialized) return
         if (!wrote) {
             residualView.text = S("Could not save the building radios.")
             return
         }
+        refreshVenueChrome()
         residualView.text = when {
             kept.duplicate || sameKindDuplicate(kept.entries) -> venueDuplicateNotice()
             built.omitted.isEmpty() -> S("Saved for this level.")
@@ -1723,6 +1972,7 @@ class LevelMapActivity : Activity() {
         venueRows = venueMapRows(venueDocs)
         venuePickId = saved.id
         venueByLevel[saved.level] = saved.map
+        refreshVenueChrome()
         if (this::venueKnown.isInitialized) venueKnown.text = unplacedVenueNote(saved.map.radios)
         if (!this::venuePick.isInitialized) return
         val labels = ArrayList(venueRows.map { venueRowLabel(it) })
@@ -1731,89 +1981,6 @@ class LevelMapActivity : Activity() {
         venuePick.adapter = spinner(labels)
         if (index >= 0) venuePick.setSelection(index)
         venueBind = false
-    }
-
-    private fun importVenue() {
-        if (selectedLevel() == null) return
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
-        intent.addCategory(Intent.CATEGORY_OPENABLE)
-        intent.type = "*/*"
-        startActivityForResult(intent, REQ_VENUE_IMPORT)
-    }
-
-    private fun exportVenue() {
-        val doc = selectedVenueDoc() ?: run {
-            residualView.text = S("Pick a venue file.")
-            return
-        }
-        pendingExport = doc.toJson().toString()
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
-        intent.addCategory(Intent.CATEGORY_OPENABLE)
-        intent.type = "application/json"
-        intent.putExtra(Intent.EXTRA_TITLE, doc.name + ".json")
-        startActivityForResult(intent, REQ_VENUE_EXPORT)
-    }
-
-    private fun importVenueResult(uri: Uri) {
-        val level = selectedLevel() ?: return
-        val name = displayName(uri)
-        io.execute {
-            val text = try {
-                contentResolver.openInputStream(uri)?.use { it.readBytes() }?.toString(Charsets.UTF_8)
-            } catch (_: Exception) {
-                null
-            }
-            val doc = if (text == null) {
-                null
-            } else {
-                try {
-                    VenueFiles.importDoc(venueDir(), text, name, level, System.currentTimeMillis())
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                if (doc == null) {
-                    residualView.text = S("Could not read that file.")
-                    return@runOnUiThread
-                }
-                if (doc.level == level) {
-                    buildingSsidKey = ""
-                    venueLevel = level
-                    val files = VenueFiles.list(venueDir(), level)
-                    showVenue(level, files.firstOrNull { it.id == doc.id }, false)
-                    render()
-                }
-            }
-        }
-    }
-
-    private fun exportVenueResult(uri: Uri) {
-        val text = pendingExport ?: return
-        io.execute {
-            val ok = try {
-                contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                true
-            } catch (_: Exception) {
-                false
-            }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                if (!ok) residualView.text = S("Could not write that file.")
-            }
-        }
-    }
-
-    private fun displayName(uri: Uri): String {
-        val cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        cursor?.use {
-            if (it.moveToFirst()) {
-                val name = it.getString(0)
-                if (!name.isNullOrBlank()) return name
-            }
-        }
-        return uri.lastPathSegment ?: "import"
     }
 
     private fun proposeVenue() {
@@ -1837,14 +2004,13 @@ class LevelMapActivity : Activity() {
     private fun syncBuildingSsids() {
         if (!this::buildingSsidPick.isInitialized) return
         val level = selectedLevel() ?: return
-        val hidden = WalkSettings.hiddenSsids(this)
         val names = LinkedHashSet<String>()
         for (ssid in markedSsids) if (ssid.isNotEmpty()) names += ssid
         for (line in lines) {
             if (line.level != level) continue
             for (obs in line.bssids.orEmpty()) {
                 val ssid = obs.ssid ?: continue
-                if (ssid.isEmpty() || ssid in hidden) continue
+                if (ssid.isEmpty()) continue
                 names += ssid
             }
         }
@@ -1852,6 +2018,7 @@ class LevelMapActivity : Activity() {
         val key = level + "\u0000" + list.joinToString("\u0000")
         if (key == buildingSsidKey) {
             syncBuildingBox()
+            refreshVenueChrome()
             return
         }
         buildingSsidKey = key
@@ -1862,6 +2029,7 @@ class LevelMapActivity : Activity() {
         if (keep >= 0) buildingSsidPick.setSelection(keep)
         buildingBind = false
         syncBuildingBox()
+        refreshVenueChrome()
     }
 
     private fun syncBuildingBox() {
@@ -2037,10 +2205,8 @@ class LevelMapActivity : Activity() {
             val sources = ArrayList<WalkItem>()
             if (openItem != null) sources += openItem
             sources += chosen
-            val openFile = (application as WifiMapperApp).recorder.openRunId?.let {
-                (application as WifiMapperApp).runs.file(it).absolutePath
-            }
-            if (replace && sources.any { openFile != null && it.appFile?.absolutePath == openFile }) {
+            val openId = (application as WifiMapperApp).recorder.openRunId
+            if (replace && openId != null && sources.any { it.key == openId }) {
                 runOnUiThread {
                     if (!isDestroyed) residualView.text = S("Stop the run before combining.")
                 }
@@ -2172,6 +2338,7 @@ class LevelMapActivity : Activity() {
 
     private fun showStretchLevel(choice: StretchChoice) {
         stretchBind = true
+        levelBind = true
         if (choice.walk == WalkSide.MOVING) {
             val index = movingLevels.indexOfFirst { it.id == choice.key.levelId }
             if (index >= 0 && movingLevelPick.selectedItemPosition != index) movingLevelPick.setSelection(index)
@@ -2180,6 +2347,7 @@ class LevelMapActivity : Activity() {
             val index = levels.indexOfFirst { it.id == choice.key.levelId }
             if (index >= 0 && levelPick.selectedItemPosition != index) levelPick.setSelection(index)
         }
+        levelBind = false
         stretchBind = false
     }
 
@@ -2309,7 +2477,5 @@ class LevelMapActivity : Activity() {
     companion object {
         const val EXTRA_KEY = "walk_key"
         private const val REQ_FLOOR = 41
-        private const val REQ_VENUE_IMPORT = 42
-        private const val REQ_VENUE_EXPORT = 43
     }
 }

@@ -54,8 +54,8 @@ internal class PlaceBook {
             levels.add(line.level)
             noteCompass(line)
             if (line.type == "uwb" && line.uwbResult?.distanceM != null) ranges = true
-            if (line.type == "rtt" && line.rtt?.status == "success" && line.rtt?.distanceM != null) ranges = true
-            if (line.type == "scan" && line.bssids.orEmpty().any { it.rtt?.status == "success" && it.rtt?.distanceM != null }) {
+            if (line.type == "rtt" && rttFilled(line.rtt?.status) && line.rtt?.distanceM != null) ranges = true
+            if (line.type == "scan" && line.bssids.orEmpty().any { rttFilled(it.rtt?.status) && it.rtt?.distanceM != null }) {
                 ranges = true
             }
             if (line.type == "scan" && line.location?.uwb.orEmpty().any { it.distanceM != null }) ranges = true
@@ -81,6 +81,7 @@ internal class PlaceBook {
         if (ranges) return false
         if (batch.isEmpty()) return true
         for (line in batch) {
+            if (line.type == "scan" && (line.compassHeadingRad != null || line.location?.goodSource != null)) return false
             if (line.type !in FAST_TYPES) return false
             val venue = venues[line.level] ?: VenueMap.empty()
             if (venue.gps.isNotEmpty() || venue.radios.isNotEmpty()) return false
@@ -416,7 +417,7 @@ private fun firstMonoAtLeast(list: List<PoseStamp>, target: Long): Int {
     return ans
 }
 
-private val NON_MEMBER = setOf("rtt", "uwb", "ble", "scan", "placement", "placement_save", "placement_error")
+private val NON_MEMBER = setOf("rtt", "uwb", "uwb_range", "uwb_module", "ble", "scan", "placement", "placement_save", "placement_error", "heading")
 private val FAST_TYPES = setOf("position", "gps", "rtt", "ble", "scan")
 
 private data class FitPoint(
