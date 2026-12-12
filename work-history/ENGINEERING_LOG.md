@@ -1126,3 +1126,7 @@
 ## 2026-12-11 - Ebyte module
 
 - The module is read off the Wi-Fi scan thread, fills five slots, and is a tag until a walk makes it a base. The recording screen shows the module line and whether the phone has built-in UWB.
+
+## 2026-12-11 - Phone UWB session
+
+- The phone answers while the app is in front and probes only during a walk. A failed re-pair waits, and an answer-only advert does not take the hello tie-break.

@@ -9,6 +9,9 @@ internal const val RTT_BUSY_TRY_LATER = 12
 internal const val UWB_MISS_LIMIT = 3
 internal const val UWB_ADVERT_MS = 10_000L
 
+/** Phone session with no distance. Not the platform 180s close. */
+internal const val UWB_NO_RANGE_MS = 15_000L
+
 /** A result timestamp is fresh only inside the window that starts just before startScan. */
 internal fun freshScanTimestamp(timestampUs: Long, windowStartUs: Long, arrivalUs: Long): Boolean {
     if (timestampUs <= 0L && windowStartUs != 0L) return false
@@ -153,6 +156,28 @@ internal fun uwbDropped(disconnected: Boolean, misses: Int, lastAdvertMs: Long, 
     if (misses >= UWB_MISS_LIMIT) return true
     return nowMs - lastAdvertMs >= UWB_ADVERT_MS
 }
+
+/** True once [limitMs] has passed since the last distance. */
+internal fun uwbNoRange(lastDistanceMs: Long, nowMs: Long, limitMs: Long = UWB_NO_RANGE_MS): Boolean {
+    return nowMs - lastDistanceMs >= limitMs
+}
+
+/**
+ * A probing hello opens a controller session only while a walk is probing, and only when
+ * this phone wins the tie-break. An answer-only advert is not a hello.
+ */
+internal fun uwbTakeController(probing: Boolean, undecided: Boolean, held: Boolean, rankLower: Boolean): Boolean =
+    probing && undecided && !held && !rankLower
+
+/**
+ * An answer-only advert is not a hello. A probing phone becomes controller without the
+ * tie-break, including when that peer's id would have won it.
+ */
+internal fun uwbTakeAnswer(probing: Boolean, undecided: Boolean, held: Boolean): Boolean =
+    uwbTakeController(probing, undecided, held, rankLower = false)
+
+/** A controller advert is answered when this phone has not already chosen a role. */
+internal fun uwbTakeControlee(undecided: Boolean, held: Boolean): Boolean = undecided && !held
 
 /** API 36.1 and newer. The constant is not named: compile SDK 36 has no SCAN_TYPE_PASSIVE. */
 internal fun bleScanPassive(sdkInt: Int, sdkIntFull: Int): Boolean {

@@ -8,6 +8,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.location.LocationManager
+import android.provider.Settings
+import android.telephony.TelephonyManager
 import org.json.JSONObject
 
 /** What a fresh recording screen can see. Rows and the run-line `checks` object both come from this. */
@@ -28,6 +30,8 @@ data class StartupCheckInput(
     val batteryUnrestricted: Boolean,
     val throttleOn: Boolean,
     val ntripEnabled: Boolean = false,
+    val hasMobileData: Boolean = false,
+    val mobileDataAlwaysOn: Boolean = false,
     val builtInUwb: Boolean = false,
 )
 
@@ -139,7 +143,9 @@ fun startupRows(input: StartupCheckInput): List<StartupRowKind> {
     if (input.arcore == ArcoreAvailability.NOT_INSTALLED) rows += StartupRowKind.ARCORE_NOT_INSTALLED
     if (input.arcore == ArcoreAvailability.TOO_OLD) rows += StartupRowKind.ARCORE_TOO_OLD
     if (input.sdk in 26..30) rows += StartupRowKind.GNSS_FULL
-    if (input.ntripEnabled) rows += StartupRowKind.MOBILE_DATA
+    if (input.ntripEnabled && input.hasMobileData && !input.mobileDataAlwaysOn) {
+        rows += StartupRowKind.MOBILE_DATA
+    }
     return rows
 }
 
@@ -210,8 +216,37 @@ fun readStartupCheckInput(
         batteryUnrestricted = batteryUnrestricted(context),
         throttleOn = throttleOn(wifi),
         ntripEnabled = WalkSettings.ntrip(context).host.isNotBlank(),
+        hasMobileData = phoneHasMobileData(context),
+        mobileDataAlwaysOn = mobileDataAlwaysOn(context),
         builtInUwb = context.packageManager.hasSystemFeature(PackageManager.FEATURE_UWB),
     )
+}
+
+/** A ready SIM on a phone. A missing radio, an absent SIM, or a failed read is no mobile data. */
+private fun phoneHasMobileData(context: Context): Boolean {
+    return try {
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return false
+        val tm = context.getSystemService(TelephonyManager::class.java) ?: return false
+        if (Build.VERSION.SDK_INT >= 26) {
+            val slots = tm.phoneCount
+            if (slots <= 0) return false
+            (0 until slots).any { tm.getSimState(it) == TelephonyManager.SIM_STATE_READY }
+        } else {
+            @Suppress("DEPRECATION")
+            tm.simState == TelephonyManager.SIM_STATE_READY
+        }
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+/** Settings.Global mobile_data_always_on. The hidden constant is not in the public SDK stub. */
+private fun mobileDataAlwaysOn(context: Context): Boolean {
+    return try {
+        Settings.Global.getInt(context.contentResolver, "mobile_data_always_on", 0) == 1
+    } catch (_: Throwable) {
+        false
+    }
 }
 
 /** The recording screen and the check screen use the same throttle sentences. */

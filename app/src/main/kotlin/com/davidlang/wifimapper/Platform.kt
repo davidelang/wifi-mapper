@@ -198,6 +198,19 @@ fun granted(context: Context, permission: String): Boolean {
     return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 }
 
+/** Hardware, the UWB permission, and the UWB ranging setting. The answerer and a walk probe share this. */
+internal fun uwbReady(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < 31) return false
+    val hardware = try {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_UWB)
+    } catch (_: Throwable) {
+        false
+    }
+    if (!hardware) return false
+    if (!granted(context, Manifest.permission.UWB_RANGING)) return false
+    return WalkSettings.uwbRanging(context)
+}
+
 internal data class DeclinationPlace(
     val source: String,
     val lat: Double,
@@ -781,6 +794,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
     private var lastAssociation: Association? = null
     private var uwbRanger: UwbRanger? = null
+    /** True while this walk asked for phone UWB. Walk stop clears it and leaves the foreground answerer running. */
+    @Volatile private var uwbProbe = false
+
+    fun walkProbesUwb(): Boolean = running && uwbProbe
     private var module: EbyteReader? = null
     private var moduleDevices: List<String> = emptyList()
     private var moduleSetId: String? = null
@@ -934,7 +951,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             RecordingService.start(context)
         } catch (_: Throwable) {
         }
-        if (options.uwb) startUwb()
+        uwbProbe = options.uwb
+        bindWalkUwb()
         startModule()
         startNtrip()
         publishPose(trailSnapshot())
@@ -1083,6 +1101,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     fun scanClock(): ScanClock = ScanClock(scanPhase, pauseEndsAt, pauseTotalMs)
 
     fun stop() {
+        uwbProbe = false
         walkPaused = false
         finishAnchorEarly()
         scanPhase = ScanPhase.IDLE
@@ -1109,7 +1128,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         recorder.guardWrite { recorder.flushUwb() }
         val ranger = uwbRanger
         uwbRanger = null
-        ranger?.stop()
+        ranger?.setProbing(false)
         endWalkModule()
         if (ranger != null) RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, false)
         try {
@@ -1228,39 +1247,78 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         module?.deliver(intent)
     }
 
+    /**
+     * One ranger for the foreground app. A walk reuses it and turns probing on.
+     * This does not create a second ranger when the app already has one.
+     */
+    private fun bindWalkUwb() {
+        val app = context.applicationContext as? WifiMapperApp
+        if (app != null) {
+            app.refreshUwb()
+            return
+        }
+        if (uwbProbe) startUwb()
+    }
+
+    /** The foreground answerer, used while a walk is probing. Does not replace a ranger the app already holds. */
+    fun attachUwb(ranger: UwbRanger) {
+        val same = uwbRanger === ranger
+        uwbRanger = ranger
+        ranger.setProbing(true)
+        if (!same) RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, true)
+    }
+
+    /** The app left the foreground. Drop the reference. The caller stops the ranger. */
+    fun forgetUwb(ranger: UwbRanger) {
+        if (uwbRanger !== ranger) return
+        uwbRanger = null
+        RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, false)
+    }
+
+    fun onUwbRanging(rangingNow: Boolean) {
+        if (guardSensor { recorder.addUwbState(clocks(), rangingNow) }) {
+            onLine?.let { main.post(it) }
+        }
+    }
+
+    fun onUwbSighting(sighting: UwbSighting) {
+        guardSensor {
+            val orient = lastOrient
+            recorder.addUwb(
+                clocks(),
+                sighting.copy(
+                    heading = lastHeading,
+                    orientQx = orient?.x,
+                    orientQy = orient?.y,
+                    orientQz = orient?.z,
+                    orientQw = orient?.w,
+                    orientFrame = if (orient != null) "magnetic" else null,
+                ),
+            )
+        }
+        onLine?.let { main.post(it) }
+    }
+
+    fun onUwbProbeDone(address: String) {
+        guardSensor { recorder.noteUwbProbe(address) }
+    }
+
     private fun startUwb() {
         if (Build.VERSION.SDK_INT < 31) return
+        if (uwbRanger != null) {
+            uwbRanger?.setProbing(true)
+            return
+        }
         val ranger = UwbRanger(
             context = context,
             deviceId = recorder.deviceId,
-            onState = { rangingNow ->
-                if (guardSensor { recorder.addUwbState(clocks(), rangingNow) }) {
-                    onLine?.let { main.post(it) }
-                }
-            },
-            onResult = { sighting ->
-                guardSensor {
-                    val orient = lastOrient
-                    recorder.addUwb(
-                        clocks(),
-                        sighting.copy(
-                            heading = lastHeading,
-                            orientQx = orient?.x,
-                            orientQy = orient?.y,
-                            orientQz = orient?.z,
-                            orientQw = orient?.w,
-                            orientFrame = if (orient != null) "magnetic" else null,
-                        ),
-                    )
-                }
-                onLine?.let { main.post(it) }
-            },
-            onProbeDone = { address ->
-                guardSensor { recorder.noteUwbProbe(address) }
-            },
+            onState = { onUwbRanging(it) },
+            onResult = { onUwbSighting(it) },
+            onProbeDone = { onUwbProbeDone(it) },
         )
         uwbRanger = ranger
         RecordingService.noteConnectedDevice(RecordingService.REASON_UWB, true)
+        ranger.setProbing(true)
         ranger.start()
     }
 
