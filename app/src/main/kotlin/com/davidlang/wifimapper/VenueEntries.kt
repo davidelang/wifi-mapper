@@ -313,7 +313,7 @@ fun foldVenueEntry(
     entries: List<VenueEntry>,
     incoming: VenueEntry,
     mergeM: Double,
-    nowMs: Long = System.currentTimeMillis(),
+    nowMs: Long = AppClock.wallMs(),
 ): VenueFold {
     val key = venueMatchKey(incoming)
     val same = entries.filter { it.isCurrent() && venueMatchKey(it) == key }

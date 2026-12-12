@@ -93,6 +93,8 @@ object Engine {
     @JvmStatic external fun dupFd(fd: Int): Int
     @JvmStatic external fun openRead(path: String): Int
     @JvmStatic external fun closeFd(fd: Int)
+    /** Qa sets the one monotonic clock native code reads. Debug and release leave it unset. */
+    @JvmStatic external fun setFakeMonoMs(monoMs: Long, enabled: Boolean)
 }
 
 class WalkFullException : RuntimeException()

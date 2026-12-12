@@ -7,6 +7,7 @@
 #include "walk_codec.h"
 #include "walk_crc.h"
 #include "walk_schema.h"
+#include "wm_clock.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -18,7 +19,6 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
 typedef struct MapPose MapPose;
@@ -348,9 +348,7 @@ static int ensure_mapped(Walk *w, uint64_t need, uint64_t record_len) {
 }
 
 static uint64_t mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
+    return wm_mono_ms();
 }
 
 static void note_rate(Walk *w, uint64_t nbytes) {

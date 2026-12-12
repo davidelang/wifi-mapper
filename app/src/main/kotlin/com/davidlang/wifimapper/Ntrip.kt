@@ -304,8 +304,8 @@ private class ReadUntil(val bytes: ByteArray, val timedOut: Boolean)
 private fun readUntilClose(input: InputStream, max: Int): ReadUntil {
     val out = ByteArrayOutputStream()
     val buf = ByteArray(2048)
-    val deadline = System.currentTimeMillis() + 8_000L
-    while (out.size() < max && System.currentTimeMillis() < deadline) {
+    val deadline = AppClock.wallMs() + 8_000L
+    while (out.size() < max && AppClock.wallMs() < deadline) {
         val n = try {
             input.read(buf)
         } catch (_: SocketTimeoutException) {
@@ -314,7 +314,7 @@ private fun readUntilClose(input: InputStream, max: Int): ReadUntil {
         if (n < 0) return ReadUntil(out.toByteArray(), timedOut = false)
         out.write(buf, 0, n)
     }
-    val timedOut = out.size() < max && System.currentTimeMillis() >= deadline
+    val timedOut = out.size() < max && AppClock.wallMs() >= deadline
     return ReadUntil(out.toByteArray(), timedOut)
 }
 
@@ -322,8 +322,8 @@ private fun readOneSet(input: InputStream, pending: ByteArray): ByteArray {
     val out = ByteArrayOutputStream()
     if (pending.isNotEmpty()) out.write(pending)
     val buf = ByteArray(2048)
-    val deadline = System.currentTimeMillis() + 2_000L
-    while (out.size() < 32 * 1024 && System.currentTimeMillis() < deadline) {
+    val deadline = AppClock.wallMs() + 2_000L
+    while (out.size() < 32 * 1024 && AppClock.wallMs() < deadline) {
         val n = try {
             input.read(buf)
         } catch (_: SocketTimeoutException) {

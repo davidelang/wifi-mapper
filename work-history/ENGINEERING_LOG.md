@@ -1142,3 +1142,7 @@
 ## 2026-12-11 - Map filter
 
 - The map filters by SSID, AP, and band, and a hidden radio stays in the recording and the save. The needle uses the drawing's north. A compass spread of 0 does not grade a wide GPS pair solid.
+
+## 2026-12-11 - Qa harness clock
+
+- Debug and release stay on the live clock. The qa build reads a harness clock and an injection socket, and the platform-clock check fails a build that reads a clock outside those wrappers.

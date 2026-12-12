@@ -168,7 +168,7 @@ internal fun uwbAngleSupport(context: Context): Pair<Boolean, Boolean>? {
     if (!present) return null
     return try {
         val caps = runBlocking {
-            withTimeout(3_000L) {
+            AppClock.withTimeout(3_000L) {
                 UwbManager.createInstance(context).clientSessionScope().rangingCapabilities
             }
         }
@@ -226,7 +226,7 @@ class UwbRanger(
     private val phoneIds = PhoneHelloBook()
 
     /** Session addresses still inside the advert window and under the miss limit. The scan waits on these. */
-    fun peerAddresses(nowMs: Long = SystemClock.elapsedRealtime()): Set<String> = synchronized(peers) {
+    fun peerAddresses(nowMs: Long = AppClock.monoMs()): Set<String> = synchronized(peers) {
         dropStale(nowMs)
         peers.keys.toSet()
     }
@@ -235,13 +235,13 @@ class UwbRanger(
      * Hello hashes of the peers [peerAddresses] would return.
      * A peer whose hash is not known yet is omitted. This is the live-anchor id.
      */
-    fun peerHelloHashes(nowMs: Long = SystemClock.elapsedRealtime()): Set<String> {
+    fun peerHelloHashes(nowMs: Long = AppClock.monoMs()): Set<String> {
         val sessions = peerAddresses(nowMs)
         return phoneIds.hellosFor(sessions)
     }
 
     /** A hit resets the miss count. Three misses, or advert silence, drops the peer. */
-    fun noteRound(heard: Set<String>, nowMs: Long = SystemClock.elapsedRealtime()) {
+    fun noteRound(heard: Set<String>, nowMs: Long = AppClock.monoMs()) {
         val heardSet = heard.map { it.lowercase() }.toSet()
         synchronized(peers) {
             for ((address, peer) in peers) {
@@ -274,7 +274,7 @@ class UwbRanger(
     }
 
     fun start() {
-        scope.launch { run() }
+        AppClock.launch(scope) { run() }
     }
 
     /**
@@ -296,7 +296,7 @@ class UwbRanger(
         }
         if (!drop) return
         try {
-            scope.launch { dropControllerRole() }
+            AppClock.launch(scope) { dropControllerRole() }
         } catch (_: Throwable) {
         }
     }
@@ -391,7 +391,7 @@ class UwbRanger(
                 released += phoneIds.noteSession(ble, session)
             }
             for (item in released) publishPhone(item)
-            scope.launch { onPeer(parsed) }
+            AppClock.launch(scope) { onPeer(parsed) }
         }
     }
 
@@ -400,10 +400,10 @@ class UwbRanger(
         if (parsed.address.size >= 2) {
             val hex = androidx.core.uwb.UwbAddress(parsed.address).toString()
             synchronized(peers) {
-                if (peers.containsKey(hex)) touchAdvert(hex, SystemClock.elapsedRealtime())
+                if (peers.containsKey(hex)) touchAdvert(hex, AppClock.monoMs())
             }
         }
-        val held = errorCloseHeld(SystemClock.elapsedRealtime())
+        val held = errorCloseHeld(AppClock.monoMs())
         when (parsed.role) {
             ROLE_CONTROLLER -> if (uwbTakeControlee(phase == UNDECIDED, held)) becomeControlee(parsed)
             ROLE_CONTROLEE -> if (probing && phase == CONTROLLER && parsed.sessionId == sessionId) addPeer(parsed.address)
@@ -422,7 +422,7 @@ class UwbRanger(
 
     private suspend fun becomeController() {
         synchronized(sessionLock) {
-            if (!probing || phase != UNDECIDED || stopped || errorCloseHeld(SystemClock.elapsedRealtime())) return
+            if (!probing || phase != UNDECIDED || stopped || errorCloseHeld(AppClock.monoMs())) return
             phase = CONTROLLER
         }
         val payload = try {
@@ -481,10 +481,10 @@ class UwbRanger(
             val added = synchronized(peers) {
                 val existing = peers[hex]
                 if (existing == null) {
-                    peers[hex] = UwbPeer(0, SystemClock.elapsedRealtime())
+                    peers[hex] = UwbPeer(0, AppClock.monoMs())
                     true
                 } else {
-                    existing.lastAdvertMs = SystemClock.elapsedRealtime()
+                    existing.lastAdvertMs = AppClock.monoMs()
                     false
                 }
             }
@@ -505,7 +505,7 @@ class UwbRanger(
 
     private suspend fun becomeControlee(parsed: Oob) {
         synchronized(sessionLock) {
-            if (phase != UNDECIDED || stopped || errorCloseHeld(SystemClock.elapsedRealtime())) return
+            if (phase != UNDECIDED || stopped || errorCloseHeld(AppClock.monoMs())) return
             phase = CONTROLEE
             sessionId = parsed.sessionId
             sessionKey = parsed.key
@@ -550,7 +550,7 @@ class UwbRanger(
             controllerChannel = null
             sessionId = 0
             sessionKey = ByteArray(8)
-            if (!stopped) errorCloseMs = SystemClock.elapsedRealtime()
+            if (!stopped) errorCloseMs = AppClock.monoMs()
             phase = UNDECIDED
             if (!stopped) refreshAdvertise(idlePayload())
             !stopped
@@ -614,14 +614,14 @@ class UwbRanger(
             "uwb open role=$role channel=${channel.channel} preamble=${channel.preambleIndex} session=$sessionId",
         )
         onState(true)
-        lastDistanceMs = SystemClock.elapsedRealtime()
-        val job = scope.launch {
+        lastDistanceMs = AppClock.monoMs()
+        val job = AppClock.launch(scope) {
             try {
                 session.prepareSession(params).collect { result ->
                     when (result) {
                         is RangingResult.RangingResultPosition -> {
                             val position = result.position
-                            if (position.distance != null) lastDistanceMs = SystemClock.elapsedRealtime()
+                            if (position.distance != null) lastDistanceMs = AppClock.monoMs()
                             val sessionAddress = result.device.address.toString()
                             val held = HeldPhoneRange(
                                 distanceM = position.distance?.value?.toDouble(),
@@ -661,12 +661,12 @@ class UwbRanger(
 
     /** Fifteen seconds from the last distance, then the same re-pair as a closed flow. */
     private fun watchNoRange(gen: Int) {
-        val job = scope.launch {
+        val job = AppClock.launch(scope) {
             while (true) {
                 val mark = lastDistanceMs
-                val wait = UWB_NO_RANGE_MS - (SystemClock.elapsedRealtime() - mark)
-                if (wait > 0L) delay(wait)
-                if (uwbNoRange(lastDistanceMs, SystemClock.elapsedRealtime())) {
+                val wait = UWB_NO_RANGE_MS - (AppClock.monoMs() - mark)
+                if (wait > 0L) AppClock.delay(wait)
+                if (uwbNoRange(lastDistanceMs, AppClock.monoMs())) {
                     endSession(gen, "no range")
                     return@launch
                 }
@@ -713,7 +713,7 @@ class UwbRanger(
             noRangeJob = null
             synchronized(peers) { peers.clear() }
             if (reason != "flow ended" && reason != "no range" && reason != "answer only") {
-                errorCloseMs = SystemClock.elapsedRealtime()
+                errorCloseMs = AppClock.monoMs()
             }
             cleared = true
         }
@@ -727,7 +727,7 @@ class UwbRanger(
         if (ranging != null && ranging != current) {
             ranging.cancel()
             try {
-                ranging.join()
+                AppClock.join(ranging)
             } catch (_: CancellationException) {
                 if (stopped) return
             }
@@ -864,7 +864,7 @@ class UwbRanger(
             }
             if (retry) {
                 try {
-                    scope.launch {
+                    AppClock.launch(scope) {
                         synchronized(sessionLock) {
                             if (stopped || !advertStillCurrent(payload)) return@launch
                             refreshAdvertise(payload)

@@ -7,6 +7,7 @@ if ! command -v zig >/dev/null 2>&1; then
 fi
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 src="$here/lldp-listen.c"
+clock="$here/lldp_clock.c"
 dest="$here/../jniLibs"
 
 # TMPDIR unless that path is the ram disk (/tmp or /var/tmp); otherwise app/build.
@@ -35,7 +36,7 @@ build_one() {
   abi=$1
   target=$2
   mkdir -p "$tmp/$abi"
-  zig cc -target "$target" -static -fPIE -pie -O2 -s -o "$tmp/$abi/liblldp_listen.so" "$src"
+  zig cc -target "$target" -static -fPIE -pie -O2 -s -o "$tmp/$abi/liblldp_listen.so" "$src" "$clock"
 }
 
 build_one arm64-v8a aarch64-linux-musl

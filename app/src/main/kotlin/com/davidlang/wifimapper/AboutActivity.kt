@@ -172,7 +172,7 @@ class AboutActivity : Activity() {
         val flow = BillingFlowParams.newBuilder()
             .setProductDetailsParamsList(listOf(productBuilder.build()))
             .build()
-        TipStore.put(this, TipRules.Record(TipRules.State.STARTED, System.currentTimeMillis()))
+        TipStore.put(this, TipRules.Record(TipRules.State.STARTED, AppClock.wallMs()))
         client.launchBillingFlow(this, flow)
     }
 

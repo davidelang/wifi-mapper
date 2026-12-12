@@ -101,6 +101,7 @@ object PhoneFolder {
 fun needRecordingFolder(activity: Activity): Boolean {
     val app = activity.application as WifiMapperApp
     if (app.runs.live()) return true
+    if (QaBridge.qa) return false
     PhoneFolder.ask(activity)
     return false
 }

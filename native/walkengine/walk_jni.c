@@ -1,5 +1,6 @@
 #include "walk_engine.h"
 #include "walk_place.h"
+#include "wm_clock.h"
 
 #include <fcntl.h>
 #include <jni.h>
@@ -507,6 +508,12 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_refilterStep(JNIEnv 
     pair[1] = done;
     if (out != NULL && (*env)->GetArrayLength(env, out) >= 2) (*env)->SetIntArrayRegion(env, out, 0, 2, pair);
     return WALK_OK;
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_setFakeMonoMs(JNIEnv *env, jclass cls, jlong mono_ms, jboolean enabled) {
+    (void)env;
+    (void)cls;
+    wm_set_fake_mono_ms((uint64_t)mono_ms, enabled ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_refilterClose(JNIEnv *env, jclass cls, jlong handle) {

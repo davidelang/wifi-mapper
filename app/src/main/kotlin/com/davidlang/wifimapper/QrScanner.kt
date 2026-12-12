@@ -136,7 +136,7 @@ class QrCameraFallback(
                 null
             } ?: return@setOnImageAvailableListener
             try {
-                val now = SystemClock.elapsedRealtime()
+                val now = AppClock.monoMs()
                 if (now - lastProcessMs >= 160L && !closed) {
                     lastProcessMs = now
                     val planes = image.planes

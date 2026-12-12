@@ -1586,6 +1586,8 @@ private fun GnssSat.toJson(): JSONObject {
     o.putValue("adr_m", adrM)
     o.putValue("adr_uncertainty_m", adrUncertaintyM)
     o.putValue("carrier_hz", carrierHz)
+    o.putValue("azimuth_deg", azimuthDeg)
+    o.putValue("elevation_deg", elevationDeg)
     return o
 }
 
@@ -1619,6 +1621,8 @@ private fun GnssSat.Companion.parse(o: JSONObject) = GnssSat(
     adrM = o.optDoubleOrNull("adr_m"),
     adrUncertaintyM = o.optDoubleOrNull("adr_uncertainty_m"),
     carrierHz = o.optDoubleOrNull("carrier_hz"),
+    azimuthDeg = o.optDoubleOrNull("azimuth_deg"),
+    elevationDeg = o.optDoubleOrNull("elevation_deg"),
 )
 
 private fun ArFix.toJson(): JSONObject {
@@ -2178,11 +2182,11 @@ class ScanAttemptGate {
     }
 
     fun awaitDelivery(deadlineElapsedMs: Long, stillRunning: () -> Boolean): Boolean = synchronized(lock) {
-        while (open && !taken && stillRunning() && android.os.SystemClock.elapsedRealtime() < deadlineElapsedMs) {
-            val remain = deadlineElapsedMs - android.os.SystemClock.elapsedRealtime()
+        while (open && !taken && stillRunning() && AppClock.monoMs() < deadlineElapsedMs) {
+            val remain = deadlineElapsedMs - AppClock.monoMs()
             if (remain <= 0) break
             try {
-                lock.wait(remain)
+                AppClock.wait(lock, remain)
             } catch (_: InterruptedException) {
             }
         }
