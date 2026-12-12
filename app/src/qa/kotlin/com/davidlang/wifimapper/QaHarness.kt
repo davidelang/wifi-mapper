@@ -587,10 +587,13 @@ class QaHarness : QaHooks {
         return null
     }
 
-    private fun answerWhat(item: Work): String? = try {
-        JSONObject(item.json ?: return null).optString("what").takeIf { it.isNotEmpty() }
-    } catch (_: Throwable) {
-        null
+    private fun answerWhat(item: Work): String? {
+        val body = item.json ?: return null
+        return try {
+            JSONObject(body).optString("what").takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun answerTime(what: String): Long? = synchronized(gate) {
