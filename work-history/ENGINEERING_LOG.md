@@ -1146,3 +1146,7 @@
 ## 2026-12-11 - Qa harness clock
 
 - Debug and release stay on the live clock. The qa build reads a harness clock and an injection socket, and the platform-clock check fails a build that reads a clock outside those wrappers.
+
+## 2026-12-11 - Version base
+
+- The Play versionCode base is 9. The version name still comes from git describe.
