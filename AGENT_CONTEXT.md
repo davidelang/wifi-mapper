@@ -1,7 +1,4 @@
-# AGENT_CONTEXT.md — master
-
-- **Agent ID:** master
-- **Current Branch:** master
-- **Role:** Master
-- **Sandbox:** @@ORCH_ROOT@@/@@SANDBOX_PATH@@/
-- **Status:** ACTIVE
+- **Agent ID:** agent-2
+- **Current Branch:** trianguation-positon-antigravity
+Forked-from: master
+Start-branch: trianguation-positon-antigravity
