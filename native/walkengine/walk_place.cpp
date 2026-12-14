@@ -199,11 +199,20 @@ struct Venue {
 struct Settings {
     double gps_anchor = 25, step_drift = 10, move_notice = 2;
     double ar_min = 0.5, ar_max = 1.5, gps_pair = 2, disagree = 45;
-    double outlier = 3, venue_max = 30, rtt_std = 2, rtt_max = 40;
+    double outlier = 3, unknown_z = 1.5, venue_max = 30, rtt_std = 2, rtt_max = 40;
     int rtt_min_succ = 1;
     double fit_strong = 1.5, fit_weak = 4, res_solid = 1, res_strong = 2, res_weak = 4;
     double uwb_err = 0.5, uwb_off = 30, uwb_angle = 0.25;
     int uwb_min = 3;
+    double uwb_module_offset = 0, uwb_module_offset_sigma = 0;
+    double uwb_phone_offset = 0, uwb_phone_offset_sigma = 0;
+    double rtt_offset = 0, rtt_offset_sigma = 0;
+    double phone_height = 1.2, phone_height_sigma = 0.3;
+    double tri_degen_err = 15, uwb_angle_sigma_deg = 15;
+    double rtt_noise_floor = 0.3, uwb_phone_noise_floor = 0.1, uwb_module_noise_floor = 0.1;
+    double tri_drift_slope_sigma = 3.0;
+    int tri_3d_min_ranges = 4;
+    double tri_3d_min_z_spread = 1.0, tri_mirror_motion_max = 20;
     int rssi_aps = 4, rssi_dbm = -82;
     double rssi_agree = 8, field_min = 20, field_max = 70, gps_rms = 1.5;
     bool stop_est = true;
@@ -421,16 +430,17 @@ static Line line_from_val(const Val *m, const char *type_override) {
     line.north = getd(m, "gps_north_m");
     line.declination = getd(m, "declination_deg");
     line.good_source = gets(m, "good_source", &ok);
-    line.has_loc = getm(m, "gps") || getm(m, "arcore") || getm(m, "steps") || getm(m, "uwb") ||
-        line.heading.ok || line.step_drift.ok || line.east.ok || line.north.ok || !line.good_source.empty();
     const Val *gps = getm(m, "gps");
-    if (gps != NULL && gps->tag == BAG_MAP) {
+    if (gps != NULL && gps->tag == BAG_MAP && getm(gps, "lat") != NULL && getm(gps, "lon") != NULL) {
         line.gps.ok = true;
         line.gps.lat = as_f(getm(gps, "lat"), &ok);
         line.gps.lon = as_f(getm(gps, "lon"), &ok);
         line.gps.acc = getd(gps, "accuracy_m");
+        if (!line.gps.acc.ok) line.gps.acc = getd(gps, "err_horizontal");
         line.gps.alt = getd(gps, "altitude_m");
+        if (!line.gps.alt.ok) line.gps.alt = getd(gps, "alt");
         line.gps.vert = getd(gps, "vertical_accuracy_m");
+        if (!line.gps.vert.ok) line.gps.vert = getd(gps, "err_up");
         line.gps.time_ms = geti(gps, "time_ms", &line.gps.has_time);
         line.gps.elapsed = geti(gps, "elapsed_realtime_ms", &line.gps.has_elapsed);
         line.gps.source = gets(gps, "source", &ok);
@@ -448,7 +458,8 @@ static Line line_from_val(const Val *m, const char *type_override) {
         }
     }
     const Val *st = getm(m, "steps");
-    if (st != NULL && st->tag == BAG_MAP) {
+    if (st != NULL && st->tag == BAG_MAP &&
+        (getm(st, "x") != NULL || getm(st, "y") != NULL || getm(st, "raw") != NULL)) {
         line.steps.ok = true;
         line.steps.raw = geti(st, "raw", &hk);
         line.steps.heading = getd(st, "heading");
@@ -462,6 +473,8 @@ static Line line_from_val(const Val *m, const char *type_override) {
             if (u.ok) line.uwb.push_back(u);
         }
     }
+    line.has_loc = line.gps.ok || line.ar.ok || line.steps.ok || !line.uwb.empty() ||
+        line.heading.ok || line.step_drift.ok || line.east.ok || line.north.ok || !line.good_source.empty();
     if (line.type == "uwb") line.uwb_result = load_uwb(m);
     const Val *bs = getm(m, "bssids");
     if (bs != NULL && bs->tag == BAG_LIST) {

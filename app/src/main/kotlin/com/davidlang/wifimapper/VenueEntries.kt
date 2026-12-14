@@ -375,7 +375,13 @@ fun mergeVenueFloors(existing: VenueMap, built: VenueMap, mapId: String, mergeM:
         if (next.duplicate) duplicate = true
     }
     if (sameKindDuplicate(entries)) duplicate = true
-    return built.copy(entries = entries, duplicate = duplicate, ble = built.ble.ifEmpty { existing.ble })
+    return built.copy(
+        entries = entries,
+        duplicate = duplicate,
+        ble = built.ble.ifEmpty { existing.ble },
+        trueNorthDeg = built.trueNorthDeg ?: existing.trueNorthDeg,
+        trueNorthSigmaDeg = if (built.trueNorthDeg != null) built.trueNorthSigmaDeg else existing.trueNorthSigmaDeg,
+    )
 }
 
 /**
@@ -395,6 +401,219 @@ fun visibleEntries(entries: List<VenueEntry>, mergeM: Double, floorId: String?):
     for (row in rows.filter { it.kind != "estimated" }.sortedBy { it.sigmaH }) take(row)
     for (row in rows.filter { it.kind == "estimated" }.sortedBy { it.sigmaH }) take(row)
     return kept
+}
+
+/** Resolved known venue point across current [VenueEntry] rows and legacy radios/anchors. */
+data class KnownPoint(
+    val x: Double,
+    val y: Double,
+    val z: Double?,
+    val sigmaH: Double,
+    val sigmaV: Double?,
+    val kind: String,
+    val otherFloor: Boolean,
+    val id: String = "",
+    val bssid: String = "",
+    val members: List<String> = emptyList(),
+    val uwb: String = "",
+    val nfc: String = "",
+    val qr: String = "",
+)
+
+internal fun knownKindRank(kind: String, estimate: Boolean = false): Int = when {
+    estimate -> 0
+    kind == "surveyed" -> 2
+    kind == "measured" -> 1
+    kind == "estimated" -> 0
+    else -> 2
+}
+
+private fun preferKnownPoint(candidate: KnownPoint, current: KnownPoint): Boolean {
+    val cRank = knownKindRank(candidate.kind)
+    val pRank = knownKindRank(current.kind)
+    if (cRank != pRank) return cRank > pRank
+    if (candidate.sigmaH != current.sigmaH) return candidate.sigmaH < current.sigmaH
+    if (candidate.otherFloor != current.otherFloor) return !candidate.otherFloor
+    if ((candidate.z != null) != (current.z != null)) return candidate.z != null
+    return false
+}
+
+private fun knownPointFromEntry(row: VenueEntry, floorId: String?): KnownPoint? {
+    if (!row.isCurrent() || row.kind == "planned") return null
+    if (!row.x.isFinite() || !row.y.isFinite() || !row.sigmaH.isFinite() || row.sigmaH < 0.0) return null
+    val z = row.z?.takeIf { it.isFinite() }
+    val sigmaV = row.sigmaV?.takeIf { it.isFinite() && it >= 0.0 }
+    val other = row.otherFloor || (floorId != null && row.mapId.isNotEmpty() && row.mapId != floorId)
+    if (other && z == null) return null
+    return KnownPoint(
+        x = row.x,
+        y = row.y,
+        z = z,
+        sigmaH = row.sigmaH,
+        sigmaV = sigmaV,
+        kind = row.kind,
+        otherFloor = other,
+        id = row.id,
+        bssid = realMac(row.bssid).orEmpty(),
+        members = row.members.mapNotNull { realMac(it) },
+        uwb = row.uwb.trim(),
+        nfc = row.nfc.trim(),
+        qr = row.qr.trim(),
+    )
+}
+
+private fun knownPointFromRadio(radio: VenueRadio): KnownPoint? {
+    if (!radio.placed || radio.kind == "planned") return null
+    if (!radio.x.isFinite() || !radio.y.isFinite() || !radio.radiusM.isFinite() || radio.radiusM < 0.0) return null
+    if (radio.otherFloor) return null
+    val kind = when {
+        radio.estimate -> "estimated"
+        radio.kind.isNotEmpty() -> radio.kind
+        else -> "surveyed"
+    }
+    return KnownPoint(
+        x = radio.x,
+        y = radio.y,
+        z = null,
+        sigmaH = radio.radiusM,
+        sigmaV = null,
+        kind = kind,
+        otherFloor = false,
+        bssid = realMac(radio.bssid).orEmpty(),
+        members = radio.members.mapNotNull { realMac(it) },
+    )
+}
+
+private fun knownPointFromAnchor(anchor: VenueAnchor, floorId: String?): KnownPoint? {
+    if (!anchor.placed || anchor.kind == "planned") return null
+    if (!anchor.x.isFinite() || !anchor.y.isFinite() || !anchor.radiusM.isFinite() || anchor.radiusM < 0.0) return null
+    val other = anchor.otherFloor || (floorId != null && anchor.mapId.isNotEmpty() && anchor.mapId != floorId)
+    if (other) return null
+    val kind = when {
+        anchor.estimate -> "estimated"
+        anchor.kind.isNotEmpty() -> anchor.kind
+        else -> "surveyed"
+    }
+    return KnownPoint(
+        x = anchor.x,
+        y = anchor.y,
+        z = null,
+        sigmaH = anchor.radiusM,
+        sigmaV = null,
+        kind = kind,
+        otherFloor = false,
+        id = anchor.id,
+        nfc = anchor.nfc.trim(),
+        qr = anchor.qr.trim(),
+    )
+}
+
+/**
+ * Resolves every current positioned [VenueEntry] and legacy [VenueRadio]/[VenueAnchor] in [venue],
+ * ranking `surveyed > measured > estimated`, skipping `superseded` and `planned`,
+ * and skipping `otherFloor` anchors without `z` while retaining `otherFloor` anchors with `z`.
+ */
+fun knownPoints(venue: VenueMap, floorId: String? = null): List<KnownPoint> {
+    val best = LinkedHashMap<String, KnownPoint>()
+    fun offer(key: String, point: KnownPoint) {
+        val prev = best[key]
+        if (prev == null || preferKnownPoint(point, prev)) best[key] = point
+    }
+    for (row in venue.entries) {
+        if (row.method == "gps") continue
+        val pt = knownPointFromEntry(row, floorId) ?: continue
+        offer(venueMatchKey(row), pt)
+    }
+    for (radio in venue.radios) {
+        val pt = knownPointFromRadio(radio) ?: continue
+        val bssid = realMac(radio.bssid) ?: continue
+        val others = radio.members.mapNotNull { realMac(it) }.filter { it != bssid }.sorted()
+        offer("radio:" + bssid + "|" + others.joinToString(","), pt)
+    }
+    for (anchor in venue.anchors) {
+        val pt = knownPointFromAnchor(anchor, floorId) ?: continue
+        offer(anchorMatchKey(anchor), pt)
+    }
+    return best.values.toList()
+}
+
+/** Best-ranked known point for Wi-Fi [bssid] across current entries and legacy radios. */
+fun knownPointForBssid(venue: VenueMap, bssid: String?, floorId: String? = null): KnownPoint? {
+    val mac = realMac(bssid) ?: return null
+    var best: KnownPoint? = null
+    for (row in venue.entries) {
+        val pt = knownPointFromEntry(row, floorId) ?: continue
+        val hit = pt.bssid == mac || pt.members.any { it == mac }
+        if (!hit) continue
+        if (best == null || preferKnownPoint(pt, best)) best = pt
+    }
+    for (radio in venue.radios) {
+        val pt = knownPointFromRadio(radio) ?: continue
+        val hit = pt.bssid == mac || pt.members.any { it == mac }
+        if (!hit) continue
+        if (best == null || preferKnownPoint(pt, best)) best = pt
+    }
+    return best
+}
+
+/** Best-ranked known point for UWB [address] across current entries and legacy radios/anchors. */
+fun knownPointForUwb(venue: VenueMap, address: String?, floorId: String? = null): KnownPoint? {
+    val id = address?.trim().orEmpty()
+    if (id.isEmpty()) return null
+    val mac = realMac(id)
+    var best: KnownPoint? = null
+    for (row in venue.entries) {
+        val pt = knownPointFromEntry(row, floorId) ?: continue
+        val hit = pt.uwb.equals(id, true) ||
+            (mac != null && (pt.bssid == mac || pt.members.any { it == mac }))
+        if (!hit) continue
+        if (best == null || preferKnownPoint(pt, best)) best = pt
+    }
+    for (radio in venue.radios) {
+        val pt = knownPointFromRadio(radio) ?: continue
+        val hit = radio.bssid.equals(id, true) || radio.members.any { it.equals(id, true) } ||
+            (mac != null && (pt.bssid == mac || pt.members.any { it == mac }))
+        if (!hit) continue
+        if (best == null || preferKnownPoint(pt, best)) best = pt
+    }
+    for (anchor in venue.anchors) {
+        val pt = knownPointFromAnchor(anchor, floorId) ?: continue
+        if (!anchor.id.equals(id, true) && !anchor.name.equals(id, true)) continue
+        if (best == null || preferKnownPoint(pt, best)) best = pt
+    }
+    return best
+}
+
+/** Best-ranked known point for an NFC/QR/id anchor across current entries and legacy anchors. */
+fun knownPointForAnchor(
+    venue: VenueMap,
+    nfc: String? = null,
+    qr: String? = null,
+    id: String? = null,
+    floorId: String? = null,
+): KnownPoint? {
+    val normNfc = nfc?.trim()?.takeIf { it.isNotEmpty() }?.let { normalizeNfcUid(it) ?: it }
+    val wantQr = qr?.trim()?.takeIf { it.isNotEmpty() }
+    val wantId = id?.trim()?.takeIf { it.isNotEmpty() }
+    if (normNfc == null && wantQr == null && wantId == null) return null
+    var best: KnownPoint? = null
+    fun matches(pNfc: String, pQr: String, pId: String, pName: String): Boolean {
+        if (normNfc != null && pNfc.isNotEmpty() && (normalizeNfcUid(pNfc) ?: pNfc).equals(normNfc, true)) return true
+        if (wantQr != null && pQr.isNotEmpty() && pQr == wantQr) return true
+        if (wantId != null && (pId.equals(wantId, true) || pName.equals(wantId, true))) return true
+        return false
+    }
+    for (row in venue.entries) {
+        val pt = knownPointFromEntry(row, floorId) ?: continue
+        if (!matches(row.nfc.trim(), row.qr.trim(), row.id.trim(), row.name.trim())) continue
+        if (best == null || preferKnownPoint(pt, best)) best = pt
+    }
+    for (anchor in venue.anchors) {
+        val pt = knownPointFromAnchor(anchor, floorId) ?: continue
+        if (!matches(anchor.nfc.trim(), anchor.qr.trim(), anchor.id.trim(), anchor.name.trim())) continue
+        if (best == null || preferKnownPoint(pt, best)) best = pt
+    }
+    return best
 }
 
 private fun kindRank(kind: String): Int = when (kind) {

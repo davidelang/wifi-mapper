@@ -59,6 +59,7 @@ data class RunInfo(
     val lldpListen: Boolean? = null,
     val lldpTimeoutMs: Long? = null,
     val outlierSigma: Double? = null,
+    val unknownZM: Double? = null,
     val venueMaxM: Double? = null,
     val rttMaxStddevM: Double? = null,
     val rttMinSuccesses: Int? = null,
@@ -72,6 +73,23 @@ data class RunInfo(
     val uwbMinCount: Int? = null,
     val uwbOffAxisDeg: Double? = null,
     val uwbAngleWeight: Double? = null,
+    val uwbModuleOffsetM: Double? = null,
+    val uwbModuleOffsetSigmaM: Double? = null,
+    val uwbPhoneOffsetM: Double? = null,
+    val uwbPhoneOffsetSigmaM: Double? = null,
+    val rttOffsetM: Double? = null,
+    val rttOffsetSigmaM: Double? = null,
+    val phoneHeightM: Double? = null,
+    val phoneHeightSigmaM: Double? = null,
+    val triDegenErrM: Double? = null,
+    val uwbAngleSigmaDeg: Double? = null,
+    val rttNoiseFloorM: Double? = null,
+    val uwbPhoneNoiseFloorM: Double? = null,
+    val uwbModuleNoiseFloorM: Double? = null,
+    val triDriftSlopeSigma: Double? = null,
+    val tri3dMinRanges: Int? = null,
+    val tri3dMinZSpreadM: Double? = null,
+    val triMirrorMotionMaxM: Double? = null,
     val rssiMinAps: Int? = null,
     val rssiMinDbm: Int? = null,
     val rssiAgreeDb: Double? = null,
@@ -639,6 +657,12 @@ data class SegmentEntry(
     val rtcmShiftNorthM: Double? = null,
     val rtcmShiftUpM: Double? = null,
     val heading: Double? = null,
+    val flags: Int? = null,
+    val source: Int? = null,
+    val errEast: Double? = null,
+    val errNorth: Double? = null,
+    val errUp: Double? = null,
+    val projectionErr: Double? = null,
 ) {
     fun hasPosition(): Boolean = when (kind) {
         "gps" -> lat != null && lon != null
@@ -889,12 +913,21 @@ data class RecordedLine(
             val rows = JSONArray()
             for (entry in segmentEntries) {
                 val e = JSONObject()
+                e.putValue("kind", entry.kind)
+                e.putValue("lat", entry.lat)
+                e.putValue("lon", entry.lon)
                 e.putValue("x", entry.x)
                 e.putValue("y", entry.y)
                 e.putValue("z", entry.z)
                 e.putValue("accuracy", entry.accuracy)
+                e.putValue("err_east", entry.errEast)
+                e.putValue("err_north", entry.errNorth)
+                e.putValue("err_up", entry.errUp)
+                e.putValue("projection_err", entry.projectionErr)
                 e.putValue("azimuth", entry.azimuth)
                 e.putValue("heading", entry.heading)
+                e.putValue("flags", entry.flags)
+                e.putValue("source", entry.source)
                 e.putValue("azimuth_accuracy", entry.azimuthAccuracy)
                 e.putValue("elevation", entry.elevation)
                 e.putValue("elevation_accuracy", entry.elevationAccuracy)
@@ -1081,6 +1114,12 @@ data class RecordedLine(
                             rtcmShiftEastM = e.optDoubleOrNull("rtcm_shift_east_m") ?: e.optDoubleOrNull("shift_east"),
                             rtcmShiftNorthM = e.optDoubleOrNull("rtcm_shift_north_m") ?: e.optDoubleOrNull("shift_north"),
                             rtcmShiftUpM = e.optDoubleOrNull("rtcm_shift_up_m") ?: e.optDoubleOrNull("shift_up"),
+                            flags = e.optIntOrNull("flags"),
+                            source = e.optIntOrNull("source"),
+                            errEast = e.optDoubleOrNull("err_east"),
+                            errNorth = e.optDoubleOrNull("err_north"),
+                            errUp = e.optDoubleOrNull("err_up"),
+                            projectionErr = e.optDoubleOrNull("projection_err"),
                         )
                     }
                 } else {
@@ -1153,6 +1192,7 @@ private fun RunInfo.write(o: JSONObject) {
     if (lldpListen != null) o.put("lldp_listen", lldpListen)
     o.putValue("lldp_timeout_ms", lldpTimeoutMs)
     o.putValue("outlier_sigma", outlierSigma)
+    o.putValue("unknown_z_m", unknownZM)
     o.putValue("venue_max_m", venueMaxM)
     if (venueNone == true) {
         o.put("venue_none", true)
@@ -1197,6 +1237,23 @@ private fun RunInfo.write(o: JSONObject) {
     o.putValue("uwb_min_count", uwbMinCount)
     o.putValue("uwb_off_axis_deg", uwbOffAxisDeg)
     o.putValue("uwb_angle_weight", uwbAngleWeight)
+    o.putValue("uwb_module_offset_m", uwbModuleOffsetM)
+    o.putValue("uwb_module_offset_sigma_m", uwbModuleOffsetSigmaM)
+    o.putValue("uwb_phone_offset_m", uwbPhoneOffsetM)
+    o.putValue("uwb_phone_offset_sigma_m", uwbPhoneOffsetSigmaM)
+    o.putValue("rtt_offset_m", rttOffsetM)
+    o.putValue("rtt_offset_sigma_m", rttOffsetSigmaM)
+    o.putValue("phone_height_m", phoneHeightM)
+    o.putValue("phone_height_sigma_m", phoneHeightSigmaM)
+    o.putValue("tri_degen_err_m", triDegenErrM)
+    o.putValue("uwb_angle_sigma_deg", uwbAngleSigmaDeg)
+    o.putValue("rtt_noise_floor_m", rttNoiseFloorM)
+    o.putValue("uwb_phone_noise_floor_m", uwbPhoneNoiseFloorM)
+    o.putValue("uwb_module_noise_floor_m", uwbModuleNoiseFloorM)
+    o.putValue("tri_drift_slope_sigma", triDriftSlopeSigma)
+    o.putValue("tri_3d_min_ranges", tri3dMinRanges)
+    o.putValue("tri_3d_min_z_spread_m", tri3dMinZSpreadM)
+    o.putValue("tri_mirror_motion_max_m", triMirrorMotionMaxM)
     o.putValue("rssi_min_aps", rssiMinAps)
     o.putValue("rssi_min_dbm", rssiMinDbm)
     o.putValue("rssi_agree_db", rssiAgreeDb)
@@ -1267,6 +1324,7 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     lldpListen = o.optBoolOrNull("lldp_listen"),
     lldpTimeoutMs = o.optLongOrNull("lldp_timeout_ms"),
     outlierSigma = o.optDoubleOrNull("outlier_sigma"),
+    unknownZM = o.optDoubleOrNull("unknown_z_m"),
     venueMaxM = o.optDoubleOrNull("venue_max_m"),
     venueId = if (o.optBoolOrNull("venue_none") == true) null else o.optStringOrNull("venue_id"),
     venueName = if (o.optBoolOrNull("venue_none") == true) null else o.optStringOrNull("venue_name"),
@@ -1308,6 +1366,23 @@ private fun RunInfo.Companion.parse(o: JSONObject): RunInfo = RunInfo(
     uwbMinCount = o.optIntOrNull("uwb_min_count"),
     uwbOffAxisDeg = o.optDoubleOrNull("uwb_off_axis_deg"),
     uwbAngleWeight = o.optDoubleOrNull("uwb_angle_weight"),
+    uwbModuleOffsetM = o.optDoubleOrNull("uwb_module_offset_m"),
+    uwbModuleOffsetSigmaM = o.optDoubleOrNull("uwb_module_offset_sigma_m"),
+    uwbPhoneOffsetM = o.optDoubleOrNull("uwb_phone_offset_m"),
+    uwbPhoneOffsetSigmaM = o.optDoubleOrNull("uwb_phone_offset_sigma_m"),
+    rttOffsetM = o.optDoubleOrNull("rtt_offset_m"),
+    rttOffsetSigmaM = o.optDoubleOrNull("rtt_offset_sigma_m"),
+    phoneHeightM = o.optDoubleOrNull("phone_height_m"),
+    phoneHeightSigmaM = o.optDoubleOrNull("phone_height_sigma_m"),
+    triDegenErrM = o.optDoubleOrNull("tri_degen_err_m"),
+    uwbAngleSigmaDeg = o.optDoubleOrNull("uwb_angle_sigma_deg"),
+    rttNoiseFloorM = o.optDoubleOrNull("rtt_noise_floor_m"),
+    uwbPhoneNoiseFloorM = o.optDoubleOrNull("uwb_phone_noise_floor_m"),
+    uwbModuleNoiseFloorM = o.optDoubleOrNull("uwb_module_noise_floor_m"),
+    triDriftSlopeSigma = o.optDoubleOrNull("tri_drift_slope_sigma"),
+    tri3dMinRanges = o.optIntOrNull("tri_3d_min_ranges"),
+    tri3dMinZSpreadM = o.optDoubleOrNull("tri_3d_min_z_spread_m"),
+    triMirrorMotionMaxM = o.optDoubleOrNull("tri_mirror_motion_max_m"),
     rssiMinAps = o.optIntOrNull("rssi_min_aps"),
     rssiMinDbm = o.optIntOrNull("rssi_min_dbm"),
     rssiAgreeDb = o.optDoubleOrNull("rssi_agree_db"),
@@ -1796,6 +1871,7 @@ private fun StepSample.toJson(): JSONObject {
     o.put("step_length_m", stepLengthM)
     o.put("x", x)
     o.put("y", y)
+    if (flags != 0) o.put("flags", flags)
     return o
 }
 
@@ -1805,6 +1881,7 @@ private fun StepSample.Companion.parse(o: JSONObject) = StepSample(
     stepLengthM = o.getDouble("step_length_m"),
     x = o.getDouble("x"),
     y = o.getDouble("y"),
+    flags = o.optInt("flags", 0),
 )
 
 private fun BlePlacement.toJson(): JSONObject {

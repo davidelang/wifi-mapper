@@ -63,6 +63,8 @@ data class VenueMap(
     val entries: List<VenueEntry> = emptyList(),
     val duplicate: Boolean = false,
     val anchors: List<VenueAnchor> = emptyList(),
+    val trueNorthDeg: Double? = null,
+    val trueNorthSigmaDeg: Double? = null,
 ) {
     fun hasPlaces(): Boolean = radios.any { it.placed } || anchors.any { it.placed } || gps.isNotEmpty() || entries.isNotEmpty()
 
@@ -73,6 +75,7 @@ data class VenueMap(
             val entryJson = JSONArray()
             for (entry in entries) entryJson.put(entryToJson(entry))
             val root = JSONObject().put("ssids", ssidJson).put("entries", entryJson)
+            putTrueNorth(root, trueNorthDeg, trueNorthSigmaDeg)
             val unplaced = radios.filter { !it.placed }
             if (unplaced.isNotEmpty()) root.put("radios", radiosJson(unplaced))
             val unplacedAnchors = anchors.filter { !it.placed }
@@ -97,6 +100,7 @@ data class VenueMap(
             .put("ssids", ssidJson)
             .put("radios", radioJson)
             .put("gps", gpsJson)
+        putTrueNorth(root, trueNorthDeg, trueNorthSigmaDeg)
         if (anchors.isNotEmpty()) root.put("anchors", anchorsJson(anchors))
         putBle(root, ble)
         return root
@@ -168,6 +172,9 @@ data class VenueMap(
             readAnchorRows(root.optJSONArray("anchors"), "surveyed", "")
             readAnchorRows(root.optJSONArray("nfc"), "surveyed", "nfc")
             readAnchorRows(root.optJSONArray("qr"), "surveyed", "qr")
+            val trueNorthDeg = root.optDoubleOrNull("true_north_deg")?.takeIf { it.isFinite() }
+            val rawSigma = root.optDoubleOrNull("true_north_sigma_deg")?.takeIf { it.isFinite() && it >= 0.0 }
+            val trueNorthSigmaDeg = if (trueNorthDeg != null) rawSigma ?: DEFAULT_TRUE_NORTH_SIGMA_DEG else null
             val entries = parseEntryList(root)
             if (entries != null) {
                 val anchors = anchorRadios(entries, null)
@@ -185,6 +192,8 @@ data class VenueMap(
                     entries,
                     sameKindDuplicate(entries),
                     (entryAnchorList + unplacedAnchors).sortedWith(compareBy<VenueAnchor> { it.id }.thenBy { it.name }),
+                    trueNorthDeg = trueNorthDeg,
+                    trueNorthSigmaDeg = trueNorthSigmaDeg,
                 )
             }
             return VenueMap(
@@ -193,6 +202,8 @@ data class VenueMap(
                 fixes,
                 ble,
                 anchors = rawAnchors.sortedWith(compareBy<VenueAnchor> { it.id }.thenBy { it.name }),
+                trueNorthDeg = trueNorthDeg,
+                trueNorthSigmaDeg = trueNorthSigmaDeg,
             )
         }
     }
@@ -352,6 +363,13 @@ fun keepUnplacedAnchors(built: VenueMap, existing: VenueMap): VenueMap {
 
     val out = byKey.values.sortedWith(compareBy<VenueAnchor> { it.id }.thenBy { it.name })
     return built.copy(anchors = out)
+}
+
+private fun putTrueNorth(root: JSONObject, trueNorthDeg: Double?, trueNorthSigmaDeg: Double?) {
+    if (trueNorthDeg == null || !trueNorthDeg.isFinite()) return
+    root.put("true_north_deg", trueNorthDeg)
+    val sigma = trueNorthSigmaDeg?.takeIf { it.isFinite() && it >= 0.0 } ?: DEFAULT_TRUE_NORTH_SIGMA_DEG
+    root.put("true_north_sigma_deg", sigma)
 }
 
 private fun putBle(root: JSONObject, ble: List<VenueBle>) {
@@ -523,7 +541,9 @@ fun venueFileName(id: String): String {
 }
 
 fun sameVenueBody(a: VenueMap, b: VenueMap): Boolean {
-    return a.ssids == b.ssids && a.radios == b.radios && a.anchors == b.anchors && a.gps == b.gps && a.ble == b.ble && a.entries == b.entries
+    return a.ssids == b.ssids && a.radios == b.radios && a.anchors == b.anchors && a.gps == b.gps &&
+        a.ble == b.ble && a.entries == b.entries &&
+        a.trueNorthDeg == b.trueNorthDeg && a.trueNorthSigmaDeg == b.trueNorthSigmaDeg
 }
 
 fun latestVenueStamp(lines: List<RecordedLine>, levelId: String): VenueStamp? {

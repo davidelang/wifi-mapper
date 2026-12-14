@@ -16,15 +16,15 @@ enum {
 };
 
 /* Segment block, type 31. No flag byte. Unknown is the sentinel for that field, and a stored 0 is a real zero.
- * Entries, in order: GPS 60, direction 7, steps 18, bridge 20, then five 32-byte venue entries
- * (RTT, phone UWB, module UWB, anchor, composite). The bridge is reserved and stays the sentinel.
+ * Entries, in order: GPS 60, direction 7, steps 18, bridge 20, anchor 32, calculated 32 (173 bytes total).
+ * The bridge is reserved and stays the sentinel.
  * RANGE_BLANK_BYTES is the old host-test blank. The walk file's range slot is 15 bytes of RTT plus 16 of UWB. */
 enum {
     RANGE_BLANK_BYTES = 111,
     RANGE_SLOT_BYTES = 31,
     SEGMENT_CODE = 31,
-    SEGMENT_ENTRIES = 9,
-    SEGMENT_BYTES = 4 + 60 + 7 + 18 + 20 + 32 * 5,
+    SEGMENT_ENTRIES = 6,
+    SEGMENT_BYTES = 4 + 60 + 7 + 18 + 20 + 32 * 2,
     SEG_PACKED = 16
 };
 
@@ -44,6 +44,13 @@ int walk_fill_slot(Walk *w, int kind, uint32_t link, const uint8_t *payload, int
 int walk_reserve_segment(Walk *w, uint32_t segment_id);
 int walk_update_segment(Walk *w, uint32_t segment_id, int entry, const uint8_t *fixed_entry, int entry_len);
 int walk_update_segment_packed(Walk *w, uint32_t segment_id, int entry, const double *fields, int n);
+/* Direct in-place backfill of a written fixed scan's calculated or BSSID range slots without CRC restamping. */
+uint8_t *walk_scan_fixed_ptr(Walk *w, int32_t seq, uint64_t *offset_out);
+int walk_scan_backfill_calculated(Walk *w, int32_t seq, const double *fields, int n);
+int walk_scan_backfill_bssid_rtt(
+    Walk *w, int32_t seq, const uint8_t mac[6],
+    int status, double distance_m, double stddev_m, int attempts, int successes, int mc, int az);
+int walk_scan_backfill_bssid_uwb(Walk *w, int32_t seq, const uint8_t mac[6], const double *fields, int n);
 int walk_range_blank_bytes(void);
 int walk_segment_bytes(void);
 int walk_append_code(Walk *w, int code, const uint8_t *bag, int bag_len);
@@ -56,7 +63,7 @@ void walk_test_fallocate(int fail);
 void walk_test_fallocate_refuse(int refuse);
 int walk_decode_failures(void);
 void walk_decode_failures_reset(void);
-int walk_dump(const uint8_t *file, size_t file_len, int resync, char **out, int *out_len);
+int walk_dump(const uint8_t *file, size_t file_len, char **out, int *out_len);
 int walk_jni_len(size_t n);
 int walk_live_poses_into(Walk *w, uint8_t *dst, int cap, int *out_n);
 int walk_sync(Walk *w, int do_fsync);

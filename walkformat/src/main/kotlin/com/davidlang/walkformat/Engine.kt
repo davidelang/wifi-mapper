@@ -25,6 +25,20 @@ object Engine {
     @JvmStatic external fun updateSegment(handle: Long, segmentId: Int, entry: Int, packed: DoubleArray): Int
     @JvmStatic external fun rangeBlankBytes(): Int
     @JvmStatic external fun segmentBytes(): Int
+    @JvmStatic external fun backfillScanCalculated(handle: Long, seq: Int, fields: DoubleArray): Int
+    @JvmStatic external fun backfillScanBssidRtt(
+        handle: Long,
+        seq: Int,
+        mac: ByteArray,
+        status: Int,
+        distanceM: Double,
+        stddevM: Double,
+        attempts: Int,
+        successes: Int,
+        mc: Int,
+        az: Int,
+    ): Int
+    @JvmStatic external fun backfillScanBssidUwb(handle: Long, seq: Int, mac: ByteArray, fields: DoubleArray): Int
     @JvmStatic external fun note(handle: Long, type: String, bag: java.nio.ByteBuffer, len: Int)
     @JvmStatic external fun records(handle: Long): ByteArray?
     @JvmStatic external fun pending(handle: Long): Int

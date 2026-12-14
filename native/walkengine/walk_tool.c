@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int dump_path(const char *path, int resync) {
+static int dump_path(const char *path) {
     FILE *fp;
     long n;
     uint8_t *buf;
@@ -38,7 +38,7 @@ static int dump_path(const char *path, int resync) {
         return 1;
     }
     fclose(fp);
-    rc = walk_dump(buf, (size_t)n, resync, &text, &text_n);
+    rc = walk_dump(buf, (size_t)n, &text, &text_n);
     free(buf);
     if (rc != WALK_OK) {
         free(text);
@@ -54,23 +54,14 @@ static int dump_path(const char *path, int resync) {
 }
 
 int main(int argc, char **argv) {
-    int resync = 0;
-    int i = 1;
+    int i;
     int rc = 0;
     if (argc < 2) {
-        fprintf(stderr, "usage: walk_dump [--resync] file...\n");
+        fprintf(stderr, "usage: walk_dump file...\n");
         return 2;
     }
-    if (strcmp(argv[1], "--resync") == 0) {
-        resync = 1;
-        i++;
-    }
-    if (i >= argc) {
-        fprintf(stderr, "usage: walk_dump [--resync] file...\n");
-        return 2;
-    }
-    for (; i < argc; i++) {
-        if (dump_path(argv[i], resync) != 0) rc = 1;
+    for (i = 1; i < argc; i++) {
+        if (dump_path(argv[i]) != 0) rc = 1;
     }
     return rc;
 }

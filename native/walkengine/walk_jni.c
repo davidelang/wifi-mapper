@@ -139,6 +139,43 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_segmentBytes(JNIEnv 
     return walk_segment_bytes();
 }
 
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_backfillScanCalculated(
+    JNIEnv *env, jclass cls, jlong handle, jint seq, jdoubleArray fields) {
+    Walk *w = walk_handle_get((int)handle);
+    jdouble raw[7];
+    (void)cls;
+    if (w == NULL || fields == NULL) return WALK_ENCODE;
+    if ((*env)->GetArrayLength(env, fields) != 7) return WALK_ENCODE;
+    (*env)->GetDoubleArrayRegion(env, fields, 0, 7, raw);
+    return walk_scan_backfill_calculated(w, (int32_t)seq, raw, 7);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_backfillScanBssidRtt(
+    JNIEnv *env, jclass cls, jlong handle, jint seq, jbyteArray mac,
+    jint status, jdouble distance_m, jdouble stddev_m, jint attempts, jint successes, jint mc, jint az) {
+    Walk *w = walk_handle_get((int)handle);
+    jbyte raw[6];
+    (void)cls;
+    if (w == NULL || mac == NULL) return WALK_ENCODE;
+    if ((*env)->GetArrayLength(env, mac) != 6) return WALK_ENCODE;
+    (*env)->GetByteArrayRegion(env, mac, 0, 6, raw);
+    return walk_scan_backfill_bssid_rtt(
+        w, (int32_t)seq, (const uint8_t *)raw, (int)status, distance_m, stddev_m, (int)attempts, (int)successes, (int)mc, (int)az);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_backfillScanBssidUwb(
+    JNIEnv *env, jclass cls, jlong handle, jint seq, jbyteArray mac, jdoubleArray fields) {
+    Walk *w = walk_handle_get((int)handle);
+    jbyte raw_mac[6];
+    jdouble raw[6];
+    (void)cls;
+    if (w == NULL || mac == NULL || fields == NULL) return WALK_ENCODE;
+    if ((*env)->GetArrayLength(env, mac) != 6 || (*env)->GetArrayLength(env, fields) != 6) return WALK_ENCODE;
+    (*env)->GetByteArrayRegion(env, mac, 0, 6, raw_mac);
+    (*env)->GetDoubleArrayRegion(env, fields, 0, 6, raw);
+    return walk_scan_backfill_bssid_uwb(w, (int32_t)seq, (const uint8_t *)raw_mac, raw, 6);
+}
+
 JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_fillSlot(JNIEnv *env, jclass cls, jlong handle, jint kind, jint link, jobject bag, jint len, jint score) {
     Walk *w = walk_handle_get((int)handle);
     void *raw;
