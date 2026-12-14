@@ -968,7 +968,7 @@ class WalkRecorder(
         val err = drift.meters
         val projection = poseCumulativeM?.takeIf { it.isFinite() && it >= 0.0 }
         val total = err + (projection ?: 0.0)
-        if (!stepsSlotSet || (stepsSlotTotal != null && total < stepsSlotTotal!!)) {
+        if (segmentToUpdate() != null && (!stepsSlotSet || (stepsSlotTotal != null && total < stepsSlotTotal!!))) {
             stepsSlotSet = true
             stepsSlotTotal = total
             updateSegmentEntry(SEG_STEPS, segSteps(sample.x, sample.y, sample.flags.toDouble(), err, projection))
@@ -1355,7 +1355,7 @@ class WalkRecorder(
         val fieldOk = field != null && field >= settings.fieldUtMin && field <= settings.fieldUtMax
         if (isTrue && fieldOk && heading != null && heading.isFinite()) {
             val trueDeg = wrapDeg180(Math.toDegrees(heading))
-            val errDeg = headingAccuracyRad?.takeIf { it.isFinite() && it >= 0.0 }?.let { Math.toDegrees(it) }
+            val errDeg = headingAccuracyRad?.takeIf { it.isFinite() && it > 0.0 }?.let { Math.toDegrees(it) }
             writeSegmentDirection(trueDeg, errDeg, field, 1.0)
         }
         return generation
@@ -1395,8 +1395,8 @@ class WalkRecorder(
     }
 
     private fun writeSegmentDirection(headingDeg: Double, errDeg: Double?, fieldUt: Double?, source: Double) {
-        if (!headingDeg.isFinite()) return
-        val err = errDeg?.takeIf { it.isFinite() && it >= 0.0 }
+        if (!headingDeg.isFinite() || segmentToUpdate() == null) return
+        val err = errDeg?.takeIf { it.isFinite() && it > 0.0 }
         if (dirSlotSet) {
             val current = dirSlotErr
             val better = when {
@@ -1413,7 +1413,7 @@ class WalkRecorder(
 
     /** GPS-bearing direction (`source = 2`, error `hypot(acc1, acc2) / separation` rad) into `SEG_DIRECTION`. */
     private fun noteGpsBearing(east: Double, north: Double, accuracyM: Double?, arPose: ArFix?) {
-        if (!east.isFinite() || !north.isFinite()) return
+        if (!east.isFinite() || !north.isFinite() || segmentToUpdate() == null) return
         val acc = accuracyM?.takeIf { it.isFinite() && it >= 0.0 } ?: return
         val ar = arPose?.takeIf { it.tracking == "TRACKING" && it.generation == currentSegmentId }
         val sample = SegGpsSample(east, north, acc, ar?.pose?.tx, ar?.pose?.let { -it.tz })
@@ -3050,12 +3050,13 @@ class WalkRecorder(
 
     private fun adoptSegmentId(generation: Int?, pose: ArFix? = null) {
         val previous = currentSegmentId
-        if (generation != null && generation != previous) session?.reserveSegment(generation)
+        val lastActive = previous ?: lastSegmentId
+        val opened = generation != null && generation != lastActive
+        if (opened) session?.reserveSegment(generation)
         if (generation != null && generation > maxSegmentId) maxSegmentId = generation
         if (previous != null) lastSegmentId = previous
         currentSegmentId = generation
         if (generation != null) hadLiveSegment = true
-        val opened = generation != null && generation != previous
         if (opened) {
             gpsSlotLat = null
             gpsSlotLon = null
@@ -3068,7 +3069,7 @@ class WalkRecorder(
             stepsSlotTotal = null
             segGpsSamples.clear()
             copyHeldGps(generation, pose, requirePose = false)
-        } else if (gpsPosePending && generation != null && generation == previous) {
+        } else if (gpsPosePending && generation != null) {
             copyHeldGps(generation, pose, requirePose = true)
         }
     }
@@ -3090,7 +3091,7 @@ class WalkRecorder(
     }
 
     private fun writeMeasuredFix(entry: Int, east: Double, north: Double, fix: Fix, ar: ArFix?, timeUs: Long) {
-        if (entry != SEG_GPS) return
+        if (entry != SEG_GPS || segmentToUpdate() == null) return
         val projection = poseCumulativeM?.takeIf { it.isFinite() && it >= 0.0 }
         val filled = fix.accuracyM == null
         val measured = if (filled) fix.copy(accuracyM = FILLED_GPS_ACCURACY_M) else fix

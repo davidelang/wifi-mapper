@@ -348,7 +348,6 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
 
     private fun accelQuiet(nowNs: Long, windowNs: Long, limit: Double): Boolean {
         val cutoff = nowNs - windowNs
-        while (accel.size >= 2 && accel.elementAt(1).timeNs <= cutoff) accel.removeFirst()
         if (accel.isEmpty() || accel.first().timeNs > cutoff) return false
         if (nowNs - accel.last().timeNs > windowNs) return false
         var n = 0
@@ -371,7 +370,6 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
 
     private fun gyroQuiet(nowNs: Long, windowNs: Long, limit: Double): Boolean {
         val cutoff = nowNs - windowNs
-        while (gyro.size >= 2 && gyro.elementAt(1).timeNs <= cutoff) gyro.removeFirst()
         if (gyro.isEmpty() || gyro.first().timeNs > cutoff) return false
         if (nowNs - gyro.last().timeNs > windowNs) return false
         var n = 0

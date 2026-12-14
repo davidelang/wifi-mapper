@@ -2075,13 +2075,18 @@ class RecordingActivity : Activity() {
             return
         }
         frozenDrawing = null
+        val restartAr = !QaBridge.qa && arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)
+        if (restartAr) arWalker?.beginRestart()
         app.arGeneration.onSessionCreated()
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
         hub.onLine = onRecorded
         wireModule(hub)
         hub.start(currentSession())
         if (!QaBridge.qa) hub.deliverUsb(intent)
-        if (!QaBridge.qa && arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
+        if (restartAr) {
+            arWalker?.restartSession(targetGeneration = app.arGeneration.value)
+            ensureAr()
+        }
         refresh()
         armScanClock()
         syncNfcReaderMode()

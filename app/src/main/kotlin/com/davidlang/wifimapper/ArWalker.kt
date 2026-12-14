@@ -36,8 +36,7 @@ class ArWalker(
     @Volatile private var started = false
     @Volatile private var resumed = false
     @Volatile private var restartPending = false
-    private var sessionGen = 0
-    private var pendingTargetGen: Int? = null
+    @Volatile private var pendingTargetGen: Int? = null
     private val egl = OffscreenEgl()
     private val pumpRunnable = Runnable { pump() }
 
@@ -56,6 +55,8 @@ class ArWalker(
             handler = created
             started = true
             resumed = true
+            restartPending = false
+            pendingTargetGen = null
             AppClock.post(created) {
                 if (!egl.start()) {
                     publish(null)
@@ -72,6 +73,8 @@ class ArWalker(
         val thread: HandlerThread?
         val created: Handler?
         synchronized(life) {
+            restartPending = false
+            pendingTargetGen = null
             if (!started && handler == null) return
             started = false
             resumed = false
@@ -193,6 +196,7 @@ class ArWalker(
             restartSessionOnPump(targetGeneration = null)
             return
         }
+        val frameGen = generation.value
         val listener = qrListener
         if (listener != null) {
             val now = AppClock.monoMs()
@@ -234,10 +238,11 @@ class ArWalker(
         } else {
             null
         }
+        if (restartPending) return
         publish(
             ArFix(
                 tracking = camera.trackingState.name,
-                generation = sessionGen,
+                generation = frameGen,
                 pose = ArPose(
                     tx = pose.tx().toDouble(),
                     ty = pose.ty().toDouble(),
@@ -288,7 +293,6 @@ class ArWalker(
                 bumpGeneration -> generation.onSessionCreated()
                 else -> generation.resetTrackingState()
             }
-            sessionGen = generation.value
         } catch (_: Throwable) {
             session = null
             publish(null)
@@ -318,7 +322,12 @@ class ArWalker(
 
     private fun restartSessionOnPump(targetGeneration: Int?) {
         closeSessionOnly()
-        if (!started || !resumed) {
+        if (!started) {
+            pendingTargetGen = null
+            publish(null)
+            return
+        }
+        if (!resumed) {
             if (targetGeneration != null) {
                 generation.adopt(targetGeneration)
                 pendingTargetGen = targetGeneration
