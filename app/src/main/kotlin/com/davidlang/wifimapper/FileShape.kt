@@ -121,16 +121,10 @@ internal object FileShape {
             out["direction"] = explicitDir
         } else {
             val heading = doubleOf(src["compass_heading_rad"])
-            val decl = doubleOf(src["declination_deg"])
             if (heading != null) {
                 val dir = LinkedHashMap<String, Any?>()
-                if (decl != null) {
-                    dir["heading"] = wrap180(Math.toDegrees(heading) + decl)
-                    dir["source"] = 1
-                } else {
-                    dir["heading"] = wrap180(Math.toDegrees(heading))
-                    dir["source"] = 0x81
-                }
+                dir["heading"] = wrap180(Math.toDegrees(heading))
+                dir["source"] = 1
                 doubleOf(src["compass_uncertainty_rad"])?.let { dir["err"] = Math.toDegrees(it) }
                 out["direction"] = dir
             }
@@ -590,16 +584,16 @@ internal object FileShape {
     }
 
     private fun inflateHeading(row: MutableMap<String, Any?>) {
+        doubleOf(row["declination"])?.let { row["declination_deg"] = it }
+        if (row["declination"] is Number) row.remove("declination")
         doubleOf(row["heading"])?.let {
             row["heading"] = Math.toRadians(it)
-            row["heading_frame"] = "magnetic"
+            row["heading_frame"] = if (row["declination_deg"] != null) "true" else "magnetic"
         }
         doubleOf(row["err"])?.let { row["heading_accuracy_rad"] = Math.toRadians(it) }
         row.remove("err")
         row["field"]?.let { row["field_ut"] = it }
         row.remove("field")
-        doubleOf(row["declination"])?.let { row["declination_deg"] = it }
-        if (row["declination"] is Number) row.remove("declination")
     }
 
     private fun inflateMark(row: MutableMap<String, Any?>, t0: Long?) {

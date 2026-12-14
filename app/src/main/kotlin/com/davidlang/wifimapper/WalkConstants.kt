@@ -83,6 +83,7 @@ object WalkConstants {
     const val STILL_WINDOW_S = 1.0
     const val STILL_LEAVE_M = 0.6
     const val STILL_ACCEL_STD = 0.2
+    const val STILL_GYRO_RMS = 0.15
     const val UNCERTAINTY_GROWTH_M = 1.0
     const val NTRIP_INTERVAL_MS = 180_000L
     const val NTRIP_MIN_INTERVAL_MS = 60_000L

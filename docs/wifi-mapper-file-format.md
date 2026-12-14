@@ -79,11 +79,11 @@ GPS fix. Latitude and longitude are WGS84 degrees. That position is absolute. Al
 
 GPS east/north used while drawing a level. Meters east and north of the first fresh fix on that level. That fix's latitude and longitude are `gps_origin_lat` and `gps_origin_lon` on the level record. Later fixes on that level do not move the origin. This frame is not the venue plan. A combined file reprojects from latitude and longitude. It does not copy another walk's east/north as if the origins matched.
 
-Steps. Meters. `x` is east and `y` is north of true north when declination is known (`planned (Plan 3)`), falling back to magnetic north when declination is unavailable. The origin is the first step sample on that level in this run. Each step is 0.75 m along that step's heading. In `.wm` (`scan.steps` and `segment_start.steps`), `steps` stores `x`/`y` offsets and `flags` `u16` (bit 0 = magnetic/declination unknown) instead of `heading`; `.track` `steps` keeps per-step `heading` alongside `flags` `u16`. The north-alignment offset does not rotate these x and y after the fact. Steps are not in the ARCore frame and not in the venue plan.
+Steps. Meters. `x` is east and `y` is north of true north when declination is known, falling back to magnetic north when declination is unavailable. The origin is the first step sample on that level in this run. Each step is 0.75 m along that step's heading. In `.wm` (`scan.steps` and `segment_start.steps`), `steps` stores `x`/`y` offsets and `flags` `u16` (bit 0 = magnetic/declination unknown) instead of `heading`; `.track` `steps` keeps per-step `heading` alongside `flags` `u16`. The north-alignment offset does not rotate these x and y after the fact. Steps are not in the ARCore frame and not in the venue plan.
 
 ARCore pose. Meters in that segment's ARCore session. The origin is where that segment started tracking. Horizontal position is `tx` and `tz`. `ty` is up. The pose is not rewritten into north. ARCore does not generate north. Its phone-top yaw is inside the session, and that session's zero is wherever tracking started. North comes from the compass, corrected to true north, or from a GPS bearing.
 
-Direction at the segment start. Not a position. Radians (stored as `cdeg`). It turns the ARCore horizontal axes onto true north. Two sources can write it (`planned (Plan 3)`). The compass source is the true-north phone-top heading (declination applied once at sensor ingress, gated on `field_ut_min..field_ut_max`) minus the ARCore phone-top yaw. The GPS source (`source = 2`) is the bearing of the east/north displacement between two fixes far enough apart that the bearing is real; that bearing is already true north. The stored direction is whichever source has the smaller error. On `source` `u8`, bit 7 (`0x80`) marks magnetic/declination unknown. The step path is not rotated by this value.
+Direction at the segment start. Not a position. Radians (stored as `cdeg`). It turns the ARCore horizontal axes onto true north. Two sources can write it. The compass source is the true-north phone-top heading (declination applied once at sensor ingress, gated on `field_ut_min..field_ut_max`) minus the ARCore phone-top yaw. The GPS source (`source = 2`) is the bearing of the east/north displacement between two fixes far enough apart that the bearing is real; that bearing is already true north. The stored direction is whichever source has the smaller error. On `source` `u8`, bit 7 (`0x80`) marks magnetic/declination unknown. The step path is not rotated by this value.
 
 Corrected pose. Same axes as the ARCore pose: meters, `tx`/`tz` horizontal, `ty` up, origin at the segment start. It has its own error in meters. It is reserved and left unknown. It is not a real-world position and it is not the differential correction.
 
@@ -107,7 +107,7 @@ ARCore pose, on a scan. One cumulative error, in meters, since the segment start
 
 Corrected pose, on a scan. Its own error, in meters, in the same frame. Unknown until a later refinement fills it. At a solid fix the error is zero. It grows with the pose error as the fill moves away from that fix, and it stops where the next solid fix in that direction is more accurate. Not written by this build.
 
-Direction. Radians (stored as `cdeg`), true north. The compass error is the heading uncertainty after declination is applied (no extra declination-model sigma is added; `planned (Plan 3)`). The GPS-bearing error is `hypot(acc1, acc2) / separation` radians (`planned (Plan 3)`). It is not a position error and the pose's cumulative error is not added to it. The new direction replaces the stored one only when its error is smaller. `source` bit 7 (`0x80`) flags magnetic/declination unknown.
+Direction. Radians (stored as `cdeg`), true north. The compass error is the heading uncertainty after declination is applied (no extra declination-model sigma is added). The GPS-bearing error is `hypot(acc1, acc2) / separation` radians. It is not a position error and the pose's cumulative error is not added to it. The new direction replaces the stored one only when its error is smaller. `source` bit 7 (`0x80`) flags magnetic/declination unknown.
 
 Steps. Meters. `x` and `y` in `.wm` are offsets with `flags` `u16` (bit 0 = magnetic/declination unknown). The error is the distance walked on steps since the last good ARCore or GPS position, one horizontal number. There is no east/north split and no vertical error. Steps are not projected onto `segment_start` as a second copy of the step path. The walk-or-step position on `segment_start`, when filled, is that relative position projected back, and then it does carry the pose's cumulative error as the projection error.
 
@@ -246,13 +246,13 @@ This record does not carry GPS, steps, barometer, compass, declination, UWB, or 
 
 The step path on its own cycle. Today, while ARCore is absent, a steps sample is written every 500 ms as a `position` record. That becomes this record.
 
-`x` and `y` are `cm`, east and north of the level's step origin. Unlike `.wm` `steps`, `.track` `steps` keeps per-step `heading` (`cdeg`, true north when declination is known, falling back to magnetic when unavailable; `planned (Plan 3)`) plus `flags` `u16` (bit 0 = magnetic/declination unknown, remaining bits 0). `err` is `cmu`. `raw` is `i32`, the step counter, unknown -2147483648.
+`x` and `y` are `cm`, east and north of the level's step origin. Unlike `.wm` `steps`, `.track` `steps` keeps per-step `heading` (`cdeg`, true north when declination is known, falling back to magnetic when unavailable) plus `flags` `u16` (bit 0 = magnetic/declination unknown, remaining bits 0). `err` is `cmu`. `raw` is `i32`, the step counter, unknown -2147483648.
 
 ### `heading`
 
 One compass sample. Written when the heading has moved 5°, or at least once a second.
 
-`heading` is `cdeg`, true north (±180°) when declination is known (`planned (Plan 3)` ingress conversion), or magnetic when declination is unavailable. `err` is `cdeg` as a size. `field` is `ut`. `declination` is `cdeg`, the correction applied to reach true north, unknown when unavailable (so raw magnetic is recoverable as `true - declination`). The geomagnetic lat/lon inputs are not repeated on every sample.
+`heading` is `cdeg`, true north (±180°) when declination is known (ingress conversion), or magnetic when declination is unavailable. `err` is `cdeg` as a size. `field` is `ut`. `declination` is `cdeg`, the correction applied to reach true north, unknown when unavailable (so raw magnetic is recoverable as `true - declination`). The geomagnetic lat/lon inputs are not repeated on every sample.
 
 ### `baro`
 
@@ -296,7 +296,7 @@ Batched solver outputs in that second (lossless; at most 1 Hz, flushed on scan c
 
 ### `uwb`
 
-One phone-radio sighting. `address` is 8 octets, the hello hash. `distance` and `accuracy` are `cmu`. `azimuth` and `elevation` are `cdeg`, phone-relative, ±180°. Their errors are `cdeg` as sizes. `heading` is `cdeg`, true north when declination is known (`planned (Plan 3)`). The rotation vector `orient_q` is four `q`, rotated to true ENU when declination is known (`planned (Plan 3)`). `rssi` is `rssi`.
+One phone-radio sighting. `address` is 8 octets, the hello hash. `distance` and `accuracy` are `cmu`. `azimuth` and `elevation` are `cdeg`, phone-relative, ±180°. Their errors are `cdeg` as sizes. `heading` is `cdeg`, true north when declination is known. The rotation vector `orient_q` is four `q`, rotated to true ENU when declination is known. `rssi` is `rssi`.
 
 ### `uwb_range`
 

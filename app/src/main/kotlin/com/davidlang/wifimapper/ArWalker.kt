@@ -35,6 +35,9 @@ class ArWalker(
     @Volatile private var handler: Handler? = null
     @Volatile private var started = false
     @Volatile private var resumed = false
+    @Volatile private var restartPending = false
+    private var sessionGen = 0
+    private var pendingTargetGen: Int? = null
     private val egl = OffscreenEgl()
     private val pumpRunnable = Runnable { pump() }
 
@@ -92,7 +95,12 @@ class ArWalker(
             resumed = true
             handler?.let { pumpHandler ->
                 AppClock.post(pumpHandler) {
-                    if (session == null) openSession() else {
+                    if (session == null) {
+                        val target = pendingTargetGen
+                        pendingTargetGen = null
+                        if (textureId == 0) bindCameraTexture()
+                        openSession(bumpGeneration = target == null, targetGeneration = target)
+                    } else {
                         try {
                             session?.resume()
                         } catch (_: Throwable) {
@@ -122,6 +130,30 @@ class ArWalker(
 
     fun isActive(): Boolean = synchronized(life) { started && resumed && session != null }
 
+    /** Prevent in-flight frames from publishing while a level switch prepares a clean restart. */
+    fun beginRestart() {
+        restartPending = true
+    }
+
+    /** Close and reopen the ARCore Session on the pump thread so the new segment starts at (0, 0, 0). */
+    fun restartSession(targetGeneration: Int? = null) {
+        synchronized(life) {
+            if (!started) {
+                restartPending = false
+                return
+            }
+            restartPending = true
+            val pumpHandler = handler ?: run {
+                restartPending = false
+                return
+            }
+            AppClock.post(pumpHandler) {
+                restartPending = false
+                restartSessionOnPump(targetGeneration)
+            }
+        }
+    }
+
     @Volatile private var qrListener: ((ByteArray, Int, Int) -> Unit)? = null
     private var lastQrMs: Long = 0L
 
@@ -141,20 +173,26 @@ class ArWalker(
     }
 
     private fun drawFrame() {
+        if (restartPending) return
         val current = session ?: return
         val frame = try {
             current.update()
         } catch (_: Throwable) {
             return
         }
+        if (restartPending) return
         val camera = frame.camera
         val tracking = camera.trackingState == TrackingState.TRACKING
         val camPose = if (tracking) camera.pose else null
-        generation.onTracking(
+        val bumped = generation.onTracking(
             tracking,
             groundX = camPose?.tx()?.toDouble() ?: Double.NaN,
             groundZ = if (camPose != null) -camPose.tz().toDouble() else Double.NaN,
         )
+        if (bumped) {
+            restartSessionOnPump(targetGeneration = null)
+            return
+        }
         val listener = qrListener
         if (listener != null) {
             val now = AppClock.monoMs()
@@ -199,7 +237,7 @@ class ArWalker(
         publish(
             ArFix(
                 tracking = camera.trackingState.name,
-                generation = generation.value,
+                generation = sessionGen,
                 pose = ArPose(
                     tx = pose.tx().toDouble(),
                     ty = pose.ty().toDouble(),
@@ -229,7 +267,7 @@ class ArWalker(
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
     }
 
-    private fun openSession() {
+    private fun openSession(bumpGeneration: Boolean = true, targetGeneration: Int? = null) {
         if (session != null || textureId == 0) return
         try {
             val created = Session(context)
@@ -245,14 +283,19 @@ class ArWalker(
             } catch (_: Throwable) {
             }
             session = created
-            generation.onSessionCreated()
+            when {
+                targetGeneration != null -> generation.adopt(targetGeneration)
+                bumpGeneration -> generation.onSessionCreated()
+                else -> generation.resetTrackingState()
+            }
+            sessionGen = generation.value
         } catch (_: Throwable) {
             session = null
             publish(null)
         }
     }
 
-    private fun releaseSession() {
+    private fun closeSessionOnly() {
         session?.let {
             try {
                 it.pause()
@@ -264,7 +307,34 @@ class ArWalker(
             }
         }
         session = null
-        textureId = 0
+        if (textureId != 0) {
+            try {
+                GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
+            } catch (_: Throwable) {
+            }
+            textureId = 0
+        }
+    }
+
+    private fun restartSessionOnPump(targetGeneration: Int?) {
+        closeSessionOnly()
+        if (!started || !resumed) {
+            if (targetGeneration != null) {
+                generation.adopt(targetGeneration)
+                pendingTargetGen = targetGeneration
+            } else {
+                generation.resetTrackingState()
+                pendingTargetGen = generation.value
+            }
+            publish(null)
+            return
+        }
+        bindCameraTexture()
+        openSession(bumpGeneration = false, targetGeneration = targetGeneration)
+    }
+
+    private fun releaseSession() {
+        closeSessionOnly()
         generation.onTracking(false)
     }
 

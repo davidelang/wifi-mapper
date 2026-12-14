@@ -1485,22 +1485,16 @@ int main(int argc, char **argv) {
         expect(walk_anchor_pose_solve(one, 1, &ox, &oy) == 0, "one range is not a pose");
         expect(walk_anchor_pose_solve(anchors, 2, &ax, &ay) == 1, "anchor pose");
         expect(ax > 0.8 && ax < 1.2 && ay > -0.3 && ay < 0.3, "two ranges meet");
-        memset(pose, 0, sizeof(pose));
-        walk_pos_anchor_offer(anchors, 2);
-        for (spins = 0; spins < 200; spins++) {
-            if (walk_pos_read(pose, 6) == 1 && pose[4] == 3) break;
-            wm_sleep_us(1000);
-        }
-        expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "pose thread publishes the anchor pose");
         {
             double arpose[6] = {1, 5, 6, 0, 1, 2};
             walk_pos_publish(arpose, 6);
             walk_pos_anchor_offer(anchors, 2);
-            for (spins = 0; spins < 200; spins++) {
-                if (walk_pos_read(pose, 6) == 1 && pose[4] == 3) break;
+            for (spins = 0; spins < 50; spins++) {
                 wm_sleep_us(1000);
             }
-            expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "anchor pose is published over an AR pose");
+            memset(pose, 0, sizeof(pose));
+            expect(walk_pos_read(pose, 6) == 1 && pose[4] == 1 && pose[1] == 5 && pose[2] == 6,
+                   "anchor pose does not overwrite walk_pos");
         }
         expect(walk_pos_anchor_count() == 2, "two ranges stay in the offer");
         walk_pos_anchor_clear();

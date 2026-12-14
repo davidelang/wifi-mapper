@@ -1170,3 +1170,5 @@
 ## 2026-12-14 - Start triangulation-1-spec-docs-20261214-0100-plan
 
 ## 2026-12-14 - Start triangulation-2-format-venue-settings-20261214-0100-plan
+
+## 2026-12-14 - Start triangulation-3-sensors-declination-arcore-20261214-0100-plan

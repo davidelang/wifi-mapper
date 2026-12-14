@@ -20,6 +20,9 @@ static int pose_stop;
 static int pose_dirty;
 static AnchorRange pose_ranges[ANCHOR_CAP];
 static int pose_n;
+static int pose_valid;
+static double pose_x;
+static double pose_y;
 
 int walk_anchor_pose_solve(const double *packed, int n, double *x_out, double *y_out) {
     double x = 0;
@@ -102,7 +105,6 @@ int walk_anchor_pose_solve(const double *packed, int n, double *x_out, double *y
 
 static void publish_pose(const AnchorRange *rows, int n) {
     double packed[ANCHOR_CAP * 4];
-    double fields[16];
     double x = 0;
     double y = 0;
     int i;
@@ -115,35 +117,15 @@ static void publish_pose(const AnchorRange *rows, int n) {
         packed[i * 4 + 3] = rows[i].sigma;
     }
     ok = walk_anchor_pose_solve(packed, n, &x, &y);
-    if (!ok) return;
-    memset(fields, 0, sizeof(fields));
-    fields[0] = 1;
-    fields[1] = x;
-    fields[2] = y;
-    fields[4] = 3;
-    {
-        double prev[16];
-        if (walk_pos_read(prev, 16)) {
-            fields[6] = prev[6];
-            fields[7] = prev[7];
-            fields[8] = prev[8];
-            fields[9] = prev[9];
-            fields[10] = prev[10];
-            fields[11] = prev[11];
-            fields[12] = prev[12];
-            fields[13] = prev[13];
-        } else {
-            fields[6] = NAN;
-            fields[7] = NAN;
-            fields[8] = NAN;
-            fields[9] = NAN;
-            fields[10] = NAN;
-            fields[11] = NAN;
-            fields[12] = NAN;
-            fields[13] = NAN;
-        }
+    pthread_mutex_lock(&pose_mu);
+    if (ok) {
+        pose_valid = 1;
+        pose_x = x;
+        pose_y = y;
+    } else {
+        pose_valid = 0;
     }
-    walk_pos_publish(fields, 16);
+    pthread_mutex_unlock(&pose_mu);
 }
 
 static void *pose_loop(void *arg) {
@@ -191,6 +173,9 @@ void walk_pos_anchor_stop(void) {
     pose_stop = 0;
     pose_dirty = 0;
     pose_n = 0;
+    pose_valid = 0;
+    pose_x = 0;
+    pose_y = 0;
     pthread_mutex_unlock(&pose_mu);
 }
 
@@ -219,6 +204,9 @@ void walk_pos_anchor_offer(const double *packed, int n) {
 void walk_pos_anchor_clear(void) {
     pthread_mutex_lock(&pose_mu);
     pose_n = 0;
+    pose_valid = 0;
+    pose_x = 0;
+    pose_y = 0;
     if (pose_started) {
         pose_dirty = 1;
         pthread_cond_signal(&pose_cv);
