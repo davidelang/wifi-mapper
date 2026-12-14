@@ -1186,7 +1186,7 @@ class WalkRecorder(
 
     /** One GPS provider fix. The record holds that fix and not an ARCore pose. */
     @Synchronized
-    fun addGpsFix(clocks: Clocks, location: LocationSnapshot): Int {
+    fun addGpsFix(clocks: Clocks, location: LocationSnapshot, arPose: ArFix? = location.arcore): Int {
         check(session != null) { "no open run" }
         if (location.gps == null) return 0
         val only = location.copy(
@@ -1219,7 +1219,7 @@ class WalkRecorder(
         val north = eastNorth?.second
         if (east != null && north != null && (fix.source == "differential" || !walkGpsDifferential)) {
             writeMeasuredFix(SEG_GPS, east, north, fix, null, clocks.monoUs)
-            noteGpsBearing(east, north, fix.accuracyM, lastTrackingPose)
+            noteGpsBearing(east, north, fix.accuracyM, arPose)
             if (fix.source == "differential") walkGpsDifferential = true
         }
         return 1
@@ -1309,7 +1309,7 @@ class WalkRecorder(
         val north = eastNorth?.second
         if (east != null && north != null) {
             writeMeasuredFix(SEG_GPS, east, north, fix, null, clocks.monoUs)
-            noteGpsBearing(east, north, fix.accuracyM, pose.arcore ?: lastTrackingPose)
+            noteGpsBearing(east, north, fix.accuracyM, pose.arcore)
             walkGpsDifferential = true
         }
         if (lastRtcmHex != null && lastRtcmHex != gnssPayloadUsed) gnssPayload = lastRtcmHex

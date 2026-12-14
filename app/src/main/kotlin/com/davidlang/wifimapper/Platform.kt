@@ -1676,8 +1676,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val poseFields = DoubleArray(16)
 
     private fun writeGpsFix(fix: Fix) {
-        val around = withPose(LocationSnapshot(gps = fix, baroHpa = baro))
-        writeLine { recorder.addGpsFix(clocks(), gpsTrackSnapshot(fix, around)) }
         val elapsed = fix.elapsedRealtimeMs
         val timing = if (elapsed != null) {
             val age = AppClock.monoNs() - elapsed * 1_000_000L
@@ -1686,6 +1684,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             0.0
         }
         recordAnchorPose(fix.accuracyM ?: 0.0, timing, fix.speedMps)
+        val around = withPose(LocationSnapshot(gps = fix, baroHpa = baro))
+        val arPose = aged(arcoreOn, arFix, arElapsed, AppClock.monoNs()).first
+        writeLine { recorder.addGpsFix(clocks(), gpsTrackSnapshot(fix, around), arPose) }
     }
 
     /** The pose just set, with fresh steps when there are some, and without the GPS fix. */
