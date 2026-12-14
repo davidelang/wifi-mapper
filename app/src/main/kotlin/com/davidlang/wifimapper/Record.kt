@@ -683,6 +683,47 @@ data class ModuleReport(val address: String, val distanceM: Double) {
     }
 }
 
+data class CalculatedPosition(
+    val x: Double,
+    val y: Double,
+    val z: Double? = null,
+    val errEast: Double,
+    val errNorth: Double,
+    val errUp: Double? = null,
+    val errHorizontal: Double,
+) {
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+        o.put("x", x)
+        o.put("y", y)
+        o.putValue("z", z)
+        o.put("err_east", errEast)
+        o.put("err_north", errNorth)
+        o.putValue("err_up", errUp)
+        o.put("err_horizontal", errHorizontal)
+        return o
+    }
+
+    companion object {
+        fun parse(o: JSONObject): CalculatedPosition? {
+            val x = o.optDoubleOrNull("x") ?: return null
+            val y = o.optDoubleOrNull("y") ?: return null
+            val ee = o.optDoubleOrNull("err_east") ?: Double.NaN
+            val en = o.optDoubleOrNull("err_north") ?: Double.NaN
+            val eh = o.optDoubleOrNull("err_horizontal") ?: Double.NaN
+            return CalculatedPosition(
+                x = x,
+                y = y,
+                z = o.optDoubleOrNull("z"),
+                errEast = ee,
+                errNorth = en,
+                errUp = o.optDoubleOrNull("err_up"),
+                errHorizontal = eh,
+            )
+        }
+    }
+}
+
 data class RecordedLine(
     val seq: Int,
     val type: String,
@@ -779,6 +820,7 @@ data class RecordedLine(
     val moduleReports: List<ModuleReport>? = null,
     val ranging: Boolean? = null,
     val rest: List<SampleRest>? = null,
+    val calculated: CalculatedPosition? = null,
     val blockBytes: Int? = null,
     val segmentEntries: List<SegmentEntry>? = null,
 ) {
@@ -861,6 +903,9 @@ data class RecordedLine(
             if (ranging == true) o.put("ranging", true)
             if (!rest.isNullOrEmpty()) {
                 o.put("rest", JSONArray().apply { rest.forEach { put(it.toJson()) } })
+            }
+            if (type == "scan" && calculated != null) {
+                o.put("calculated", calculated.toJson())
             }
         }
         if (type == "level") {
@@ -1077,6 +1122,11 @@ data class RecordedLine(
                 rest = if (type == "scan" && o.has("rest")) {
                     val arr = o.getJSONArray("rest")
                     (0 until arr.length()).mapNotNull { SampleRest.parse(arr.getJSONObject(it)) }
+                } else {
+                    null
+                },
+                calculated = if (type == "scan" && o.has("calculated")) {
+                    CalculatedPosition.parse(o.getJSONObject("calculated"))
                 } else {
                     null
                 },

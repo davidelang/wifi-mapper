@@ -539,8 +539,21 @@ class WalkRecorder(
     private var gpsSlotFilled = false
     private var dirSlotSet = false
     private var dirSlotErr: Double? = null
+    private var dirSlotHeadingRad: Double? = null
+    private var dirSlotErrRad: Double? = null
+    private var dirSlotIsTrue = false
     private var stepsSlotSet = false
     private var stepsSlotTotal: Double? = null
+    private var segStepsOriginX: Double? = null
+    private var segStepsOriginY: Double? = null
+    private var segStepsLastX: Double? = null
+    private var segStepsLastY: Double? = null
+    private var segStepsDist = 0.0
+    private var segStepsIsTrue = false
+    private var segStepsLast: StepSample? = null
+    @Volatile private var liveStill = true
+    @Volatile private var triStatus = TriStatusSnapshot()
+    private val triBatcher = TriTrackBatcher()
     private var maxSegmentId = 0
     private data class SegGpsSample(
         val east: Double,
@@ -934,6 +947,26 @@ class WalkRecorder(
     /** Step drift for the location row. Not a new record. */
     fun liveDriftM(): Double = drift.meters
 
+    /** Update live stillness gate from Platform sensors / ARCore. */
+    fun noteStillness(still: Boolean) {
+        liveStill = still
+        val prev = triStatus
+        if (!still && !prev.calculating && prev.state != SourceState.OK) {
+            triStatus = prev.copy(state = SourceState.DEGRADED, errHorizontalM = Double.NaN)
+        }
+    }
+
+    /** Current state for the independent 4th walk-location status mark. */
+    fun triStatusSnapshot(): TriStatusSnapshot {
+        val busy = try {
+            com.davidlang.walkformat.Engine.triIsBusy() != 0
+        } catch (_: Throwable) {
+            false
+        }
+        val cur = triStatus
+        return if (busy) cur.copy(calculating = true) else cur
+    }
+
     /** In-memory placement accuracy for this AR generation, or NaN when that place has none. */
     fun placementAccuracyM(generation: Int): Double {
         val run = activeRunId ?: return Double.NaN
@@ -965,6 +998,21 @@ class WalkRecorder(
         if (session == null) return null
         val sample = steps.sample(level, raw, headingRad, flags)
         drift.onStep(level, sample)
+        if (segStepsOriginX == null) {
+            segStepsOriginX = sample.x
+            segStepsOriginY = sample.y
+            segStepsLastX = sample.x
+            segStepsLastY = sample.y
+            segStepsDist = 0.0
+        } else {
+            val px = segStepsLastX ?: sample.x
+            val py = segStepsLastY ?: sample.y
+            segStepsDist += Math.hypot(sample.x - px, sample.y - py)
+            segStepsLastX = sample.x
+            segStepsLastY = sample.y
+        }
+        segStepsIsTrue = (sample.flags and 1) == 0
+        segStepsLast = sample
         val err = drift.meters
         val projection = poseCumulativeM?.takeIf { it.isFinite() && it >= 0.0 }
         val total = err + (projection ?: 0.0)
@@ -1028,6 +1076,7 @@ class WalkRecorder(
         uwbAccept = true
         uwbExpected.clear()
         uwbSeen.clear()
+        beginNativeTriWindow(venue)
         return scanLines
     }
 
@@ -1037,13 +1086,34 @@ class WalkRecorder(
         val held = staged ?: return 0
         staged = null
         uwbAccept = false
-        check(session != null) { "no open run" }
+        val openSession = checkNotNull(session) { "no open run" }
         val moduleRest = applyModuleRanges(held.bssids, held.reports.orEmpty(), held.clocks.monoUs)
         if (moduleRest.isNotEmpty()) held.rest.addAll(moduleRest)
         val nanRows = held.location?.nan.orEmpty().map { sight ->
             SampleRest(kind = "nan", name = sight.address, distanceM = sight.distanceM, rssi = sight.rssi)
         }
         if (nanRows.isNotEmpty()) held.rest.addAll(nanRows)
+
+        /* Reserved RTT slots with no valid distance write status 2 and -1 (cmu unknown). */
+        if (held.rttWindowReserved) {
+            for (i in held.bssids.indices) {
+                val obs = held.bssids[i]
+                val reserved = obs.bssid.lowercase() in held.rttReserved
+                val cur = obs.rtt
+                if (reserved && (cur == null || rttStatusCode(cur) != 1)) {
+                    val failed = (cur ?: RttFix(status = "2")).copy(status = "2", distanceM = -1.0, distanceStddevM = null)
+                    held.bssids[i] = obs.copy(rtt = failed)
+                } else if (cur != null && rttStatusCode(cur) == 2 && (cur.distanceM == null || cur.distanceM >= 0.0)) {
+                    held.bssids[i] = obs.copy(rtt = cur.copy(status = "2", distanceM = -1.0, distanceStddevM = null))
+                }
+            }
+        }
+
+        val level = levelId
+        val venue = if (level != null) venueForLevel(level) else VenueMap.empty()
+        val north = resolveVenueNorth(venue)
+        val triOutcome = runCommitTriangulation(openSession, held, venue, level, north)
+
         val pose = held.location?.copy(
             network = null,
             fused = null,
@@ -1073,7 +1143,22 @@ class WalkRecorder(
             compassUncertaintyRad = held.compassUncertainty,
             ranging = held.ranging || held.bssids.any { it.rtt != null || it.rangeUwb != null },
             rest = held.rest,
+            calculated = triOutcome?.calculated,
             errorText = held.errorText,
+        )
+        if (triOutcome != null) {
+            triBatcher.addSolution(openSession, held.clocks, written, triOutcome, north)
+            for (res in triOutcome.resolutions) {
+                triBatcher.addMirrorResolutionNote(openSession, held.clocks, res, north)
+            }
+        }
+        triBatcher.flush(
+            session = openSession,
+            clocks = held.clocks,
+            nextSeq = { seq += 1; seq },
+            segmentId = currentSegmentId,
+            scanSeq = written,
+            force = true,
         )
         val windowHeading = held.compassHeading
         if (windowHeading != null && windowHeading.isFinite()) {
@@ -1408,6 +1493,9 @@ class WalkRecorder(
         }
         dirSlotSet = true
         dirSlotErr = err
+        dirSlotHeadingRad = Math.toRadians(wrapDeg180(headingDeg))
+        dirSlotErrRad = err?.let { Math.toRadians(it) }
+        dirSlotIsTrue = (source.toInt() and 0x80) == 0
         updateSegmentEntry(SEG_DIRECTION, segDirection(wrapDeg180(headingDeg), err, fieldUt, source))
     }
 
@@ -1577,13 +1665,25 @@ class WalkRecorder(
         staged?.ranging = true
     }
 
+    /** Record BSSIDs whose RTT slots were reserved for the open scan window. */
+    @Synchronized
+    fun noteRttReserved(bssids: Collection<String>) {
+        val held = staged ?: return
+        held.ranging = true
+        held.rttWindowReserved = true
+        for (b in bssids) held.rttReserved += b.lowercase()
+    }
+
     @Synchronized
     fun noteRtt(clocks: Clocks, bssid: String, fix: RttFix, location: LocationSnapshot?, scanSeq: Int? = null) {
         check(session != null) { "no open run" }
+        triBatcher.addRtt(session, clocks, bssid, fix)
         val held = staged
         if (held != null && (scanSeq == null || scanSeq == held.seq)) {
             mergeRttOnto(held.bssids, bssid, fix)
             held.ranging = true
+            held.rttWindowReserved = true
+            held.rttReserved += bssid.lowercase()
             rttNotes += RttNote(clocks, bssid, fix, location)
             return
         }
@@ -1717,6 +1817,7 @@ class WalkRecorder(
             held.ranging = true
         }
         val written = append("uwb", clocks, uwbResult = sighting)
+        feedNativeTriUwb(clocks, sighting)
         offerAnchorPose(null, listOf(sighting), null, clocks.monoUs * 1_000L)
         return written
     }
@@ -1800,6 +1901,7 @@ class WalkRecorder(
     fun addModuleRange(clocks: Clocks, range: ModuleRange): Int {
         check(session != null) { "no open run" }
         val written = append("uwb_range", clocks, moduleRange = range)
+        feedNativeTriModule(clocks, range)
         offerAnchorPose(null, null, listOf(range), clocks.monoUs * 1_000L)
         val address = range.address
         val distance = range.distanceM
@@ -2220,6 +2322,13 @@ class WalkRecorder(
             val open = session ?: return@synchronized null
             val run = openRunId
             if (!run.isNullOrEmpty()) heldWalk = run to drawn
+            val nowClocks = try {
+                Clocks(AppClock.utcMs(), AppClock.monoNs() / 1_000L)
+            } catch (_: Throwable) {
+                Clocks(0L, 0L)
+            }
+            triBatcher.flush(open, nowClocks, { seq += 1; seq }, currentSegmentId, -1, force = true)
+            triBatcher.clear()
             session = null
             openRunId = null
             segmentRunId = null
@@ -2353,6 +2462,7 @@ class WalkRecorder(
         compassUncertaintyRad: Double? = null,
         ranging: Boolean = false,
         rest: List<SampleRest>? = null,
+        calculated: CalculatedPosition? = null,
         adoptSegment: Boolean = true,
     ): Int {
         val session = checkNotNull(this.session)
@@ -2466,6 +2576,7 @@ class WalkRecorder(
             compassUncertaintyRad = if (type == "scan") compassUncertaintyRad else null,
             ranging = if (type == "scan" && ranging) true else null,
             rest = if (type == "scan") rest else null,
+            calculated = if (type == "scan") calculated else null,
         )
         if (type == "gps" || type == "position") {
             val loc = line.location
@@ -2950,6 +3061,8 @@ class WalkRecorder(
         var ranging: Boolean = false,
         val rest: MutableList<SampleRest> = ArrayList(),
         var errorText: String? = null,
+        var rttWindowReserved: Boolean = false,
+        val rttReserved: MutableSet<String> = HashSet(),
     )
 
     private class ModuleHit(val us: Long, val address: String, val distanceM: Double)
@@ -3008,8 +3121,24 @@ class WalkRecorder(
         declinationDeg = null
         dirSlotSet = false
         dirSlotErr = null
+        dirSlotHeadingRad = null
+        dirSlotErrRad = null
+        dirSlotIsTrue = false
         stepsSlotSet = false
         stepsSlotTotal = null
+        segStepsOriginX = null
+        segStepsOriginY = null
+        segStepsLastX = null
+        segStepsLastY = null
+        segStepsDist = 0.0
+        segStepsIsTrue = false
+        segStepsLast = null
+        triStatus = TriStatusSnapshot()
+        triBatcher.clear()
+        try {
+            com.davidlang.walkformat.Engine.triResetSegment()
+        } catch (_: Throwable) {
+        }
         segGpsSamples.clear()
         maxSegmentId = 0
         uwbRoundPeers = emptySet()
@@ -3065,8 +3194,22 @@ class WalkRecorder(
             gpsSlotFilled = false
             dirSlotSet = false
             dirSlotErr = null
+            dirSlotHeadingRad = null
+            dirSlotErrRad = null
+            dirSlotIsTrue = false
             stepsSlotSet = false
             stepsSlotTotal = null
+            segStepsOriginX = null
+            segStepsOriginY = null
+            segStepsLastX = null
+            segStepsLastY = null
+            segStepsDist = 0.0
+            segStepsIsTrue = false
+            segStepsLast = null
+            try {
+                com.davidlang.walkformat.Engine.triResetSegment()
+            } catch (_: Throwable) {
+            }
             segGpsSamples.clear()
             copyHeldGps(generation, pose, requirePose = false)
         } else if (gpsPosePending && generation != null) {
@@ -3172,6 +3315,196 @@ class WalkRecorder(
         anchorEbyte.clear()
         lastAnchorOffer = DoubleArray(0)
         com.davidlang.walkformat.Engine.offerAnchorPose(lastAnchorOffer)
+        try {
+            com.davidlang.walkformat.Engine.triResetSegment()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun beginNativeTriWindow(venue: VenueMap) {
+        val north = resolveVenueNorth(venue)
+        try {
+            com.davidlang.walkformat.Engine.triBeginWindow(
+                packTriSettings(placeSettings()),
+                packTriContext(north, declinationDeg != null),
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun feedNativeTriUwb(clocks: Clocks, sighting: UwbSighting) {
+        val openSession = session ?: return
+        val level = levelId
+        val venue = if (level != null) venueForLevel(level) else VenueMap.empty()
+        val north = resolveVenueNorth(venue)
+        val pt = knownPointForUwb(venue, sighting.address, level)
+        val hasQ = sighting.orientQx != null && sighting.orientQy != null &&
+            sighting.orientQz != null && sighting.orientQw != null
+        val attSource = when {
+            hasQ -> TRI_ATT_ORIENT_Q
+            sighting.heading != null -> TRI_ATT_HEADING
+            else -> TRI_ATT_NONE
+        }
+        val orientTrue = sighting.orientFrame == "true" || (sighting.orientFrame == null && declinationDeg != null)
+        val headingTrue = declinationDeg != null
+        val (ints, doubles) = packTriSampleArrays(
+            tS = clocks.monoUs / 1_000_000.0,
+            moving = !liveStill,
+            point = pt,
+            distanceM = sighting.distanceM,
+            stddevM = null,
+            azimuthDeg = sighting.azimuthDeg,
+            elevationDeg = sighting.elevationDeg,
+            qx = sighting.orientQx,
+            qy = sighting.orientQy,
+            qz = sighting.orientQz,
+            qw = sighting.orientQw,
+            orientIsTrue = orientTrue,
+            headingRad = sighting.heading,
+            headingIsTrue = headingTrue,
+            headingErrRad = null,
+            fieldUt = fieldUt,
+            attSource = attSource,
+        )
+        triBatcher.addUwb(openSession, clocks, sighting, fieldUt)
+        try {
+            com.davidlang.walkformat.Engine.triSetContext(
+                packTriSettings(placeSettings()),
+                packTriContext(north, declinationDeg != null),
+            )
+            com.davidlang.walkformat.Engine.triAddSample(sighting.address, TRI_KIND_UWB_PHONE, ints, doubles)
+        } catch (_: Throwable) {
+        }
+        maybeFlushBetweenScans(openSession, clocks, north)
+    }
+
+    private fun feedNativeTriModule(clocks: Clocks, range: ModuleRange) {
+        val openSession = session ?: return
+        val level = levelId
+        val venue = if (level != null) venueForLevel(level) else VenueMap.empty()
+        val north = resolveVenueNorth(venue)
+        val addr = range.address.orEmpty()
+        val pt = if (addr.isNotEmpty()) knownPointForUwb(venue, addr, level) else null
+        val (ints, doubles) = packTriSampleArrays(
+            tS = clocks.monoUs / 1_000_000.0,
+            moving = !liveStill,
+            point = pt,
+            distanceM = range.distanceM,
+            stddevM = null,
+            ebyteQual = ebyteQualCode(range.qual),
+            ebyteStale = range.stale == true,
+            ebyteBuffered = range.buffered == true,
+        )
+        triBatcher.addModule(openSession, clocks, range)
+        try {
+            com.davidlang.walkformat.Engine.triSetContext(
+                packTriSettings(placeSettings()),
+                packTriContext(north, declinationDeg != null),
+            )
+            com.davidlang.walkformat.Engine.triAddSample(addr, TRI_KIND_UWB_MODULE, ints, doubles)
+        } catch (_: Throwable) {
+        }
+        maybeFlushBetweenScans(openSession, clocks, north)
+    }
+
+    private fun maybeFlushBetweenScans(openSession: WalkSession, clocks: Clocks, north: VenueNorthResolution) {
+        val running = try {
+            unpackTriOutcome(com.davidlang.walkformat.Engine.triGetRunning())
+        } catch (_: Throwable) {
+            null
+        }
+        if (running != null && !running.busy) {
+            val st = statusFromTriCode(running.statusCode, !liveStill)
+            val errH = running.calculated?.errHorizontal ?: Double.NaN
+            triStatus = TriStatusSnapshot(st, errH, false)
+        }
+        if (staged == null && triBatcher.duePeriodic(clocks.monoUs)) {
+            if (running != null) {
+                triBatcher.addSolution(openSession, clocks, -1, running, north)
+            }
+            triBatcher.flush(
+                session = openSession,
+                clocks = clocks,
+                nextSeq = { seq += 1; seq },
+                segmentId = currentSegmentId,
+                scanSeq = -1,
+                force = false,
+            )
+        }
+    }
+
+    private fun runCommitTriangulation(
+        openSession: WalkSession,
+        held: StagedScan,
+        venue: VenueMap,
+        level: String?,
+        north: VenueNorthResolution,
+    ): NativeTriOutcome? {
+        val rttRows = held.bssids.filter { it.rtt != null }
+        val rttIds = Array(rttRows.size) { "" }
+        val rttInts = IntArray(rttRows.size * 14)
+        val rttDoubles = DoubleArray(rttRows.size * 19)
+        for (i in rttRows.indices) {
+            val obs = rttRows[i]
+            val fix = obs.rtt!!
+            val pt = knownPointForBssid(venue, obs.bssid, level)
+            val (iv, dv) = packTriSampleArrays(
+                tS = held.clocks.monoUs / 1_000_000.0,
+                moving = !liveStill,
+                point = pt,
+                distanceM = fix.distanceM,
+                stddevM = fix.distanceStddevM,
+                rttStatus = rttStatusCode(fix),
+                rttAttempts = fix.attempts ?: 1,
+                rttSuccesses = fix.successes ?: if (rttStatusCode(fix) == 1) 1 else 0,
+            )
+            rttIds[i] = obs.bssid.lowercase()
+            System.arraycopy(iv, 0, rttInts, i * 14, 14)
+            System.arraycopy(dv, 0, rttDoubles, i * 19, 19)
+        }
+        val ar = held.location?.arcore?.takeIf { it.tracking == "TRACKING" && it.generation == currentSegmentId }
+            ?: lastTrackingPose?.takeIf { it.tracking == "TRACKING" && it.generation == currentSegmentId }
+        val st = held.location?.steps ?: segStepsLast
+        val motion = packTriMotion(
+            ar = ar,
+            arCumErr = poseCumulativeM,
+            segDirRad = dirSlotHeadingRad,
+            segDirErrRad = dirSlotErrRad,
+            segDirIsTrue = dirSlotIsTrue,
+            steps = st,
+            stepsOriginX = segStepsOriginX,
+            stepsOriginY = segStepsOriginY,
+            stepsDistSinceOpen = segStepsDist,
+            stepsErr = drift.meters,
+            stepsIsTrue = if (st != null) (st.flags and 1) == 0 else segStepsIsTrue,
+        )
+        val raw = try {
+            com.davidlang.walkformat.Engine.triSetContext(
+                packTriSettings(placeSettings()),
+                packTriContext(north, declinationDeg != null),
+            )
+            com.davidlang.walkformat.Engine.triCommit(
+                walkHandle = openSession.officialHandle(),
+                segmentId = segmentToUpdate() ?: -1,
+                scanSeq = held.recordSeq,
+                tS = held.clocks.monoUs / 1_000_000.0,
+                hadReservedRtt = if (held.rttWindowReserved) 1 else 0,
+                extraRttIds = if (rttRows.isNotEmpty()) rttIds else null,
+                extraRttInts = if (rttRows.isNotEmpty()) rttInts else null,
+                extraRttDoubles = if (rttRows.isNotEmpty()) rttDoubles else null,
+                motion = motion,
+                fillAccuracyM = FILLED_GPS_ACCURACY_M,
+            )
+        } catch (_: Throwable) {
+            null
+        }
+        val outcome = unpackTriOutcome(raw)
+        if (outcome != null) {
+            val nextState = statusFromTriCode(outcome.statusCode, !liveStill)
+            val errH = outcome.calculated?.errHorizontal ?: Double.NaN
+            triStatus = TriStatusSnapshot(nextState, errH, false)
+        }
+        return outcome
     }
 
     /**

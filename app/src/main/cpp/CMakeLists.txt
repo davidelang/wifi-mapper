@@ -12,6 +12,7 @@ add_library(walkengine SHARED
     ${WALK_SRC}/wm_clock.c
     ${WALK_SRC}/walk_file.c
     ${WALK_SRC}/walk_pos.c
+    ${WALK_SRC}/walk_tri.c
     ${WALK_SRC}/walk_anchor_pose.c
     ${WALK_SRC}/walk_stop.c
     ${WALK_SRC}/walk_diff.c

@@ -253,3 +253,32 @@ internal fun arSourceReason(
     if (arAccuracyM != null && (!arAccuracyM.isFinite() || arAccuracyM > arLimitM)) return S("Over limit")
     return S("OK")
 }
+
+internal fun calcSourceState(
+    running: Boolean,
+    next: SourceState,
+    previous: SourceState,
+    calculating: Boolean,
+): SourceState {
+    if (!running) return SourceState.OFF
+    if (calculating) return previous
+    return next
+}
+
+internal fun calcSourceReason(
+    running: Boolean,
+    state: SourceState,
+    errHorizontalM: Double?,
+): String {
+    if (!running) return S("Calculated position off")
+    return when (state) {
+        SourceState.OK -> if (errHorizontalM != null && errHorizontalM.isFinite()) {
+            S("Calculated position OK (%1$.1f m)", errHorizontalM)
+        } else {
+            S("Calculated position OK")
+        }
+        SourceState.DEGRADED -> S("Calculated position paused while moving")
+        SourceState.BAD -> S("Calculated position failed or ranges dropped")
+        SourceState.OFF -> S("Calculated position waiting for enough ranges")
+    }
+}

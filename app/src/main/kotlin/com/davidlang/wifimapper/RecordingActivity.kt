@@ -100,6 +100,11 @@ class RecordingActivity : Activity() {
     private lateinit var arText: TextView
     private lateinit var stepIcon: ImageView
     private lateinit var stepText: TextView
+    private lateinit var calcIcon: ImageView
+    private lateinit var calcText: TextView
+    private lateinit var groupCalc: View
+    private var lastCalcState: SourceState = SourceState.OFF
+    private var lastCalcMeters: Double = Double.NaN
     private val io = AppClock.singleThread()
     private lateinit var mapView: LevelMapView
     private lateinit var mapLevel: TextView
@@ -1816,6 +1821,9 @@ class RecordingActivity : Activity() {
         arText = findViewById(R.id.source_ar)
         stepIcon = findViewById(R.id.source_steps_icon)
         stepText = findViewById(R.id.source_steps)
+        calcIcon = findViewById(R.id.source_calc_icon)
+        calcText = findViewById(R.id.source_calc)
+        groupCalc = findViewById(R.id.source_group_calc)
         groupGps = findViewById(R.id.source_group_gps)
         markGps = findViewById(R.id.source_gps_mark)
         wGps = findViewById(R.id.source_gps_w)
@@ -1885,6 +1893,15 @@ class RecordingActivity : Activity() {
                 stepDriftM = if (steps != null && drift.isFinite()) drift else null,
                 stepLimitM = app.recorder.stepDriftLimitM,
             )
+            AlertDialog.Builder(this)
+                .setMessage(reason)
+                .setPositiveButton(S("OK"), null)
+                .show()
+        }
+
+        groupCalc.setOnClickListener {
+            val recording = app.recorder.openRunId != null
+            val reason = calcSourceReason(recording, lastCalcState, lastCalcMeters)
             AlertDialog.Builder(this)
                 .setMessage(reason)
                 .setPositiveButton(S("OK"), null)
@@ -2212,6 +2229,7 @@ class RecordingActivity : Activity() {
 
     private fun paintSourceRow(pose: DoubleArray, hasPose: Boolean) {
         val recording = app.recorder.openRunId != null
+        paintCalcSource(recording)
         if (!hasPose || !recording) {
             if (::markGps.isInitialized) markGps.visibility = View.INVISIBLE
             if (::markAr.isInitialized) markAr.visibility = View.INVISIBLE
@@ -2286,6 +2304,23 @@ class RecordingActivity : Activity() {
             lastArYawRad = null
             arFitUnstable = false
         }
+    }
+
+    private fun paintCalcSource(recording: Boolean) {
+        if (!::calcIcon.isInitialized || !::calcText.isInitialized) return
+        if (!recording) {
+            lastCalcState = SourceState.OFF
+            lastCalcMeters = Double.NaN
+            paintSource(calcIcon, calcText, Double.NaN, SourceState.OFF)
+            return
+        }
+        val snap = app.recorder.triStatusSnapshot()
+        val next = calcSourceState(recording, snap.state, lastCalcState, snap.calculating)
+        if (!snap.calculating) {
+            lastCalcState = next
+            lastCalcMeters = if (next == SourceState.OK) snap.errHorizontalM else Double.NaN
+        }
+        paintSource(calcIcon, calcText, lastCalcMeters, lastCalcState)
     }
 
     private fun paintSource(icon: ImageView, text: TextView, meters: Double, state: SourceState) {
