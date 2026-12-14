@@ -435,10 +435,8 @@ internal class TriTrackBatcher {
         item["mirror_resolved_seq"] = rSeq
         (res["note"] as? String)?.let { item["mirror_note"] = it }
         putNorthFields(item, north)
-        item["gps_outcome"] = outcome.gpsOutcome
-        outcome.gpsMahalanobis?.takeIf { it.isFinite() }?.let { item["gps_mahalanobis"] = it }
-        outcome.gpsOutlierSigma?.takeIf { it.isFinite() }?.let { item["gps_outlier_sigma"] = it }
-        item["gps_fused"] = outcome.gpsFused
+        item["gps_outcome"] = 0
+        item["gps_fused"] = false
         solBatch += item
     }
 
