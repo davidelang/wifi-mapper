@@ -957,7 +957,7 @@ class WalkRecorder(
     }
 
     /** Current state for the independent 4th walk-location status mark. */
-    fun triStatusSnapshot(): TriStatusSnapshot {
+    internal fun triStatusSnapshot(): TriStatusSnapshot {
         val busy = try {
             com.davidlang.walkformat.Engine.triIsBusy() != 0
         } catch (_: Throwable) {
@@ -2323,7 +2323,7 @@ class WalkRecorder(
             val run = openRunId
             if (!run.isNullOrEmpty()) heldWalk = run to drawn
             val nowClocks = try {
-                Clocks(AppClock.utcMs(), AppClock.monoNs() / 1_000L)
+                Clocks(AppClock.wallMs(), AppClock.monoNs() / 1_000L)
             } catch (_: Throwable) {
                 Clocks(0L, 0L)
             }
