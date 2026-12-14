@@ -775,7 +775,6 @@ class WalkRecorder(
         northAlignmentByGeneration.clear()
         clearAnchorSources()
         resetSegment()
-        maxSegmentId = existing.mapNotNull { it.segmentId }.maxOrNull() ?: 0
         stopRun.clear()
         sinceMove.clear()
         uwbAccept = false
