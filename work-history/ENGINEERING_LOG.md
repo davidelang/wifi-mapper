@@ -1176,3 +1176,5 @@
 ## 2026-12-14 - Start triangulation-3b-gps-bearing-live-pose-20261214-0817-plan
 
 ## 2026-12-14 - Start triangulation-4-joint-solver-20261214-0100-plan
+
+## 2026-12-14 - Start triangulation-5-gps-fusion-20261214-0100-plan

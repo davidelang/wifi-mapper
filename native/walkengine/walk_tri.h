@@ -30,6 +30,10 @@ enum {
     TRI_STATUS_INSUFFICIENT = 3,
     TRI_STATUS_MIRROR = 4,
 
+    TRI_GPS_NONE = 0,
+    TRI_GPS_FUSED = 1,
+    TRI_GPS_REJECTED = 2,
+
     TRI_MAX_SAMPLES = 512,
     TRI_MAX_DEVICES = 64,
     TRI_MAX_DROPS = 128,
@@ -203,7 +207,24 @@ typedef struct TriSolution {
 
     TriDrop drops[TRI_MAX_DROPS];
     int n_drops;
+
+    int gps_outcome; /* TRI_GPS_NONE, TRI_GPS_FUSED, TRI_GPS_REJECTED */
+    int gps_fused;
+    double gps_mahalanobis;
+    double gps_outlier_sigma;
 } TriSolution;
+
+typedef struct TriGpsTie {
+    int valid;
+    double x;
+    double y;
+    double fix_sigma_m;
+    double tie_center_x;
+    double tie_center_y;
+    double tie_row_sigma_m;
+    double tie_residual_m;
+    double north_sigma_deg;
+} TriGpsTie;
 
 typedef struct TriMotionSnap {
     int has_ar;
@@ -294,6 +315,13 @@ int walk_tri_solve(
     const TriContext *ctx,
     TriSolution *out);
 
+/* Compute venue-frame 2x2 GPS tie covariance cov_gps[3] = {xx, xy, yy}. Returns 1 on success. */
+int walk_tri_gps_tie_cov(const TriGpsTie *gps, double cov_gps[3]);
+
+/* Post-solve inverse-variance GPS tie fusion with Mahalanobis-distance consistency check against outlier_sigma.
+ * Only runs when sol->solved == 1 and gps->valid == 1. Returns 1 if fused, 0 if omitted or not applicable. */
+int walk_tri_fuse_gps(TriSolution *sol, const TriGpsTie *gps, double outlier_sigma);
+
 /* Open mirror list management (per active segment). */
 void walk_tri_mirrors_reset(TriMirrorState *state);
 
@@ -359,6 +387,7 @@ int walk_tri_worker_commit(
     int32_t segment_id,
     double t_s,
     const TriMotionSnap *motion,
+    const TriGpsTie *gps,
     TriSolution *final_out,
     TriMirrorResolution *resolutions_out,
     int max_resolutions,
@@ -372,6 +401,7 @@ int walk_tri_worker_commit_walk(
     int32_t segment_id,
     double t_s,
     const TriMotionSnap *motion,
+    const TriGpsTie *gps,
     double fill_accuracy_m,
     TriSolution *final_out,
     TriMirrorResolution *resolutions_out,

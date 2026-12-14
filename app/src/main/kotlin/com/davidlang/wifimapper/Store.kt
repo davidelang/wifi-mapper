@@ -3502,6 +3502,7 @@ class WalkRecorder(
             stepsErr = drift.meters,
             stepsIsTrue = if (st != null) (st.flags and 1) == 0 else segStepsIsTrue,
         )
+        val gpsTie = packTriGpsTie(held.location?.gps, north)
         val raw = try {
             com.davidlang.walkformat.Engine.triSetContext(
                 packTriSettings(placeSettings()),
@@ -3517,6 +3518,7 @@ class WalkRecorder(
                 extraRttInts = if (rttInputs.isNotEmpty()) rttInts else null,
                 extraRttDoubles = if (rttInputs.isNotEmpty()) rttDoubles else null,
                 motion = motion,
+                gpsTie = gpsTie,
                 fillAccuracyM = FILLED_GPS_ACCURACY_M,
             )
         } catch (_: Throwable) {

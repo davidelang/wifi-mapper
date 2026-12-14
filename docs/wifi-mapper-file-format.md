@@ -89,7 +89,7 @@ Corrected pose. Same axes as the ARCore pose: meters, `tx`/`tz` horizontal, `ty`
 
 Bridge. The slot stays on `segment_start` and is written unknown. A restart happens because tracking was lost, or because a new session replaced the old one. The new session's origin is a new zero at the moment tracking resumes. The last tracking pose is where the phone was when tracking died, in a frame the new session does not share, and the phone can move during the gap. Copying that pose would treat the new origin as the old pose. The same session can also keep publishing poses in the old frame after a long loss, and adding the old pose on top of those would count it twice. Nothing ARCore reports is the new origin expressed in the old frame. The path that continues across the gap is the step path, which keeps the level origin, and a GPS fix when one arrives.
 
-Calculated position (`planned (Plan 5)` GPS tie fusion). Replaces the former separate RTT, phone-UWB, module-UWB, and composite positions with one joint triangulation slot. The walker's position is meters in the venue plan, the same `x`, `y`, and `z` axes as the venue file. On `scan` (`scan.calculated`) it is the value at the sample and has no projection error. On `segment_start` (`segment_start.calculated`) it is projected back to the segment start and carries `projection_err`. A range to a device the venue does not place does not become a calculated position; that range stays with the sample. A scan with GPS only and no range solution leaves `scan.calculated` unknown.
+Calculated position. Replaces the former separate RTT, phone-UWB, module-UWB, and composite positions with one joint triangulation slot. The walker's position is meters in the venue plan, the same `x`, `y`, and `z` axes as the venue file. On `scan` (`scan.calculated`) it is the value at the sample and has no projection error. On `segment_start` (`segment_start.calculated`) it is projected back to the segment start and carries `projection_err`. A range to a device the venue does not place does not become a calculated position; that range stays with the sample. A scan with GPS only and no range solution leaves `scan.calculated` unknown.
 
 Anchor, the "I am here" mark. The mark stores the phone's measured location in the frames that were live: ARCore relative to the segment, steps relative to the step origin, GPS as latitude and longitude and as east/north from the level origin. The BSSID, NFC, or QR id points at a venue entry. That entry's `x`, `y`, and `z` stay in the venue file, in venue meters. The mark does not copy them in as the phone's pose. The anchor position on `segment_start`, when it is filled, is the walker's position implied by standing at that venue point, in venue meters, projected back to the segment start.
 
@@ -276,7 +276,7 @@ The fix solved from this epoch matches the walk scan GPS entry. `lat` and `lon` 
 
 A stop average is deferred and is not specified. The samples that would have been averaged stay on their own records.
 
-When `.track` recording is on, triangulation emits two lossless batched record types at most once per second (≤ 1 Hz): `tri_input` and `tri_solution` (`planned (Plan 5)` GPS tie fusion fields). Scan commit flushes that second's batch so `.wm` has a matching `.track` record; between-scan solutions go to `.track` only.
+When `.track` recording is on, triangulation emits two lossless batched record types at most once per second (≤ 1 Hz): `tri_input` and `tri_solution`. Scan commit flushes that second's batch so `.wm` has a matching `.track` record; between-scan solutions go to `.track` only.
 
 #### `tri_input`
 
@@ -287,12 +287,12 @@ Batched raw range inputs observed by the triangulation solver in that second (lo
 
 #### `tri_solution`
 
-Batched solver outputs in that second (lossless; at most 1 Hz, flushed on scan commit; between-scan solutions written to `.track` only; `planned (Plan 5)` GPS fusion writer):
+Batched solver outputs in that second (lossless; at most 1 Hz, flushed on scan commit; between-scan solutions written to `.track` only):
 - Solved venue position (`x`, `y`, `z` in venue meters) and full covariance in `m^2` (2D or 3D symmetric matrix elements).
 - Per-device / per-sample drop counts and drop reasons (moving/unsettled, drift trim/reject, outlier, off-axis angle, bad magnetometer field, insufficient samples, invalid RTT status, unplaced anchor, etc.).
 - Both 2-range mirror candidates when a mirror pair exists, and a resolution note identifying the winning branch and backfilled scan `seq` when a later observation resolves a prior mirror.
 - Both venue-north angle candidates (explicit `true_north_deg` and GPS-derived similarity rotation), both sigmas, and the winner.
-- GPS tie fusion outcome (`planned (Plan 5)`): agreement or disagreement (Mahalanobis distance vs `outlier_sigma`, whether GPS was fused or omitted).
+- GPS tie fusion outcome: agreement or disagreement (Mahalanobis distance vs `outlier_sigma`, whether GPS was fused or omitted).
 
 ### `uwb`
 

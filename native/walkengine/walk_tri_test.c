@@ -576,7 +576,7 @@ static void test_fill_and_in_place_mirror_backfill(const char *dir) {
     ptr1 = walk_scan_fixed_ptr(w, 1, &off1);
     expect(ptr1 != NULL && off1 > 0, "saved fixed pointer exists for scan 1");
 
-    walk_tri_worker_commit_walk(w, NULL, 0, 0, 1, 1, 1.0, &m1, 1000.0, &sol, res, bf, 4, &n_res, &seg_upd);
+    walk_tri_worker_commit_walk(w, NULL, 0, 0, 1, 1, 1.0, &m1, NULL, 1000.0, &sol, res, bf, 4, &n_res, &seg_upd);
     expect(sol.solved == 0 && sol.mirror_present == 1, "scan 1 stays pending 2-range mirror");
 
     /* Scan 2: walker moved +2m North (ar_tz = -2 -> -tz = +2 -> (5, 6)), 3 UWB anchors + 1 INVALID reserved RTT (status 2, distance -1). */
@@ -600,7 +600,7 @@ static void test_fill_and_in_place_mirror_backfill(const char *dir) {
         TriSample bad_rtt = make_rtt("badap", 0.0, 0.0, -1.0, 0.0);
         bad_rtt.rtt_status = 2;
         bad_rtt.rtt_successes = 0;
-        walk_tri_worker_commit_walk(w, &bad_rtt, 1, 1, 2, 1, 2.0, &m2, 1000.0, &sol, res, bf, 4, &n_res, &seg_upd);
+        walk_tri_worker_commit_walk(w, &bad_rtt, 1, 1, 2, 1, 2.0, &m2, NULL, 1000.0, &sol, res, bf, 4, &n_res, &seg_upd);
     }
     expect(sol.solved == 1 && fabs(sol.x - 5.0) < 0.05 && fabs(sol.y - 6.0) < 0.05,
            "invalid reserved RTT (-1, status 2) keeps running UWB solution at (5,6)");
@@ -609,14 +609,14 @@ static void test_fill_and_in_place_mirror_backfill(const char *dir) {
 
     /* Post-commit buffer must be cleared: a follow-up commit with no new samples must NOT reuse scan 2's fix,
      * and adding only a moving=1 sample after commit must report moving/unsolved rather than stale OK. */
-    walk_tri_worker_commit_walk(w, NULL, 0, 0, 3, 1, 3.0, &m2, 1000.0, &sol, res, bf, 4, &n_res, &seg_upd);
+    walk_tri_worker_commit_walk(w, NULL, 0, 0, 3, 1, 3.0, &m2, NULL, 1000.0, &sol, res, bf, 4, &n_res, &seg_upd);
     expect(sol.solved == 0 && sol.status_code == TRI_STATUS_INSUFFICIENT,
            "post-commit empty window does not reuse prior scan samples");
     {
         TriSample mv = make_uwb_phone("u1", 3.1, 0.0, 0.0, 5.0, 0, 0, 0, 0, 0, 0, 0, 1, 45.0);
         mv.moving = 1;
         walk_tri_worker_add_sample(&mv);
-        walk_tri_worker_commit_walk(w, NULL, 0, 0, 4, 1, 3.2, &m2, 1000.0, &sol, res, bf, 4, &n_res, &seg_upd);
+        walk_tri_worker_commit_walk(w, NULL, 0, 0, 4, 1, 3.2, &m2, NULL, 1000.0, &sol, res, bf, 4, &n_res, &seg_upd);
         expect(sol.solved == 0 && sol.status_code == TRI_STATUS_MOVING,
                "moving sample after stationary commit is not mixed with old scan samples");
     }
@@ -685,6 +685,212 @@ static void test_fill_and_in_place_mirror_backfill(const char *dir) {
     remove(path);
 }
 
+static void test_gps_tie_fusion(void) {
+    TriSettings s = explicit_settings();
+    TriContext ctx;
+    TriGpsTie gps;
+    double cov0[3], cov20[3], cov50[3];
+    double sn_rad = 5.0 * (3.14159265358979323846 / 180.0);
+    double var_iso = 2.0 * 2.0 + 1.0 * 1.0 + 0.5 * 0.5; /* 5.25 */
+
+    /* 1. Verify r_tie * sigma_north tangential covariance growth with distance from tie center. */
+    memset(&gps, 0, sizeof(gps));
+    gps.valid = 1;
+    gps.fix_sigma_m = 2.0;
+    gps.tie_center_x = 0.0;
+    gps.tie_center_y = 0.0;
+    gps.tie_row_sigma_m = 1.0;
+    gps.tie_residual_m = 0.5;
+    gps.north_sigma_deg = 5.0;
+
+    gps.x = 0.0; gps.y = 0.0;
+    expect(walk_tri_gps_tie_cov(&gps, cov0) == 1, "gps tie cov at r_tie=0 succeeds");
+    expect(fabs(cov0[0] - var_iso) < 1e-9 && fabs(cov0[1]) < 1e-9 && fabs(cov0[2] - var_iso) < 1e-9,
+           "at tie center cov_gps is purely isotropic var_iso");
+
+    gps.x = 20.0; gps.y = 0.0;
+    expect(walk_tri_gps_tie_cov(&gps, cov20) == 1, "gps tie cov at r_tie=20 succeeds");
+    expect(fabs(cov20[0] - var_iso) < 1e-9, "radial cov_xx stays var_iso along +x");
+    expect(fabs(cov20[2] - (var_iso + (20.0 * sn_rad) * (20.0 * sn_rad))) < 1e-6,
+           "tangential cov_yy at r_tie=20 includes (r_tie * sigma_north)^2");
+
+    gps.x = 50.0; gps.y = 0.0;
+    expect(walk_tri_gps_tie_cov(&gps, cov50) == 1, "gps tie cov at r_tie=50 succeeds");
+    expect(cov50[2] > cov20[2] && cov20[2] > cov0[2],
+           "tangential covariance grows strictly with r_tie from tie center");
+    expect(fabs(cov50[2] - (var_iso + (50.0 * sn_rad) * (50.0 * sn_rad))) < 1e-6,
+           "tangential cov_yy at r_tie=50 matches exact formula");
+
+    /* 2. Verify consistent inverse-variance fusion shrinks covariance and updates position/errors. */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.has_venue_north = 1;
+    ctx.venue_north_deg = 0.0;
+    ctx.venue_north_sigma_deg = 5.0;
+    ctx.has_declination = 1;
+    {
+        TriSample samples[3];
+        TriSolution sol;
+        double rf_x, rf_y, rf_cxx, rf_cyy, rf_ee, rf_en, rf_eh;
+        int fused;
+
+        samples[0] = make_rtt("a1", 0.0, 0.0, hypot(5.0, 4.0), 1.5);
+        samples[1] = make_rtt("a2", 10.0, 0.0, hypot(5.0, 4.0), 1.5);
+        samples[2] = make_rtt("a3", 0.0, 8.0, hypot(5.0, 4.0), 1.5);
+        expect(walk_tri_solve(samples, 3, &s, &ctx, &sol) == 1 && sol.solved == 1, "3-anchor RF solve for GPS fusion");
+        rf_x = sol.x;
+        rf_y = sol.y;
+        rf_cxx = sol.cov[0];
+        rf_cyy = sol.cov[3];
+        rf_ee = sol.err_east;
+        rf_en = sol.err_north;
+        rf_eh = sol.err_horizontal;
+
+        memset(&gps, 0, sizeof(gps));
+        gps.valid = 1;
+        gps.x = 5.6;
+        gps.y = 4.3;
+        gps.fix_sigma_m = 1.5;
+        gps.tie_center_x = 0.0;
+        gps.tie_center_y = 0.0;
+        gps.tie_row_sigma_m = 0.5;
+        gps.tie_residual_m = 0.2;
+        gps.north_sigma_deg = 2.0;
+
+        fused = walk_tri_fuse_gps(&sol, &gps, s.outlier_sigma);
+        expect(fused == 1 && sol.gps_outcome == TRI_GPS_FUSED && sol.gps_fused == 1,
+               "consistent GPS fix fuses into RF solution");
+        expect(isfinite(sol.gps_mahalanobis) && sol.gps_mahalanobis < s.outlier_sigma,
+               "consistent GPS Mahalanobis distance is below outlier_sigma");
+        expect(fabs(sol.gps_outlier_sigma - s.outlier_sigma) < 1e-9, "gps_outlier_sigma recorded");
+        expect(sol.x > rf_x && sol.x < gps.x && sol.y > rf_y && sol.y < gps.y,
+               "fused position moves strictly between RF and GPS fixes");
+        expect(sol.cov[0] < rf_cxx && sol.cov[3] < rf_cyy, "inverse-variance fusion shrinks covariance");
+        expect(sol.err_east < rf_ee && sol.err_north < rf_en && sol.err_horizontal < rf_eh,
+               "inverse-variance fusion shrinks err_east, err_north, and err_horizontal");
+        expect(fabs(sol.err_east - sqrt(sol.cov[0])) < 1e-9 && fabs(sol.err_north - sqrt(sol.cov[3])) < 1e-9,
+               "fused err_east and err_north match venue-axis marginal sigmas");
+    }
+
+    /* 3. Verify Mahalanobis distance (NOT squared) vs outlier_sigma: d ~ 2.2 (< 3.0, while d^2 ~ 4.84 > 3.0) MUST fuse,
+     *    and an outlier GPS fix (d > 3.0) MUST be rejected leaving RF fix & covariance unchanged. */
+    {
+        TriSample samples[3];
+        TriSolution sol_mid, sol_out;
+        double rf_x, rf_y, rf_cxx, rf_cxy, rf_cyy, rf_eh;
+        double s_tot_x, offset_x;
+
+        samples[0] = make_rtt("a1", 0.0, 0.0, hypot(5.0, 4.0), 1.0);
+        samples[1] = make_rtt("a2", 10.0, 0.0, hypot(5.0, 4.0), 1.0);
+        samples[2] = make_rtt("a3", 0.0, 8.0, hypot(5.0, 4.0), 1.0);
+        expect(walk_tri_solve(samples, 3, &s, &ctx, &sol_mid) == 1, "RF solve for Mahalanobis boundary");
+        sol_out = sol_mid;
+        rf_x = sol_out.x;
+        rf_y = sol_out.y;
+        rf_cxx = sol_out.cov[0];
+        rf_cxy = sol_out.cov[1];
+        rf_cyy = sol_out.cov[3];
+        rf_eh = sol_out.err_horizontal;
+
+        /* Place GPS tie center at RF fix so Cov_gps = 1.0^2 * I; pick offset so Mahalanobis distance ~ 2.2 (d^2 ~ 4.84 > 3.0). */
+        s_tot_x = sqrt(sol_mid.cov[0] + 1.0);
+        offset_x = 2.2 * s_tot_x;
+        memset(&gps, 0, sizeof(gps));
+        gps.valid = 1;
+        gps.x = rf_x + offset_x;
+        gps.y = rf_y;
+        gps.fix_sigma_m = 1.0;
+        gps.tie_center_x = gps.x;
+        gps.tie_center_y = gps.y;
+        gps.tie_row_sigma_m = 0.0;
+        gps.tie_residual_m = 0.0;
+        gps.north_sigma_deg = 0.0;
+        expect(walk_tri_fuse_gps(&sol_mid, &gps, 3.0) == 1 && sol_mid.gps_fused == 1,
+               "Mahalanobis distance 2.2 (< 3.0, d^2=4.84 > 3.0) is accepted, proving non-squared check");
+        expect(sol_mid.gps_mahalanobis > 2.0 && sol_mid.gps_mahalanobis < 2.5,
+               "Mahalanobis distance recorded as sqrt(d^2)");
+
+        /* Outlier GPS fix far away (d > 3.0): rejected, RF solution & covariance untouched. */
+        gps.x = rf_x + 25.0;
+        gps.y = rf_y + 15.0;
+        gps.tie_center_x = 0.0;
+        gps.tie_center_y = 0.0;
+        gps.north_sigma_deg = 2.0;
+        expect(walk_tri_fuse_gps(&sol_out, &gps, 3.0) == 0, "outlier GPS fix is rejected");
+        expect(sol_out.gps_outcome == TRI_GPS_REJECTED && sol_out.gps_fused == 0,
+               "rejected GPS sets TRI_GPS_REJECTED and gps_fused=0");
+        expect(sol_out.gps_mahalanobis > 3.0 && fabs(sol_out.gps_outlier_sigma - 3.0) < 1e-9,
+               "rejected GPS logs Mahalanobis distance > outlier_sigma");
+        expect(sol_out.x == rf_x && sol_out.y == rf_y &&
+               sol_out.cov[0] == rf_cxx && sol_out.cov[1] == rf_cxy && sol_out.cov[3] == rf_cyy &&
+               sol_out.err_horizontal == rf_eh,
+               "rejected GPS leaves RF position and covariance completely unchanged");
+    }
+
+    /* 4. Verify r_tie * sigma_north is still included even when an absolute UWB bearing was used. */
+    {
+        TriSample uwb[3];
+        TriSolution sol;
+        int k;
+        double cov_expected[3];
+        double s00, s01, s11, det, si00, si01, si11, rx, ry, expected_maha;
+
+        for (k = 0; k < 3; k++) {
+            uwb[k] = make_uwb_phone("u1", k * 0.1, 0.0, 0.0, 5.0,
+                                    1, 0.0, 0, 0.0, 1, 0.0, 0.01, 1, 45.0);
+        }
+        expect(walk_tri_solve(uwb, 3, &s, &ctx, &sol) == 1 && sol.solved == 1 && sol.used_direction == 1,
+               "1-range + absolute UWB bearing solves with used_direction=1");
+
+        memset(&gps, 0, sizeof(gps));
+        gps.valid = 1;
+        gps.x = sol.x;
+        gps.y = sol.y + 3.0;
+        gps.fix_sigma_m = 1.0;
+        gps.tie_center_x = sol.x - 40.0; /* r_tie ~ 40 m along x -> large tangential sigma along y */
+        gps.tie_center_y = sol.y + 3.0;
+        gps.tie_row_sigma_m = 0.0;
+        gps.tie_residual_m = 0.0;
+        gps.north_sigma_deg = 5.0;
+
+        walk_tri_gps_tie_cov(&gps, cov_expected);
+        s00 = sol.cov[0] + cov_expected[0];
+        s01 = sol.cov[1] + cov_expected[1];
+        s11 = sol.cov[3] + cov_expected[2];
+        det = s00 * s11 - s01 * s01;
+        si00 = s11 / det;
+        si01 = -s01 / det;
+        si11 = s00 / det;
+        rx = gps.x - sol.x;
+        ry = gps.y - sol.y;
+        expected_maha = sqrt(rx * (si00 * rx + si01 * ry) + ry * (si01 * rx + si11 * ry));
+
+        expect(walk_tri_fuse_gps(&sol, &gps, 3.0) == 1 && sol.gps_fused == 1,
+               "absolute UWB bearing solve still includes r_tie * sigma_north in Cov_gps");
+        expect(fabs(sol.gps_mahalanobis - expected_maha) < 1e-6,
+               "Mahalanobis distance with used_direction=1 matches full Cov_gps including r_tie * sigma_north");
+    }
+
+    /* 5. Verify GPS-only scan (no RF range solution) leaves scan.calculated unknown. */
+    {
+        TriSolution sol;
+        int n_res = 0;
+        walk_tri_worker_reset_segment();
+        walk_tri_worker_begin_window(&s, &ctx);
+        memset(&gps, 0, sizeof(gps));
+        gps.valid = 1;
+        gps.x = 5.0;
+        gps.y = 4.0;
+        gps.fix_sigma_m = 2.0;
+        gps.tie_center_x = 0.0;
+        gps.tie_center_y = 0.0;
+        gps.north_sigma_deg = 5.0;
+        walk_tri_worker_commit(NULL, 0, 0, 1, 1, 1.0, NULL, &gps, &sol, NULL, 0, &n_res);
+        expect(sol.solved == 0 && sol.gps_outcome == TRI_GPS_NONE && sol.gps_fused == 0,
+               "GPS-only scan with no RF range solution leaves scan.calculated unknown");
+        walk_tri_worker_stop();
+    }
+}
+
 int main(int argc, char **argv) {
     const char *dir = (argc > 1 && argv[1] != NULL && argv[1][0] != 0) ? argv[1] : ".";
     test_3_anchor_recovery();
@@ -697,6 +903,7 @@ int main(int argc, char **argv) {
     test_inverse_variance_angle_covariance();
     test_per_device_combining();
     test_fill_and_in_place_mirror_backfill(dir);
+    test_gps_tie_fusion();
 
     if (failures != 0) {
         fprintf(stderr, "walk_tri_test: %d failures\n", failures);

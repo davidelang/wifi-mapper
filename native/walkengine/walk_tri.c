@@ -1119,6 +1119,10 @@ int walk_tri_solve(
     out->mirror_b_x = NAN;
     out->mirror_b_y = NAN;
     out->status_code = TRI_STATUS_INSUFFICIENT;
+    out->gps_outcome = TRI_GPS_NONE;
+    out->gps_fused = 0;
+    out->gps_mahalanobis = NAN;
+    out->gps_outlier_sigma = NAN;
 
     if (samples == NULL || n_samples <= 0) return 0;
 
@@ -1925,5 +1929,122 @@ int walk_tri_update_segment_calculated(
     state->has_stored = 1;
     state->stored_is_fill = cand->is_fill;
     state->stored_total = cand->total_err;
+    return 1;
+}
+
+int walk_tri_gps_tie_cov(const TriGpsTie *gps, double cov_gps[3]) {
+    double row_s, res_s, var_iso;
+    double dx, dy, sn_rad, sn2;
+    if (gps == NULL || cov_gps == NULL || !gps->valid) return 0;
+    if (!isfinite(gps->x) || !isfinite(gps->y)) return 0;
+    if (!isfinite(gps->fix_sigma_m) || !(gps->fix_sigma_m > 0.0)) return 0;
+    if (!isfinite(gps->tie_center_x) || !isfinite(gps->tie_center_y)) return 0;
+
+    row_s = (isfinite(gps->tie_row_sigma_m) && gps->tie_row_sigma_m > 0.0) ? gps->tie_row_sigma_m : 0.0;
+    res_s = (isfinite(gps->tie_residual_m) && gps->tie_residual_m > 0.0) ? gps->tie_residual_m : 0.0;
+    var_iso = gps->fix_sigma_m * gps->fix_sigma_m + row_s * row_s + res_s * res_s;
+
+    dx = gps->x - gps->tie_center_x;
+    dy = gps->y - gps->tie_center_y;
+    sn_rad = (isfinite(gps->north_sigma_deg) && gps->north_sigma_deg > 0.0) ? deg2rad(gps->north_sigma_deg) : 0.0;
+    sn2 = sn_rad * sn_rad;
+
+    /* Always include tangential rotation uncertainty r_tie * sigma_north around the tie center. */
+    cov_gps[0] = var_iso + sn2 * dy * dy;
+    cov_gps[1] = -sn2 * dx * dy;
+    cov_gps[2] = var_iso + sn2 * dx * dx;
+    return isfinite(cov_gps[0]) && isfinite(cov_gps[1]) && isfinite(cov_gps[2]);
+}
+
+int walk_tri_fuse_gps(TriSolution *sol, const TriGpsTie *gps, double outlier_sigma) {
+    double cov_gps[3];
+    double rx, ry;
+    double c00, c01, c11;
+    double s00, s01, s11;
+    double si00, si01, si11;
+    double d2, maha;
+    double k00, k01, k10, k11;
+    double fx, fy, p00, p01, p11;
+
+    if (sol == NULL) return 0;
+    sol->gps_outcome = TRI_GPS_NONE;
+    sol->gps_fused = 0;
+    sol->gps_mahalanobis = NAN;
+    sol->gps_outlier_sigma = NAN;
+
+    if (!sol->solved || gps == NULL || !gps->valid) return 0;
+    if (!isfinite(outlier_sigma) || !(outlier_sigma > 0.0)) return 0;
+    if (!walk_tri_gps_tie_cov(gps, cov_gps)) return 0;
+
+    c00 = sol->cov[0];
+    c01 = sol->cov[1];
+    c11 = sol->cov[3];
+    s00 = c00 + cov_gps[0];
+    s01 = c01 + cov_gps[1];
+    s11 = c11 + cov_gps[2];
+    if (!invert_sym_2x2(s00, s01, s11, &si00, &si01, &si11)) return 0;
+
+    rx = gps->x - sol->x;
+    ry = gps->y - sol->y;
+    d2 = rx * (si00 * rx + si01 * ry) + ry * (si01 * rx + si11 * ry);
+    if (!isfinite(d2)) return 0;
+    if (d2 < 0.0) d2 = 0.0;
+    maha = sqrt(d2);
+
+    sol->gps_mahalanobis = maha;
+    sol->gps_outlier_sigma = outlier_sigma;
+
+    if (maha > outlier_sigma) {
+        sol->gps_outcome = TRI_GPS_REJECTED;
+        sol->gps_fused = 0;
+        return 0;
+    }
+
+    /* Inverse-variance fusion: P_fused = (P_tri^-1 + P_gps^-1)^-1 = (I - K) * P_tri, K = P_tri * S^-1. */
+    k00 = c00 * si00 + c01 * si01;
+    k01 = c00 * si01 + c01 * si11;
+    k10 = c01 * si00 + c11 * si01;
+    k11 = c01 * si01 + c11 * si11;
+
+    fx = sol->x + k00 * rx + k01 * ry;
+    fy = sol->y + k10 * rx + k11 * ry;
+    p00 = (1.0 - k00) * c00 - k01 * c01;
+    p01 = 0.5 * (((1.0 - k00) * c01 - k01 * c11) + (-k10 * c00 + (1.0 - k11) * c01));
+    p11 = -k10 * c01 + (1.0 - k11) * c11;
+    if (!isfinite(fx) || !isfinite(fy) || !isfinite(p00) || !isfinite(p01) || !isfinite(p11) ||
+        p00 < 0.0 || p11 < 0.0) {
+        sol->gps_outcome = TRI_GPS_NONE;
+        sol->gps_fused = 0;
+        return 0;
+    }
+
+    if (sol->dim == 3 && sol->has_z && isfinite(sol->z)) {
+        double cxz = sol->cov[2];
+        double cyz = sol->cov[4];
+        double czz = sol->cov[5];
+        double kz0 = cxz * si00 + cyz * si01;
+        double kz1 = cxz * si01 + cyz * si11;
+        double fz = sol->z + kz0 * rx + kz1 * ry;
+        double pxz = cxz - (kz0 * c00 + kz1 * c01);
+        double pyz = cyz - (kz0 * c01 + kz1 * c11);
+        double pzz = czz - (kz0 * cxz + kz1 * cyz);
+        if (isfinite(fz) && isfinite(pxz) && isfinite(pyz) && isfinite(pzz)) {
+            if (pzz < 0.0) pzz = 0.0;
+            sol->z = fz;
+            sol->cov[2] = pxz;
+            sol->cov[4] = pyz;
+            sol->cov[5] = pzz;
+            sol->err_up = sqrt(pzz);
+        }
+    }
+
+    sol->x = fx;
+    sol->y = fy;
+    sol->cov[0] = p00;
+    sol->cov[1] = p01;
+    sol->cov[3] = p11;
+    cov2_metrics(p00, p01, p11, &sol->err_east, &sol->err_north, &sol->err_horizontal);
+    sol->gps_outcome = TRI_GPS_FUSED;
+    sol->gps_fused = 1;
     return 1;
 }
