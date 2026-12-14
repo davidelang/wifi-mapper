@@ -654,6 +654,11 @@ class WalkRecorder(
         return id
     }
 
+    @Synchronized
+    fun registerLevel(id: String, label: String? = null) {
+        catalog.add(id, label)
+    }
+
     /** The list the open run is recording. Does not rewrite the run line. */
     @Synchronized
     fun setBleLive(on: Boolean, allow: List<String>) {

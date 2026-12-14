@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""Host driver for the Wi-Fi Mapper QA build (com.davidlang.wifimapper.qa).
+
+Supports offline scenario validation (--check) and live execution over adb
+against localabstract:wifi-mapper-qa.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+QA_PACKAGE = "com.davidlang.wifimapper.qa"
+QA_ACTIVITY = f"{QA_PACKAGE}/.RecordingActivity"
+QA_SETTINGS_REMOTE = "/storage/emulated/0/Download/wifi-mapper-test/settings.json"
+QA_TEST_ROOT = "/storage/emulated/0/Download/wifi-mapper-test"
+QA_SOCKET_NAME = "wifi-mapper-qa"
+
+SUPPORTED_KINDS = {
+    "arcore",
+    "steps",
+    "accel",
+    "gyro",
+    "heading",
+    "compass",
+    "magnetic",
+    "barometer_field",
+    "barometer",
+    "baro",
+    "gps",
+    "gnss",
+    "correction",
+    "wifi",
+    "scan",
+    "finish_scan",
+    "association",
+    "rtt",
+    "ble",
+    "screen",
+    "uwb",
+    "uwb_ranging",
+    "uwb_probe",
+    "uwb_peer",
+    "ebyte",
+    "module",
+    "lldp",
+    "dhcp",
+    "nfc",
+    "qr",
+    "capabilities",
+    "press",
+    "answer",
+}
+
+
+def is_qa_secret(key: str) -> bool:
+    name = key.lower()
+    if "password" in name or "credential" in name:
+        return True
+    if name in ("username", "ntrip_username", "ntrip_password"):
+        return True
+    if name.startswith("ntrip_acct_"):
+        return True
+    return False
+
+
+def sanitize_venue_filename(venue_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", venue_id) + ".json"
+
+
+def default_walk_dump() -> Path:
+    repo_root = Path(__file__).resolve().parent.parent
+    return repo_root / "app" / "build" / "walkengine" / "walk_dump"
+
+
+def load_and_validate_scenario(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    if not path.is_file():
+        raise ValueError(f"scenario file not found: {path}")
+    try:
+        raw_lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise ValueError(f"failed to read {path}: {exc}") from exc
+
+    non_empty: list[tuple[int, str]] = [
+        (idx, line.strip()) for idx, line in enumerate(raw_lines, 1) if line.strip()
+    ]
+    if not non_empty:
+        raise ValueError("scenario file is empty")
+
+    meta_lineno, meta_raw = non_empty[0]
+    try:
+        meta = json.loads(meta_raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"line {meta_lineno}: invalid JSON in meta: {exc}") from exc
+    if not isinstance(meta, dict) or meta.get("kind") != "meta":
+        raise ValueError(f"line {meta_lineno}: first line must be a JSON object with kind='meta'")
+
+    for field in ("origin_mono_ms", "origin_wall_ms"):
+        val = meta.get(field)
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise ValueError(f"line {meta_lineno}: meta.{field} must be an integer")
+
+    for dict_field in ("settings", "capabilities"):
+        val = meta.get(dict_field)
+        if val is not None and not isinstance(val, dict):
+            raise ValueError(f"line {meta_lineno}: meta.{dict_field} must be an object or null")
+
+    events: list[dict[str, Any]] = []
+    prev_t = -1
+    for lineno, raw in non_empty[1:]:
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"line {lineno}: invalid JSON: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise ValueError(f"line {lineno}: event must be a JSON object")
+        t_ms = obj.get("t_ms")
+        if isinstance(t_ms, bool) or not isinstance(t_ms, int) or t_ms < 0:
+            raise ValueError(f"line {lineno}: t_ms must be a non-negative integer")
+        if t_ms < prev_t:
+            raise ValueError(f"line {lineno}: non-monotonic t_ms {t_ms} < {prev_t}")
+        prev_t = t_ms
+
+        kind = obj.get("kind")
+        if not isinstance(kind, str) or kind not in SUPPORTED_KINDS:
+            raise ValueError(f"line {lineno}: unsupported event kind {kind!r}")
+        data = obj.get("data")
+        if not isinstance(data, dict):
+            raise ValueError(f"line {lineno}: data must be a JSON object")
+        events.append({"t_ms": t_ms, "kind": kind, "data": data})
+
+    return meta, events
+
+
+def run_adb(args: list[str], serial: str | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+    cmd = ["adb"]
+    if serial:
+        cmd.extend(["-s", serial])
+    cmd.extend(args)
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if check and proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        raise RuntimeError(f"adb {' '.join(args)} failed: {detail}")
+    return proc
+
+
+def resolve_serial(requested: str | None) -> str:
+    proc = run_adb(["devices"], check=True)
+    devices: list[str] = []
+    for line in proc.stdout.splitlines()[1:]:
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1] == "device":
+            devices.append(parts[0])
+    if requested:
+        if requested not in devices:
+            raise RuntimeError(f"requested device {requested!r} is not online (online: {devices})")
+        return requested
+    if not devices:
+        raise RuntimeError("no online adb devices found")
+    if len(devices) > 1:
+        raise RuntimeError(
+            f"multiple adb devices connected ({', '.join(devices)}); pass --serial <serial>"
+        )
+    return devices[0]
+
+
+def pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def find_qa_apk(serial: str, explicit_apk: Path | None) -> Path:
+    if explicit_apk is not None:
+        if not explicit_apk.is_file():
+            raise RuntimeError(f"APK not found: {explicit_apk}")
+        return explicit_apk
+    abi = run_adb(["shell", "getprop", "ro.product.cpu.abi"], serial=serial).stdout.strip()
+    repo_root = Path(__file__).resolve().parent.parent
+    apk_dir = repo_root / "app" / "build" / "outputs" / "apk" / "qa"
+    candidates = [
+        apk_dir / f"app-{abi}-qa.apk",
+        apk_dir / "app-universal-qa.apk",
+        apk_dir / "app-qa.apk",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    raise RuntimeError(
+        f"no QA APK found for ABI {abi!r} in {apk_dir} (build with ./build_app --standard --test or pass --apk)"
+    )
+
+
+def resolve_venue_path(venue_file: str, scenario_path: Path) -> Path:
+    p = Path(venue_file)
+    if p.is_file():
+        return p
+    rel = scenario_path.parent / p
+    if rel.is_file():
+        return rel
+    raise RuntimeError(f"venue file not found: {venue_file}")
+
+
+class QaSocketClient:
+    def __init__(self, port: int, timeout_s: float, verbose: bool = False) -> None:
+        self.port = port
+        self.timeout_s = timeout_s
+        self.verbose = verbose
+        self.sock: socket.socket | None = None
+        self.reader: Any = None
+
+    def connect_with_origin(self, origin_mono_ms: int, origin_wall_ms: int) -> str:
+        deadline = time.monotonic() + self.timeout_s
+        last_err = "timed out waiting for wifi-mapper-qa socket"
+        while time.monotonic() < deadline:
+            self.close()
+            try:
+                s = socket.create_connection(("127.0.0.1", self.port), timeout=5.0)
+                s.settimeout(self.timeout_s)
+                self.sock = s
+                self.reader = s.makefile("r", encoding="utf-8", newline="\n")
+                reply = self.send(f"origin {origin_mono_ms} {origin_wall_ms}")
+                if reply.startswith("ok "):
+                    return reply
+                last_err = f"unexpected origin reply: {reply}"
+            except (OSError, RuntimeError) as exc:
+                last_err = str(exc)
+            time.sleep(0.25)
+        self.close()
+        raise RuntimeError(f"failed to connect to {QA_SOCKET_NAME}: {last_err}")
+
+    def send(self, line: str) -> str:
+        if self.sock is None or self.reader is None:
+            raise RuntimeError("socket not connected")
+        if self.verbose:
+            print(f">>> {line}", file=sys.stderr)
+        self.sock.sendall((line + "\n").encode("utf-8"))
+        reply = self.reader.readline()
+        if not reply:
+            raise RuntimeError("socket closed by app (EOF)")
+        reply = reply.rstrip("\r\n")
+        if self.verbose:
+            print(f"<<< {reply}", file=sys.stderr)
+        return reply
+
+    def close(self) -> None:
+        if self.reader is not None:
+            try:
+                self.reader.close()
+            except OSError:
+                pass
+            self.reader = None
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+
+def run_live(
+    scenario_path: Path,
+    meta: dict[str, Any],
+    events: list[dict[str, Any]],
+    args: argparse.Namespace,
+) -> int:
+    if args.out_dir is None:
+        raise RuntimeError("--out-dir is required for live execution")
+    out_dir: Path = args.out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    serial = resolve_serial(args.serial)
+    if args.install or args.apk is not None:
+        apk = find_qa_apk(serial, args.apk)
+        print(f"Installing {apk} on {serial}...")
+        run_adb(["install", "-r", str(apk)], serial=serial)
+
+    run_adb(["shell", "appops", "set", QA_PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow"], serial=serial)
+
+    device_dir = args.device_dir or f"{QA_TEST_ROOT}/run-{int(time.time())}"
+    run_adb(["shell", "mkdir", "-p", QA_TEST_ROOT, f"{device_dir}/venue"], serial=serial)
+
+    settings_payload: dict[str, Any] = {}
+    for k, v in (meta.get("settings") or {}).items():
+        if not is_qa_secret(str(k)):
+            settings_payload[str(k)] = v
+    settings_payload["recordingDirectory"] = device_dir
+
+    local_settings = out_dir / ".qa-settings.json"
+    try:
+        local_settings.write_text(json.dumps(settings_payload, indent=2) + "\n", encoding="utf-8")
+        run_adb(["push", str(local_settings), QA_SETTINGS_REMOTE], serial=serial)
+    finally:
+        if local_settings.exists():
+            local_settings.unlink()
+
+    venue_file = meta.get("venue_file")
+    if venue_file:
+        vpath = resolve_venue_path(str(venue_file), scenario_path)
+        venue_id = meta.get("venue_id")
+        if venue_id:
+            remote_name = sanitize_venue_filename(str(venue_id))
+        else:
+            remote_name = vpath.name
+        run_adb(["push", str(vpath), f"{device_dir}/venue/{remote_name}"], serial=serial)
+
+    run_adb(["shell", "am", "force-stop", QA_PACKAGE], serial=serial)
+    run_adb(["shell", "am", "start", "-n", QA_ACTIVITY], serial=serial)
+
+    port = pick_free_port()
+    run_adb(["forward", f"tcp:{port}", f"localabstract:{QA_SOCKET_NAME}"], serial=serial)
+
+    origin_mono = int(meta["origin_mono_ms"])
+    origin_wall = int(meta["origin_wall_ms"])
+    client = QaSocketClient(port, timeout_s=args.timeout, verbose=args.verbose)
+    sent_events = 0
+    current_mono = origin_mono
+    has_stop = any(
+        ev["kind"] == "press" and ev["data"].get("control") == "stop" for ev in events
+    )
+
+    try:
+        origin_reply = client.connect_with_origin(origin_mono, origin_wall)
+        current_mono = int(origin_reply.split()[1])
+
+        idx = 0
+        n = len(events)
+        while idx < n:
+            t_ms = events[idx]["t_ms"]
+            abs_t = origin_mono + t_ms
+            while idx < n and events[idx]["t_ms"] == t_ms:
+                ev = events[idx]
+                payload = json.dumps(ev["data"], ensure_ascii=False, separators=(",", ":"))
+                q_reply = client.send(f"queue {abs_t} {ev['kind']} {payload}")
+                if not q_reply.startswith("ok "):
+                    raise RuntimeError(f"queue failed at t_ms={t_ms} ({ev['kind']}): {q_reply}")
+                sent_events += 1
+                idx += 1
+
+            cmd = "run-idle" if abs_t == current_mono else f"run-until {abs_t}"
+            reply = client.send(cmd)
+
+            while reply.startswith("waiting "):
+                parts = reply.split(maxsplit=2)
+                wait_time = int(parts[1]) if len(parts) > 1 else abs_t
+                wait_what = parts[2] if len(parts) > 2 else ""
+                if idx < n and events[idx]["kind"] == "answer" and events[idx]["data"].get("what") == wait_what:
+                    ans = events[idx]
+                    idx += 1
+                    ans_t = max(wait_time, origin_mono + ans["t_ms"])
+                    ans_payload = json.dumps(ans["data"], ensure_ascii=False, separators=(",", ":"))
+                    q_reply = client.send(f"queue {ans_t} answer {ans_payload}")
+                    if not q_reply.startswith("ok "):
+                        raise RuntimeError(f"failed to queue answer for {wait_what!r}: {q_reply}")
+                    sent_events += 1
+                    reply = client.send("run-idle" if ans_t == wait_time else f"run-until {ans_t}")
+                else:
+                    raise RuntimeError(f"unexpected prompt waiting at t={wait_time}: {wait_what!r}")
+
+            if reply.startswith("ok "):
+                current_mono = int(reply.split()[1])
+            elif reply.startswith("not-finished "):
+                raise RuntimeError(f"harness did not finish at t_ms={t_ms}: {reply}")
+            else:
+                raise RuntimeError(f"harness error at t_ms={t_ms}: {reply}")
+
+        final_reply = client.send("run-idle")
+        if not final_reply.startswith("ok "):
+            raise RuntimeError(f"final run-idle failed: {final_reply}")
+        current_mono = int(final_reply.split()[1])
+
+        if not has_stop:
+            stop_t = current_mono + 1000
+            q_reply = client.send(f'queue {stop_t} press {{"control":"stop"}}')
+            if not q_reply.startswith("ok "):
+                raise RuntimeError(f"failed to queue stop: {q_reply}")
+            r_reply = client.send(f"run-until {stop_t}")
+            if not r_reply.startswith("ok "):
+                raise RuntimeError(f"stop run-until failed: {r_reply}")
+            idle_reply = client.send("run-idle")
+            if not idle_reply.startswith("ok "):
+                raise RuntimeError(f"post-stop run-idle failed: {idle_reply}")
+            current_mono = int(idle_reply.split()[1])
+    finally:
+        client.close()
+        run_adb(["forward", "--remove", f"tcp:{port}"], serial=serial, check=False)
+
+    ls_proc = run_adb(["shell", "ls", "-1", device_dir], serial=serial, check=False)
+    pulled: list[Path] = []
+    for name in ls_proc.stdout.splitlines():
+        name = name.strip()
+        if not name or not (name.endswith(".wm") or name.endswith(".track")):
+            continue
+        dest = out_dir / name
+        run_adb(["pull", f"{device_dir}/{name}", str(dest)], serial=serial)
+        pulled.append(dest)
+
+    if args.dump and pulled:
+        walk_dump = args.walk_dump
+        if not walk_dump.is_file():
+            raise RuntimeError(f"walk_dump not found at {walk_dump}")
+        for p in pulled:
+            dproc = subprocess.run([str(walk_dump), str(p)], capture_output=True, text=True)
+            if dproc.returncode != 0:
+                raise RuntimeError(f"walk_dump failed on {p}: {dproc.stderr.strip()}")
+            (out_dir / f"{p.name}.jsonl").write_text(dproc.stdout, encoding="utf-8")
+
+    print(
+        f"PASS: {scenario_path.name} on {serial} — "
+        f"{sent_events} events, final_mono={current_mono}, "
+        f"pulled={len(pulled)} file(s) -> {out_dir}"
+    )
+    for p in pulled:
+        print(f"  - {p}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Validate or execute a QA scenario against the Wi-Fi Mapper QA build."
+    )
+    parser.add_argument("scenario", type=Path, help="Scenario JSONL file")
+    parser.add_argument("--check", action="store_true", help="Validate scenario offline without adb")
+    parser.add_argument("--serial", help="adb device serial (required when multiple devices are connected)")
+    parser.add_argument("--out-dir", type=Path, help="Output directory for pulled .wm/.track files")
+    parser.add_argument("--install", action="store_true", help="Install ABI-matched app-*-qa.apk before run")
+    parser.add_argument("--apk", type=Path, help="Explicit QA APK path to install before run")
+    parser.add_argument("--device-dir", help="Recording directory path on device")
+    parser.add_argument("--dump", action="store_true", help="Dump pulled .wm/.track files with walk_dump")
+    parser.add_argument(
+        "--walk-dump",
+        type=Path,
+        default=default_walk_dump(),
+        help="Path to walk_dump binary (used with --dump)",
+    )
+    parser.add_argument("--timeout", type=float, default=30.0, help="Socket connect/read timeout in seconds")
+    parser.add_argument("--verbose", action="store_true", help="Log socket commands and replies to stderr")
+    args = parser.parse_args(argv)
+
+    try:
+        meta, events = load_and_validate_scenario(args.scenario)
+    except ValueError as exc:
+        print(f"FAIL: {args.scenario}: {exc}", file=sys.stderr)
+        return 1
+
+    if args.check:
+        counts = collections.Counter(ev["kind"] for ev in events)
+        duration = events[-1]["t_ms"] if events else 0
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+        print(
+            f"OK: {args.scenario} — {len(events)} events, duration={duration}ms"
+            + (f" ({summary})" if summary else "")
+        )
+        return 0
+
+    try:
+        return run_live(args.scenario, meta, events, args)
+    except Exception as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

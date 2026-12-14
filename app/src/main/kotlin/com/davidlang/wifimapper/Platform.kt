@@ -1320,7 +1320,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         }
     }
 
-    internal fun notePhoneOrientation(orient: PhoneQuaternion) {
+    internal fun notePhoneOrientation(orient: PhoneQuaternion, frame: String = "magnetic") {
+        if (frame == "true") {
+            lastOrient = orient
+            lastOrientFrame = "true"
+            return
+        }
         val decl = lastDeclinationDeg ?: refreshDeclination()
         if (decl != null && decl.isFinite()) {
             lastOrient = rotateQuaternionToTrueEnu(orient, decl)
@@ -3888,6 +3893,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 durationUs = jsonLong(body, "durationUs", "duration_us"),
                 dropped = jsonInt(body, "dropped"),
             )
+            val reservedArr = body.optJSONArray("rtt_reserved") ?: body.optJSONArray("rttReserved")
+            if (reservedArr != null && reservedArr.length() > 0) {
+                val reserved = ArrayList<String>(reservedArr.length())
+                for (i in 0 until reservedArr.length()) {
+                    val bssid = reservedArr.optString(i)
+                    if (!bssid.isNullOrBlank()) reserved.add(bssid)
+                }
+                if (reserved.isNotEmpty()) recorder.noteRttReserved(reserved)
+            }
             if (close) finishInjectedScan()
         } catch (_: Throwable) {
         }
