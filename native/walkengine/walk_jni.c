@@ -1011,11 +1011,13 @@ JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_triAddSample(
 
 JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_triGetRunning(JNIEnv *env, jclass cls) {
     TriSolution sol;
+    int has_running;
     int busy;
     Val *v;
     (void)cls;
-    walk_tri_worker_get_running(&sol);
+    has_running = walk_tri_worker_get_running(&sol);
     busy = walk_tri_worker_is_busy();
+    if (!has_running && !busy) return NULL;
     v = pack_tri_solution_val(&sol, busy, NULL, NULL, 0, 0);
     return val_to_jbytes(env, v);
 }

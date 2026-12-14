@@ -184,7 +184,9 @@ static void test_1_range_plus_bearing(void) {
 
     /* Venue north = 0 deg (+y is true north, +x is east). Anchor at (6, 8), walker at (0, 0).
      * Bearing from walker to anchor is atan2(6, 8) = 36.8699 deg clockwise from north.
-     * Phone flat facing north (q = identity), azimuth-only (has_el = 0) = +36.8699 deg. */
+     * Phone upright facing north (q = +90 deg about +X: back camera -Z -> +Y north, top +Y -> +Z up),
+     * azimuth-only (has_el = 0) = +36.8699 deg. */
+    const double q_up = sqrt(0.5);
     memset(&ctx, 0, sizeof(ctx));
     ctx.has_venue_north = 1;
     ctx.venue_north_deg = 0.0;
@@ -196,11 +198,45 @@ static void test_1_range_plus_bearing(void) {
             "uwb1", (double)k * 0.1, 6.0, 8.0, 10.0,
             1, atan2(6.0, 8.0) * 180.0 / M_PI,
             0, 0.0, /* azimuth-only! */
-            0.0, 0.0, 0.0, 1.0, 48.0);
+            q_up, 0.0, 0.0, q_up, 48.0);
     }
     expect(walk_tri_solve(samples, 3, &s, &ctx, &sol) == 1, "1 range + azimuth-only bearing solves");
     expect(sol.used_direction == 1, "1 range uses UWB direction");
     expect(fabs(sol.x - 0.0) < 0.05 && fabs(sol.y - 0.0) < 0.05, "1 range + azimuth-only recovers (0,0)");
+
+    /* Upright phone facing East (90 deg CW around world +Z from upright-North):
+     * q = q_yaw(-90 deg about Z) * q_upright(+90 deg about X) = (0.5, -0.5, -0.5, 0.5).
+     * Anchor due East at (10, 0), az = 0 -> must match TRI_ATT_HEADING(heading = +pi/2, az = 0). */
+    {
+        TriSolution sol_q, sol_h;
+        for (k = 0; k < 3; k++) {
+            samples[k] = make_uwb_phone(
+                "uwb_e", (double)k * 0.1, 10.0, 0.0, 10.0,
+                1, 0.0, 1, 0.0,
+                0.5, -0.5, -0.5, 0.5, 48.0);
+        }
+        expect(walk_tri_solve(samples, 3, &s, &ctx, &sol_q) == 1, "upright East orient_q solves");
+        expect(fabs(sol_q.x - 0.0) < 0.05 && fabs(sol_q.y - 0.0) < 0.05, "upright East orient_q recovers (0,0)");
+        for (k = 0; k < 3; k++) {
+            samples[k].has_orient_q = 0;
+            samples[k].has_heading = 1;
+            samples[k].heading_rad = M_PI * 0.5;
+            samples[k].heading_is_true = 1;
+            samples[k].att_source = TRI_ATT_HEADING;
+        }
+        expect(walk_tri_solve(samples, 3, &s, &ctx, &sol_h) == 1, "upright East heading fallback solves");
+        expect(fabs(sol_q.x - sol_h.x) < 1e-6 && fabs(sol_q.y - sol_h.y) < 1e-6,
+               "upright orient_q agrees with TRI_ATT_HEADING");
+    }
+
+    /* Restore upright-North samples for gating checks. */
+    for (k = 0; k < 3; k++) {
+        samples[k] = make_uwb_phone(
+            "uwb1", (double)k * 0.1, 6.0, 8.0, 10.0,
+            1, atan2(6.0, 8.0) * 180.0 / M_PI,
+            0, 0.0,
+            q_up, 0.0, 0.0, q_up, 48.0);
+    }
 
     /* Bad magnetometer field_ut (outside 25..65) must reject absolute bearing -> unsolved. */
     for (k = 0; k < 3; k++) samples[k].field_ut = 95.0;
@@ -230,21 +266,24 @@ static void test_distance_priority_over_angle(void) {
     ctx.has_declination = 1;
 
     /* 3 well-conditioned anchors with exact ranges, but deliberately wrong azimuth (45 deg off!). */
-    for (k = 0; k < 3; k++) {
-        samples[n++] = make_uwb_phone("u1", k * 0.1, 0.0, 0.0, hypot(tx, ty), 1, 50.0, 0, 0.0, 0, 0, 0, 1, 45.0);
-        samples[n++] = make_uwb_phone("u2", k * 0.1, 10.0, 0.0, hypot(tx - 10.0, ty), 1, -50.0, 0, 0.0, 0, 0, 0, 1, 45.0);
-        samples[n++] = make_uwb_phone("u3", k * 0.1, 0.0, 10.0, hypot(tx, ty - 10.0), 1, 55.0, 0, 0.0, 0, 0, 0, 1, 45.0);
-    }
-    expect(walk_tri_solve(samples, n, &s, &ctx, &sol) == 1, "3 well-conditioned ranges solve");
-    expect(sol.used_direction == 0, "well-conditioned 3+ ranges solve from distances alone");
-    expect(fabs(sol.x - tx) < 0.02 && fabs(sol.y - ty) < 0.02, "bad UWB angle cannot pull well-conditioned 3-range fix");
+    {
+        const double q_up = sqrt(0.5);
+        for (k = 0; k < 3; k++) {
+            samples[n++] = make_uwb_phone("u1", k * 0.1, 0.0, 0.0, hypot(tx, ty), 1, 50.0, 0, 0.0, q_up, 0, 0, q_up, 45.0);
+            samples[n++] = make_uwb_phone("u2", k * 0.1, 10.0, 0.0, hypot(tx - 10.0, ty), 1, -50.0, 0, 0.0, q_up, 0, 0, q_up, 45.0);
+            samples[n++] = make_uwb_phone("u3", k * 0.1, 0.0, 10.0, hypot(tx, ty - 10.0), 1, 55.0, 0, 0.0, q_up, 0, 0, q_up, 45.0);
+        }
+        expect(walk_tri_solve(samples, n, &s, &ctx, &sol) == 1, "3 well-conditioned ranges solve");
+        expect(sol.used_direction == 0, "well-conditioned 3+ ranges solve from distances alone");
+        expect(fabs(sol.x - tx) < 0.02 && fabs(sol.y - ty) < 0.02, "bad UWB angle cannot pull well-conditioned 3-range fix");
 
-    /* Degenerate collinear 3 anchors along y=0: (0,0), (5,0), (10,0), true walker at (5, -4) -> bearing to (5,0) is 0 deg (North). */
-    n = 0;
-    for (k = 0; k < 3; k++) {
-        samples[n++] = make_uwb_phone("c1", k * 0.1, 0.0, 0.0, hypot(5.0, 4.0), 0, 0.0, 0, 0.0, 0, 0, 0, 1, 45.0);
-        samples[n++] = make_uwb_phone("c2", k * 0.1, 5.0, 0.0, 4.0, 1, 0.0, 0, 0.0, 0, 0, 0, 1, 45.0);
-        samples[n++] = make_uwb_phone("c3", k * 0.1, 10.0, 0.0, hypot(5.0, 4.0), 0, 0.0, 0, 0.0, 0, 0, 0, 1, 45.0);
+        /* Degenerate collinear 3 anchors along y=0: (0,0), (5,0), (10,0), true walker at (5, -4) -> bearing to (5,0) is 0 deg (North). */
+        n = 0;
+        for (k = 0; k < 3; k++) {
+            samples[n++] = make_uwb_phone("c1", k * 0.1, 0.0, 0.0, hypot(5.0, 4.0), 0, 0.0, 0, 0.0, q_up, 0, 0, q_up, 45.0);
+            samples[n++] = make_uwb_phone("c2", k * 0.1, 5.0, 0.0, 4.0, 1, 0.0, 0, 0.0, q_up, 0, 0, q_up, 45.0);
+            samples[n++] = make_uwb_phone("c3", k * 0.1, 10.0, 0.0, hypot(5.0, 4.0), 0, 0.0, 0, 0.0, q_up, 0, 0, q_up, 45.0);
+        }
     }
     s.tri_degen_err_m = 0.5; /* force collinear distance-only error to exceed degeneracy threshold or be singular */
     expect(walk_tri_solve(samples, n, &s, &ctx, &sol) == 1, "degenerate 3 collinear ranges rescued by UWB bearing");
@@ -375,9 +414,12 @@ static void test_inverse_variance_angle_covariance(void) {
     /* Anchor due North at (0, 10), walker at (0, 0). Range is along Y, bearing cross-track is along X. */
     s.uwb_angle_sigma_deg = 5.0;
     s.uwb_angle_weight = 1.0;
-    for (k = 0; k < 3; k++) {
-        samples[k] = make_uwb_phone("ang1", k * 0.1, 0.0, 10.0, r, 1, 0.0, 0, 0.0, 0, 0, 0, 1, 45.0);
-        samples[k].sigma_h = 0.2;
+    {
+        const double q_up = sqrt(0.5);
+        for (k = 0; k < 3; k++) {
+            samples[k] = make_uwb_phone("ang1", k * 0.1, 0.0, 10.0, r, 1, 0.0, 0, 0.0, q_up, 0, 0, q_up, 45.0);
+            samples[k].sigma_h = 0.2;
+        }
     }
     expect(walk_tri_solve(samples, 3, &s, &ctx, &sol1) == 1, "angle covariance solve 1 succeeds");
     sig_theta1 = 5.0 * M_PI / 180.0;
@@ -564,6 +606,20 @@ static void test_fill_and_in_place_mirror_backfill(const char *dir) {
            "invalid reserved RTT (-1, status 2) keeps running UWB solution at (5,6)");
     expect(n_res == 1 && res[0].scan_seq == 1 && bf[0] == 1, "scan 1 mirror resolved and backfilled in place");
     expect(fabs(res[0].x - 5.0) < 0.05 && fabs(res[0].y - 4.0) < 0.05, "winning mirror branch for scan 1 is (5,+4)");
+
+    /* Post-commit buffer must be cleared: a follow-up commit with no new samples must NOT reuse scan 2's fix,
+     * and adding only a moving=1 sample after commit must report moving/unsolved rather than stale OK. */
+    walk_tri_worker_commit_walk(w, NULL, 0, 0, 3, 1, 3.0, &m2, 1000.0, &sol, res, bf, 4, &n_res, &seg_upd);
+    expect(sol.solved == 0 && sol.status_code == TRI_STATUS_INSUFFICIENT,
+           "post-commit empty window does not reuse prior scan samples");
+    {
+        TriSample mv = make_uwb_phone("u1", 3.1, 0.0, 0.0, 5.0, 0, 0, 0, 0, 0, 0, 0, 1, 45.0);
+        mv.moving = 1;
+        walk_tri_worker_add_sample(&mv);
+        walk_tri_worker_commit_walk(w, NULL, 0, 0, 4, 1, 3.2, &m2, 1000.0, &sol, res, bf, 4, &n_res, &seg_upd);
+        expect(sol.solved == 0 && sol.status_code == TRI_STATUS_MOVING,
+               "moving sample after stationary commit is not mixed with old scan samples");
+    }
 
     expect(walk_sync(w, 0) == WALK_OK, "sync test wm");
     walk_close(w);

@@ -449,6 +449,7 @@ class WalkRecorder(
         }
     }
     @Volatile var fieldUt: Double? = null
+    @Volatile private var latestHeadingAccuracyRad: Double? = null
     private val fieldHeadings = ArrayDeque<Double>()
     private var pendingShift: PlacementShift? = null
     private var pendingUnusedFixM: Double? = null
@@ -749,6 +750,7 @@ class WalkRecorder(
         originToWrite = null
         northAlignmentGeneration = null
         fieldUt = null
+        latestHeadingAccuracyRad = null
         fieldHeadings.clear()
         pendingShift = null
         pendingUnusedFixM = null
@@ -951,7 +953,7 @@ class WalkRecorder(
     fun noteStillness(still: Boolean) {
         liveStill = still
         val prev = triStatus
-        if (!still && !prev.calculating && prev.state != SourceState.OK) {
+        if (!still && !prev.calculating) {
             triStatus = prev.copy(state = SourceState.DEGRADED, errHorizontalM = Double.NaN)
         }
     }
@@ -1457,6 +1459,7 @@ class WalkRecorder(
     ): Int {
         check(session != null) { "no open run" }
         if (!heading.isFinite()) return 0
+        latestHeadingAccuracyRad = headingAccuracyRad?.takeIf { it.isFinite() && it >= 0.0 }
         if (isTrue) {
             headingRing.addLast(clocks.monoUs to heading)
             while (headingRing.size > 4000) headingRing.removeFirst()
@@ -1684,6 +1687,7 @@ class WalkRecorder(
             held.ranging = true
             held.rttWindowReserved = true
             held.rttReserved += bssid.lowercase()
+            held.rttSamples += StagedRttSample(clocks.monoUs, bssid.lowercase(), fix, !liveStill)
             rttNotes += RttNote(clocks, bssid, fix, location)
             return
         }
@@ -3042,6 +3046,13 @@ class WalkRecorder(
 
     private class RttNote(val clocks: Clocks, val bssid: String, val fix: RttFix, val location: LocationSnapshot?)
 
+    private class StagedRttSample(
+        val monoUs: Long,
+        val bssid: String,
+        val fix: RttFix,
+        val moving: Boolean,
+    )
+
     private class StagedScan(
         val clocks: Clocks,
         val bssids: MutableList<BssidObs>,
@@ -3063,6 +3074,7 @@ class WalkRecorder(
         var errorText: String? = null,
         var rttWindowReserved: Boolean = false,
         val rttReserved: MutableSet<String> = HashSet(),
+        val rttSamples: MutableList<StagedRttSample> = ArrayList(),
     )
 
     private class ModuleHit(val us: Long, val address: String, val distanceM: Double)
@@ -3362,7 +3374,7 @@ class WalkRecorder(
             orientIsTrue = orientTrue,
             headingRad = sighting.heading,
             headingIsTrue = headingTrue,
-            headingErrRad = null,
+            headingErrRad = latestHeadingAccuracyRad,
             fieldUt = fieldUt,
             attSource = attSource,
         )
@@ -3440,17 +3452,29 @@ class WalkRecorder(
         level: String?,
         north: VenueNorthResolution,
     ): NativeTriOutcome? {
-        val rttRows = held.bssids.filter { it.rtt != null }
-        val rttIds = Array(rttRows.size) { "" }
-        val rttInts = IntArray(rttRows.size * 14)
-        val rttDoubles = DoubleArray(rttRows.size * 19)
-        for (i in rttRows.indices) {
-            val obs = rttRows[i]
-            val fix = obs.rtt!!
-            val pt = knownPointForBssid(venue, obs.bssid, level)
+        val rttInputs = ArrayList<StagedRttSample>(held.rttSamples.size + held.bssids.size)
+        val seenRttBssids = HashSet<String>(held.rttSamples.size)
+        for (sample in held.rttSamples) {
+            rttInputs += sample
+            seenRttBssids += sample.bssid
+        }
+        for (obs in held.bssids) {
+            val fix = obs.rtt ?: continue
+            val key = obs.bssid.lowercase()
+            if (key !in seenRttBssids) {
+                rttInputs += StagedRttSample(held.clocks.monoUs, key, fix, !liveStill)
+            }
+        }
+        val rttIds = Array(rttInputs.size) { "" }
+        val rttInts = IntArray(rttInputs.size * 14)
+        val rttDoubles = DoubleArray(rttInputs.size * 19)
+        for (i in rttInputs.indices) {
+            val sample = rttInputs[i]
+            val fix = sample.fix
+            val pt = knownPointForBssid(venue, sample.bssid, level)
             val (iv, dv) = packTriSampleArrays(
-                tS = held.clocks.monoUs / 1_000_000.0,
-                moving = !liveStill,
+                tS = sample.monoUs / 1_000_000.0,
+                moving = sample.moving,
                 point = pt,
                 distanceM = fix.distanceM,
                 stddevM = fix.distanceStddevM,
@@ -3458,7 +3482,7 @@ class WalkRecorder(
                 rttAttempts = fix.attempts ?: 1,
                 rttSuccesses = fix.successes ?: if (rttStatusCode(fix) == 1) 1 else 0,
             )
-            rttIds[i] = obs.bssid.lowercase()
+            rttIds[i] = sample.bssid
             System.arraycopy(iv, 0, rttInts, i * 14, 14)
             System.arraycopy(dv, 0, rttDoubles, i * 19, 19)
         }
@@ -3489,9 +3513,9 @@ class WalkRecorder(
                 scanSeq = held.recordSeq,
                 tS = held.clocks.monoUs / 1_000_000.0,
                 hadReservedRtt = if (held.rttWindowReserved) 1 else 0,
-                extraRttIds = if (rttRows.isNotEmpty()) rttIds else null,
-                extraRttInts = if (rttRows.isNotEmpty()) rttInts else null,
-                extraRttDoubles = if (rttRows.isNotEmpty()) rttDoubles else null,
+                extraRttIds = if (rttInputs.isNotEmpty()) rttIds else null,
+                extraRttInts = if (rttInputs.isNotEmpty()) rttInts else null,
+                extraRttDoubles = if (rttInputs.isNotEmpty()) rttDoubles else null,
                 motion = motion,
                 fillAccuracyM = FILLED_GPS_ACCURACY_M,
             )

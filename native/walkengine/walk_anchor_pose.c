@@ -37,6 +37,7 @@ static TriSample tri_samples[TRI_MAX_SAMPLES];
 static int tri_n_samples;
 static TriSolution tri_running;
 static int tri_has_running;
+static uint64_t tri_gen;
 static TriMirrorState tri_mirrors;
 static TriSegCalcState tri_seg_state;
 static int32_t tri_seg_id = -1;
@@ -139,6 +140,7 @@ static void *pose_loop(void *arg) {
     int do_legacy = 0;
     int tri_n = 0;
     int do_tri = 0;
+    uint64_t local_gen = 0;
     (void)arg;
 
     for (;;) {
@@ -164,6 +166,7 @@ static void *pose_loop(void *arg) {
             if (tri_n > 0) memcpy(local_tri, tri_samples, (size_t)tri_n * sizeof(TriSample));
             local_settings = tri_settings;
             local_ctx = tri_ctx;
+            local_gen = tri_gen;
             tri_dirty = 0;
             tri_busy = 1;
         } else if (tri_dirty) {
@@ -177,9 +180,11 @@ static void *pose_loop(void *arg) {
         if (do_tri) {
             walk_tri_solve(local_tri, tri_n, &local_settings, &local_ctx, &local_sol);
             pthread_mutex_lock(&pose_mu);
-            tri_running = local_sol;
-            tri_has_running = 1;
-            if (!tri_dirty) tri_busy = 0;
+            if (local_gen == tri_gen) {
+                tri_running = local_sol;
+                tri_has_running = 1;
+                if (!tri_dirty) tri_busy = 0;
+            }
             pthread_mutex_unlock(&pose_mu);
         }
     }
@@ -217,6 +222,7 @@ void walk_pos_anchor_stop(void) {
     tri_busy = 0;
     tri_n_samples = 0;
     tri_has_running = 0;
+    tri_gen++;
     memset(&tri_running, 0, sizeof(tri_running));
     walk_tri_mirrors_reset(&tri_mirrors);
     memset(&tri_seg_state, 0, sizeof(tri_seg_state));
@@ -275,6 +281,7 @@ void walk_tri_worker_reset_segment(void) {
     tri_dirty = 0;
     tri_busy = 0;
     tri_has_running = 0;
+    tri_gen++;
     memset(&tri_running, 0, sizeof(tri_running));
     walk_tri_mirrors_reset(&tri_mirrors);
     memset(&tri_seg_state, 0, sizeof(tri_seg_state));
@@ -294,6 +301,7 @@ void walk_tri_worker_begin_window(const TriSettings *settings, const TriContext 
     tri_dirty = 0;
     tri_busy = 0;
     tri_has_running = 0;
+    tri_gen++;
     memset(&tri_running, 0, sizeof(tri_running));
     pthread_mutex_unlock(&pose_mu);
 }
@@ -403,8 +411,12 @@ int walk_tri_worker_commit(
     has_running = tri_has_running;
     running_sol = tri_running;
     need_running_solve = (tri_dirty || tri_busy || !tri_has_running);
+    tri_n_samples = 0;
     tri_dirty = 0;
     tri_busy = 0;
+    tri_has_running = 0;
+    tri_gen++;
+    memset(&tri_running, 0, sizeof(tri_running));
     pthread_mutex_unlock(&pose_mu);
 
     if (!has_settings) {
@@ -503,11 +515,6 @@ int walk_tri_worker_commit(
             final_sol.err_horizontal = cur_res.err_horizontal;
         }
     }
-
-    pthread_mutex_lock(&pose_mu);
-    tri_running = final_sol;
-    tri_has_running = 1;
-    pthread_mutex_unlock(&pose_mu);
 
     *final_out = final_sol;
     if (n_resolutions_out != NULL) *n_resolutions_out = n_res;

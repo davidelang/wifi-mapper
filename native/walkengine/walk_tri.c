@@ -260,9 +260,10 @@ static int sighting_direction(
     /* Never mix attitude sources within one window. */
     if (window_att_source == TRI_ATT_ORIENT_Q) {
         if (sp->att_source == TRI_ATT_ARCORE || !sp->has_orient_q) return 0;
+        /* Upright Android/FiRa UWB phone axes: +X right, +Y up, -Z back-camera boresight. */
         px = cos(el_rad) * sin(az_rad);
-        py = cos(el_rad) * cos(az_rad);
-        pz = sin(el_rad);
+        py = sin(el_rad);
+        pz = -cos(el_rad) * cos(az_rad);
         if (!rotate_by_quat(sp->qx, sp->qy, sp->qz, sp->qw, px, py, pz, &ex, &ey, &ez)) return 0;
         hnorm = hypot(ex, ey);
         if (hnorm < 1e-4) return 0;
