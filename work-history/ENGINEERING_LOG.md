@@ -1166,3 +1166,27 @@
 ## 2026-12-11 - Manual keeps master's settings
 
 - The manual keeps the folder and the map filter, and it also keeps the camera-permission sentence, the approximate-position setting, the UWB ranging setting, and the longer privacy section from master. The Play versionCode base stays 9, which is ahead of master's 4.
+
+## 2026-12-14 - Start triangulation-1-spec-docs-20261214-0100-plan
+
+## 2026-12-14 - Start triangulation-2-format-venue-settings-20261214-0100-plan
+
+## 2026-12-14 - Start triangulation-3-sensors-declination-arcore-20261214-0100-plan
+
+## 2026-12-14 - Start triangulation-3b-gps-bearing-live-pose-20261214-0817-plan
+
+## 2026-12-14 - Start triangulation-4-joint-solver-20261214-0100-plan
+
+## 2026-12-14 - Start triangulation-5-gps-fusion-20261214-0100-plan
+
+## 2026-12-14 - Start qa-test-harness-walk-converter-20261214-1647-plan
+
+## 2026-12-14 - Start qa-test-harness-walk-converter-2b-20261214-1746-plan
+
+## 2026-12-14 - history rewrite started (backup tag backup-trianguation-positon-antigravity)
+
+- Branch trianguation-positon-antigravity, reference backup-trianguation-positon-antigravity (f790d3ab7).
+
+## 2026-12-14 - reset to 99e88d54d done
+
+- Reset to merge-base with master; log kept; infra kept: 1 path(s).
