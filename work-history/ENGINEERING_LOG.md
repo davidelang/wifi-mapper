@@ -1218,3 +1218,7 @@
 ## 2026-12-14 - Triangulation notes
 
 - The design note and the file-format note describe the CRC-free records, the joint solver, GPS tie fusion, and the qa walk tools.
+
+## 2026-12-14 - Local PR
+
+- Prepared the local PR at sandbox/PRs/PR-trianguation-positon-antigravity.md. The original tip remains backup-trianguation-positon-antigravity.
