@@ -6,6 +6,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+internal const val STEP_FLAG_MAGNETIC = 1
+
 data class StepSample(
     val raw: Long,
     val heading: Double?,
@@ -28,13 +30,13 @@ class StepTracker(private val stepLengthM: Double = WalkConstants.STEP_LENGTH_M)
 
     private class Frame(var x: Double, var y: Double, var started: Boolean)
 
-    fun sample(levelId: String, raw: Long, headingRad: Double?): StepSample {
+    fun sample(levelId: String, raw: Long, headingRad: Double?, flags: Int = 0): StepSample {
         val frame = frames.getOrPut(levelId) { Frame(0.0, 0.0, false) }
         if (!frame.started) {
             frame.started = true
             lastRaw = raw
             lastLevel = levelId
-            return StepSample(raw, headingRad, stepLengthM, 0.0, 0.0)
+            return StepSample(raw, headingRad, stepLengthM, 0.0, 0.0, flags)
         }
         val prev = lastRaw
         val delta = if (prev == null) 0L else raw - prev
@@ -44,7 +46,7 @@ class StepTracker(private val stepLengthM: Double = WalkConstants.STEP_LENGTH_M)
         }
         lastRaw = raw
         lastLevel = levelId
-        return StepSample(raw, headingRad, stepLengthM, frame.x, frame.y)
+        return StepSample(raw, headingRad, stepLengthM, frame.x, frame.y, flags)
     }
 
     /** A later run starts a new origin, including for a level id used before. */
@@ -189,6 +191,21 @@ internal fun rotationHeadingAccuracy(values: FloatArray): Double? {
 
 internal data class PhoneQuaternion(val x: Double, val y: Double, val z: Double, val w: Double)
 
+internal fun wrapRadians(rad: Double): Double = atan2(sin(rad), cos(rad))
+
+/** Rotate a magnetic-ENU quaternion around world +Z by -declination into true ENU. */
+internal fun rotateQuaternionToTrueEnu(q: PhoneQuaternion, declinationDeg: Double): PhoneQuaternion {
+    val half = -Math.toRadians(declinationDeg) * 0.5
+    val sz = sin(half)
+    val cw = cos(half)
+    return PhoneQuaternion(
+        x = cw * q.x - sz * q.y,
+        y = cw * q.y + sz * q.x,
+        z = cw * q.z + sz * q.w,
+        w = cw * q.w - sz * q.z,
+    )
+}
+
 /** `values[3]` is w when the event has it. Otherwise w is the positive square root, or there is no quaternion. */
 internal fun rotationVectorQuaternion(values: FloatArray): PhoneQuaternion? {
     if (values.size < 3) return null
@@ -274,6 +291,17 @@ class ArGeneration(
     @Synchronized
     fun onSessionCreated() {
         value += 1
+        resetTrackingState()
+    }
+
+    @Synchronized
+    fun adopt(target: Int) {
+        if (target > value) value = target
+        resetTrackingState()
+    }
+
+    @Synchronized
+    fun resetTrackingState() {
         tracking = false
         lostAtMs = 0L
         lastGroundX = Double.NaN
@@ -288,13 +316,14 @@ class ArGeneration(
         groundX: Double = Double.NaN,
         groundZ: Double = Double.NaN,
         stepDistM: Double = Double.NaN,
-    ) {
+    ): Boolean {
         if (tracking && !isTracking) {
             lostAtMs = nowMs
-            lastGroundX = groundX
-            lastGroundZ = groundZ
-            lastStepDistM = stepDistM
+            if (groundX.isFinite()) lastGroundX = groundX
+            if (groundZ.isFinite()) lastGroundZ = groundZ
+            if (stepDistM.isFinite()) lastStepDistM = stepDistM
             tracking = false
+            return false
         } else if (!tracking && isTracking) {
             val pausedMs = nowMs - lostAtMs
             val bumped = if (lostAtMs == 0L) {
@@ -320,13 +349,30 @@ class ArGeneration(
             lastGroundX = groundX
             lastGroundZ = groundZ
             lastStepDistM = stepDistM
+            return bumped
         } else {
+            if (tracking && isTracking && groundX.isFinite() && lastGroundX.isFinite() && groundZ.isFinite() && lastGroundZ.isFinite()) {
+                val camMoved = kotlin.math.hypot(groundX - lastGroundX, groundZ - lastGroundZ)
+                val stepMoved = if (stepDistM.isFinite() && lastStepDistM.isFinite()) {
+                    kotlin.math.abs(stepDistM - lastStepDistM)
+                } else {
+                    0.0
+                }
+                if ((camMoved - stepMoved) > jumpThresholdM) {
+                    value += 1
+                    lastGroundX = groundX
+                    lastGroundZ = groundZ
+                    lastStepDistM = stepDistM
+                    return true
+                }
+            }
             tracking = isTracking
             if (isTracking) {
                 lastGroundX = groundX
                 lastGroundZ = groundZ
                 lastStepDistM = stepDistM
             }
+            return false
         }
     }
 }

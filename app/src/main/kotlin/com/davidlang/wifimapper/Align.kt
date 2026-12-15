@@ -809,13 +809,6 @@ internal fun finiteDeclinationDeg(lines: List<RecordedLine>, sourceRun: String, 
     return null
 }
 
-/** True yaw is magnetic plus declination. A missing declination leaves the magnetic yaw unchanged. */
-internal fun magneticYawPlusDeclination(magneticYaw: Double, declinationDeg: Double?): Double {
-    if (declinationDeg == null || !declinationDeg.isFinite()) return magneticYaw
-    val yaw = magneticYaw + Math.toRadians(declinationDeg)
-    return atan2(sin(yaw), cos(yaw))
-}
-
 /**
  * Phone top (+Y of the Android sensor frame) in an ARCore session.
  * [yaw] is clockwise from session -Z, the same sense as [arcoreYawRadians]. [up] is the session-up component.

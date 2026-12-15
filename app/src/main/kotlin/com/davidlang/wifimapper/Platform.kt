@@ -818,10 +818,16 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private var lastRaw: Long? = null
     private var lastStepRaw: Long? = null
     @Volatile private var lastHeading: Double? = null
+    @Volatile private var lastHeadingIsTrue: Boolean = false
     @Volatile private var lastHeadingAccuracy: Double? = null
     @Volatile private var phoneTopHeading: Double? = null
+    @Volatile private var phoneTopIsTrue: Boolean = false
     @Volatile private var phoneTopUp: Double? = null
     @Volatile private var lastOrient: PhoneQuaternion? = null
+    @Volatile private var lastOrientFrame: String? = null
+    @Volatile private var lastDeclinationDeg: Double? = null
+    @Volatile private var lastDeclinationInputs: DeclinationInputs? = null
+    @Volatile private var lastDeclinationPlace: DeclinationPlace? = null
     private val anchorLock = Any()
     private val anchorWindow = AnchorOffsetWindow()
     @Volatile private var anchorExpireGeneration = -1
@@ -867,6 +873,17 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 writePositionNow()
             }
         }
+
+    /** Close the current ARCore alignment window and pose section before switching levels. */
+    fun finishLevelSegment() {
+        finishNorthAlignmentEarly()
+        arFix = null
+        arElapsed = 0L
+        lastGoodFix = null
+        posePolicy.onSegmentBreak()
+    }
+
+    fun isStill(): Boolean = posePolicy.stillNow()
     var onLine: (() -> Unit)? = null
     @Volatile private var running = false
     @Volatile private var generation = 0
@@ -935,7 +952,16 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 Sensor.TYPE_PRESSURE -> deliverPressure(event.timestamp / 1_000_000_000.0, event.values[0].toDouble())
                 Sensor.TYPE_ACCELEROMETER -> {
                     if (event.values.size < 3) return
-                    posePolicy.onAccel(
+                    deliverAccel(
+                        event.timestamp,
+                        event.values[0].toDouble(),
+                        event.values[1].toDouble(),
+                        event.values[2].toDouble(),
+                    )
+                }
+                Sensor.TYPE_GYROSCOPE -> {
+                    if (event.values.size < 3) return
+                    deliverGyro(
                         event.timestamp,
                         event.values[0].toDouble(),
                         event.values[1].toDouble(),
@@ -946,7 +972,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 Sensor.TYPE_ROTATION_VECTOR -> {
                     val r = FloatArray(9)
                     SensorManager.getRotationMatrixFromVector(r, event.values)
-                    lastOrient = rotationVectorQuaternion(event.values)
+                    rotationVectorQuaternion(event.values)?.let { notePhoneOrientation(it) }
                     deliverHeading(
                         uprightHeadingRadians(r),
                         rotationHeadingAccuracy(event.values),
@@ -991,6 +1017,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             posePolicy.reset()
             lastGoodFix = null
             differentialFix = null
+            lastDeclinationDeg = null
+            lastDeclinationInputs = null
+            lastDeclinationPlace = null
+            lastHeading = null
+            lastHeadingIsTrue = false
+            phoneTopHeading = null
+            phoneTopIsTrue = false
+            lastOrient = null
+            lastOrientFrame = null
             running = true
             generation += 1
             generation
@@ -1034,8 +1069,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             } else {
                 context.registerReceiver(scanReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION))
             }
-            startSensors()
             startLocation()
+            refreshDeclination()
+            startSensors()
             ensureGnss()
             registerScreen()
             ensureBleWorker()
@@ -1285,7 +1321,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     internal fun notePhoneOrientation(orient: PhoneQuaternion) {
-        lastOrient = orient
+        val decl = lastDeclinationDeg ?: refreshDeclination()
+        if (decl != null && decl.isFinite()) {
+            lastOrient = rotateQuaternionToTrueEnu(orient, decl)
+            lastOrientFrame = "true"
+        } else {
+            lastOrient = orient
+            lastOrientFrame = "magnetic"
+        }
     }
 
     fun onUwbSighting(sighting: UwbSighting) {
@@ -1304,7 +1347,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                     orientQz = qz,
                     orientQw = qw,
                     orientFrame = when {
-                        orient != null -> "magnetic"
+                        orient != null -> lastOrientFrame ?: "magnetic"
                         qw != null -> sighting.orientFrame ?: "magnetic"
                         else -> null
                     },
@@ -1482,25 +1525,58 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         )
     }
 
-    /** Magnetic heading. Declination is beside it and is not added into heading or step x/y. */
+    /** Heading converted to true north at ingress when declination is known, else magnetic. */
     private fun withPose(base: LocationSnapshot): LocationSnapshot {
-        val heading = lastHeading
-        val place = chooseDeclinationPlace(base.gps, freshNetworkFix(), lastKnownFix(), venueFix())
+        val place = chooseDeclinationPlace(base.gps ?: freshGpsFix(), freshNetworkFix(), lastKnownFix(), venueFix())
         val declination = if (place != null) geomagneticDeclination(place) else null
-        recorder.noteDeclination(declination?.first)
+        if (declination != null) {
+            lastDeclinationDeg = declination.first
+            lastDeclinationInputs = declination.second
+            lastDeclinationPlace = place
+            recorder.noteDeclination(declination.first)
+        }
+        val declDeg = declination?.first ?: lastDeclinationDeg
+        val declInputs = declination?.second ?: lastDeclinationInputs
+        val declPlace = place ?: lastDeclinationPlace
+        val heading = lastHeading
+        val headingFrame = if (heading != null) {
+            if (lastHeadingIsTrue) "true" else "magnetic"
+        } else {
+            null
+        }
         return base.copy(
             heading = heading,
-            headingFrame = if (heading != null) "magnetic" else null,
+            headingFrame = headingFrame,
             headingAccuracyRad = if (heading != null) lastHeadingAccuracy else null,
-            declinationDeg = declination?.first,
-            declinationLat = declination?.second?.lat,
-            declinationLon = declination?.second?.lon,
-            declinationAltM = declination?.second?.alt,
-            declinationTimeMs = declination?.second?.timeMs,
-            declinationSource = place?.source,
-            declinationAccuracyM = place?.accuracyM,
-            declinationUnknown = place == null,
+            declinationDeg = declDeg,
+            declinationLat = declInputs?.lat,
+            declinationLon = declInputs?.lon,
+            declinationAltM = declInputs?.alt,
+            declinationTimeMs = declInputs?.timeMs,
+            declinationSource = declPlace?.source,
+            declinationAccuracyM = declPlace?.accuracyM,
+            declinationUnknown = declDeg == null,
         )
+    }
+
+    internal fun refreshDeclination(gpsOverride: Fix? = null): Double? {
+        val place = chooseDeclinationPlace(gpsOverride ?: freshGpsFix(), freshNetworkFix(), lastKnownFix(), venueFix())
+        if (place != null) {
+            val declination = geomagneticDeclination(place)
+            lastDeclinationDeg = declination.first
+            lastDeclinationInputs = declination.second
+            lastDeclinationPlace = place
+            recorder.noteDeclination(declination.first)
+            return declination.first
+        }
+        return lastDeclinationDeg
+    }
+
+    private fun freshGpsFix(): Fix? {
+        differentialFix?.let { return it }
+        val fix = gps ?: return null
+        val now = AppClock.monoNs()
+        return if (sourceSampleFresh(true, gpsElapsed, now)) fix else null
     }
 
     private fun beginAnchor(generation: Int) {
@@ -1519,14 +1595,15 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private fun offerAnchorSample() {
         val fix = arFix ?: return
         if (fix.tracking != "TRACKING") return
-        val magnetic = phoneTopHeading ?: return
+        if (!phoneTopIsTrue) return
+        val top = phoneTopHeading ?: return
         val yaw = fix.phoneTopYaw ?: return
         val sessionUp = fix.phoneTopUp ?: return
         val sensorUp = phoneTopUp ?: return
         val up = if (Math.abs(sensorUp) >= Math.abs(sessionUp)) sensorUp else sessionUp
         val now = AppClock.monoNs()
         val mean = synchronized(anchorLock) {
-            anchorWindow.sample(fix.generation, now, magnetic, yaw, up)
+            anchorWindow.sample(fix.generation, now, top, yaw, up)
         } ?: return
         AppClock.removeCallbacks(main, anchorExpire)
         writeAnchor(fix.generation, mean)
@@ -1599,8 +1676,6 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private val poseFields = DoubleArray(16)
 
     private fun writeGpsFix(fix: Fix) {
-        val around = withPose(LocationSnapshot(gps = fix, baroHpa = baro))
-        writeLine { recorder.addGpsFix(clocks(), gpsTrackSnapshot(fix, around)) }
         val elapsed = fix.elapsedRealtimeMs
         val timing = if (elapsed != null) {
             val age = AppClock.monoNs() - elapsed * 1_000_000L
@@ -1609,6 +1684,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             0.0
         }
         recordAnchorPose(fix.accuracyM ?: 0.0, timing, fix.speedMps)
+        val around = withPose(LocationSnapshot(gps = fix, baroHpa = baro))
+        val arPose = aged(arcoreOn, arFix, arElapsed, AppClock.monoNs()).first
+        writeLine { recorder.addGpsFix(clocks(), gpsTrackSnapshot(fix, around), arPose) }
     }
 
     /** The pose just set, with fresh steps when there are some, and without the GPS fix. */
@@ -2358,7 +2436,13 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     private fun publishSteps() {
         if (!QaBridge.qa && !stepsPermissionGranted(context)) return
         val raw = lastRaw ?: return
-        val sample = recorder.noteSteps(raw, lastHeading) ?: return
+        val heading = lastHeading
+        val flags = when {
+            heading != null && !lastHeadingIsTrue -> STEP_FLAG_MAGNETIC
+            heading == null && lastDeclinationDeg == null -> STEP_FLAG_MAGNETIC
+            else -> 0
+        }
+        val sample = recorder.noteSteps(raw, heading, flags) ?: return
         val changed = sample.raw != lastStepRaw
         steps = sample
         stepsElapsed = AppClock.monoNs()
@@ -2372,7 +2456,10 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
         sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-            sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+            sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_GAME)
+        }
+        sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let {
+            sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_GAME)
         }
         sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
             sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL)
@@ -3667,21 +3754,43 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         publishSteps()
     }
 
+    internal fun deliverAccel(timeNs: Long = AppClock.monoNs(), x: Double, y: Double, z: Double) {
+        posePolicy.onAccel(timeNs, x, y, z)
+    }
+
+    internal fun deliverGyro(timeNs: Long = AppClock.monoNs(), x: Double, y: Double, z: Double) {
+        posePolicy.onGyro(timeNs, x, y, z)
+    }
+
     internal fun deliverHeading(heading: Double, accuracy: Double?, top: Double?, up: Double?) {
-        lastHeading = heading
+        val decl = lastDeclinationDeg ?: refreshDeclination()
+        val isTrue = decl != null && decl.isFinite()
+        val declRad = if (isTrue) Math.toRadians(decl!!) else 0.0
+        val resolvedHeading = if (isTrue) wrapRadians(heading + declRad) else heading
+        val resolvedTop = top?.let { if (isTrue) wrapRadians(it + declRad) else it }
+        lastHeading = resolvedHeading
+        lastHeadingIsTrue = isTrue
         lastHeadingAccuracy = accuracy
-        if (top != null) phoneTopHeading = top
+        if (resolvedTop != null) {
+            phoneTopHeading = resolvedTop
+            phoneTopIsTrue = isTrue
+        }
         if (up != null) phoneTopUp = up
-        recorder.noteHeading(heading)
+        recorder.noteHeading(resolvedHeading)
         val yaw = arFix?.phoneTopYaw
         val phoneTop = phoneTopHeading
-        if (yaw != null && phoneTop != null && yaw.isFinite() && phoneTop.isFinite()) {
-            var offset = phoneTop - yaw
-            while (offset > Math.PI) offset -= 2.0 * Math.PI
-            while (offset < -Math.PI) offset += 2.0 * Math.PI
-            recorder.noteCompassOffset(clocks().monoUs, offset)
+        if (yaw != null && phoneTop != null && yaw.isFinite() && phoneTop.isFinite() && phoneTopIsTrue) {
+            recorder.noteCompassOffset(clocks().monoUs, wrapRadians(phoneTop - yaw))
         }
-        if (running) writeLine { recorder.addHeading(clocks(), heading, lastHeadingAccuracy) }
+        if (running) writeLine {
+            recorder.addHeading(
+                clocks(),
+                resolvedHeading,
+                lastHeadingAccuracy,
+                isTrue = isTrue,
+                declinationDeg = if (isTrue) decl else null,
+            )
+        }
         if (stepsOn) publishSteps()
         offerAnchorSample()
     }
@@ -3693,12 +3802,14 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     internal fun deliverGps(fix: Fix, elapsedNs: Long = AppClock.monoNs()) {
         gps = fix
         gpsElapsed = elapsedNs
+        refreshDeclination(gpsOverride = fix)
         if (running && gpsOn) writeGpsFix(fix)
     }
 
     internal fun deliverNetwork(fix: Fix, elapsedNs: Long = AppClock.monoNs()) {
         networkFix = fix
         networkElapsed = elapsedNs
+        refreshDeclination()
     }
 
     internal fun deliverGnss(fix: GnssFix) {
@@ -3710,6 +3821,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val now = clocks()
         val previous = differentialFix
         differentialFix = fix
+        refreshDeclination(gpsOverride = fix)
         if (!guardSensor { recorder.addDifferential(now, fix, trailSnapshot()) }) {
             differentialFix = previous
             return

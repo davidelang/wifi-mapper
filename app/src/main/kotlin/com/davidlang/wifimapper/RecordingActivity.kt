@@ -993,15 +993,28 @@ class RecordingActivity : Activity() {
         app.recorder.setBleLive(bleOnNow, bleAllow)
         if (recording) app.hub?.applyBle(bleOnNow, bleAllow)
         val clocks = if (recording) app.hub?.clocks() ?: nowClocks(null) else null
-        app.recorder.chooseLevel(
+        val levelChanged = recording && app.recorder.levelId != null && app.recorder.levelId != id
+        if (levelChanged) {
+            arWalker?.beginRestart()
+            app.hub?.finishLevelSegment()
+        }
+        val nextSegment = app.recorder.chooseLevel(
             id,
             recording && app.recorder.promptOpen,
             clocks,
             levelLabel.text?.toString(),
             choice.second,
             choice.first,
+            minSegmentId = app.arGeneration.value,
         )
-        if (recording) app.hub?.refreshModuleDevices(levelChanged = true)
+        if (levelChanged && nextSegment != null) {
+            app.arGeneration.adopt(nextSegment)
+            arWalker?.restartSession(targetGeneration = nextSegment)
+        }
+        if (recording) {
+            app.hub?.refreshDeclination()
+            app.hub?.refreshModuleDevices(levelChanged = true)
+        }
         reloadLevels(id)
         refresh()
     }
@@ -2062,13 +2075,18 @@ class RecordingActivity : Activity() {
             return
         }
         frozenDrawing = null
+        val restartAr = !QaBridge.qa && arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)
+        if (restartAr) arWalker?.beginRestart()
         app.arGeneration.onSessionCreated()
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
         hub.onLine = onRecorded
         wireModule(hub)
         hub.start(currentSession())
         if (!QaBridge.qa) hub.deliverUsb(intent)
-        if (!QaBridge.qa && arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
+        if (restartAr) {
+            arWalker?.restartSession(targetGeneration = app.arGeneration.value)
+            ensureAr()
+        }
         refresh()
         armScanClock()
         syncNfcReaderMode()

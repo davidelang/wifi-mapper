@@ -20,6 +20,7 @@ internal data class PoseRecordSettings(
     val stillWindowS: Double = WalkConstants.STILL_WINDOW_S,
     val stillLeaveM: Double = WalkConstants.STILL_LEAVE_M,
     val stillAccelStd: Double = WalkConstants.STILL_ACCEL_STD,
+    val stillGyroRms: Double = WalkConstants.STILL_GYRO_RMS,
     val uncertaintyGrowthM: Double = WalkConstants.UNCERTAINTY_GROWTH_M,
 )
 
@@ -81,18 +82,23 @@ internal fun anchorPoseUncertainty(still: Boolean, sourceM: Double, speedMps: Do
 internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) {
     private val lock = Any()
     private val poses = ArrayDeque<PoseSample>()
-    private val accel = ArrayDeque<Accel>()
+    private val accel = ArrayDeque<ImuSample>()
+    private val gyro = ArrayDeque<ImuSample>()
     private var origin: PoseSample? = null
     private var lastTracking: PoseSample? = null
     private var wasTracking = false
     private var distanceM = 0.0
     private var broken = false
     private var still = false
+    private var stillReported = false
     private var stillX = 0.0
     private var stillZ = 0.0
     private var recentSpeed = 0.0
+    private var cachedCfg: PoseRecordSettings? = null
+    private var lastCfgNs = 0L
+    private var lastImuNs = 0L
 
-    private data class Accel(val timeNs: Long, val magnitude: Double)
+    private data class ImuSample(val timeNs: Long, val magnitude: Double)
 
     fun heldUncertainty(): Double = synchronized(lock) { origin?.uncertaintyM ?: 0.0 }
 
@@ -102,34 +108,64 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
     fun reset() = synchronized(lock) {
         poses.clear()
         accel.clear()
+        gyro.clear()
         origin = null
         lastTracking = null
         wasTracking = false
         distanceM = 0.0
         broken = false
         still = false
+        stillReported = false
         stillX = 0.0
         stillZ = 0.0
         recentSpeed = 0.0
+        cachedCfg = null
+        lastCfgNs = 0L
+        lastImuNs = 0L
+    }
+
+    /** Break the camera section across a level switch while keeping IMU stillness history. */
+    fun onSegmentBreak() = synchronized(lock) {
+        poses.clear()
+        origin = null
+        lastTracking = null
+        wasTracking = false
+        distanceM = 0.0
+        broken = true
+        stillReported = false
+        still = if (lastImuNs > 0L) imuQuiet(lastImuNs, currentCfg(lastImuNs)) else false
     }
 
     fun onAccel(timeNs: Long, x: Double, y: Double, z: Double) = synchronized(lock) {
         if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return
-        accel.addLast(Accel(timeNs, hypot(x, hypot(y, z))))
-        trimAccel(timeNs)
+        val cfg = currentCfg(timeNs)
+        accel.addLast(ImuSample(timeNs, hypot(x, hypot(y, z))))
+        trimImu(accel, timeNs, cfg)
+        updateStillFromImu(timeNs, cfg)
+    }
+
+    fun onGyro(timeNs: Long, x: Double, y: Double, z: Double) = synchronized(lock) {
+        if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return
+        val cfg = currentCfg(timeNs)
+        gyro.addLast(ImuSample(timeNs, hypot(x, hypot(y, z))))
+        trimImu(gyro, timeNs, cfg)
+        updateStillFromImu(timeNs, cfg)
     }
 
     fun onCamera(sample: PoseSample): List<PoseWrite> = synchronized(lock) {
         val cfg = settings()
+        cachedCfg = cfg
+        lastCfgNs = sample.timeNs
         if (cfg.recordEveryFrame) {
-            noteMotion(sample)
+            noteMotion(sample, cfg)
             return listOf(store(sample, PoseSlot.CURRENT, allowBreadcrumb = false, uncertainty = sample.uncertaintyM))
         }
         if (!sample.tracking) {
             val out = ArrayList<PoseWrite>()
             closeSection(out)
             wasTracking = false
-            still = false
+            stillReported = false
+            still = imuQuiet(sample.timeNs, cfg)
             broken = true
             return out
         }
@@ -141,12 +177,14 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
             if (jumped || generationBreak) closeSection(out)
             broken = true
             still = false
+            stillReported = false
+            poses.clear()
             out.add(store(sample, PoseSlot.CURRENT, allowBreadcrumb = false, uncertainty = sample.uncertaintyM))
-            rememberPose(sample, addDistance = false)
+            rememberPose(sample, addDistance = false, cfg = cfg)
             wasTracking = true
             return out
         }
-        noteMotion(sample)
+        noteMotion(sample, cfg)
         val stillEdge = updateStill(sample, cfg)
         if (stillEdge || significant(sample, cfg)) {
             return listOf(store(sample, PoseSlot.CURRENT, allowBreadcrumb = true, uncertainty = sample.uncertaintyM))
@@ -157,7 +195,10 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
     /** A floor-change point. No pose is written while tracking is lost. */
     fun onFloor(sample: PoseSample): List<PoseWrite> = synchronized(lock) {
         if (!sample.tracking) return emptyList()
-        noteMotion(sample)
+        val cfg = settings()
+        cachedCfg = cfg
+        lastCfgNs = sample.timeNs
+        noteMotion(sample, cfg)
         wasTracking = true
         listOf(store(sample, PoseSlot.CURRENT, allowBreadcrumb = true, uncertainty = sample.uncertaintyM))
     }
@@ -169,10 +210,13 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
     fun onAnchor(sample: PoseSample, sourceM: Double, timingErrorS: Double, speedMps: Double?): List<PoseWrite> =
         synchronized(lock) {
             if (!sample.tracking) return emptyList()
+            val cfg = settings()
+            cachedCfg = cfg
+            lastCfgNs = sample.timeNs
             val speed = speedMps?.takeIf { it.isFinite() && it >= 0.0 } ?: recentSpeed
             val uncertainty = anchorPoseUncertainty(still, sourceM, speed, timingErrorS)
             val adjusted = sample.copy(uncertaintyM = uncertainty)
-            noteMotion(adjusted)
+            noteMotion(adjusted, cfg)
             wasTracking = true
             listOf(store(adjusted, PoseSlot.CURRENT, allowBreadcrumb = true, uncertainty = uncertainty))
         }
@@ -218,10 +262,29 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
         return BreadcrumbSample(dx, dy, dz, wrap(sample.yawRad - held.yawRad), elapsed, grown)
     }
 
-    private fun noteMotion(sample: PoseSample) = rememberPose(sample, addDistance = true)
+    private fun currentCfg(nowNs: Long): PoseRecordSettings {
+        val held = cachedCfg
+        if (held != null && nowNs - lastCfgNs < 500_000_000L) return held
+        val fresh = settings()
+        cachedCfg = fresh
+        lastCfgNs = nowNs
+        return fresh
+    }
+
+    private fun updateStillFromImu(timeNs: Long, cfg: PoseRecordSettings) {
+        lastImuNs = timeNs
+        val quiet = imuQuiet(timeNs, cfg)
+        if (!wasTracking) {
+            still = quiet
+        } else if (still && !quiet) {
+            still = false
+        }
+    }
+
+    private fun noteMotion(sample: PoseSample, cfg: PoseRecordSettings) = rememberPose(sample, addDistance = true, cfg = cfg)
 
     /** [addDistance] is false across a section break, so the jump is not path length of the new section. */
-    private fun rememberPose(sample: PoseSample, addDistance: Boolean) {
+    private fun rememberPose(sample: PoseSample, addDistance: Boolean, cfg: PoseRecordSettings) {
         val previous = lastTracking
         if (addDistance && sample.tracking && previous != null && wasTracking) {
             val step = horizontal(previous, sample)
@@ -232,26 +295,37 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
         if (sample.tracking) {
             lastTracking = sample
             poses.addLast(sample)
-            trimPoses(sample.timeNs)
+            trimPoses(sample.timeNs, cfg)
         }
     }
 
     /** True when still starts or still ends on this sample. */
     private fun updateStill(sample: PoseSample, cfg: PoseRecordSettings): Boolean {
         val windowNs = (cfg.stillWindowS * 1_000_000_000.0).toLong()
-        if (still) {
-            if (horizontalTo(stillX, stillZ, sample) > cfg.stillLeaveM) {
+        val imuStill = imuQuiet(sample.timeNs, cfg)
+        if (stillReported) {
+            if (!still || !imuStill || horizontalTo(stillX, stillZ, sample) > cfg.stillLeaveM) {
                 still = false
+                stillReported = false
                 return true
             }
             return false
         }
         if (!covered(sample.timeNs, windowNs)) return false
         if (!motionInside(sample.timeNs, windowNs, cfg.stillEnterM)) return false
-        if (!accelQuiet(sample.timeNs, windowNs, cfg.stillAccelStd)) return false
+        if (!imuStill) return false
         still = true
+        stillReported = true
         stillX = sample.x
         stillZ = sample.z
+        return true
+    }
+
+    private fun imuQuiet(nowNs: Long, cfg: PoseRecordSettings): Boolean {
+        val windowNs = (cfg.stillWindowS * 1_000_000_000.0).toLong()
+        if (accel.isEmpty() && gyro.isEmpty()) return false
+        if (accel.isNotEmpty() && !accelQuiet(nowNs, windowNs, cfg.stillAccelStd)) return false
+        if (gyro.isNotEmpty() && !gyroQuiet(nowNs, windowNs, cfg.stillGyroRms)) return false
         return true
     }
 
@@ -274,8 +348,8 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
 
     private fun accelQuiet(nowNs: Long, windowNs: Long, limit: Double): Boolean {
         val cutoff = nowNs - windowNs
-        while (accel.size >= 2 && accel.elementAt(1).timeNs <= cutoff) accel.removeFirst()
         if (accel.isEmpty() || accel.first().timeNs > cutoff) return false
+        if (nowNs - accel.last().timeNs > windowNs) return false
         var n = 0
         var sum = 0.0
         for (sample in accel) {
@@ -294,14 +368,34 @@ internal class PoseRecordPolicy(private val settings: () -> PoseRecordSettings) 
         return sqrt(square / n) < limit
     }
 
-    private fun trimPoses(nowNs: Long) {
-        val keep = nowNs - 2_000_000_000L
+    private fun gyroQuiet(nowNs: Long, windowNs: Long, limit: Double): Boolean {
+        val cutoff = nowNs - windowNs
+        if (gyro.isEmpty() || gyro.first().timeNs > cutoff) return false
+        if (nowNs - gyro.last().timeNs > windowNs) return false
+        var n = 0
+        var sumSq = 0.0
+        for (sample in gyro) {
+            if (sample.timeNs < cutoff) continue
+            sumSq += sample.magnitude * sample.magnitude
+            n += 1
+        }
+        if (n < 2) return false
+        return sqrt(sumSq / n) < limit
+    }
+
+    private fun keepWindowNs(cfg: PoseRecordSettings): Long {
+        val windowNs = (cfg.stillWindowS * 1_000_000_000.0).toLong()
+        return maxOf(2_000_000_000L, windowNs + 1_000_000_000L)
+    }
+
+    private fun trimPoses(nowNs: Long, cfg: PoseRecordSettings) {
+        val keep = nowNs - keepWindowNs(cfg)
         while (poses.size >= 2 && poses.elementAt(1).timeNs < keep) poses.removeFirst()
     }
 
-    private fun trimAccel(nowNs: Long) {
-        val keep = nowNs - 2_000_000_000L
-        while (accel.size >= 2 && accel.elementAt(1).timeNs < keep) accel.removeFirst()
+    private fun trimImu(ring: ArrayDeque<ImuSample>, nowNs: Long, cfg: PoseRecordSettings) {
+        val keep = nowNs - keepWindowNs(cfg)
+        while (ring.size >= 2 && ring.elementAt(1).timeNs < keep) ring.removeFirst()
     }
 
     private fun horizontal(a: PoseSample, b: PoseSample): Double = hypot(b.x - a.x, b.z - a.z)

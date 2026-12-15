@@ -1194,3 +1194,7 @@
 ## 2026-12-14 - CRC-free walk format
 
 - The walk frame has no checksum. A scan is a fixed stride with a calculated slot, segment start has six entries, and venue north and the signed ranging settings are stored with that layout. The CRC sources are gone with the checksum.
+
+## 2026-12-14 - Heading, stillness, and a clean ARCore restart
+
+- Magnetic heading becomes true north at ingress. A new segment restarts ARCore. Wi-Fi signal strength no longer feeds a pose. Stillness is the 50 Hz IMU gate, and a GPS bearing uses the live ARCore pose.
