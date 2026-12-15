@@ -1214,3 +1214,7 @@
 ## 2026-12-14 - Play version base
 
 - The Play versionCode base is 11.
+
+## 2026-12-14 - Triangulation notes
+
+- The design note and the file-format note describe the CRC-free records, the joint solver, GPS tie fusion, and the qa walk tools.
