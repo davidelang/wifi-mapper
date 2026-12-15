@@ -393,6 +393,10 @@ object WalkSettings {
 
     fun setOutlierSigma(context: Context, value: Double) = putPositive(context, OUTLIER_SIGMA, value)
 
+    fun unknownZM(context: Context): Double = positive(context, UNKNOWN_Z_M, WalkConstants.UNKNOWN_Z_M)
+
+    fun setUnknownZM(context: Context, meters: Double) = putPositive(context, UNKNOWN_Z_M, meters)
+
     fun venueMaxM(context: Context): Double = positive(context, VENUE_MAX_M, WalkConstants.VENUE_MAX_M)
 
     fun setVenueMaxM(context: Context, meters: Double) = putPositive(context, VENUE_MAX_M, meters)
@@ -444,6 +448,74 @@ object WalkSettings {
     fun uwbAngleWeight(context: Context): Double = positive(context, UWB_ANGLE_WEIGHT, WalkConstants.UWB_ANGLE_WEIGHT)
 
     fun setUwbAngleWeight(context: Context, weight: Double) = putPositive(context, UWB_ANGLE_WEIGHT, weight)
+
+    fun uwbModuleOffsetM(context: Context): Double = signedDouble(context, UWB_MODULE_OFFSET_M, WalkConstants.UWB_MODULE_OFFSET_M)
+
+    fun setUwbModuleOffsetM(context: Context, meters: Double) = setSignedDouble(context, UWB_MODULE_OFFSET_M, meters)
+
+    fun uwbModuleOffsetSigmaM(context: Context): Double = nonNegative(context, UWB_MODULE_OFFSET_SIGMA_M, WalkConstants.UWB_MODULE_OFFSET_SIGMA_M)
+
+    fun setUwbModuleOffsetSigmaM(context: Context, meters: Double) = putNonNegative(context, UWB_MODULE_OFFSET_SIGMA_M, meters)
+
+    fun uwbPhoneOffsetM(context: Context): Double = signedDouble(context, UWB_PHONE_OFFSET_M, WalkConstants.UWB_PHONE_OFFSET_M)
+
+    fun setUwbPhoneOffsetM(context: Context, meters: Double) = setSignedDouble(context, UWB_PHONE_OFFSET_M, meters)
+
+    fun uwbPhoneOffsetSigmaM(context: Context): Double = nonNegative(context, UWB_PHONE_OFFSET_SIGMA_M, WalkConstants.UWB_PHONE_OFFSET_SIGMA_M)
+
+    fun setUwbPhoneOffsetSigmaM(context: Context, meters: Double) = putNonNegative(context, UWB_PHONE_OFFSET_SIGMA_M, meters)
+
+    fun rttOffsetM(context: Context): Double = signedDouble(context, RTT_OFFSET_M, WalkConstants.RTT_OFFSET_M)
+
+    fun setRttOffsetM(context: Context, meters: Double) = setSignedDouble(context, RTT_OFFSET_M, meters)
+
+    fun rttOffsetSigmaM(context: Context): Double = nonNegative(context, RTT_OFFSET_SIGMA_M, WalkConstants.RTT_OFFSET_SIGMA_M)
+
+    fun setRttOffsetSigmaM(context: Context, meters: Double) = putNonNegative(context, RTT_OFFSET_SIGMA_M, meters)
+
+    fun phoneHeightM(context: Context): Double = nonNegative(context, PHONE_HEIGHT_M, WalkConstants.PHONE_HEIGHT_M)
+
+    fun setPhoneHeightM(context: Context, meters: Double) = putNonNegative(context, PHONE_HEIGHT_M, meters)
+
+    fun phoneHeightSigmaM(context: Context): Double = nonNegative(context, PHONE_HEIGHT_SIGMA_M, WalkConstants.PHONE_HEIGHT_SIGMA_M)
+
+    fun setPhoneHeightSigmaM(context: Context, meters: Double) = putNonNegative(context, PHONE_HEIGHT_SIGMA_M, meters)
+
+    fun triDegenErrM(context: Context): Double = positive(context, TRI_DEGEN_ERR_M, WalkConstants.TRI_DEGEN_ERR_M)
+
+    fun setTriDegenErrM(context: Context, meters: Double) = putPositive(context, TRI_DEGEN_ERR_M, meters)
+
+    fun uwbAngleSigmaDeg(context: Context): Double = positive(context, UWB_ANGLE_SIGMA_DEG, WalkConstants.UWB_ANGLE_SIGMA_DEG)
+
+    fun setUwbAngleSigmaDeg(context: Context, degrees: Double) = putPositive(context, UWB_ANGLE_SIGMA_DEG, degrees)
+
+    fun rttNoiseFloorM(context: Context): Double = nonNegative(context, RTT_NOISE_FLOOR_M, WalkConstants.RTT_NOISE_FLOOR_M)
+
+    fun setRttNoiseFloorM(context: Context, meters: Double) = putNonNegative(context, RTT_NOISE_FLOOR_M, meters)
+
+    fun uwbPhoneNoiseFloorM(context: Context): Double = nonNegative(context, UWB_PHONE_NOISE_FLOOR_M, WalkConstants.UWB_PHONE_NOISE_FLOOR_M)
+
+    fun setUwbPhoneNoiseFloorM(context: Context, meters: Double) = putNonNegative(context, UWB_PHONE_NOISE_FLOOR_M, meters)
+
+    fun uwbModuleNoiseFloorM(context: Context): Double = nonNegative(context, UWB_MODULE_NOISE_FLOOR_M, WalkConstants.UWB_MODULE_NOISE_FLOOR_M)
+
+    fun setUwbModuleNoiseFloorM(context: Context, meters: Double) = putNonNegative(context, UWB_MODULE_NOISE_FLOOR_M, meters)
+
+    fun triDriftSlopeSigma(context: Context): Double = positive(context, TRI_DRIFT_SLOPE_SIGMA, WalkConstants.TRI_DRIFT_SLOPE_SIGMA)
+
+    fun setTriDriftSlopeSigma(context: Context, sigma: Double) = putPositive(context, TRI_DRIFT_SLOPE_SIGMA, sigma)
+
+    fun tri3dMinRanges(context: Context): Int = count(context, TRI_3D_MIN_RANGES, WalkConstants.TRI_3D_MIN_RANGES)
+
+    fun setTri3dMinRanges(context: Context, count: Double) = putCount(context, TRI_3D_MIN_RANGES, count)
+
+    fun tri3dMinZSpreadM(context: Context): Double = positive(context, TRI_3D_MIN_Z_SPREAD_M, WalkConstants.TRI_3D_MIN_Z_SPREAD_M)
+
+    fun setTri3dMinZSpreadM(context: Context, meters: Double) = putPositive(context, TRI_3D_MIN_Z_SPREAD_M, meters)
+
+    fun triMirrorMotionMaxM(context: Context): Double = positive(context, TRI_MIRROR_MOTION_MAX_M, WalkConstants.TRI_MIRROR_MOTION_MAX_M)
+
+    fun setTriMirrorMotionMaxM(context: Context, meters: Double) = putPositive(context, TRI_MIRROR_MOTION_MAX_M, meters)
 
     fun rssiMinAps(context: Context): Int = count(context, RSSI_MIN_APS, WalkConstants.RSSI_MIN_APS)
 
@@ -566,6 +638,23 @@ object WalkSettings {
         uwbMinCount = uwbMinCount(context),
         uwbOffAxisDeg = uwbOffAxisDeg(context),
         uwbAngleWeight = uwbAngleWeight(context),
+        uwbModuleOffsetM = uwbModuleOffsetM(context),
+        uwbModuleOffsetSigmaM = uwbModuleOffsetSigmaM(context),
+        uwbPhoneOffsetM = uwbPhoneOffsetM(context),
+        uwbPhoneOffsetSigmaM = uwbPhoneOffsetSigmaM(context),
+        rttOffsetM = rttOffsetM(context),
+        rttOffsetSigmaM = rttOffsetSigmaM(context),
+        phoneHeightM = phoneHeightM(context),
+        phoneHeightSigmaM = phoneHeightSigmaM(context),
+        triDegenErrM = triDegenErrM(context),
+        uwbAngleSigmaDeg = uwbAngleSigmaDeg(context),
+        rttNoiseFloorM = rttNoiseFloorM(context),
+        uwbPhoneNoiseFloorM = uwbPhoneNoiseFloorM(context),
+        uwbModuleNoiseFloorM = uwbModuleNoiseFloorM(context),
+        triDriftSlopeSigma = triDriftSlopeSigma(context),
+        tri3dMinRanges = tri3dMinRanges(context),
+        tri3dMinZSpreadM = tri3dMinZSpreadM(context),
+        triMirrorMotionMaxM = triMirrorMotionMaxM(context),
         rssiMinAps = rssiMinAps(context),
         rssiMinDbm = rssiMinDbm(context),
         rssiAgreeDb = rssiAgreeDb(context),
@@ -575,7 +664,7 @@ object WalkSettings {
         displayMergeM = positive(context, "display_merge_m", WalkConstants.DISPLAY_MERGE_M),
         atApOffsetM = positive(context, "at_ap_offset_m", WalkConstants.AT_AP_OFFSET_M),
         atApOffsetSigmaM = positive(context, "at_ap_offset_sigma_m", WalkConstants.AT_AP_OFFSET_SIGMA_M),
-        unknownZM = positive(context, "unknown_z_m", WalkConstants.UNKNOWN_Z_M),
+        unknownZM = unknownZM(context),
     )
 
     fun thresholds(context: Context): RssiThresholds {
@@ -670,6 +759,28 @@ object WalkSettings {
         prefs(context).edit().putBoolean(key, value).apply()
     }
 
+    /** Signed finite double getter (accepts negative, zero, and positive finite values). */
+    fun signedDouble(context: Context, key: String, fallback: Double): Double {
+        val stored = prefs(context).getString(key, null)?.toDoubleOrNull()
+        return if (stored != null && stored.isFinite()) stored else fallback
+    }
+
+    /** Signed finite double setter (rejects NaN and infinities). */
+    fun setSignedDouble(context: Context, key: String, value: Double) {
+        if (!value.isFinite()) return
+        prefs(context).edit().putString(key, value.toString()).apply()
+    }
+
+    private fun nonNegative(context: Context, key: String, fallback: Double): Double {
+        val stored = prefs(context).getString(key, null)?.toDoubleOrNull()
+        return if (stored != null && stored.isFinite() && stored >= 0.0) stored else fallback
+    }
+
+    private fun putNonNegative(context: Context, key: String, value: Double) {
+        if (!value.isFinite() || value < 0.0) return
+        prefs(context).edit().putString(key, value.toString()).apply()
+    }
+
     private fun positive(context: Context, key: String, fallback: Double): Double {
         val stored = prefs(context).getString(key, null)?.toDoubleOrNull()
         return if (stored != null && stored.isFinite() && stored > 0.0) stored else fallback
@@ -756,6 +867,7 @@ object WalkSettings {
     private const val GPS_RESIDUAL_RMS = "gps_residual_rms"
     private const val DIRECTION_DISAGREE_DEG = "direction_disagree_deg"
     private const val OUTLIER_SIGMA = "outlier_sigma"
+    private const val UNKNOWN_Z_M = "unknown_z_m"
     private const val VENUE_MAX_M = "venue_max_m"
     private const val RTT_MAX_STDDEV_M = "rtt_max_stddev_m"
     private const val RTT_MIN_SUCCESSES = "rtt_min_successes"
@@ -769,6 +881,23 @@ object WalkSettings {
     private const val UWB_MIN_COUNT = "uwb_min_count"
     private const val UWB_OFF_AXIS_DEG = "uwb_off_axis_deg"
     private const val UWB_ANGLE_WEIGHT = "uwb_angle_weight"
+    private const val UWB_MODULE_OFFSET_M = "uwb_module_offset_m"
+    private const val UWB_MODULE_OFFSET_SIGMA_M = "uwb_module_offset_sigma_m"
+    private const val UWB_PHONE_OFFSET_M = "uwb_phone_offset_m"
+    private const val UWB_PHONE_OFFSET_SIGMA_M = "uwb_phone_offset_sigma_m"
+    private const val RTT_OFFSET_M = "rtt_offset_m"
+    private const val RTT_OFFSET_SIGMA_M = "rtt_offset_sigma_m"
+    private const val PHONE_HEIGHT_M = "phone_height_m"
+    private const val PHONE_HEIGHT_SIGMA_M = "phone_height_sigma_m"
+    private const val TRI_DEGEN_ERR_M = "tri_degen_err_m"
+    private const val UWB_ANGLE_SIGMA_DEG = "uwb_angle_sigma_deg"
+    private const val RTT_NOISE_FLOOR_M = "rtt_noise_floor_m"
+    private const val UWB_PHONE_NOISE_FLOOR_M = "uwb_phone_noise_floor_m"
+    private const val UWB_MODULE_NOISE_FLOOR_M = "uwb_module_noise_floor_m"
+    private const val TRI_DRIFT_SLOPE_SIGMA = "tri_drift_slope_sigma"
+    private const val TRI_3D_MIN_RANGES = "tri_3d_min_ranges"
+    private const val TRI_3D_MIN_Z_SPREAD_M = "tri_3d_min_z_spread_m"
+    private const val TRI_MIRROR_MOTION_MAX_M = "tri_mirror_motion_max_m"
     private const val RSSI_MIN_APS = "rssi_min_aps"
     private const val RSSI_MIN_DBM = "rssi_min_dbm"
     private const val RSSI_AGREE_DB = "rssi_agree_db"

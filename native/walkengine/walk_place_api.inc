@@ -130,10 +130,30 @@ static int bag_out(Val *root, uint8_t **out, int *out_len) {
     return WALK_OK;
 }
 
+static void inherit_context(vector<Line> &lines) {
+    string cur_device, cur_run, cur_level;
+    for (Line &line : lines) {
+        if (line.type == "run") {
+            if (!line.device.empty()) cur_device = line.device;
+            if (!line.run.empty()) cur_run = line.run;
+            if (!line.level.empty()) cur_level = line.level;
+        } else if (line.type == "level") {
+            if (!line.device.empty()) cur_device = line.device;
+            if (!line.run.empty()) cur_run = line.run;
+            if (!line.level.empty()) cur_level = line.level;
+        } else {
+            if (line.device.empty() && !cur_device.empty()) line.device = cur_device;
+            if (line.run.empty() && !cur_run.empty()) line.run = cur_run;
+            if (line.level.empty() && !cur_level.empty()) line.level = cur_level;
+        }
+    }
+}
+
 static vector<Line> lines_of_list(const Val *list, const char *type_override) {
     vector<Line> out;
     if (list == NULL || list->tag != BAG_LIST) return out;
     for (int i = 0; i < list->nkids; i++) out.push_back(line_from_val(list->kids[i], type_override));
+    inherit_context(out);
     return out;
 }
 
@@ -242,6 +262,7 @@ static Settings settings_of(const Val *root) {
     take_d(s, m, "gps_pair_factor", &Settings::gps_pair);
     take_d(s, m, "direction_disagree_deg", &Settings::disagree);
     take_d(s, m, "outlier_sigma", &Settings::outlier);
+    take_d(s, m, "unknown_z_m", &Settings::unknown_z);
     take_d(s, m, "venue_max_m", &Settings::venue_max);
     take_d(s, m, "rtt_max_stddev_m", &Settings::rtt_std);
     take_i(s, m, "rtt_min_successes", &Settings::rtt_min_succ);
@@ -255,6 +276,23 @@ static Settings settings_of(const Val *root) {
     take_i(s, m, "uwb_min_count", &Settings::uwb_min);
     take_d(s, m, "uwb_off_axis_deg", &Settings::uwb_off);
     take_d(s, m, "uwb_angle_weight", &Settings::uwb_angle);
+    take_d(s, m, "uwb_module_offset_m", &Settings::uwb_module_offset);
+    take_d(s, m, "uwb_module_offset_sigma_m", &Settings::uwb_module_offset_sigma);
+    take_d(s, m, "uwb_phone_offset_m", &Settings::uwb_phone_offset);
+    take_d(s, m, "uwb_phone_offset_sigma_m", &Settings::uwb_phone_offset_sigma);
+    take_d(s, m, "rtt_offset_m", &Settings::rtt_offset);
+    take_d(s, m, "rtt_offset_sigma_m", &Settings::rtt_offset_sigma);
+    take_d(s, m, "phone_height_m", &Settings::phone_height);
+    take_d(s, m, "phone_height_sigma_m", &Settings::phone_height_sigma);
+    take_d(s, m, "tri_degen_err_m", &Settings::tri_degen_err);
+    take_d(s, m, "uwb_angle_sigma_deg", &Settings::uwb_angle_sigma_deg);
+    take_d(s, m, "rtt_noise_floor_m", &Settings::rtt_noise_floor);
+    take_d(s, m, "uwb_phone_noise_floor_m", &Settings::uwb_phone_noise_floor);
+    take_d(s, m, "uwb_module_noise_floor_m", &Settings::uwb_module_noise_floor);
+    take_d(s, m, "tri_drift_slope_sigma", &Settings::tri_drift_slope_sigma);
+    take_i(s, m, "tri_3d_min_ranges", &Settings::tri_3d_min_ranges);
+    take_d(s, m, "tri_3d_min_z_spread_m", &Settings::tri_3d_min_z_spread);
+    take_d(s, m, "tri_mirror_motion_max_m", &Settings::tri_mirror_motion_max);
     take_i(s, m, "rssi_min_aps", &Settings::rssi_aps);
     take_i(s, m, "rssi_min_dbm", &Settings::rssi_dbm);
     take_d(s, m, "rssi_agree_db", &Settings::rssi_agree);
@@ -441,6 +479,7 @@ static vector<Line> lines_from_records(const uint8_t *p, int n) {
         val_free(val);
         off += (int)bag_len;
     }
+    inherit_context(out);
     return merge_scan_fills(out);
 }
 
@@ -524,6 +563,10 @@ static int solve_prepared(const vector<Line> &lines, const std::map<string, Venu
     return bag_out(bag, out, out_len);
 }
 
+struct LiveCtx {
+    string device, run, level;
+};
+static std::unordered_map<string, LiveCtx> g_cur_ctx;
 static std::unordered_map<string, std::map<int, Line>> g_scan_fills;
 
 /* Latest scan_fill for one seq. Applied on the next live solve, under g_mu. */
@@ -603,6 +646,7 @@ extern "C" void walk_place_unbind(void *walk) {
         g_keep.erase(key);
         g_live_at.erase(key);
         g_scan_fills.erase(key);
+        g_cur_ctx.erase(key);
         anchor_index_clear_live();
     }
 }
@@ -642,8 +686,20 @@ extern "C" void walk_place_note(void *walk, const char *type, const uint8_t *bag
     Line line = line_from_val(val, type);
     val_free(val);
     std::lock_guard<std::mutex> lock(g_mu);
-    remember_for_anchor(line);
     auto it = g_walk_path.find(walk);
+    if (it != g_walk_path.end()) {
+        LiveCtx &ctx = g_cur_ctx[it->second];
+        if (line.type == "run" || line.type == "level") {
+            if (!line.device.empty()) ctx.device = line.device;
+            if (!line.run.empty()) ctx.run = line.run;
+            if (!line.level.empty()) ctx.level = line.level;
+        } else {
+            if (line.device.empty() && !ctx.device.empty()) line.device = ctx.device;
+            if (line.run.empty() && !ctx.run.empty()) line.run = ctx.run;
+            if (line.level.empty() && !ctx.level.empty()) line.level = ctx.level;
+        }
+    }
+    remember_for_anchor(line);
     if (it == g_walk_path.end()) return;
     const string &path = it->second;
     g_lines[path].push_back(line);

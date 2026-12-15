@@ -203,7 +203,7 @@ static int parse_fields(char **tok, int ntok, int *io, Field **out, int *nout) {
 
 static int known_preamble(const char *key) {
     static const char *keys[] = {
-        "endian", "byte_order", "length_counts", "frame", "checksum", "end_offset", "end_slots",
+        "endian", "byte_order", "length_counts", "frame", "end_offset", "end_slots",
         "presence", "compact", "bytes", "list", "unknown_record", "bssid", "ssid", "rssi",
         "channel", "band", "width", "escape", "capabilities", "ies", "rtt", "bssid_tail",
         "page_size", "page_used_offset", "page_used_type", "pages_begin", "bytes_len", "list_count",

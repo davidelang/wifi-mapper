@@ -100,6 +100,11 @@ class RecordingActivity : Activity() {
     private lateinit var arText: TextView
     private lateinit var stepIcon: ImageView
     private lateinit var stepText: TextView
+    private lateinit var calcIcon: ImageView
+    private lateinit var calcText: TextView
+    private lateinit var groupCalc: View
+    private var lastCalcState: SourceState = SourceState.OFF
+    private var lastCalcMeters: Double = Double.NaN
     private val io = AppClock.singleThread()
     private lateinit var mapView: LevelMapView
     private lateinit var mapLevel: TextView
@@ -807,6 +812,7 @@ class RecordingActivity : Activity() {
             gpsPairFactor = WalkSettings.gpsPairFactor(this),
             directionDisagreeDeg = WalkSettings.directionDisagreeDeg(this),
             outlierSigma = WalkSettings.outlierSigma(this),
+            unknownZM = WalkSettings.unknownZM(this),
             venueMaxM = WalkSettings.venueMaxM(this),
             rttMaxStddevM = WalkSettings.rttMaxStddevM(this),
             rttMinSuccesses = WalkSettings.rttMinSuccesses(this),
@@ -842,6 +848,23 @@ class RecordingActivity : Activity() {
             uwbMinCount = WalkSettings.uwbMinCount(this),
             uwbOffAxisDeg = WalkSettings.uwbOffAxisDeg(this),
             uwbAngleWeight = WalkSettings.uwbAngleWeight(this),
+            uwbModuleOffsetM = WalkSettings.uwbModuleOffsetM(this),
+            uwbModuleOffsetSigmaM = WalkSettings.uwbModuleOffsetSigmaM(this),
+            uwbPhoneOffsetM = WalkSettings.uwbPhoneOffsetM(this),
+            uwbPhoneOffsetSigmaM = WalkSettings.uwbPhoneOffsetSigmaM(this),
+            rttOffsetM = WalkSettings.rttOffsetM(this),
+            rttOffsetSigmaM = WalkSettings.rttOffsetSigmaM(this),
+            phoneHeightM = WalkSettings.phoneHeightM(this),
+            phoneHeightSigmaM = WalkSettings.phoneHeightSigmaM(this),
+            triDegenErrM = WalkSettings.triDegenErrM(this),
+            uwbAngleSigmaDeg = WalkSettings.uwbAngleSigmaDeg(this),
+            rttNoiseFloorM = WalkSettings.rttNoiseFloorM(this),
+            uwbPhoneNoiseFloorM = WalkSettings.uwbPhoneNoiseFloorM(this),
+            uwbModuleNoiseFloorM = WalkSettings.uwbModuleNoiseFloorM(this),
+            triDriftSlopeSigma = WalkSettings.triDriftSlopeSigma(this),
+            tri3dMinRanges = WalkSettings.tri3dMinRanges(this),
+            tri3dMinZSpreadM = WalkSettings.tri3dMinZSpreadM(this),
+            triMirrorMotionMaxM = WalkSettings.triMirrorMotionMaxM(this),
             rssiMinAps = WalkSettings.rssiMinAps(this),
             rssiMinDbm = WalkSettings.rssiMinDbm(this),
             rssiAgreeDb = WalkSettings.rssiAgreeDb(this),
@@ -975,15 +998,28 @@ class RecordingActivity : Activity() {
         app.recorder.setBleLive(bleOnNow, bleAllow)
         if (recording) app.hub?.applyBle(bleOnNow, bleAllow)
         val clocks = if (recording) app.hub?.clocks() ?: nowClocks(null) else null
-        app.recorder.chooseLevel(
+        val levelChanged = recording && app.recorder.levelId != null && app.recorder.levelId != id
+        if (levelChanged) {
+            arWalker?.beginRestart()
+            app.hub?.finishLevelSegment()
+        }
+        val nextSegment = app.recorder.chooseLevel(
             id,
             recording && app.recorder.promptOpen,
             clocks,
             levelLabel.text?.toString(),
             choice.second,
             choice.first,
+            minSegmentId = app.arGeneration.value,
         )
-        if (recording) app.hub?.refreshModuleDevices(levelChanged = true)
+        if (levelChanged && nextSegment != null) {
+            app.arGeneration.adopt(nextSegment)
+            arWalker?.restartSession(targetGeneration = nextSegment)
+        }
+        if (recording) {
+            app.hub?.refreshDeclination()
+            app.hub?.refreshModuleDevices(levelChanged = true)
+        }
         reloadLevels(id)
         refresh()
     }
@@ -999,9 +1035,45 @@ class RecordingActivity : Activity() {
         refresh()
     }
 
+    private fun applyHarnessLevelAndVenue(body: org.json.JSONObject) {
+        val label = body.optStringOrNull("label")
+        if (label != null && ::levelLabel.isInitialized) levelLabel.setText(label)
+        val level = body.optStringOrNull("level")
+        var targetLevelId: String? = null
+        if (level != null) {
+            val entries = app.recorder.levels()
+            val matched = entries.firstOrNull { it.id == level }
+                ?: entries.firstOrNull { !it.label.isNullOrBlank() && it.label.equals(level, ignoreCase = true) }
+            targetLevelId = matched?.id ?: level
+            if (matched == null) app.recorder.registerLevel(targetLevelId, label)
+            if (::levels.isInitialized) reloadLevels(targetLevelId)
+        }
+        val venue = body.optStringOrNull("venue")
+        if (venue != null && ::venuePick.isInitialized) {
+            val levelForVenue = targetLevelId ?: selectedLevel(create = false) ?: app.recorder.levelId
+            reloadVenueSpinner(levelForVenue)
+            val idx = if (venue.equals("none", ignoreCase = true)) {
+                venueRows.indexOfFirst { it is VenueRow.None }
+            } else {
+                val byId = venueRows.indexOfFirst { it is VenueRow.File && it.doc.id == venue }
+                if (byId >= 0) byId
+                else venueRows.indexOfFirst { it is VenueRow.File && it.doc.name.equals(venue, ignoreCase = true) }
+            }
+            if (idx >= 0) {
+                venueBind = true
+                venuePick.setSelection(idx)
+                venueBind = false
+                if (::bleOn.isInitialized) applyBleBox(levelForVenue)
+            }
+        }
+    }
+
     internal fun runHarnessPress(control: String, body: org.json.JSONObject) {
         when (control) {
-            "start", "new" -> onStartClicked()
+            "start", "new" -> {
+                applyHarnessLevelAndVenue(body)
+                onStartClicked()
+            }
             "stop" -> {
                 notice = null
                 app.endRecording()
@@ -1015,8 +1087,7 @@ class RecordingActivity : Activity() {
                 mark()
             }
             "level" -> {
-                val label = body.optStringOrNull("label")
-                if (label != null && ::levelLabel.isInitialized) levelLabel.setText(label)
+                applyHarnessLevelAndVenue(body)
                 useLevel()
             }
             "pause" -> {
@@ -1785,6 +1856,9 @@ class RecordingActivity : Activity() {
         arText = findViewById(R.id.source_ar)
         stepIcon = findViewById(R.id.source_steps_icon)
         stepText = findViewById(R.id.source_steps)
+        calcIcon = findViewById(R.id.source_calc_icon)
+        calcText = findViewById(R.id.source_calc)
+        groupCalc = findViewById(R.id.source_group_calc)
         groupGps = findViewById(R.id.source_group_gps)
         markGps = findViewById(R.id.source_gps_mark)
         wGps = findViewById(R.id.source_gps_w)
@@ -1854,6 +1928,15 @@ class RecordingActivity : Activity() {
                 stepDriftM = if (steps != null && drift.isFinite()) drift else null,
                 stepLimitM = app.recorder.stepDriftLimitM,
             )
+            AlertDialog.Builder(this)
+                .setMessage(reason)
+                .setPositiveButton(S("OK"), null)
+                .show()
+        }
+
+        groupCalc.setOnClickListener {
+            val recording = app.recorder.openRunId != null
+            val reason = calcSourceReason(recording, lastCalcState, lastCalcMeters)
             AlertDialog.Builder(this)
                 .setMessage(reason)
                 .setPositiveButton(S("OK"), null)
@@ -2044,13 +2127,18 @@ class RecordingActivity : Activity() {
             return
         }
         frozenDrawing = null
+        val restartAr = !QaBridge.qa && arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)
+        if (restartAr) arWalker?.beginRestart()
         app.arGeneration.onSessionCreated()
         val hub = app.hub ?: SourceHub(applicationContext, app.recorder).also { app.hub = it }
         hub.onLine = onRecorded
         wireModule(hub)
         hub.start(currentSession())
         if (!QaBridge.qa) hub.deliverUsb(intent)
-        if (!QaBridge.qa && arcoreOn.isChecked && granted(this, Manifest.permission.CAMERA)) ensureAr()
+        if (restartAr) {
+            arWalker?.restartSession(targetGeneration = app.arGeneration.value)
+            ensureAr()
+        }
         refresh()
         armScanClock()
         syncNfcReaderMode()
@@ -2176,6 +2264,7 @@ class RecordingActivity : Activity() {
 
     private fun paintSourceRow(pose: DoubleArray, hasPose: Boolean) {
         val recording = app.recorder.openRunId != null
+        paintCalcSource(recording)
         if (!hasPose || !recording) {
             if (::markGps.isInitialized) markGps.visibility = View.INVISIBLE
             if (::markAr.isInitialized) markAr.visibility = View.INVISIBLE
@@ -2250,6 +2339,23 @@ class RecordingActivity : Activity() {
             lastArYawRad = null
             arFitUnstable = false
         }
+    }
+
+    private fun paintCalcSource(recording: Boolean) {
+        if (!::calcIcon.isInitialized || !::calcText.isInitialized) return
+        if (!recording) {
+            lastCalcState = SourceState.OFF
+            lastCalcMeters = Double.NaN
+            paintSource(calcIcon, calcText, Double.NaN, SourceState.OFF)
+            return
+        }
+        val snap = app.recorder.triStatusSnapshot()
+        val next = calcSourceState(recording, snap.state, lastCalcState, snap.calculating)
+        if (!snap.calculating) {
+            lastCalcState = next
+            lastCalcMeters = if (next == SourceState.OK) snap.errHorizontalM else Double.NaN
+        }
+        paintSource(calcIcon, calcText, lastCalcMeters, lastCalcState)
     }
 
     private fun paintSource(icon: ImageView, text: TextView, meters: Double, state: SourceState) {

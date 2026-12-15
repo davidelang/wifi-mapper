@@ -6,7 +6,6 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
-import java.util.zip.CRC32
 
 private val STRIP = emptySet<String>()
 
@@ -145,24 +144,11 @@ private fun readList(buf: ByteBuffer, field: Field): List<Any?> {
 }
 
 fun frame(typeCode: Int, payload: ByteArray): ByteArray {
-    val length = 2 + payload.size + 4
-    val buf = ByteBuffer.allocate(4 + length).order(ByteOrder.LITTLE_ENDIAN)
-    buf.putInt(length)
+    val buf = ByteBuffer.allocate(6 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+    buf.putInt(payload.size)
     buf.putShort(typeCode.toShort())
     buf.put(payload)
-    val crc = CRC32()
-    val raw = buf.array()
-    crc.update(raw, 0, raw.size - 4)
-    buf.putInt(crc.value.toInt())
-    return raw
-}
-
-fun crcOk(frame: ByteArray): Boolean {
-    if (frame.size < 10) return false
-    val crc = CRC32()
-    crc.update(frame, 0, frame.size - 4)
-    val got = ByteBuffer.wrap(frame, frame.size - 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xffffffffL
-    return crc.value == got
+    return buf.array()
 }
 
 data class RawFrame(val type: String, val map: Map<String, Any?>)
@@ -219,7 +205,7 @@ class WalkWriter(
         }
     }
 
-    /** Replace one fixed entry and restamp the frame. */
+    /** Replace one fixed entry in place without CRC restamping. */
     fun updateSegment(segmentId: Int, entry: Int, packed: DoubleArray) {
         synchronized(lock) {
             if (closed) return
@@ -227,6 +213,88 @@ class WalkWriter(
             val rc = Engine.updateSegment(handle, segmentId, entry, packed)
             if (rc == Engine.FULL) throw WalkFullException()
             if (rc != Engine.OK) throw WalkEncodeException()
+        }
+    }
+
+    /** Backfill `scan.calculated` in place on a written fixed scan without CRC restamping. */
+    fun backfillScanCalculated(
+        seq: Int,
+        x: Double?,
+        y: Double?,
+        z: Double?,
+        errEast: Double?,
+        errNorth: Double?,
+        errUp: Double?,
+        errHorizontal: Double?,
+    ): Boolean {
+        val packed = doubleArrayOf(
+            x ?: Double.NaN,
+            y ?: Double.NaN,
+            z ?: Double.NaN,
+            errEast ?: Double.NaN,
+            errNorth ?: Double.NaN,
+            errUp ?: Double.NaN,
+            errHorizontal ?: Double.NaN,
+        )
+        return synchronized(lock) {
+            if (closed || handle == 0L) return false
+            Engine.backfillScanCalculated(handle, seq, packed) == Engine.OK
+        }
+    }
+
+    /** Backfill a BSSID's 15-byte RTT slot in place on a written fixed scan without CRC restamping. */
+    fun backfillScanBssidRtt(
+        seq: Int,
+        bssid: String,
+        status: Int,
+        distanceM: Double?,
+        stddevM: Double?,
+        attempts: Int?,
+        successes: Int?,
+        mc: Boolean,
+        az: Boolean,
+    ): Boolean {
+        val mac = parseMacBytes(bssid) ?: return false
+        return synchronized(lock) {
+            if (closed || handle == 0L) return false
+            Engine.backfillScanBssidRtt(
+                handle,
+                seq,
+                mac,
+                status,
+                distanceM ?: Double.NaN,
+                stddevM ?: Double.NaN,
+                attempts ?: -1,
+                successes ?: -1,
+                if (mc) 1 else 0,
+                if (az) 1 else 0,
+            ) == Engine.OK
+        }
+    }
+
+    /** Backfill a BSSID's 16-byte UWB slot in place on a written fixed scan without CRC restamping. */
+    fun backfillScanBssidUwb(
+        seq: Int,
+        bssid: String,
+        distanceM: Double?,
+        accuracyM: Double?,
+        azimuthDeg: Double?,
+        elevationDeg: Double?,
+        azimuthErrDeg: Double?,
+        elevationErrDeg: Double?,
+    ): Boolean {
+        val mac = parseMacBytes(bssid) ?: return false
+        val packed = doubleArrayOf(
+            distanceM ?: Double.NaN,
+            accuracyM ?: Double.NaN,
+            azimuthDeg ?: Double.NaN,
+            elevationDeg ?: Double.NaN,
+            azimuthErrDeg ?: Double.NaN,
+            elevationErrDeg ?: Double.NaN,
+        )
+        return synchronized(lock) {
+            if (closed || handle == 0L) return false
+            Engine.backfillScanBssidUwb(handle, seq, mac, packed) == Engine.OK
         }
     }
 
@@ -344,6 +412,8 @@ class WalkWriter(
 
     fun isLive(): Boolean = synchronized(lock) { handle != 0L }
 
+    fun nativeHandle(): Long = synchronized(lock) { if (closed) 0L else handle }
+
     private fun ensureOpen() {
         if (handle != 0L) return
         val opened = if (openHandle != null) {
@@ -394,16 +464,15 @@ fun decodePages(header: Header, pages: List<PageView>): List<RawFrame> {
     for (page in pages) {
         var p = 0
         val buf = page.buf
-        while (p + 4 <= page.used) {
+        while (p + 6 <= page.used) {
             val len = buf.getInt(4 + p)
-            if (len < 6 || p + 4 + len > page.used) break
-            val raw = ByteArray(4 + len)
+            if (len < 0 || p + 6 + len > page.used) break
+            val raw = ByteArray(6 + len)
             val dup = buf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             dup.position(4 + p)
             dup.get(raw)
-            if (!crcOk(raw)) break
             out += decodeFrame(header, raw)
-            p += 4 + len
+            p += 6 + len
         }
     }
     return out
@@ -413,7 +482,7 @@ fun decodeFrame(header: Header, raw: ByteArray): RawFrame {
     val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
     val length = buf.int
     val code = buf.short.toInt() and 0xffff
-    val payload = ByteArray(length - 6)
+    val payload = ByteArray(length)
     buf.get(payload)
     val rec = header.byCode[code] ?: error("type " + code)
     val map = LinkedHashMap(decodePayload(rec, payload))
@@ -593,16 +662,15 @@ fun frameBytes(file: File): List<ByteArray> {
     for (page in opened.pages()) {
         var p = 0
         val buf = page.buf
-        while (p + 4 <= page.used) {
+        while (p + 6 <= page.used) {
             val len = buf.getInt(4 + p)
-            if (len < 6 || p + 4 + len > page.used) break
-            val raw = ByteArray(4 + len)
+            if (len < 0 || p + 6 + len > page.used) break
+            val raw = ByteArray(6 + len)
             val dup = buf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             dup.position(4 + p)
             dup.get(raw)
-            if (!crcOk(raw)) break
             out += raw
-            p += 4 + len
+            p += 6 + len
         }
     }
     return out
@@ -651,6 +719,17 @@ private fun hexToBytes(text: String): ByteArray {
     while (i + 1 < clean.length) {
         out[i / 2] = clean.substring(i, i + 2).toInt(16).toByte()
         i += 2
+    }
+    return out
+}
+
+private fun parseMacBytes(text: String): ByteArray? {
+    val clean = text.trim().replace(":", "").replace("-", "")
+    if (clean.length != 12) return null
+    val out = ByteArray(6)
+    for (i in 0 until 6) {
+        val v = clean.substring(i * 2, i * 2 + 2).toIntOrNull(16) ?: return null
+        out[i] = v.toByte()
     }
     return out
 }

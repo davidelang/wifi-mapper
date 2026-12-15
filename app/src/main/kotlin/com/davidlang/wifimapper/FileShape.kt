@@ -31,6 +31,8 @@ internal object FileShape {
             "uwb_range" -> shapeUwbRange(src)
             "uwb_module" -> src
             "stop" -> src
+            "tri_input" -> src
+            "tri_solution" -> src
             "association" -> shapeAssociation(src)
             "mark" -> shapeMark(src, t0Utc)
             else -> src
@@ -38,11 +40,28 @@ internal object FileShape {
     }
 
     fun inflate(rows: List<MutableMap<String, Any?>>, seedT0: Long? = null) {
-        var t0 = seedT0
+        var t0 = seedT0 ?: rows.firstOrNull { it["type"] == "run" }?.let { longOf(it["t0"]) }
+        var curDevice = ""
+        var curRun = ""
+        var curLevel = ""
         for (row in rows) {
-            if (row["type"] == "run") t0 = longOf(row["t0"]) ?: t0
+            val type = row["type"]?.toString()
+            if (type == "run") {
+                t0 = longOf(row["t0"]) ?: t0
+                row["device"]?.toString()?.takeIf { it.isNotEmpty() }?.let { curDevice = it }
+                row["run"]?.toString()?.takeIf { it.isNotEmpty() }?.let { curRun = it }
+                row["level"]?.toString()?.takeIf { it.isNotEmpty() }?.let { curLevel = it }
+            } else if (type == "level") {
+                row["device"]?.toString()?.takeIf { it.isNotEmpty() }?.let { curDevice = it }
+                row["run"]?.toString()?.takeIf { it.isNotEmpty() }?.let { curRun = it }
+                row["level"]?.toString()?.takeIf { it.isNotEmpty() }?.let { curLevel = it }
+            } else {
+                if (row["device"]?.toString().isNullOrEmpty() && curDevice.isNotEmpty()) row["device"] = curDevice
+                if (row["run"]?.toString().isNullOrEmpty() && curRun.isNotEmpty()) row["run"] = curRun
+                if (row["level"]?.toString().isNullOrEmpty() && curLevel.isNotEmpty()) row["level"] = curLevel
+            }
+            inflateOne(row, t0)
         }
-        for (row in rows) inflateOne(row, t0)
     }
 
     /** The spec stores this as text. The in-memory line keeps the boolean. */
@@ -88,31 +107,41 @@ internal object FileShape {
     }
 
     private fun shapeScan(src: MutableMap<String, Any?>, t0Utc: Long?): Map<String, Any?> {
-        val out = base(src)
+        val out = LinkedHashMap<String, Any?>()
+        for (key in listOf("v", "seq", "t", "segment_id")) src[key]?.let { out[key] = it }
         mapOfAr(src["arcore"])?.let { pose ->
             val copy = LinkedHashMap(pose)
             doubleOf(src["uncertainty_m"])?.let { copy["cumulative_err"] = it }
             out["pose"] = copy
         }
+        asMap(src["calculated"])?.let { out["calculated"] = it }
         mapOfAr(src["gps"])?.let { out["gps"] = gpsFile(it, t0Utc) }
-        val heading = doubleOf(src["compass_heading_rad"])
-        val decl = doubleOf(src["declination_deg"])
-        if (heading != null && decl != null) {
-            val dir = LinkedHashMap<String, Any?>()
-            dir["heading"] = wrap180(Math.toDegrees(heading) + decl)
-            doubleOf(src["compass_uncertainty_rad"])?.let { dir["err"] = Math.toDegrees(it) }
-            out["direction"] = dir
+        val explicitDir = asMap(src["direction"])
+        if (explicitDir != null) {
+            out["direction"] = explicitDir
+        } else {
+            val heading = doubleOf(src["compass_heading_rad"])
+            if (heading != null) {
+                val dir = LinkedHashMap<String, Any?>()
+                dir["heading"] = wrap180(Math.toDegrees(heading))
+                dir["source"] = 1
+                doubleOf(src["compass_uncertainty_rad"])?.let { dir["err"] = Math.toDegrees(it) }
+                out["direction"] = dir
+            }
         }
         mapOfAr(src["steps"])?.let { steps ->
-            val copy = LinkedHashMap(steps)
-            doubleOf(steps["heading"])?.let { copy["heading"] = Math.toDegrees(it) }
+            val copy = LinkedHashMap<String, Any?>()
+            steps["x"]?.let { copy["x"] = it }
+            steps["y"]?.let { copy["y"] = it }
+            intOf(steps["flags"])?.let { copy["flags"] = it }
+            (steps["err"] ?: steps["accuracy"])?.let { copy["err"] = it }
+            steps["raw"]?.let { copy["raw"] = it }
             out["steps"] = copy
         }
         doubleOf(src["baro_hpa"])?.let { out["pressure_hpa"] = it }
         (src["bssids"] as? List<*>)?.let { out["bssids"] = it.mapNotNull { shapeBssid(it) } }
         (src["rest"] as? List<*>)?.let { out["rest"] = it.mapNotNull { shapeRest(it) } }
         src["error"]?.let { out["error"] = it }
-        src["segment_id"]?.let { out["segment_id"] = it }
         return out
     }
 
@@ -138,13 +167,20 @@ internal object FileShape {
     private fun rttFile(m: Map<String, Any?>): Map<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
         val status = m["status"]?.toString()
-        out["status"] = when (status) {
-            "1", "success", "distance" -> 1
-            "2", "fail", "none" -> 2
-            else -> intOf(m["status"]) ?: 0
+        val dist = doubleOf(m["distance_m"])
+        val hasValidDist = dist != null && dist >= 0.0
+        val code = when {
+            (status == "1" || status == "success" || status == "distance") && hasValidDist -> 1
+            status == "0" || status.isNullOrEmpty() -> 0
+            else -> 2
         }
-        m["distance_m"]?.let { out["distance_m"] = it }
-        m["distance_stddev_m"]?.let { out["distance_stddev_m"] = it }
+        out["status"] = code
+        if (code == 1) {
+            out["distance_m"] = dist
+            m["distance_stddev_m"]?.let { out["distance_stddev_m"] = it }
+        } else if (code == 2) {
+            out["distance_m"] = -1.0
+        }
         m["attempts"]?.let { out["attempts"] = it }
         m["successes"]?.let { out["successes"] = it }
         if (m["11mc"] == true) out["mc"] = 1
@@ -235,6 +271,7 @@ internal object FileShape {
         steps["x"]?.let { out["x"] = it }
         steps["y"]?.let { out["y"] = it }
         doubleOf(steps["heading"])?.let { out["heading"] = Math.toDegrees(it) }
+        intOf(steps["flags"] ?: src["flags"])?.let { out["flags"] = it }
         (steps["err"] ?: steps["accuracy"])?.let { out["err"] = it }
         steps["raw"]?.let { out["raw"] = it }
         return out
@@ -401,7 +438,8 @@ internal object FileShape {
         val out = LinkedHashMap<String, Any?>()
         steps["x"]?.let { out["x"] = it }
         steps["y"]?.let { out["y"] = it }
-        doubleOf(steps["heading"])?.let { out["heading"] = Math.toDegrees(it) }
+        intOf(steps["flags"])?.let { out["flags"] = it }
+        (steps["err"] ?: steps["accuracy"])?.let { out["err"] = it }
         steps["raw"]?.let { out["raw"] = it }
         return out
     }
@@ -456,6 +494,7 @@ internal object FileShape {
         copy["x"] = steps["x"] ?: 0.0
         copy["y"] = steps["y"] ?: 0.0
         doubleOf(steps["heading"])?.let { copy["heading"] = Math.toRadians(it) }
+        intOf(steps["flags"])?.let { copy["flags"] = it }
         copy["raw"] = steps["raw"] ?: 0L
         copy["step_length_m"] = steps["step_length_m"] ?: 0.75
         return copy
@@ -474,6 +513,7 @@ internal object FileShape {
             compass["spread_rad"] = erad
         }
         doubleOf(dir["field_ut"])?.let { compass["field_ut"] = it }
+        intOf(dir["source"])?.let { compass["source"] = it }
         row["compass"] = compass
     }
 
@@ -551,16 +591,16 @@ internal object FileShape {
     }
 
     private fun inflateHeading(row: MutableMap<String, Any?>) {
+        doubleOf(row["declination"])?.let { row["declination_deg"] = it }
+        if (row["declination"] is Number) row.remove("declination")
         doubleOf(row["heading"])?.let {
             row["heading"] = Math.toRadians(it)
-            row["heading_frame"] = "magnetic"
+            row["heading_frame"] = if (row["declination_deg"] != null) "true" else "magnetic"
         }
         doubleOf(row["err"])?.let { row["heading_accuracy_rad"] = Math.toRadians(it) }
         row.remove("err")
         row["field"]?.let { row["field_ut"] = it }
         row.remove("field")
-        doubleOf(row["declination"])?.let { row["declination_deg"] = it }
-        if (row["declination"] is Number) row.remove("declination")
     }
 
     private fun inflateMark(row: MutableMap<String, Any?>, t0: Long?) {

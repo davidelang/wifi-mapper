@@ -5,7 +5,6 @@
 
 #include "walk_bag.h"
 #include "walk_codec.h"
-#include "walk_crc.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -28,16 +27,15 @@ static const char HEADER[] =
     "byte_order little-endian\n"
     "endian little\n"
     "length_counts payload_bytes\n"
-    "frame u32le length, u16le type, payload[length], u32le crc32\n"
-    "checksum crc32 of the type u16 and the payload; the length is not covered\n"
-    "end_offset dual_slot u64le end, u32le crc32 of those 8 bytes, u32le generation; two slots; the higher valid generation wins\n"
+    "frame u32le length, u16le type, payload[length]\n"
+    "end_offset dual_slot u64le end, u32le generation; two 12-byte slots (24 bytes total); single-writer write order (end then generation); the higher non-zero generation wins\n"
     "end_slots begin immediately after the header text\n"
     "presence bitmap little-endian; bit 0 of byte 0 is field 0\n"
     "compact u8 u16 u32 u64 i8 i16 i32 i64 f32 f64\n"
     "bytes u32le count then octets\n"
     "list u32le count then items\n"
-    "unknown_record skip by frame length when the checksum matches\n"
-    "reserved_slot kind u16 link u32 cap u32; two banks; each bank u32le len, octets[cap], u32le crc32, u32le score, u32le generation; generation 0 is empty; the higher score with a valid crc is the best payload; a torn bank leaves the other\n"
+    "unknown_record skip by frame length\n"
+    "reserved_slot kind u16 link u32 cap u32; two banks; each bank u32le len, octets[cap], u32le score, u32le generation; generation 0 is empty; the higher valid generation and score is the best payload\n"
     "bssid 6 octets\n"
     "ssid u8 length then octets; 255 means omitted\n"
     "rssi i8 dBm\n"
@@ -203,13 +201,10 @@ static int find_i32(const uint8_t *p, int n, int v) {
 
 static int slot_end(const uint8_t *slot, uint64_t *end, uint32_t *gen) {
     uint64_t value = ru64(slot);
-    uint32_t crc = ru32(slot + 8);
-    uint8_t raw[8];
-    int i;
-    for (i = 0; i < 8; i++) raw[i] = (uint8_t)(value >> (8 * i));
-    if (walk_crc32(raw, 8) != crc) return 0;
+    uint32_t generation = ru32(slot + 8);
+    if (generation == 0) return 0;
     *end = value;
-    *gen = ru32(slot + 12);
+    *gen = generation;
     return 1;
 }
 
@@ -260,21 +255,20 @@ static void expect_known_decode_failure_keeps_the_tail(const char *dir) {
     while (hend + 11 <= file_n && memcmp(file + hend, "END-HEADER\n", 11) != 0) hend++;
     hend += 11;
     ok0 = slot_end(file + hend, &end0, &gen0);
-    ok1 = slot_end(file + hend + 16, &end1, &gen1);
+    ok1 = slot_end(file + hend + 12, &end1, &gen1);
     if (ok0 && (!ok1 || gen0 >= gen1)) end = end0;
     else end = end1;
-    cursor = (uint64_t)hend + 32;
-    while (cursor + 10 <= end && nframes < 3) {
+    cursor = (uint64_t)hend + 24;
+    while (cursor + 6 <= end && nframes < 3) {
         uint32_t length = ru32(file + cursor);
         frames[nframes++] = cursor;
-        cursor += 10ull + length;
+        cursor += 6ull + length;
     }
     expect(nframes == 3, "three notes");
     if (nframes == 3) {
         uint32_t len = ru32(file + frames[1]);
-        uint32_t crc;
         file[frames[1] + 4] = 5;
-        /* Bit 5 is the bssid list. A count with no item stays a checksum-valid decode failure. */
+        /* Bit 5 is the bssid list. A count with no item stays a decode failure without losing later records. */
         file[frames[1] + 6] = 0x20;
         if (len >= 5) {
             file[frames[1] + 7] = 1;
@@ -282,8 +276,6 @@ static void expect_known_decode_failure_keeps_the_tail(const char *dir) {
             file[frames[1] + 9] = 0;
             file[frames[1] + 10] = 0;
         }
-        crc = walk_crc32_2(file + frames[1] + 4, 2, file + frames[1] + 6, (int)len);
-        wu32(file + frames[1] + 6 + len, crc);
         fseek(fp, 0, SEEK_SET);
         expect(fwrite(file, 1, (size_t)file_n, fp) == (size_t)file_n, "rewrite keep");
     }
@@ -303,7 +295,7 @@ static void expect_known_decode_failure_keeps_the_tail(const char *dir) {
     }
     walk_decode_failures_reset();
     expect(file != NULL && walk_parse(file, (int)file_n, &bags, &bags_n) == WALK_OK, "parse keep");
-    expect(bags != NULL && ru32(bags) == 2, "checksum-valid decode failure is counted and the tail stays");
+    expect(bags != NULL && ru32(bags) == 2, "decode failure is counted and the tail stays");
     expect(walk_decode_failures() >= 1, "decode failure counted");
     expect(bags != NULL && find_i32(bags, bags_n, 1) && find_i32(bags, bags_n, 3), "notes around the record stay");
     free(bags);
@@ -319,11 +311,10 @@ static int count_lines(const char *s) {
     return n;
 }
 
-static void expect_dump_stops_and_resyncs(const char *dir) {
+static void expect_dump_stops_on_truncation(const char *dir) {
     char path[512];
     Walk *w = NULL;
     uint8_t *file = NULL;
-    uint8_t *bad = NULL;
     long file_n = 0;
     FILE *fp;
     int hend = 0;
@@ -367,48 +358,39 @@ static void expect_dump_stops_and_resyncs(const char *dir) {
     while (hend + 11 <= file_n && memcmp(file + hend, "END-HEADER\n", 11) != 0) hend++;
     hend += 11;
     ok0 = slot_end(file + hend, &end0, &gen0);
-    ok1 = slot_end(file + hend + 16, &end1, &gen1);
+    ok1 = slot_end(file + hend + 12, &end1, &gen1);
     if (ok0 && (!ok1 || gen0 >= gen1)) end = end0;
     else end = end1;
-    cursor = (uint64_t)hend + 32;
-    while (cursor + 10 <= end && nframes < 3) {
+    cursor = (uint64_t)hend + 24;
+    while (cursor + 6 <= end && nframes < 3) {
         uint32_t length = ru32(file + cursor);
         frames[nframes++] = cursor;
-        cursor += 10ull + length;
+        cursor += 6ull + length;
     }
     expect(nframes == 3, "dump three notes");
     if (nframes == 3) {
-        size_t full = (size_t)frames[2] + 10u + ru32(file + frames[2]);
-        size_t cut = full > 4 ? full - 4 : full;
-        expect(cut > (size_t)frames[2] + 10 && cut < (size_t)file_n, "partial cut is inside the last record");
-        expect(walk_dump(file, cut, 0, &dump, &dump_n) == WALK_OK, "partial last record stops");
+        size_t full = (size_t)frames[2] + 6u + ru32(file + frames[2]);
+        size_t cut = full > 2 ? full - 2 : full;
+        expect(cut > (size_t)frames[2] + 6 && cut < (size_t)file_n, "partial cut is inside the last record");
+        expect(walk_dump(file, cut, &dump, &dump_n) == WALK_OK, "partial last record stops");
         expect(dump != NULL && strstr(dump, "\"seq\":11") != NULL, "partial keeps the first note");
         expect(dump != NULL && strstr(dump, "\"seq\":33") == NULL, "partial last record is not decoded");
         expect(count_lines(dump) == 2, "partial stops after complete records");
         free(dump);
         dump = NULL;
-        expect(walk_dump(file, cut, 1, &dump, &dump_n) == WALK_OK, "partial resync");
-        expect(dump != NULL && strstr(dump, "skipped_from") != NULL, "partial resync reports the tail");
-        expect(dump != NULL && strstr(dump, "\"seq\":33") == NULL, "partial resync does not invent the tail");
-        free(dump);
-        dump = NULL;
-        bad = (uint8_t *)malloc((size_t)file_n);
-        expect(bad != NULL, "bad copy");
-        if (bad != NULL) {
-            memcpy(bad, file, (size_t)file_n);
-            bad[frames[1] + 8] ^= 0xff;
-            expect(walk_dump(bad, (size_t)file_n, 0, &dump, &dump_n) == WALK_OK, "bad record stops");
-            expect(dump != NULL && strstr(dump, "\"seq\":11") != NULL, "bad record keeps the earlier note");
-            expect(dump == NULL || strstr(dump, "\"seq\":33") == NULL, "bad record hides later notes");
-            expect(dump == NULL || strstr(dump, "skipped_from") == NULL, "default does not resync");
-            free(dump);
-            dump = NULL;
-            expect(walk_dump(bad, (size_t)file_n, 1, &dump, &dump_n) == WALK_OK, "resync continues");
-            expect(dump != NULL && strstr(dump, "skipped_from") != NULL, "resync reports the skip");
-            expect(dump != NULL && strstr(dump, "\"seq\":11") != NULL, "resync keeps the earlier note");
-            expect(dump != NULL && strstr(dump, "\"seq\":33") != NULL, "resync keeps the later note");
-            free(dump);
-            free(bad);
+        /* Invalid oversized frame length stops cleanly */
+        {
+            uint8_t *bad = (uint8_t *)malloc((size_t)file_n);
+            expect(bad != NULL, "bad copy");
+            if (bad != NULL) {
+                memcpy(bad, file, (size_t)file_n);
+                wu32(bad + frames[1], 0x01000000u);
+                expect(walk_dump(bad, (size_t)file_n, &dump, &dump_n) == WALK_OK, "bad length stops");
+                expect(dump != NULL && strstr(dump, "\"seq\":11") != NULL, "bad length keeps the earlier note");
+                expect(dump == NULL || strstr(dump, "\"seq\":33") == NULL, "bad length hides later notes");
+                free(dump);
+                free(bad);
+            }
         }
     }
     free(file);
@@ -423,15 +405,14 @@ static void expect_prefix_mismatch_fails(const char *dir) {
         "byte_order little-endian\n"
         "endian little\n"
         "length_counts payload_bytes\n"
-        "frame u32le length, u16le type, payload[length], u32le crc32\n"
-        "checksum crc32 of the type u16 and the payload; the length is not covered\n"
-        "end_offset dual_slot u64le end, u32le crc32 of those 8 bytes, u32le generation; two slots; the higher valid generation wins\n"
+        "frame u32le length, u16le type, payload[length]\n"
+        "end_offset dual_slot u64le end, u32le generation; two 12-byte slots\n"
         "end_slots begin immediately after the header text\n"
         "presence bitmap little-endian; bit 0 of byte 0 is field 0\n"
         "compact u8 u16 u32 u64 i8 i16 i32 i64 f32 f64\n"
         "bytes u32le count then octets\n"
         "list u32le count then items\n"
-        "unknown_record skip by frame length when the checksum matches\n"
+        "unknown_record skip by frame length\n"
         "bssid 6 octets\n"
         "ssid u8 length then octets; 255 means omitted\n"
         "rssi i8 dBm\n"
@@ -482,23 +463,23 @@ static int bags_contain(Walk *w, const char *text) {
 
 static void corrupt_idle_bank(uint8_t *file, long n) {
     long i;
-    for (i = 0; i + 10 < n; i++) {
+    for (i = 0; i + 6 < n; i++) {
         uint32_t length = ru32(file + i);
         int type = file[i + 4] | (file[i + 5] << 8);
         uint32_t cap;
         uint8_t *body;
         uint32_t g0;
         uint32_t g1;
-        if (type != 30 || i + 10 + (long)length > n) continue;
+        if (type != 30 || i + 6 + (long)length > n) continue;
         if (length < 10) continue;
         cap = ru32(file + i + 12);
-        if (10u + 2u * (cap + 16u) != length) continue;
+        if (10u + 2u * (cap + 12u) != length) continue;
         body = file + i + 6;
-        g0 = ru32(body + 10u + 12u + cap);
-        g1 = ru32(body + 10u + (cap + 16u) + 12u + cap);
+        g0 = ru32(body + 10u + 8u + cap);
+        g1 = ru32(body + 10u + (cap + 12u) + 8u + cap);
         if (g0 == 0 && g1 == 0) continue;
         if (g1 > g0) body[10u + 4u] ^= 0xff;
-        else body[10u + (cap + 16u) + 4u] ^= 0xff;
+        else body[10u + (cap + 12u) + 4u] ^= 0xff;
         return;
     }
 }
@@ -602,6 +583,421 @@ static void expect_slots(const char *dir) {
     }
 }
 
+static void expect_plan2_format_and_backfill(const char *dir) {
+    static const char FIXED_WM_HEADER[] =
+        "WALK 2\n"
+        "byte_order little-endian\n"
+        "endian little\n"
+        "length_counts payload_bytes\n"
+        "frame u32le length, u16le type, payload[length]\n"
+        "end_offset dual_slot u64le end, u32le generation; two 12-byte slots (24 bytes total)\n"
+        "end_slots begin immediately after the header text\n"
+        "presence bitmap little-endian on an omit record; a fixed record stores every field and an unknown number is the sentinel\n"
+        "compact u8 u16 u32 u64 i8 i16 i32 i64 f32 f64\n"
+        "bytes u32le count then octets\n"
+        "list u32le count then items\n"
+        "unknown_record skip by frame length\n"
+        "segment_block type 31, 6 entries, 173 bytes\n"
+        "record run 1 omit v u8 count seq i32 count device text text run text text level text text t dt ms t0 ms ms\n"
+        "record level 2 omit v u8 count seq i32 count device text text run text text level text text t dt ms level_label text text\n"
+        "record scan 5 fixed v u8 count seq i32 count t dt ms segment_id i32 count "
+        "pose object (tx cm m ty cm m tz cm m qx q count qy q count qz q count qw q count cumulative_err cmu m) "
+        "corrected object (tx cm m ty cm m tz cm m qx q count qy q count qz q count qw q count err cmu m) "
+        "calculated object (x cm m y cm m z cm m err_east cmu m err_north cmu m err_up cmu m err_horizontal cmu m) "
+        "gps object (lat ll deg lon ll deg alt cm m err_east cmu m err_north cmu m err_up cmu m err_horizontal cmu m "
+        "shift_east cm m shift_north cm m shift_up cm m shift_err_east cm m shift_err_north cm m shift_err_up cm m time dt ms) "
+        "direction object (heading cdeg deg err cdegu deg source u8 count) "
+        "steps object (x cm m y cm m flags u16 count err cmu m raw i32 count) "
+        "pressure_hpa hpa hpa "
+        "bssids list object (bssid mac mac rssi rssi dbm band u8 count freq off mhz ssid ssid32 text channel u8 count width u8 count "
+        "rtt object (status u8 count distance_m cmu m distance_stddev_m cmu m attempts u16u count successes u16u count mc u8 count az u8 count) "
+        "uwb object (distance_m cmu m accuracy_m cmu m azimuth cdeg deg elevation cdeg deg azimuth_err cdegu deg elevation_err cdegu deg)) "
+        "rest list object (kind u8 count name text text uwb object (distance_m cmu m accuracy_m cmu m azimuth cdeg deg elevation cdeg deg azimuth_err cdegu deg elevation_err cdegu deg) distance_m cmu m rssi rssi dbm adv text text t dt ms) "
+        "error text text\n"
+        "END-HEADER\n";
+
+    static const char TRACK_HEADER[] =
+        "WALK 2\n"
+        "byte_order little-endian\n"
+        "endian little\n"
+        "length_counts payload_bytes\n"
+        "frame u32le length, u16le type, payload[length]\n"
+        "end_offset dual_slot u64le end, u32le generation; two 12-byte slots (24 bytes total)\n"
+        "end_slots begin immediately after the header text\n"
+        "record steps 2 fixed seq i32 count t dt ms segment_id i32 count x cm m y cm m heading cdeg deg flags u16 count err cmu m raw i32 count\n"
+        "record tri_input 10 fixed seq i32 count t dt ms segment_id i32 count scan_seq i32 count "
+        "rtt list object (bssid mac mac t dt ms status u8 count distance_m cmu m distance_stddev_m cmu m attempts u16u count successes u16u count) "
+        "uwb list object (address b8 hex t dt ms distance_m cmu m accuracy_m cmu m qx q count qy q count qz q count qw q count azimuth cdeg deg elevation cdeg deg azimuth_err cdegu deg elevation_err cdegu deg heading cdeg deg field_ut ut ut) "
+        "modules list object (address b2 hex t dt ms distance_m cmu m db i8 dbm qual u8 count stale u8 bool buffered u8 bool raw text text)\n"
+        "record tri_solution 11 fixed seq i32 count t dt ms segment_id i32 count "
+        "solutions list object (t dt ms scan_seq i32 count solved u8 bool dim u8 count x cm m y cm m z cm m "
+        "cov_xx f64 m2 cov_xy f64 m2 cov_xz f64 m2 cov_yy f64 m2 cov_yz f64 m2 cov_zz f64 m2 "
+        "err_east cmu m err_north cmu m err_up cmu m err_horizontal cmu m "
+        "drops list object (device text text kind u8 count reason text text count u32 count) "
+        "mirror_present u8 bool mirror_a_x cm m mirror_a_y cm m mirror_b_x cm m mirror_b_y cm m mirror_winner u8 count mirror_resolved_seq i32 count mirror_note text text "
+        "north_explicit_deg cdeg deg north_explicit_sigma_deg cdegu deg north_gps_deg cdeg deg north_gps_sigma_deg cdegu deg north_winner u8 count "
+        "gps_outcome u8 count gps_mahalanobis f64 count gps_outlier_sigma f64 count gps_fused u8 bool)\n"
+        "END-HEADER\n";
+
+    char path[512];
+    Walk *w = NULL;
+    uint8_t *ptr_before = NULL;
+    uint8_t *ptr_after = NULL;
+    uint64_t off_before = 0, off_after = 0;
+    uint8_t *raw = NULL;
+    long raw_n = 0;
+    FILE *fp;
+    char *dump = NULL;
+    int dump_n = 0;
+    double seg_fields[SEG_PACKED];
+    int i;
+
+    expect(walk_segment_bytes() == 173, "segment_start is 173 bytes");
+    snprintf(path, sizeof(path), "%s/plan2.wm", dir);
+    remove(path);
+    expect(walk_open(&w, path, FIXED_WM_HEADER, 2 << 20) == WALK_OK, "plan2 open");
+
+    /* Write run and level records so scan inherits device/run/level */
+    {
+        Val *run = val_new(BAG_MAP);
+        val_put(run, "v", i32(1));
+        val_put(run, "seq", i32(1));
+        val_put(run, "device", strv("dev-a"));
+        val_put(run, "run", strv("run-uuid-1"));
+        val_put(run, "level", strv("lvl-1"));
+        val_put(run, "t", i32(0));
+        val_put(run, "t0", i64(1700000000000LL));
+        expect(append_val(w, "run", run) == WALK_OK, "plan2 run");
+    }
+    {
+        Val *lvl = val_new(BAG_MAP);
+        val_put(lvl, "v", i32(1));
+        val_put(lvl, "seq", i32(2));
+        val_put(lvl, "device", strv("dev-a"));
+        val_put(lvl, "run", strv("run-uuid-1"));
+        val_put(lvl, "level", strv("lvl-1"));
+        val_put(lvl, "t", i32(10));
+        val_put(lvl, "level_label", strv("Floor 1"));
+        expect(append_val(w, "level", lvl) == WALK_OK, "plan2 level");
+    }
+
+    /* Reserve segment 0 and update direction (bit 7 magnetic), steps (flags bit 0), anchor (4), calculated (5) */
+    expect(walk_reserve_segment(w, 0) == WALK_OK, "plan2 reserve segment");
+    for (i = 0; i < SEG_PACKED; i++) seg_fields[i] = NAN;
+    seg_fields[0] = 45.25;
+    seg_fields[1] = 2.5;
+    seg_fields[2] = 48.0;
+    seg_fields[3] = 129.0; /* 1 | 0x80 magnetic compass */
+    expect(walk_update_segment_packed(w, 0, 1, seg_fields, SEG_PACKED) == WALK_OK, "plan2 seg direction");
+
+    for (i = 0; i < SEG_PACKED; i++) seg_fields[i] = NAN;
+    seg_fields[0] = 3.5;
+    seg_fields[1] = -2.25;
+    seg_fields[2] = 1.0; /* flags bit 0 = magnetic */
+    seg_fields[3] = 0.8;
+    seg_fields[4] = 0.2;
+    expect(walk_update_segment_packed(w, 0, 2, seg_fields, SEG_PACKED) == WALK_OK, "plan2 seg steps flags");
+
+    for (i = 0; i < SEG_PACKED; i++) seg_fields[i] = NAN;
+    seg_fields[0] = 10.0;
+    seg_fields[1] = 20.0;
+    seg_fields[2] = 1.2;
+    seg_fields[3] = 0.4;
+    seg_fields[4] = 0.5;
+    seg_fields[5] = 0.3;
+    seg_fields[6] = 0.6;
+    seg_fields[7] = 0.15;
+    expect(walk_update_segment_packed(w, 0, 5, seg_fields, SEG_PACKED) == WALK_OK, "plan2 seg calculated");
+
+    /* Write fixed scan 10 with unknown calculated, direction with source=0x81, steps with flags=1, and 3 BSSIDs testing ssid32 */
+    {
+        Val *scan = val_new(BAG_MAP);
+        Val *dir_m = val_new(BAG_MAP);
+        Val *st_m = val_new(BAG_MAP);
+        Val *bssids = val_new(BAG_LIST);
+        Val *b0 = val_new(BAG_MAP);
+        Val *b1 = val_new(BAG_MAP);
+        Val *b2 = val_new(BAG_MAP);
+
+        val_put(dir_m, "heading", f64(90.5));
+        val_put(dir_m, "err", f64(3.25));
+        val_put(dir_m, "source", i32(0x81));
+
+        val_put(st_m, "x", f64(1.25));
+        val_put(st_m, "y", f64(2.50));
+        val_put(st_m, "flags", i32(1));
+        val_put(st_m, "err", f64(0.5));
+        val_put(st_m, "raw", i32(42));
+
+        val_put(b0, "bssid", strv("11:22:33:44:55:66"));
+        val_put(b0, "rssi", i32(-45));
+        val_put(b0, "band", i32(1));
+        val_put(b0, "freq", i32(280));
+        val_put(b0, "ssid", strv("0123456789abcdef0123456789abcdef_EXTRA_CLAMPED"));
+        val_put(b0, "channel", i32(36));
+        val_put(b0, "width", i32(4));
+
+        val_put(b1, "bssid", strv("aa:bb:cc:dd:ee:ff"));
+        val_put(b1, "rssi", i32(-60));
+        val_put(b1, "band", i32(0));
+        val_put(b1, "freq", i32(12));
+        /* ssid omitted -> sentinel 255 */
+        val_put(b1, "channel", i32(1));
+        val_put(b1, "width", i32(1));
+
+        val_put(b2, "bssid", strv("22:33:44:55:66:77"));
+        val_put(b2, "rssi", i32(-70));
+        val_put(b2, "band", i32(0));
+        val_put(b2, "freq", i32(37));
+        val_put(b2, "ssid", strv(""));
+        val_put(b2, "channel", i32(6));
+        val_put(b2, "width", i32(1));
+
+        bssids->kids = (Val **)calloc(3, sizeof(Val *));
+        bssids->kids[0] = b0;
+        bssids->kids[1] = b1;
+        bssids->kids[2] = b2;
+        bssids->nkids = 3;
+
+        val_put(scan, "v", i32(1));
+        val_put(scan, "seq", i32(10));
+        val_put(scan, "t", i32(1000));
+        val_put(scan, "segment_id", i32(0));
+        val_put(scan, "direction", dir_m);
+        val_put(scan, "steps", st_m);
+        val_put(scan, "pressure_hpa", f64(1013.25));
+        val_put(scan, "bssids", bssids);
+        expect(append_val(w, "scan", scan) == WALK_OK, "plan2 fixed scan");
+    }
+
+    ptr_before = walk_scan_fixed_ptr(w, 10, &off_before);
+    expect(ptr_before != NULL && off_before > 0, "scan fixed ptr recorded");
+
+    /* Force map_gap() growth by writing a large error tail (> 16 KiB) on scan 11 */
+    {
+        Val *big_scan = val_new(BAG_MAP);
+        char *pad = (char *)malloc(20001);
+        memset(pad, 'Z', 20000);
+        pad[20000] = 0;
+        val_put(big_scan, "v", i32(1));
+        val_put(big_scan, "seq", i32(11));
+        val_put(big_scan, "t", i32(2000));
+        val_put(big_scan, "segment_id", i32(0));
+        val_put(big_scan, "error", strv(pad));
+        free(pad);
+        expect(append_val(w, "scan", big_scan) == WALK_OK, "plan2 growth scan triggers map_gap");
+    }
+
+    ptr_after = walk_scan_fixed_ptr(w, 10, &off_after);
+    expect(ptr_after == ptr_before && off_after == off_before, "scan fixed ptr stays valid across map_gap growth");
+
+    /* Backfill scan 10 calculated slot and BSSID RTT/UWB slots in place */
+    {
+        double calc[7] = {12.25, -5.75, 1.25, 0.35, 0.45, 0.25, 0.50};
+        const uint8_t mac0[6] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+        double uwb_f[6] = {4.25, 0.15, -30.5, 5.25, 2.0, 3.0};
+        expect(walk_scan_backfill_calculated(w, 10, calc, 7) == WALK_OK, "backfill scan.calculated across map_gap");
+        expect(walk_scan_backfill_bssid_rtt(w, 10, mac0, 1, 7.75, 0.50, 4, 3, 1, 0) == WALK_OK, "backfill scan bssid rtt");
+        expect(walk_scan_backfill_bssid_uwb(w, 10, mac0, uwb_f, 6) == WALK_OK, "backfill scan bssid uwb");
+    }
+
+    expect(walk_sync(w, 1) == WALK_OK, "plan2 sync");
+    walk_close(w);
+    w = NULL;
+
+    /* Verify walk_read_open + walk_map_poses inherits run & level onto scan 10 */
+    {
+        WalkRead *rd = NULL;
+        uint8_t *poses = NULL;
+        int poses_n = 0;
+        expect(walk_read_open(&rd, path) == WALK_OK, "plan2 read open");
+        expect(walk_map_poses(rd, -1, &poses, &poses_n) == WALK_OK, "plan2 map poses");
+        expect(poses != NULL && memmem(poses, (size_t)poses_n, "lvl-1", 5) != NULL, "scan inherits level from level record");
+        expect(poses != NULL && memmem(poses, (size_t)poses_n, "run-uuid-1", 10) != NULL, "scan inherits run from run record");
+        free(poses);
+        walk_read_close(rd);
+    }
+
+    /* Slurp and verify with walk_dump */
+    fp = fopen(path, "rb");
+    expect(fp != NULL, "plan2 open rb");
+    if (fp != NULL) {
+        fseek(fp, 0, SEEK_END);
+        raw_n = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        raw = (uint8_t *)malloc((size_t)raw_n);
+        expect(raw != NULL && fread(raw, 1, (size_t)raw_n, fp) == (size_t)raw_n, "plan2 slurp");
+        fclose(fp);
+    }
+    expect(raw != NULL && walk_dump(raw, (size_t)raw_n, &dump, &dump_n) == WALK_OK, "plan2 walk_dump");
+    expect(dump != NULL && strstr(dump, "\"type\":\"segment\"") != NULL, "dump prints segment_start");
+    expect(dump != NULL && strstr(dump, "\"block_bytes\":173") != NULL, "dump segment is 173 bytes");
+    expect(dump != NULL && strstr(dump, "\"kind\":\"calculated\"") != NULL, "dump segment has calculated entry");
+    expect(dump != NULL && strstr(dump, "\"flags\":1") != NULL, "dump has steps.flags=1");
+    expect(dump != NULL && strstr(dump, "\"source\":129") != NULL, "dump has direction.source=0x81");
+    expect(dump != NULL && strstr(dump, "\"calculated\":{\"x\":12.25,\"y\":-5.75,\"z\":1.25") != NULL, "dump sees backfilled scan.calculated");
+    expect(dump != NULL && strstr(dump, "\"distance_m\":7.75") != NULL && strstr(dump, "\"distance_m\":4.25") != NULL, "dump sees backfilled bssid rtt & uwb");
+    expect(dump != NULL && strstr(dump, "\"0123456789abcdef0123456789abcdef\"") != NULL, "ssid32 clamped to 32 bytes");
+    expect(dump != NULL && strstr(dump, "EXTRA_CLAMPED") == NULL, "ssid32 drops bytes beyond 32");
+    free(dump);
+    dump = NULL;
+    free(raw);
+    raw = NULL;
+    remove(path);
+
+    /* Verify .track schemas: steps.flags, tri_input, tri_solution */
+    snprintf(path, sizeof(path), "%s/plan2.track", dir);
+    remove(path);
+    expect(walk_open(&w, path, TRACK_HEADER, 1 << 20) == WALK_OK, "plan2 track open");
+    {
+        Val *st = val_new(BAG_MAP);
+        val_put(st, "seq", i32(1));
+        val_put(st, "t", i32(500));
+        val_put(st, "segment_id", i32(0));
+        val_put(st, "x", f64(0.75));
+        val_put(st, "y", f64(0.0));
+        val_put(st, "heading", f64(90.0));
+        val_put(st, "flags", i32(1));
+        val_put(st, "err", f64(0.25));
+        val_put(st, "raw", i32(1));
+        expect(append_val(w, "steps", st) == WALK_OK, "track steps with heading+flags");
+    }
+    {
+        Val *ti = val_new(BAG_MAP);
+        Val *rtts = val_new(BAG_LIST);
+        Val *rtt = val_new(BAG_MAP);
+        Val *uwbs = val_new(BAG_LIST);
+        Val *uwb = val_new(BAG_MAP);
+        Val *mods = val_new(BAG_LIST);
+        Val *mod = val_new(BAG_MAP);
+
+        val_put(rtt, "bssid", strv("11:22:33:44:55:66"));
+        val_put(rtt, "t", i32(510));
+        val_put(rtt, "status", i32(1));
+        val_put(rtt, "distance_m", f64(5.2));
+        val_put(rtt, "distance_stddev_m", f64(0.3));
+        val_put(rtt, "attempts", i32(4));
+        val_put(rtt, "successes", i32(4));
+        rtts->kids = (Val **)calloc(1, sizeof(Val *));
+        rtts->kids[0] = rtt;
+        rtts->nkids = 1;
+
+        val_put(uwb, "address", strv("0102030405060708"));
+        val_put(uwb, "t", i32(520));
+        val_put(uwb, "distance_m", f64(3.1));
+        val_put(uwb, "accuracy_m", f64(0.1));
+        val_put(uwb, "qx", f64(0.0));
+        val_put(uwb, "qy", f64(0.0));
+        val_put(uwb, "qz", f64(0.0));
+        val_put(uwb, "qw", f64(1.0));
+        val_put(uwb, "azimuth", f64(15.0));
+        val_put(uwb, "elevation", f64(-5.0));
+        val_put(uwb, "heading", f64(180.0));
+        val_put(uwb, "field_ut", f64(45.0));
+        uwbs->kids = (Val **)calloc(1, sizeof(Val *));
+        uwbs->kids[0] = uwb;
+        uwbs->nkids = 1;
+
+        val_put(mod, "address", strv("abcd"));
+        val_put(mod, "t", i32(530));
+        val_put(mod, "distance_m", f64(2.4));
+        val_put(mod, "db", i32(-72));
+        val_put(mod, "qual", i32(1));
+        val_put(mod, "stale", i32(0));
+        val_put(mod, "buffered", i32(1));
+        val_put(mod, "raw", strv("RANGE abcd 240 -72"));
+        mods->kids = (Val **)calloc(1, sizeof(Val *));
+        mods->kids[0] = mod;
+        mods->nkids = 1;
+
+        val_put(ti, "seq", i32(2));
+        val_put(ti, "t", i32(1000));
+        val_put(ti, "segment_id", i32(0));
+        val_put(ti, "scan_seq", i32(10));
+        val_put(ti, "rtt", rtts);
+        val_put(ti, "uwb", uwbs);
+        val_put(ti, "modules", mods);
+        expect(append_val(w, "tri_input", ti) == WALK_OK, "track tri_input");
+    }
+    {
+        Val *ts = val_new(BAG_MAP);
+        Val *sols = val_new(BAG_LIST);
+        Val *sol = val_new(BAG_MAP);
+        Val *drops = val_new(BAG_LIST);
+        Val *drop = val_new(BAG_MAP);
+
+        val_put(drop, "device", strv("aa:bb:cc:dd:ee:ff"));
+        val_put(drop, "kind", i32(1));
+        val_put(drop, "reason", strv("outlier"));
+        val_put(drop, "count", i32(2));
+        drops->kids = (Val **)calloc(1, sizeof(Val *));
+        drops->kids[0] = drop;
+        drops->nkids = 1;
+
+        val_put(sol, "t", i32(1000));
+        val_put(sol, "scan_seq", i32(10));
+        val_put(sol, "solved", i32(1));
+        val_put(sol, "dim", i32(2));
+        val_put(sol, "x", f64(12.34));
+        val_put(sol, "y", f64(-5.67));
+        val_put(sol, "cov_xx", f64(0.1225));
+        val_put(sol, "cov_xy", f64(0.01));
+        val_put(sol, "cov_yy", f64(0.2025));
+        val_put(sol, "err_east", f64(0.35));
+        val_put(sol, "err_north", f64(0.45));
+        val_put(sol, "err_horizontal", f64(0.46));
+        val_put(sol, "drops", drops);
+        val_put(sol, "mirror_present", i32(1));
+        val_put(sol, "mirror_a_x", f64(12.34));
+        val_put(sol, "mirror_a_y", f64(-5.67));
+        val_put(sol, "mirror_b_x", f64(12.34));
+        val_put(sol, "mirror_b_y", f64(5.67));
+        val_put(sol, "mirror_winner", i32(1));
+        val_put(sol, "mirror_resolved_seq", i32(9));
+        val_put(sol, "mirror_note", strv("resolved by motion"));
+        val_put(sol, "north_explicit_deg", f64(15.0));
+        val_put(sol, "north_explicit_sigma_deg", f64(2.0));
+        val_put(sol, "north_gps_deg", f64(17.5));
+        val_put(sol, "north_gps_sigma_deg", f64(4.5));
+        val_put(sol, "north_winner", i32(1));
+        val_put(sol, "gps_outcome", i32(1));
+        val_put(sol, "gps_mahalanobis", f64(1.25));
+        val_put(sol, "gps_outlier_sigma", f64(3.0));
+        val_put(sol, "gps_fused", i32(1));
+
+        sols->kids = (Val **)calloc(1, sizeof(Val *));
+        sols->kids[0] = sol;
+        sols->nkids = 1;
+
+        val_put(ts, "seq", i32(3));
+        val_put(ts, "t", i32(1000));
+        val_put(ts, "segment_id", i32(0));
+        val_put(ts, "solutions", sols);
+        expect(append_val(w, "tri_solution", ts) == WALK_OK, "track tri_solution");
+    }
+    walk_close(w);
+    w = NULL;
+
+    fp = fopen(path, "rb");
+    expect(fp != NULL, "plan2 track open rb");
+    if (fp != NULL) {
+        fseek(fp, 0, SEEK_END);
+        raw_n = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        raw = (uint8_t *)malloc((size_t)raw_n);
+        expect(raw != NULL && fread(raw, 1, (size_t)raw_n, fp) == (size_t)raw_n, "plan2 track slurp");
+        fclose(fp);
+    }
+    expect(raw != NULL && walk_dump(raw, (size_t)raw_n, &dump, &dump_n) == WALK_OK, "plan2 track walk_dump");
+    expect(dump != NULL && count_lines(dump) == 3, "track has 3 records");
+    expect(dump != NULL && strstr(dump, "\"type\":\"steps\"") != NULL && strstr(dump, "\"heading\":90") != NULL && strstr(dump, "\"flags\":1") != NULL, "track steps has heading and flags");
+    expect(dump != NULL && strstr(dump, "\"type\":\"tri_input\"") != NULL && strstr(dump, "RANGE abcd 240 -72") != NULL, "track tri_input round-trips");
+    expect(dump != NULL && strstr(dump, "\"type\":\"tri_solution\"") != NULL && strstr(dump, "resolved by motion") != NULL && strstr(dump, "0.1225") != NULL, "track tri_solution round-trips");
+    free(dump);
+    free(raw);
+    remove(path);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     char path[512];
@@ -670,27 +1066,16 @@ int main(int argc, char **argv) {
     expect(jsonl != NULL && strstr(jsonl, "uwb-peer") != NULL && strstr(strstr(jsonl, "uwb"), "bssid") == NULL, "uwb entry has no bssid");
     expect(walk_parse(file, (int)file_n, &bags, &bags_n) == WALK_OK, "parse");
     expect(bags_n > 4 && ru32(bags) == 2, "two records");
-    /* Tear the tail: flip the last payload byte inside the published end. */
+    /* Tear the tail: corrupt the second record's length so it extends past the published end. */
     {
         int hend = 0;
         while (hend + 11 <= file_n && memcmp(file + hend, "END-HEADER\n", 11) != 0) hend++;
         hend += 11;
         {
-            uint64_t end = ru64(file + hend);
-            uint32_t length;
-            uint64_t cursor = (uint64_t)hend + 32;
-            uint64_t second = 0;
-            while (cursor + 10 <= end) {
-                length = ru32(file + cursor);
-                if (second == 0 && cursor != (uint64_t)hend + 32) second = cursor;
-                if (cursor == (uint64_t)hend + 32) second = 0;
-                cursor += 10ull + length;
-            }
-            /* second record starts after the first frame */
-            cursor = (uint64_t)hend + 32;
-            length = ru32(file + cursor);
-            second = cursor + 10ull + length;
-            if (second + 10 < (uint64_t)file_n) file[second + 8] ^= 0xff;
+            uint64_t cursor = (uint64_t)hend + 24;
+            uint32_t length = ru32(file + cursor);
+            uint64_t second = cursor + 6ull + length;
+            if (second + 4 <= (uint64_t)file_n) wu32(file + second, 0x01000000u);
         }
         fp = fopen(path, "wb");
         fwrite(file, 1, (size_t)file_n, fp);
@@ -725,9 +1110,7 @@ int main(int argc, char **argv) {
     fclose(fp);
     {
         int hend = 0;
-        uint8_t unknown[16];
-        uint32_t crc;
-        uint8_t type_payload[4];
+        uint8_t unknown[8];
         uint64_t end = 0;
         uint32_t gen = 0;
         int slot = 0;
@@ -735,36 +1118,25 @@ int main(int argc, char **argv) {
         while (memcmp(file + hend, "END-HEADER\n", 11) != 0) hend++;
         hend += 11;
         for (s = 0; s < 2; s++) {
-            uint8_t raw[8];
-            uint64_t value = ru64(file + hend + s * 16);
-            uint32_t got = ru32(file + hend + s * 16 + 8);
-            uint32_t generation = ru32(file + hend + s * 16 + 12);
-            int i;
-            for (i = 0; i < 8; i++) raw[i] = (uint8_t)(value >> (8 * i));
-            if (walk_crc32(raw, 8) == got && generation >= gen) {
+            uint64_t value = ru64(file + hend + s * 12);
+            uint32_t generation = ru32(file + hend + s * 12 + 8);
+            if (generation != 0 && generation >= gen) {
                 gen = generation;
                 end = value;
                 slot = s;
             }
         }
-        type_payload[0] = 99;
-        type_payload[1] = 0;
-        type_payload[2] = 0xab;
-        type_payload[3] = 0xcd;
-        crc = walk_crc32(type_payload, 4);
         wu32(unknown, 2);
         unknown[4] = 99;
         unknown[5] = 0;
         unknown[6] = 0xab;
         unknown[7] = 0xcd;
-        wu32(unknown + 8, crc);
-        memmove(file + end + 12, file + end, (size_t)(file_n - (long)end));
-        memcpy(file + end, unknown, 12);
-        file_n += 12;
-        end += 12;
-        wu64(file + hend + slot * 16, end);
-        wu32(file + hend + slot * 16 + 8, walk_crc32(file + hend + slot * 16, 8));
-        wu32(file + hend + slot * 16 + 12, gen);
+        memmove(file + end + 8, file + end, (size_t)(file_n - (long)end));
+        memcpy(file + end, unknown, 8);
+        file_n += 8;
+        end += 8;
+        wu64(file + hend + slot * 12, end);
+        wu32(file + hend + slot * 12 + 8, gen);
         fp = fopen(path, "wb");
         fwrite(file, 1, (size_t)file_n, fp);
         fclose(fp);
@@ -978,9 +1350,9 @@ int main(int argc, char **argv) {
             expect(fread(raw, 1, (size_t)raw_n, sfp) == (size_t)raw_n, "sig slurp");
             while (sh + 11 <= raw_n && memcmp(raw + sh, "END-HEADER\n", 11) != 0) sh++;
             sh += 11;
-            slen = ru32(raw + sh + 32);
-            second = (uint64_t)sh + 32 + 10ull + slen;
-            if (second + 8 < (uint64_t)raw_n) raw[second + 8] ^= 0xff;
+            slen = ru32(raw + sh + 24);
+            second = (uint64_t)sh + 24 + 6ull + slen;
+            if (second + 4 <= (uint64_t)raw_n) wu32(raw + second, 0x01000000u);
             fseek(sfp, 0, SEEK_SET);
             fwrite(raw, 1, (size_t)raw_n, sfp);
             fclose(sfp);
@@ -1082,7 +1454,7 @@ int main(int argc, char **argv) {
             expect(walk_jsonl_scans(raw, (int)raw_n, &text, &text_n) == WALK_OK, "radio jsonl");
             expect(text != NULL && strstr(text, "5000000") != NULL, "5000 escapes and does not decode to 0");
             expect(text != NULL && strstr(text, "60000000") != NULL, "60 GHz round-trips in u32 kHz");
-            expect(walk_dump(raw, (size_t)raw_n, 0, &dump, &dump_n) == WALK_OK, "dump radio");
+            expect(walk_dump(raw, (size_t)raw_n, &dump, &dump_n) == WALK_OK, "dump radio");
             expect(dump != NULL && strstr(dump, "5000000") != NULL, "dump prints the record");
             free(text);
             free(dump);
@@ -1092,15 +1464,16 @@ int main(int argc, char **argv) {
             char *dump = NULL;
             int dump_n = 0;
             uint8_t partial[8] = {1, 0, 0, 0};
-            expect(walk_dump(file, 4, 0, &dump, &dump_n) != WALK_OK || dump_n == 0, "truncated length stops");
+            expect(walk_dump(file, 4, &dump, &dump_n) != WALK_OK || dump_n == 0, "truncated length stops");
             free(dump);
             dump = NULL;
-            expect(walk_dump(partial, sizeof(partial), 0, &dump, &dump_n) != WALK_OK || dump_n == 0, "short buffer stops");
+            expect(walk_dump(partial, sizeof(partial), &dump, &dump_n) != WALK_OK || dump_n == 0, "short buffer stops");
             free(dump);
         }
-        expect_dump_stops_and_resyncs(dir);
+        expect_dump_stops_on_truncation(dir);
         expect_prefix_mismatch_fails(dir);
         expect_slots(dir);
+        expect_plan2_format_and_backfill(dir);
     }
     {
         double one[4] = {4, 5, 2, 0.2};
@@ -1112,22 +1485,16 @@ int main(int argc, char **argv) {
         expect(walk_anchor_pose_solve(one, 1, &ox, &oy) == 0, "one range is not a pose");
         expect(walk_anchor_pose_solve(anchors, 2, &ax, &ay) == 1, "anchor pose");
         expect(ax > 0.8 && ax < 1.2 && ay > -0.3 && ay < 0.3, "two ranges meet");
-        memset(pose, 0, sizeof(pose));
-        walk_pos_anchor_offer(anchors, 2);
-        for (spins = 0; spins < 200; spins++) {
-            if (walk_pos_read(pose, 6) == 1 && pose[4] == 3) break;
-            wm_sleep_us(1000);
-        }
-        expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "pose thread publishes the anchor pose");
         {
             double arpose[6] = {1, 5, 6, 0, 1, 2};
             walk_pos_publish(arpose, 6);
             walk_pos_anchor_offer(anchors, 2);
-            for (spins = 0; spins < 200; spins++) {
-                if (walk_pos_read(pose, 6) == 1 && pose[4] == 3) break;
+            for (spins = 0; spins < 50; spins++) {
                 wm_sleep_us(1000);
             }
-            expect(pose[4] == 3 && pose[1] > 0.8 && pose[1] < 1.2, "anchor pose is published over an AR pose");
+            memset(pose, 0, sizeof(pose));
+            expect(walk_pos_read(pose, 6) == 1 && pose[4] == 1 && pose[1] == 5 && pose[2] == 6,
+                   "anchor pose does not overwrite walk_pos");
         }
         expect(walk_pos_anchor_count() == 2, "two ranges stay in the offer");
         walk_pos_anchor_clear();

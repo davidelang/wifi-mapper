@@ -439,6 +439,7 @@ internal fun PlaceSettings.writeOnto(o: JSONObject) {
     o.put("gps_pair_factor", gpsPairFactor)
     o.put("direction_disagree_deg", directionDisagreeDeg)
     o.put("outlier_sigma", outlierSigma)
+    o.put("unknown_z_m", unknownZM)
     o.put("venue_max_m", venueMaxM)
     o.put("rtt_max_stddev_m", rttMaxStddevM)
     o.put("rtt_min_successes", rttMinSuccesses)
@@ -452,6 +453,23 @@ internal fun PlaceSettings.writeOnto(o: JSONObject) {
     o.put("uwb_min_count", uwbMinCount)
     o.put("uwb_off_axis_deg", uwbOffAxisDeg)
     o.put("uwb_angle_weight", uwbAngleWeight)
+    o.put("uwb_module_offset_m", uwbModuleOffsetM)
+    o.put("uwb_module_offset_sigma_m", uwbModuleOffsetSigmaM)
+    o.put("uwb_phone_offset_m", uwbPhoneOffsetM)
+    o.put("uwb_phone_offset_sigma_m", uwbPhoneOffsetSigmaM)
+    o.put("rtt_offset_m", rttOffsetM)
+    o.put("rtt_offset_sigma_m", rttOffsetSigmaM)
+    o.put("phone_height_m", phoneHeightM)
+    o.put("phone_height_sigma_m", phoneHeightSigmaM)
+    o.put("tri_degen_err_m", triDegenErrM)
+    o.put("uwb_angle_sigma_deg", uwbAngleSigmaDeg)
+    o.put("rtt_noise_floor_m", rttNoiseFloorM)
+    o.put("uwb_phone_noise_floor_m", uwbPhoneNoiseFloorM)
+    o.put("uwb_module_noise_floor_m", uwbModuleNoiseFloorM)
+    o.put("tri_drift_slope_sigma", triDriftSlopeSigma)
+    o.put("tri_3d_min_ranges", tri3dMinRanges)
+    o.put("tri_3d_min_z_spread_m", tri3dMinZSpreadM)
+    o.put("tri_mirror_motion_max_m", triMirrorMotionMaxM)
     o.put("rssi_min_aps", rssiMinAps)
     o.put("rssi_min_dbm", rssiMinDbm)
     o.put("rssi_agree_db", rssiAgreeDb)
@@ -472,6 +490,7 @@ internal fun placeSettingsFromSave(o: JSONObject): PlaceSettings {
         gpsPairFactor = d("gps_pair_factor", WalkConstants.GPS_PAIR_FACTOR),
         directionDisagreeDeg = d("direction_disagree_deg", WalkConstants.DIRECTION_DISAGREE_DEG),
         outlierSigma = d("outlier_sigma", WalkConstants.OUTLIER_SIGMA),
+        unknownZM = d("unknown_z_m", WalkConstants.UNKNOWN_Z_M),
         venueMaxM = d("venue_max_m", WalkConstants.VENUE_MAX_M),
         rttMaxStddevM = d("rtt_max_stddev_m", WalkConstants.RTT_MAX_STDDEV_M),
         rttMinSuccesses = i("rtt_min_successes", WalkConstants.RTT_MIN_SUCCESSES),
@@ -485,6 +504,23 @@ internal fun placeSettingsFromSave(o: JSONObject): PlaceSettings {
         uwbMinCount = i("uwb_min_count", WalkConstants.UWB_MIN_COUNT),
         uwbOffAxisDeg = d("uwb_off_axis_deg", WalkConstants.UWB_OFF_AXIS_DEG),
         uwbAngleWeight = d("uwb_angle_weight", WalkConstants.UWB_ANGLE_WEIGHT),
+        uwbModuleOffsetM = d("uwb_module_offset_m", WalkConstants.UWB_MODULE_OFFSET_M),
+        uwbModuleOffsetSigmaM = d("uwb_module_offset_sigma_m", WalkConstants.UWB_MODULE_OFFSET_SIGMA_M),
+        uwbPhoneOffsetM = d("uwb_phone_offset_m", WalkConstants.UWB_PHONE_OFFSET_M),
+        uwbPhoneOffsetSigmaM = d("uwb_phone_offset_sigma_m", WalkConstants.UWB_PHONE_OFFSET_SIGMA_M),
+        rttOffsetM = d("rtt_offset_m", WalkConstants.RTT_OFFSET_M),
+        rttOffsetSigmaM = d("rtt_offset_sigma_m", WalkConstants.RTT_OFFSET_SIGMA_M),
+        phoneHeightM = d("phone_height_m", WalkConstants.PHONE_HEIGHT_M),
+        phoneHeightSigmaM = d("phone_height_sigma_m", WalkConstants.PHONE_HEIGHT_SIGMA_M),
+        triDegenErrM = d("tri_degen_err_m", WalkConstants.TRI_DEGEN_ERR_M),
+        uwbAngleSigmaDeg = d("uwb_angle_sigma_deg", WalkConstants.UWB_ANGLE_SIGMA_DEG),
+        rttNoiseFloorM = d("rtt_noise_floor_m", WalkConstants.RTT_NOISE_FLOOR_M),
+        uwbPhoneNoiseFloorM = d("uwb_phone_noise_floor_m", WalkConstants.UWB_PHONE_NOISE_FLOOR_M),
+        uwbModuleNoiseFloorM = d("uwb_module_noise_floor_m", WalkConstants.UWB_MODULE_NOISE_FLOOR_M),
+        triDriftSlopeSigma = d("tri_drift_slope_sigma", WalkConstants.TRI_DRIFT_SLOPE_SIGMA),
+        tri3dMinRanges = i("tri_3d_min_ranges", WalkConstants.TRI_3D_MIN_RANGES),
+        tri3dMinZSpreadM = d("tri_3d_min_z_spread_m", WalkConstants.TRI_3D_MIN_Z_SPREAD_M),
+        triMirrorMotionMaxM = d("tri_mirror_motion_max_m", WalkConstants.TRI_MIRROR_MOTION_MAX_M),
         rssiMinAps = i("rssi_min_aps", WalkConstants.RSSI_MIN_APS),
         rssiMinDbm = i("rssi_min_dbm", WalkConstants.RSSI_MIN_DBM),
         rssiAgreeDb = d("rssi_agree_db", WalkConstants.RSSI_AGREE_DB),

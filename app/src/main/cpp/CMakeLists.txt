@@ -5,7 +5,6 @@ set(CMAKE_CXX_STANDARD 17)
 set(WALK_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/walkengine)
 
 add_library(walkengine SHARED
-    ${WALK_SRC}/walk_crc.c
     ${WALK_SRC}/walk_bag.c
     ${WALK_SRC}/walk_schema.c
     ${WALK_SRC}/walk_codec.c
@@ -13,6 +12,7 @@ add_library(walkengine SHARED
     ${WALK_SRC}/wm_clock.c
     ${WALK_SRC}/walk_file.c
     ${WALK_SRC}/walk_pos.c
+    ${WALK_SRC}/walk_tri.c
     ${WALK_SRC}/walk_anchor_pose.c
     ${WALK_SRC}/walk_stop.c
     ${WALK_SRC}/walk_diff.c

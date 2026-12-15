@@ -1166,3 +1166,59 @@
 ## 2026-12-11 - Manual keeps master's settings
 
 - The manual keeps the folder and the map filter, and it also keeps the camera-permission sentence, the approximate-position setting, the UWB ranging setting, and the longer privacy section from master. The Play versionCode base stays 9, which is ahead of master's 4.
+
+## 2026-12-14 - Start triangulation-1-spec-docs-20261214-0100-plan
+
+## 2026-12-14 - Start triangulation-2-format-venue-settings-20261214-0100-plan
+
+## 2026-12-14 - Start triangulation-3-sensors-declination-arcore-20261214-0100-plan
+
+## 2026-12-14 - Start triangulation-3b-gps-bearing-live-pose-20261214-0817-plan
+
+## 2026-12-14 - Start triangulation-4-joint-solver-20261214-0100-plan
+
+## 2026-12-14 - Start triangulation-5-gps-fusion-20261214-0100-plan
+
+## 2026-12-14 - Start qa-test-harness-walk-converter-20261214-1647-plan
+
+## 2026-12-14 - Start qa-test-harness-walk-converter-2b-20261214-1746-plan
+
+## 2026-12-14 - history rewrite started (backup tag backup-trianguation-positon-antigravity)
+
+- Branch trianguation-positon-antigravity, reference backup-trianguation-positon-antigravity (f790d3ab7).
+
+## 2026-12-14 - reset to 99e88d54d done
+
+- Reset to merge-base with master; log kept; infra kept: 1 path(s).
+
+## 2026-12-14 - CRC-free walk format
+
+- The walk frame has no checksum. A scan is a fixed stride with a calculated slot, segment start has six entries, and venue north and the signed ranging settings are stored with that layout. The CRC sources are gone with the checksum.
+
+## 2026-12-14 - Heading, stillness, and a clean ARCore restart
+
+- Magnetic heading becomes true north at ingress. A new segment restarts ARCore. Wi-Fi signal strength no longer feeds a pose. Stillness is the 50 Hz IMU gate, and a GPS bearing uses the live ARCore pose.
+
+## 2026-12-14 - Joint RF triangulation
+
+- RTT, phone UWB, and module UWB solve together. Two ranges keep both mirrors until motion picks one, and that pick is written back into the scan. The fourth status mark follows the solution, and the host test covers the solver.
+
+## 2026-12-14 - GPS tie fusion
+
+- After an RF solution, the venue GPS tie is fused by inverse variance. The tie uncertainty always includes the distance from the tie center times the north sigma. A Mahalanobis check past the outlier limit keeps the RF position. A scan with no RF solution stays unknown.
+
+## 2026-12-14 - QA walk harness
+
+- A walk file becomes a scenario the qa build can replay. The converter and the driver cover accel, gyro, scan commit, reserved RTT, level and venue, and a true-north orientation. The two harness items are done.
+
+## 2026-12-14 - Play version base
+
+- The Play versionCode base is 11.
+
+## 2026-12-14 - Triangulation notes
+
+- The design note and the file-format note describe the CRC-free records, the joint solver, GPS tie fusion, and the qa walk tools.
+
+## 2026-12-14 - Local PR
+
+- Prepared the local PR at sandbox/PRs/PR-trianguation-positon-antigravity.md. The original tip remains backup-trianguation-positon-antigravity.

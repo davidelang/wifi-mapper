@@ -783,8 +783,23 @@ class QaHarness : QaHooks {
         when (kind) {
             "arcore" -> hub?.let { it.ar = arFixOf(body) }
             "steps" -> hub?.deliverSteps(body.optLong("raw", body.optLong("steps", 0L)))
+            "accel" -> hub?.deliverAccel(
+                timeNs = body.optLongOrNull("timeNs") ?: body.optLongOrNull("time_ns") ?: AppClock.monoNs(),
+                x = body.optDouble("x", 0.0),
+                y = body.optDouble("y", 0.0),
+                z = body.optDouble("z", 0.0),
+            )
+            "gyro" -> hub?.deliverGyro(
+                timeNs = body.optLongOrNull("timeNs") ?: body.optLongOrNull("time_ns") ?: AppClock.monoNs(),
+                x = body.optDouble("x", 0.0),
+                y = body.optDouble("y", 0.0),
+                z = body.optDouble("z", 0.0),
+            )
             "heading", "compass" -> {
-                quaternionOf(body)?.let { hub?.notePhoneOrientation(it) }
+                quaternionOf(body)?.let {
+                    val frame = body.optStringOrNull("orientFrame") ?: body.optStringOrNull("orient_frame") ?: "magnetic"
+                    hub?.notePhoneOrientation(it, frame)
+                }
                 hub?.deliverHeading(
                     body.optDouble("heading", 0.0),
                     if (body.has("accuracy")) body.optDouble("accuracy") else null,
@@ -801,6 +816,7 @@ class QaHarness : QaHooks {
             "gnss" -> hub?.deliverGnss(gnssOf(body))
             "correction" -> hub?.deliverCorrection(fixOf(body))
             "wifi", "scan" -> hub?.deliverWifi(body)
+            "finish_scan" -> hub?.finishInjectedScan()
             "association" -> {
                 val parsed = associationOf(body)
                 association = parsed
@@ -810,7 +826,10 @@ class QaHarness : QaHooks {
             "ble" -> hub?.deliverBle(bleOf(body))
             "screen" -> hub?.deliverScreen(body.optString("reason", body.optString("state", "screen_on")))
             "uwb" -> {
-                quaternionOf(body)?.let { hub?.notePhoneOrientation(it) }
+                quaternionOf(body)?.let {
+                    val frame = body.optStringOrNull("orientFrame") ?: body.optStringOrNull("orient_frame") ?: "magnetic"
+                    hub?.notePhoneOrientation(it, frame)
+                }
                 hub?.onUwbSighting(uwbOf(body))
             }
             "uwb_ranging" -> hub?.onUwbRanging(body.optBoolean("ranging", true))
@@ -976,10 +995,10 @@ private fun bleOf(body: JSONObject): BleSighting = BleSighting(
 private fun quaternionOf(body: JSONObject): PhoneQuaternion? {
     val nested = body.optJSONObject("orient") ?: body.optJSONObject("orientation")
     val src = nested ?: body
-    val x = src.optDoubleOrNull("orientQx") ?: src.optDoubleOrNull("orient_qx") ?: if (nested != null) src.optDoubleOrNull("x") else null
-    val y = src.optDoubleOrNull("orientQy") ?: src.optDoubleOrNull("orient_qy") ?: if (nested != null) src.optDoubleOrNull("y") else null
-    val z = src.optDoubleOrNull("orientQz") ?: src.optDoubleOrNull("orient_qz") ?: if (nested != null) src.optDoubleOrNull("z") else null
-    val w = src.optDoubleOrNull("orientQw") ?: src.optDoubleOrNull("orient_qw") ?: if (nested != null) src.optDoubleOrNull("w") else null
+    val x = src.optDoubleOrNull("orientQx") ?: src.optDoubleOrNull("orient_qx") ?: src.optDoubleOrNull("qx") ?: if (nested != null) src.optDoubleOrNull("x") else null
+    val y = src.optDoubleOrNull("orientQy") ?: src.optDoubleOrNull("orient_qy") ?: src.optDoubleOrNull("qy") ?: if (nested != null) src.optDoubleOrNull("y") else null
+    val z = src.optDoubleOrNull("orientQz") ?: src.optDoubleOrNull("orient_qz") ?: src.optDoubleOrNull("qz") ?: if (nested != null) src.optDoubleOrNull("z") else null
+    val w = src.optDoubleOrNull("orientQw") ?: src.optDoubleOrNull("orient_qw") ?: src.optDoubleOrNull("qw") ?: if (nested != null) src.optDoubleOrNull("w") else null
     if (x == null || y == null || z == null || w == null) return null
     return PhoneQuaternion(x, y, z, w)
 }

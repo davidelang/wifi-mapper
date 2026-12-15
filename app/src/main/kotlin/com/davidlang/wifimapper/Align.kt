@@ -97,6 +97,272 @@ fun localMeters(lat: Double, lon: Double, lat0: Double, lon0: Double): Pair<Doub
     return east to north
 }
 
+const val DEFAULT_TRUE_NORTH_SIGMA_DEG = 5.0
+
+enum class VenueNorthWinner { NONE, EXPLICIT, GPS, DEFAULT_ZERO }
+
+data class VenueNorthResolution(
+    val angleDeg: Double?,
+    val sigmaDeg: Double?,
+    val winner: VenueNorthWinner,
+    val explicitDeg: Double?,
+    val explicitSigmaDeg: Double?,
+    val gpsDeg: Double?,
+    val gpsSigmaDeg: Double?,
+    val similarity: Similarity?,
+    val originLat: Double?,
+    val originLon: Double?,
+    val tieCenterX: Double? = null,
+    val tieCenterY: Double? = null,
+    val tieRowSigmaM: Double? = null,
+    val tieResidualM: Double? = null,
+)
+
+/**
+ * Rotates local true ENU `(east, north)` into venue `(x, y)` using `θ = trueNorthDeg`
+ * measured clockwise from true north to venue `+y`: `x = E cos θ - N sin θ`, `y = E sin θ + N cos θ`.
+ */
+fun enuToVenue(east: Double, north: Double, trueNorthDeg: Double): Pair<Double, Double> {
+    val rad = Math.toRadians(trueNorthDeg)
+    val c = cos(rad)
+    val s = sin(rad)
+    return (east * c - north * s) to (east * s + north * c)
+}
+
+private fun wrapAngle180(deg: Double): Double {
+    var d = deg
+    while (d > 180.0) d -= 360.0
+    while (d < -180.0) d += 360.0
+    return d
+}
+
+/**
+ * Refits `(scale, tx, ty)` at a fixed rotation angle [radians] using weighted least squares.
+ * Returns null when fewer than two valid weighted pairs exist or variance is degenerate.
+ */
+fun fitSimilarityAtAngle(pairs: List<AnchorPair>, radians: Double, lockScale: Boolean = false): Similarity? {
+    val c = cos(radians)
+    val s = sin(radians)
+    val rotated = pairs.map { row ->
+        AnchorPair(
+            row.label,
+            c * row.fromX - s * row.fromY,
+            s * row.fromX + c * row.fromY,
+            row.toX,
+            row.toY,
+            row.weight,
+            row.kind,
+        )
+    }
+    val fit = fitSimilarity(rotated, lockScale = lockScale, lockRotation = true) ?: return null
+    return Similarity(fit.tx, fit.ty, radians, fit.scale)
+}
+
+/**
+ * Competes explicit `true_north_deg` (default sigma 5°) against 2+ venue GPS rows' weighted
+ * least-squares similarity rotation sigma (`hypot(acc1, acc2)/separation` for 2 rows).
+ * Smaller sigma wins; when explicit north wins over 2+ GPS rows, `(scale, tx, ty)` are refit
+ * at the winning angle. One GPS row uses `scale = 1` (and `0°` at `5°` sigma when explicit north is absent).
+ */
+fun resolveVenueNorth(venue: VenueMap): VenueNorthResolution {
+    val validGps = venue.gps.filter { it.lat.isFinite() && it.lon.isFinite() && it.x.isFinite() && it.y.isFinite() }
+    val explicitDeg = venue.trueNorthDeg?.takeIf { it.isFinite() }
+    val explicitSigmaDeg = if (explicitDeg != null) {
+        venue.trueNorthSigmaDeg?.takeIf { it.isFinite() && it >= 0.0 } ?: DEFAULT_TRUE_NORTH_SIGMA_DEG
+    } else {
+        null
+    }
+
+    var gpsDeg: Double? = null
+    var gpsSigmaDeg: Double? = null
+    var gpsSim: Similarity? = null
+    val pairs = ArrayList<AnchorPair>(validGps.size)
+    val origin = validGps.firstOrNull()
+    var tieCenterX: Double? = null
+    var tieCenterY: Double? = null
+    var tieRowSigmaM: Double? = null
+
+    fun similarityResidualM(sim: Similarity?): Double {
+        if (sim == null || pairs.size < 2) return 0.0
+        var wsum = 0.0
+        var wr2 = 0.0
+        for (pair in pairs) {
+            val (px, py) = sim.apply(pair.fromX, pair.fromY)
+            val dx = px - pair.toX
+            val dy = py - pair.toY
+            wr2 += pair.weight * (dx * dx + dy * dy)
+            wsum += pair.weight
+        }
+        return if (wsum > 0.0) sqrt(wr2 / wsum) else 0.0
+    }
+
+    if (validGps.size == 1 && origin != null) {
+        val acc = if (origin.accuracyM.isFinite() && origin.accuracyM > 0.0) origin.accuracyM else 1.0
+        tieCenterX = origin.x
+        tieCenterY = origin.y
+        tieRowSigmaM = acc
+    } else if (validGps.size >= 2 && origin != null) {
+        var wsum = 0.0
+        var mx = 0.0
+        var my = 0.0
+        var txSum = 0.0
+        var tySum = 0.0
+        for (row in validGps) {
+            val (east, north) = localMeters(row.lat, row.lon, origin.lat, origin.lon)
+            val acc = if (row.accuracyM.isFinite() && row.accuracyM > 0.0) row.accuracyM else 1.0
+            val w = 1.0 / (acc * acc)
+            pairs += AnchorPair("tie", east, north, row.x, row.y, w, "gps")
+            wsum += w
+            mx += w * east
+            my += w * north
+            txSum += w * row.x
+            tySum += w * row.y
+        }
+        if (wsum > 0.0) {
+            mx /= wsum
+            my /= wsum
+            tieCenterX = txSum / wsum
+            tieCenterY = tySum / wsum
+            tieRowSigmaM = 1.0 / sqrt(wsum)
+            var sumWDistSq = 0.0
+            for (pair in pairs) {
+                val dx = pair.fromX - mx
+                val dy = pair.fromY - my
+                sumWDistSq += pair.weight * (dx * dx + dy * dy)
+            }
+            val sim = fitSimilarity(pairs, lockScale = false)
+            if (sim != null && sumWDistSq > 1e-12) {
+                gpsSim = sim
+                gpsDeg = wrapAngle180(Math.toDegrees(sim.radians))
+                gpsSigmaDeg = Math.toDegrees(1.0 / sqrt(sumWDistSq))
+            }
+        }
+    }
+
+    return when {
+        explicitDeg != null && gpsDeg != null && explicitSigmaDeg != null && gpsSigmaDeg != null -> {
+            if (explicitSigmaDeg <= gpsSigmaDeg) {
+                val rad = Math.toRadians(explicitDeg)
+                val refit = fitSimilarityAtAngle(pairs, rad, lockScale = false)
+                    ?: origin?.let { Similarity(it.x, it.y, rad, 1.0) }
+                VenueNorthResolution(
+                    angleDeg = explicitDeg,
+                    sigmaDeg = explicitSigmaDeg,
+                    winner = VenueNorthWinner.EXPLICIT,
+                    explicitDeg = explicitDeg,
+                    explicitSigmaDeg = explicitSigmaDeg,
+                    gpsDeg = gpsDeg,
+                    gpsSigmaDeg = gpsSigmaDeg,
+                    similarity = refit,
+                    originLat = origin?.lat,
+                    originLon = origin?.lon,
+                    tieCenterX = tieCenterX,
+                    tieCenterY = tieCenterY,
+                    tieRowSigmaM = tieRowSigmaM,
+                    tieResidualM = similarityResidualM(refit),
+                )
+            } else {
+                VenueNorthResolution(
+                    angleDeg = gpsDeg,
+                    sigmaDeg = gpsSigmaDeg,
+                    winner = VenueNorthWinner.GPS,
+                    explicitDeg = explicitDeg,
+                    explicitSigmaDeg = explicitSigmaDeg,
+                    gpsDeg = gpsDeg,
+                    gpsSigmaDeg = gpsSigmaDeg,
+                    similarity = gpsSim,
+                    originLat = origin?.lat,
+                    originLon = origin?.lon,
+                    tieCenterX = tieCenterX,
+                    tieCenterY = tieCenterY,
+                    tieRowSigmaM = tieRowSigmaM,
+                    tieResidualM = similarityResidualM(gpsSim),
+                )
+            }
+        }
+        explicitDeg != null && explicitSigmaDeg != null -> {
+            val rad = Math.toRadians(explicitDeg)
+            val sim = origin?.let { Similarity(it.x, it.y, rad, 1.0) }
+            VenueNorthResolution(
+                angleDeg = explicitDeg,
+                sigmaDeg = explicitSigmaDeg,
+                winner = VenueNorthWinner.EXPLICIT,
+                explicitDeg = explicitDeg,
+                explicitSigmaDeg = explicitSigmaDeg,
+                gpsDeg = null,
+                gpsSigmaDeg = null,
+                similarity = sim,
+                originLat = origin?.lat,
+                originLon = origin?.lon,
+                tieCenterX = tieCenterX,
+                tieCenterY = tieCenterY,
+                tieRowSigmaM = tieRowSigmaM,
+                tieResidualM = if (sim != null) similarityResidualM(sim) else null,
+            )
+        }
+        gpsDeg != null && gpsSigmaDeg != null -> {
+            VenueNorthResolution(
+                angleDeg = gpsDeg,
+                sigmaDeg = gpsSigmaDeg,
+                winner = VenueNorthWinner.GPS,
+                explicitDeg = null,
+                explicitSigmaDeg = null,
+                gpsDeg = gpsDeg,
+                gpsSigmaDeg = gpsSigmaDeg,
+                similarity = gpsSim,
+                originLat = origin?.lat,
+                originLon = origin?.lon,
+                tieCenterX = tieCenterX,
+                tieCenterY = tieCenterY,
+                tieRowSigmaM = tieRowSigmaM,
+                tieResidualM = similarityResidualM(gpsSim),
+            )
+        }
+        origin != null -> {
+            val sim = Similarity(origin.x, origin.y, 0.0, 1.0)
+            VenueNorthResolution(
+                angleDeg = 0.0,
+                sigmaDeg = DEFAULT_TRUE_NORTH_SIGMA_DEG,
+                winner = VenueNorthWinner.DEFAULT_ZERO,
+                explicitDeg = null,
+                explicitSigmaDeg = null,
+                gpsDeg = null,
+                gpsSigmaDeg = null,
+                similarity = sim,
+                originLat = origin.lat,
+                originLon = origin.lon,
+                tieCenterX = tieCenterX,
+                tieCenterY = tieCenterY,
+                tieRowSigmaM = tieRowSigmaM,
+                tieResidualM = similarityResidualM(sim),
+            )
+        }
+        else -> VenueNorthResolution(
+            angleDeg = null,
+            sigmaDeg = null,
+            winner = VenueNorthWinner.NONE,
+            explicitDeg = null,
+            explicitSigmaDeg = null,
+            gpsDeg = null,
+            gpsSigmaDeg = null,
+            similarity = null,
+            originLat = null,
+            originLon = null,
+        )
+    }
+}
+
+/** Venue x/y for one lat/lon using [resolveVenueNorth] (competing explicit north vs GPS similarity). */
+internal fun venueTiePoint(lat: Double, lon: Double, venue: VenueMap): Pair<Double, Double>? {
+    if (!lat.isFinite() || !lon.isFinite()) return null
+    val resolved = resolveVenueNorth(venue)
+    val sim = resolved.similarity ?: return null
+    val oLat = resolved.originLat ?: return null
+    val oLon = resolved.originLon ?: return null
+    val (east, north) = localMeters(lat, lon, oLat, oLon)
+    return sim.apply(east, north)
+}
+
 /**
  * Venue x/y for one lat/lon through the venue GPS rows.
  * One row is a translation from that row. More rows are one similarity on [localMeters].
@@ -104,19 +370,7 @@ fun localMeters(lat: Double, lon: Double, lat0: Double, lon0: Double): Pair<Doub
  */
 internal fun venueTiePoint(lat: Double, lon: Double, gps: List<VenueGps>): Pair<Double, Double>? {
     if (gps.isEmpty() || !lat.isFinite() || !lon.isFinite()) return null
-    val origin = gps[0]
-    val (east, north) = localMeters(lat, lon, origin.lat, origin.lon)
-    if (gps.size == 1) return (origin.x + east) to (origin.y + north)
-    val pairs = ArrayList<AnchorPair>(gps.size)
-    for (row in gps) {
-        if (!row.lat.isFinite() || !row.lon.isFinite() || !row.x.isFinite() || !row.y.isFinite()) continue
-        val (rowEast, rowNorth) = localMeters(row.lat, row.lon, origin.lat, origin.lon)
-        val acc = if (row.accuracyM.isFinite() && row.accuracyM > 0.0) row.accuracyM else 1.0
-        pairs += AnchorPair("tie", rowEast, rowNorth, row.x, row.y, 1.0 / (acc * acc), "gps")
-    }
-    val sim = if (pairs.size >= 2) fitSimilarity(pairs, lockScale = false) else null
-    if (sim == null) return (origin.x + east) to (origin.y + north)
-    return sim.apply(east, north)
+    return venueTiePoint(lat, lon, VenueMap(emptyList(), emptyList(), gps))
 }
 
 /** The level's stored GPS origin, or the first fix when an older file omitted it. */
@@ -609,13 +863,6 @@ internal fun finiteDeclinationDeg(lines: List<RecordedLine>, sourceRun: String, 
     return null
 }
 
-/** True yaw is magnetic plus declination. A missing declination leaves the magnetic yaw unchanged. */
-internal fun magneticYawPlusDeclination(magneticYaw: Double, declinationDeg: Double?): Double {
-    if (declinationDeg == null || !declinationDeg.isFinite()) return magneticYaw
-    val yaw = magneticYaw + Math.toRadians(declinationDeg)
-    return atan2(sin(yaw), cos(yaw))
-}
-
 /**
  * Phone top (+Y of the Android sensor frame) in an ARCore session.
  * [yaw] is clockwise from session -Z, the same sense as [arcoreYawRadians]. [up] is the session-up component.
@@ -790,8 +1037,54 @@ fun combineRecords(parts: List<CombinePart>, newRunId: String): List<RecordedLin
         val partLines = part.decoded()
         val index = placementIndexOf(partLines)
         val latestFrame = HashMap<String, String>()
+        val levelMeta = LinkedHashMap<String, RecordedLine>()
+        var partRunMeta: RecordedLine? = null
+        for (line in partLines) {
+            if (line.type == "run" && partRunMeta == null) partRunMeta = line
+            if (line.type == "level" && line.level.isNotEmpty() && line.level !in levelMeta) levelMeta[line.level] = line
+        }
+        var emittedRun = false
+        var emittedLevel: String? = null
         for (line in partLines) {
             if (line.level in blocked) continue
+            if (line.type == "run") {
+                emittedRun = true
+                if (line.level.isNotEmpty()) emittedLevel = line.level
+            } else if (line.type == "level") {
+                if (!emittedRun && partRunMeta != null) {
+                    val synthRun = rewriteCombinedLine(partRunMeta.copy(level = line.level), newRunId, null, null, false, null)
+                    out += synthRun
+                    emittedRun = true
+                }
+                if (line.level.isNotEmpty()) emittedLevel = line.level
+            } else {
+                if (!emittedRun) {
+                    val baseRun = partRunMeta ?: RecordedLine(
+                        seq = line.seq,
+                        type = "run",
+                        device = line.device,
+                        run = line.run,
+                        level = line.level,
+                        clocks = line.clocks,
+                        runInfo = RunInfo(),
+                    )
+                    out += rewriteCombinedLine(baseRun.copy(level = line.level), newRunId, null, null, false, null)
+                    emittedRun = true
+                    if (line.level.isNotEmpty()) emittedLevel = line.level
+                }
+                if (line.level.isNotEmpty() && line.level != emittedLevel) {
+                    val baseLevel = levelMeta[line.level] ?: RecordedLine(
+                        seq = line.seq,
+                        type = "level",
+                        device = line.device,
+                        run = line.run,
+                        level = line.level,
+                        clocks = line.clocks,
+                    )
+                    out += rewriteCombinedLine(baseLevel, newRunId, null, null, false, null)
+                    emittedLevel = line.level
+                }
+            }
             val placed = placeSample(line)
             if (placed != null) latestFrame[line.level] = placed.key
             val azimuth = if (line.type == "uwb") {
