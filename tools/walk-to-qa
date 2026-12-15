@@ -82,6 +82,18 @@ SETTING_KEYS = (
     "stop_corr_min_fixes",
 )
 
+BOOL_SETTING_KEYS = {
+    "ble_extended",
+    "uwb_ranging",
+    "ble_record",
+    "scan_throttle",
+    "scan_throttle_toggle",
+    "at_ap_confirm",
+    "at_ap_ssid_filter",
+    "lldp_listen",
+    "ble_active",
+}
+
 INVERTED_SETTING_KEYS = {
     "gps_off": "gps",
     "arcore_off": "arcore",
@@ -258,7 +270,8 @@ def convert_records(
                 capabilities[dst_key] = val
         for key in SETTING_KEYS:
             if key in run_rec and run_rec[key] is not None and not is_qa_secret(key):
-                settings[key] = run_rec[key]
+                val = run_rec[key]
+                settings[key] = as_bool(val) if key in BOOL_SETTING_KEYS else val
         for src_key, dst_key in INVERTED_SETTING_KEYS.items():
             if src_key in run_rec and run_rec[src_key] is not None:
                 settings[dst_key] = not as_bool(run_rec[src_key])
@@ -319,6 +332,8 @@ def convert_records(
             ven = venue_choice_from_record(rec, venue_id)
             if t_ms == 0 and not seen_initial_level and (lv is None or lv == level_id):
                 seen_initial_level = True
+                if lv and "level" not in start_data:
+                    start_data["level"] = lv
                 if lbl and "label" not in start_data:
                     start_data["label"] = lbl
                 if ven and "venue" not in start_data:

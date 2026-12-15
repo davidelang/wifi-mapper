@@ -1180,3 +1180,5 @@
 ## 2026-12-14 - Start triangulation-5-gps-fusion-20261214-0100-plan
 
 ## 2026-12-14 - Start qa-test-harness-walk-converter-20261214-1647-plan
+
+## 2026-12-14 - Start qa-test-harness-walk-converter-2b-20261214-1746-plan
