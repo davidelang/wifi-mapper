@@ -814,6 +814,19 @@ static void unpack_tri_motion(const jdouble *m, TriMotionSnap *out) {
     out->steps_is_true = m[16] != 0.0;
 }
 
+static void unpack_tri_gps_tie(const jdouble *g, TriGpsTie *out) {
+    memset(out, 0, sizeof(*out));
+    out->valid = g[0] != 0.0;
+    out->x = g[1];
+    out->y = g[2];
+    out->fix_sigma_m = g[3];
+    out->tie_center_x = g[4];
+    out->tie_center_y = g[5];
+    out->tie_row_sigma_m = g[6];
+    out->tie_residual_m = g[7];
+    out->north_sigma_deg = g[8];
+}
+
 static Val *v_i32(int32_t x) {
     Val *v = val_new(BAG_I32);
     if (v != NULL) v->i = x;
@@ -936,6 +949,14 @@ static Val *pack_tri_solution_val(
         }
     }
     val_put(m, "seg_updated", v_bool(seg_updated));
+    val_put(m, "gps_outcome", v_i32(sol->gps_outcome));
+    val_put(m, "gps_fused", v_bool(sol->gps_fused));
+    if (sol->gps_outcome != TRI_GPS_NONE && isfinite(sol->gps_mahalanobis)) {
+        val_put(m, "gps_mahalanobis", v_f64(sol->gps_mahalanobis));
+        if (isfinite(sol->gps_outlier_sigma)) {
+            val_put(m, "gps_outlier_sigma", v_f64(sol->gps_outlier_sigma));
+        }
+    }
     return m;
 }
 
@@ -1033,12 +1054,14 @@ JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_triCommit(
     jlong walk_handle, jint segment_id, jint scan_seq, jdouble t_s,
     jint had_reserved_rtt,
     jobjectArray extra_rtt_ids, jintArray extra_rtt_ints, jdoubleArray extra_rtt_doubles,
-    jdoubleArray motion, jdouble fill_accuracy_m) {
+    jdoubleArray motion, jdoubleArray gps_tie, jdouble fill_accuracy_m) {
     Walk *w = walk_handle > 0 ? walk_handle_get((int)walk_handle) : NULL;
     TriSample extra[TRI_MAX_SAMPLES];
     int n_extra = 0;
     TriMotionSnap ms;
     TriMotionSnap *ms_ptr = NULL;
+    TriGpsTie gt;
+    TriGpsTie *gt_ptr = NULL;
     TriSolution final_sol;
     TriMirrorResolution res[TRI_MAX_MIRRORS];
     int backfilled[TRI_MAX_MIRRORS];
@@ -1052,6 +1075,13 @@ JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_triCommit(
         (*env)->GetDoubleArrayRegion(env, motion, 0, 17, mb);
         unpack_tri_motion(mb, &ms);
         ms_ptr = &ms;
+    }
+
+    if (gps_tie != NULL && (*env)->GetArrayLength(env, gps_tie) >= 9) {
+        jdouble gb[9];
+        (*env)->GetDoubleArrayRegion(env, gps_tie, 0, 9, gb);
+        unpack_tri_gps_tie(gb, &gt);
+        if (gt.valid) gt_ptr = &gt;
     }
 
     if (extra_rtt_ids != NULL && extra_rtt_ints != NULL && extra_rtt_doubles != NULL) {
@@ -1082,7 +1112,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_triCommit(
     walk_tri_worker_commit_walk(
         w, extra, n_extra, (int)had_reserved_rtt,
         (int32_t)scan_seq, (int32_t)segment_id, t_s,
-        ms_ptr, fill_accuracy_m,
+        ms_ptr, gt_ptr, fill_accuracy_m,
         &final_sol, res, backfilled, TRI_MAX_MIRRORS, &n_res, &seg_updated);
 
     v = pack_tri_solution_val(&final_sol, 0, res, backfilled, n_res, seg_updated);

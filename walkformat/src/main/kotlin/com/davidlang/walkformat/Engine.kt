@@ -92,6 +92,7 @@ object Engine {
         extraRttInts: IntArray?,
         extraRttDoubles: DoubleArray?,
         motion: DoubleArray?,
+        gpsTie: DoubleArray?,
         fillAccuracyM: Double,
     ): ByteArray?
     @JvmStatic external fun triStop()

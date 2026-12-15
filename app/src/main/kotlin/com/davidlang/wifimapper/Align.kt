@@ -112,6 +112,10 @@ data class VenueNorthResolution(
     val similarity: Similarity?,
     val originLat: Double?,
     val originLon: Double?,
+    val tieCenterX: Double? = null,
+    val tieCenterY: Double? = null,
+    val tieRowSigmaM: Double? = null,
+    val tieResidualM: Double? = null,
 )
 
 /**
@@ -174,11 +178,35 @@ fun resolveVenueNorth(venue: VenueMap): VenueNorthResolution {
     var gpsSim: Similarity? = null
     val pairs = ArrayList<AnchorPair>(validGps.size)
     val origin = validGps.firstOrNull()
+    var tieCenterX: Double? = null
+    var tieCenterY: Double? = null
+    var tieRowSigmaM: Double? = null
 
-    if (validGps.size >= 2 && origin != null) {
+    fun similarityResidualM(sim: Similarity?): Double {
+        if (sim == null || pairs.size < 2) return 0.0
+        var wsum = 0.0
+        var wr2 = 0.0
+        for (pair in pairs) {
+            val (px, py) = sim.apply(pair.fromX, pair.fromY)
+            val dx = px - pair.toX
+            val dy = py - pair.toY
+            wr2 += pair.weight * (dx * dx + dy * dy)
+            wsum += pair.weight
+        }
+        return if (wsum > 0.0) sqrt(wr2 / wsum) else 0.0
+    }
+
+    if (validGps.size == 1 && origin != null) {
+        val acc = if (origin.accuracyM.isFinite() && origin.accuracyM > 0.0) origin.accuracyM else 1.0
+        tieCenterX = origin.x
+        tieCenterY = origin.y
+        tieRowSigmaM = acc
+    } else if (validGps.size >= 2 && origin != null) {
         var wsum = 0.0
         var mx = 0.0
         var my = 0.0
+        var txSum = 0.0
+        var tySum = 0.0
         for (row in validGps) {
             val (east, north) = localMeters(row.lat, row.lon, origin.lat, origin.lon)
             val acc = if (row.accuracyM.isFinite() && row.accuracyM > 0.0) row.accuracyM else 1.0
@@ -187,10 +215,15 @@ fun resolveVenueNorth(venue: VenueMap): VenueNorthResolution {
             wsum += w
             mx += w * east
             my += w * north
+            txSum += w * row.x
+            tySum += w * row.y
         }
         if (wsum > 0.0) {
             mx /= wsum
             my /= wsum
+            tieCenterX = txSum / wsum
+            tieCenterY = tySum / wsum
+            tieRowSigmaM = 1.0 / sqrt(wsum)
             var sumWDistSq = 0.0
             for (pair in pairs) {
                 val dx = pair.fromX - mx
@@ -223,6 +256,10 @@ fun resolveVenueNorth(venue: VenueMap): VenueNorthResolution {
                     similarity = refit,
                     originLat = origin?.lat,
                     originLon = origin?.lon,
+                    tieCenterX = tieCenterX,
+                    tieCenterY = tieCenterY,
+                    tieRowSigmaM = tieRowSigmaM,
+                    tieResidualM = similarityResidualM(refit),
                 )
             } else {
                 VenueNorthResolution(
@@ -236,6 +273,10 @@ fun resolveVenueNorth(venue: VenueMap): VenueNorthResolution {
                     similarity = gpsSim,
                     originLat = origin?.lat,
                     originLon = origin?.lon,
+                    tieCenterX = tieCenterX,
+                    tieCenterY = tieCenterY,
+                    tieRowSigmaM = tieRowSigmaM,
+                    tieResidualM = similarityResidualM(gpsSim),
                 )
             }
         }
@@ -253,6 +294,10 @@ fun resolveVenueNorth(venue: VenueMap): VenueNorthResolution {
                 similarity = sim,
                 originLat = origin?.lat,
                 originLon = origin?.lon,
+                tieCenterX = tieCenterX,
+                tieCenterY = tieCenterY,
+                tieRowSigmaM = tieRowSigmaM,
+                tieResidualM = if (sim != null) similarityResidualM(sim) else null,
             )
         }
         gpsDeg != null && gpsSigmaDeg != null -> {
@@ -267,9 +312,14 @@ fun resolveVenueNorth(venue: VenueMap): VenueNorthResolution {
                 similarity = gpsSim,
                 originLat = origin?.lat,
                 originLon = origin?.lon,
+                tieCenterX = tieCenterX,
+                tieCenterY = tieCenterY,
+                tieRowSigmaM = tieRowSigmaM,
+                tieResidualM = similarityResidualM(gpsSim),
             )
         }
         origin != null -> {
+            val sim = Similarity(origin.x, origin.y, 0.0, 1.0)
             VenueNorthResolution(
                 angleDeg = 0.0,
                 sigmaDeg = DEFAULT_TRUE_NORTH_SIGMA_DEG,
@@ -278,9 +328,13 @@ fun resolveVenueNorth(venue: VenueMap): VenueNorthResolution {
                 explicitSigmaDeg = null,
                 gpsDeg = null,
                 gpsSigmaDeg = null,
-                similarity = Similarity(origin.x, origin.y, 0.0, 1.0),
+                similarity = sim,
                 originLat = origin.lat,
                 originLon = origin.lon,
+                tieCenterX = tieCenterX,
+                tieCenterY = tieCenterY,
+                tieRowSigmaM = tieRowSigmaM,
+                tieResidualM = similarityResidualM(sim),
             )
         }
         else -> VenueNorthResolution(

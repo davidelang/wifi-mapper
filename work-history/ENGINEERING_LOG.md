@@ -1202,3 +1202,7 @@
 ## 2026-12-14 - Joint RF triangulation
 
 - RTT, phone UWB, and module UWB solve together. Two ranges keep both mirrors until motion picks one, and that pick is written back into the scan. The fourth status mark follows the solution, and the host test covers the solver.
+
+## 2026-12-14 - GPS tie fusion
+
+- After an RF solution, the venue GPS tie is fused by inverse variance. The tie uncertainty always includes the distance from the tie center times the north sigma. A Mahalanobis check past the outlier limit keeps the RF position. A scan with no RF solution stays unknown.

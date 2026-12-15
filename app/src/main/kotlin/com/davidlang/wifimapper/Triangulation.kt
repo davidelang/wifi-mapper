@@ -65,6 +65,35 @@ internal fun packTriContext(north: VenueNorthResolution, hasDeclination: Boolean
     )
 }
 
+internal fun packTriGpsTie(fix: Fix?, north: VenueNorthResolution): DoubleArray? {
+    if (fix == null || !fix.lat.isFinite() || !fix.lon.isFinite()) return null
+    val fixAcc = fix.accuracyM?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+    val sim = north.similarity ?: return null
+    val oLat = north.originLat ?: return null
+    val oLon = north.originLon ?: return null
+    val cx = north.tieCenterX?.takeIf { it.isFinite() } ?: return null
+    val cy = north.tieCenterY?.takeIf { it.isFinite() } ?: return null
+    val rowSigma = north.tieRowSigmaM?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val resM = north.tieResidualM?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val northSigmaDeg = north.sigmaDeg?.takeIf { it.isFinite() && it >= 0.0 } ?: DEFAULT_TRUE_NORTH_SIGMA_DEG
+    val (east, northM) = localMeters(fix.lat, fix.lon, oLat, oLon)
+    val (vx, vy) = sim.apply(east, northM)
+    if (!vx.isFinite() || !vy.isFinite()) return null
+    val scale = if (sim.scale.isFinite() && sim.scale > 0.0) sim.scale else 1.0
+    val fixSigmaVenue = fixAcc * scale
+    return doubleArrayOf(
+        1.0,
+        vx,
+        vy,
+        fixSigmaVenue,
+        cx,
+        cy,
+        rowSigma,
+        resM,
+        northSigmaDeg,
+    )
+}
+
 internal fun packTriMotion(
     ar: ArFix?,
     arCumErr: Double?,
@@ -210,6 +239,10 @@ internal data class NativeTriOutcome(
     val mirrorBY: Double?,
     val drops: List<Map<String, Any?>>,
     val resolutions: List<Map<String, Any?>>,
+    val gpsOutcome: Int = 0,
+    val gpsFused: Boolean = false,
+    val gpsMahalanobis: Double? = null,
+    val gpsOutlierSigma: Double? = null,
 )
 
 @Suppress("UNCHECKED_CAST")
@@ -256,6 +289,10 @@ internal fun unpackTriOutcome(bytes: ByteArray?): NativeTriOutcome? {
         mirrorBY = d("mirror_b_y"),
         drops = drops,
         resolutions = resolutions,
+        gpsOutcome = i("gps_outcome"),
+        gpsFused = b("gps_fused"),
+        gpsMahalanobis = d("gps_mahalanobis"),
+        gpsOutlierSigma = d("gps_outlier_sigma"),
     )
 }
 
@@ -366,8 +403,10 @@ internal class TriTrackBatcher {
         if (resolvedSeq != null) item["mirror_resolved_seq"] = resolvedSeq
         if (!resolvedNote.isNullOrEmpty()) item["mirror_note"] = resolvedNote
         putNorthFields(item, north)
-        item["gps_outcome"] = 0
-        item["gps_fused"] = false
+        item["gps_outcome"] = outcome.gpsOutcome
+        outcome.gpsMahalanobis?.takeIf { it.isFinite() }?.let { item["gps_mahalanobis"] = it }
+        outcome.gpsOutlierSigma?.takeIf { it.isFinite() }?.let { item["gps_outlier_sigma"] = it }
+        item["gps_fused"] = outcome.gpsFused
         solBatch += item
     }
 

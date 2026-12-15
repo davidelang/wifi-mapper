@@ -356,6 +356,10 @@ int walk_tri_worker_get_running(TriSolution *out) {
         out->err_up = NAN;
         out->err_horizontal = NAN;
         out->status_code = TRI_STATUS_INSUFFICIENT;
+        out->gps_outcome = TRI_GPS_NONE;
+        out->gps_fused = 0;
+        out->gps_mahalanobis = NAN;
+        out->gps_outlier_sigma = NAN;
     }
     pthread_mutex_unlock(&pose_mu);
     return ok;
@@ -377,6 +381,7 @@ int walk_tri_worker_commit(
     int32_t segment_id,
     double t_s,
     const TriMotionSnap *motion,
+    const TriGpsTie *gps,
     TriSolution *final_out,
     TriMirrorResolution *resolutions_out,
     int max_resolutions,
@@ -429,6 +434,10 @@ int walk_tri_worker_commit(
         final_out->err_up = NAN;
         final_out->err_horizontal = NAN;
         final_out->status_code = TRI_STATUS_INSUFFICIENT;
+        final_out->gps_outcome = TRI_GPS_NONE;
+        final_out->gps_fused = 0;
+        final_out->gps_mahalanobis = NAN;
+        final_out->gps_outlier_sigma = NAN;
         return 0;
     }
 
@@ -516,6 +525,10 @@ int walk_tri_worker_commit(
         }
     }
 
+    if (final_sol.solved && gps != NULL && gps->valid) {
+        walk_tri_fuse_gps(&final_sol, gps, local_settings.outlier_sigma);
+    }
+
     *final_out = final_sol;
     if (n_resolutions_out != NULL) *n_resolutions_out = n_res;
     return final_sol.solved;
@@ -530,6 +543,7 @@ int walk_tri_worker_commit_walk(
     int32_t segment_id,
     double t_s,
     const TriMotionSnap *motion,
+    const TriGpsTie *gps,
     double fill_accuracy_m,
     TriSolution *final_out,
     TriMirrorResolution *resolutions_out,
@@ -546,7 +560,7 @@ int walk_tri_worker_commit_walk(
     if (seg_updated_out != NULL) *seg_updated_out = 0;
     solved = walk_tri_worker_commit(
         extra_rtt, n_extra_rtt, had_reserved_rtt,
-        scan_seq, segment_id, t_s, motion,
+        scan_seq, segment_id, t_s, motion, gps,
         final_out, resolutions_out, max_resolutions, &n_res);
     if (n_resolutions_out != NULL) *n_resolutions_out = n_res;
 
