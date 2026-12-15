@@ -11,6 +11,7 @@ import java.io.File
 
 private val TRACK_TYPES = setOf(
     "position", "steps", "heading", "baro", "gnss", "uwb", "uwb_range", "uwb_module", "stop",
+    "tri_input", "tri_solution",
 )
 
 /** Official `.wm` plus the sibling track. Pending frames stay off disk until [sync]. */
@@ -70,6 +71,42 @@ class WalkSession(
     fun reserveSegment(segmentId: Int) = official.reserveSegment(segmentId)
 
     fun updateSegment(segmentId: Int, entry: Int, packed: DoubleArray) = official.updateSegment(segmentId, entry, packed)
+
+    fun backfillScanCalculated(
+        seq: Int,
+        x: Double?,
+        y: Double?,
+        z: Double?,
+        errEast: Double?,
+        errNorth: Double?,
+        errUp: Double?,
+        errHorizontal: Double?,
+    ): Boolean = official.backfillScanCalculated(seq, x, y, z, errEast, errNorth, errUp, errHorizontal)
+
+    fun backfillScanBssidRtt(
+        seq: Int,
+        bssid: String,
+        status: Int,
+        distanceM: Double?,
+        stddevM: Double?,
+        attempts: Int?,
+        successes: Int?,
+        mc: Boolean,
+        az: Boolean,
+    ): Boolean = official.backfillScanBssidRtt(seq, bssid, status, distanceM, stddevM, attempts, successes, mc, az)
+
+    fun backfillScanBssidUwb(
+        seq: Int,
+        bssid: String,
+        distanceM: Double?,
+        accuracyM: Double?,
+        azimuthDeg: Double?,
+        elevationDeg: Double?,
+        azimuthErrDeg: Double?,
+        elevationErrDeg: Double?,
+    ): Boolean = official.backfillScanBssidUwb(
+        seq, bssid, distanceM, accuracyM, azimuthDeg, elevationDeg, azimuthErrDeg, elevationErrDeg,
+    )
 
     /** Assembled records, including bytes not yet synced. A new list each call. */
     fun readRecords(): List<RecordedLine> {

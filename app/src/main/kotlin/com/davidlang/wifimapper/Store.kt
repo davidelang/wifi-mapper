@@ -293,6 +293,9 @@ class DirectoryRuns(
         )
         val session = open(facts.runId)
         try {
+            var curDevice = ""
+            var curRun = ""
+            var curLevel = ""
             for (line in lines) {
                 val written = if (line.type == "run") {
                     val info = line.runInfo ?: RunInfo()
@@ -300,7 +303,48 @@ class DirectoryRuns(
                 } else {
                     line
                 }
-                session.append(written)
+                if (written.type == "run") {
+                    if (written.device.isNotEmpty()) curDevice = written.device
+                    if (written.run.isNotEmpty()) curRun = written.run
+                    if (written.level.isNotEmpty()) curLevel = written.level
+                    session.append(written)
+                } else if (written.type == "level") {
+                    if (written.device.isNotEmpty()) curDevice = written.device
+                    if (written.run.isNotEmpty()) curRun = written.run
+                    if (written.level.isNotEmpty()) curLevel = written.level
+                    session.append(written)
+                } else {
+                    val needRun = written.run.isNotEmpty() && written.run != curRun
+                    val needLevel = written.level.isNotEmpty() && written.level != curLevel
+                    if (needRun) {
+                        val runLine = RecordedLine(
+                            seq = written.seq,
+                            type = "run",
+                            device = written.device.ifEmpty { curDevice },
+                            run = written.run,
+                            level = written.level.ifEmpty { curLevel },
+                            clocks = written.clocks,
+                            runInfo = RunInfo(appCreated = true),
+                        )
+                        session.append(runLine)
+                        curDevice = runLine.device
+                        curRun = runLine.run
+                        if (runLine.level.isNotEmpty()) curLevel = runLine.level
+                    }
+                    if (needLevel && written.level != curLevel) {
+                        val lvlLine = RecordedLine(
+                            seq = written.seq,
+                            type = "level",
+                            device = written.device.ifEmpty { curDevice },
+                            run = written.run.ifEmpty { curRun },
+                            level = written.level,
+                            clocks = written.clocks,
+                        )
+                        session.append(lvlLine)
+                        curLevel = written.level
+                    }
+                    session.append(written)
+                }
             }
             session.sync()
         } finally {
@@ -3116,11 +3160,12 @@ class WalkRecorder(
     }
 }
 
-private const val SEG_GPS = 0
-private const val SEG_DIRECTION = 1
-private const val SEG_STEPS = 2
-private const val SEG_BRIDGE = 3
-private const val SEG_PHONE = 5
+internal const val SEG_GPS = 0
+internal const val SEG_DIRECTION = 1
+internal const val SEG_STEPS = 2
+internal const val SEG_BRIDGE = 3
+internal const val SEG_ANCHOR = 4
+internal const val SEG_CALCULATED = 5
 
 /** Sixteen packed numbers. NaN is unknown. A finite value, including 0, is known. */
 private fun segSlots(vararg values: Double?): DoubleArray {

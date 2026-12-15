@@ -1,6 +1,5 @@
 #include "walk_codec.h"
 
-#include "walk_crc.h"
 #include "walk_engine.h"
 #include "walk_radio.h"
 
@@ -336,11 +335,11 @@ static int sentinel_type(const char *t) {
     return named_type(t, "ll") || named_type(t, "cm") || named_type(t, "cmu") || named_type(t, "cdeg") ||
            named_type(t, "cdegu") || named_type(t, "q") || named_type(t, "ut") || named_type(t, "hpa") ||
            named_type(t, "ms") || named_type(t, "dt") || named_type(t, "rssi") || named_type(t, "off") ||
-           named_type(t, "mac") || named_type(t, "text") || named_type(t, "blob") || named_type(t, "ns") ||
-           named_type(t, "ps") || named_type(t, "cm64") || named_type(t, "mm64") || named_type(t, "mmu") ||
-           named_type(t, "hz") || named_type(t, "cdb") || named_type(t, "cms") || named_type(t, "cms16") ||
-           named_type(t, "milli") || named_type(t, "centi") || named_type(t, "sec") || named_type(t, "u16u") ||
-           named_type(t, "b8") || named_type(t, "b2");
+           named_type(t, "mac") || named_type(t, "ssid32") || named_type(t, "text") || named_type(t, "blob") ||
+           named_type(t, "ns") || named_type(t, "ps") || named_type(t, "cm64") || named_type(t, "mm64") ||
+           named_type(t, "mmu") || named_type(t, "hz") || named_type(t, "cdb") || named_type(t, "cms") ||
+           named_type(t, "cms16") || named_type(t, "milli") || named_type(t, "centi") || named_type(t, "sec") ||
+           named_type(t, "u16u") || named_type(t, "b8") || named_type(t, "b2");
 }
 
 static int write_sentinel(const Field *field, Buf *b) {
@@ -361,9 +360,22 @@ static int write_sentinel(const Field *field, Buf *b) {
     if (named_type(t, "u8")) return buf_u8(b, 0);
     if (named_type(t, "u16")) return buf_u16(b, 0);
     if (named_type(t, "u32") || named_type(t, "hz")) return buf_u32(b, 0);
+    if (named_type(t, "f32")) return buf_u32(b, 0x7fc00000u);
+    if (named_type(t, "f64")) {
+        uint64_t nan_bits = 0x7ff8000000000000ull;
+        double d;
+        memcpy(&d, &nan_bits, 8);
+        return buf_f64(b, d);
+    }
     if (named_type(t, "mac")) {
         memset(ff, 0xff, 6);
         return buf_bytes(b, ff, 6);
+    }
+    if (named_type(t, "ssid32")) {
+        uint8_t raw[33];
+        memset(raw, 0, sizeof(raw));
+        raw[0] = 255;
+        return buf_bytes(b, raw, 33);
     }
     if (named_type(t, "b8")) {
         memset(ff, 0xff, 8);
@@ -433,6 +445,21 @@ static int encode_scalar(const Field *field, const Val *value, Buf *b) {
     double d;
     int64_t n;
     if (named_type(t, "text")) return encode_text(value, b);
+    if (named_type(t, "ssid32")) {
+        const char *text = as_str(value);
+        uint8_t raw[33];
+        size_t len;
+        memset(raw, 0, sizeof(raw));
+        if (text == NULL) {
+            raw[0] = 255;
+            return buf_bytes(b, raw, 33);
+        }
+        len = strlen(text);
+        if (len > 32) len = 32;
+        raw[0] = (uint8_t)len;
+        if (len > 0) memcpy(raw + 1, text, len);
+        return buf_bytes(b, raw, 33);
+    }
     if (named_type(t, "blob")) return encode_blob(value, b);
     if (named_type(t, "mac")) return encode_mac(value, b, 6);
     if (named_type(t, "b8")) return encode_mac(value, b, 8);
@@ -1035,6 +1062,24 @@ static int decode_scalar(const Field *field, const uint8_t *p, int n, int *io, V
         }
         return *out == NULL ? -1 : 0;
     }
+    if (named_type(t, "ssid32")) {
+        int len;
+        char *text;
+        if (*io > n || 33 > n - *io) return -1;
+        len = p[*io];
+        if (len == 255) {
+            *io += 33;
+            return drop ? 1 : -1;
+        }
+        if (len > 32) return -1;
+        text = (char *)malloc((size_t)len + 1);
+        if (text == NULL) return -1;
+        if (len > 0) memcpy(text, p + *io + 1, (size_t)len);
+        text[len] = 0;
+        *io += 33;
+        *out = str_owned(text);
+        return *out == NULL ? -1 : 0;
+    }
     if (named_type(t, "mac") || named_type(t, "b8") || named_type(t, "b2")) {
         int nb = named_type(t, "b8") ? 8 : (named_type(t, "b2") ? 2 : 6);
         if (*io > n || nb > n - *io) return -1;
@@ -1458,6 +1503,10 @@ static int decode_one(const Field *field, const uint8_t *p, int n, int *io, Val 
         bits = take_u32(p, n, io, &ok);
         if (!ok) return -1;
         memcpy(&f, &bits, 4);
+        if (fixed && !finite_d((double)f)) {
+            *out = NULL;
+            return 0;
+        }
         *out = val_f64((double)f);
         return *out == NULL ? -1 : 0;
     }
@@ -1469,6 +1518,10 @@ static int decode_one(const Field *field, const uint8_t *p, int n, int *io, Val 
         for (k = 0; k < 8; k++) bits |= (uint64_t)p[i + k] << (8 * k);
         memcpy(&d, &bits, 8);
         *io = i + 8;
+        if (fixed && !finite_d(d)) {
+            *out = NULL;
+            return 0;
+        }
         *out = val_f64(d);
         return *out == NULL ? -1 : 0;
     }
@@ -1924,40 +1977,33 @@ int walk_encode_record(const Rec *rec, const Val *map, Buf *payload) {
 int walk_decode_record(const Rec *rec, const uint8_t *payload, int len, Val **out) {
     int i = 0;
     if (decode_fields(rec->fields, rec->nfields, payload, len, &i, out, rec->fixed) != 0) return -1;
-    /* Extra bytes after the fields do not reject a checksum-valid record. */
+    /* Extra bytes after the fields do not reject a valid record. */
     (void)len;
     return 0;
 }
 
 int walk_frame(int type_code, const uint8_t *payload, int payload_len, Buf *out) {
     uint8_t type[2];
-    uint32_t crc;
     if (payload_len < 0) return -1;
     if ((uint64_t)payload_len > 0xffffffffull) return -1;
     type[0] = (uint8_t)type_code;
     type[1] = (uint8_t)(type_code >> 8);
-    crc = walk_crc32_2(type, 2, payload, payload_len);
     if (buf_u32(out, (uint32_t)payload_len) != 0) return -1;
     if (buf_bytes(out, type, 2) != 0) return -1;
     if (payload_len > 0 && buf_bytes(out, payload, payload_len) != 0) return -1;
-    return buf_u32(out, crc);
+    return 0;
 }
 
 int walk_check_frame(const uint8_t *frame, size_t len, int *type, const uint8_t **payload, int *payload_len) {
     uint32_t length;
-    uint32_t got;
-    uint32_t crc;
-    if (len < 10) return -1;
+    if (len < 6) return -1;
     length = (uint32_t)frame[0] | ((uint32_t)frame[1] << 8) | ((uint32_t)frame[2] << 16) | ((uint32_t)frame[3] << 24);
     if ((size_t)length > (size_t)INT_MAX) return -1;
-    if ((size_t)length + 10u > len) return -1;
+    if ((size_t)length + 6u > len) return -1;
     *type = frame[4] | (frame[5] << 8);
     *payload = frame + 6;
     *payload_len = (int)length;
-    got = (uint32_t)frame[6 + length] | ((uint32_t)frame[7 + length] << 8) | ((uint32_t)frame[8 + length] << 16) |
-        ((uint32_t)frame[9 + length] << 24);
-    crc = walk_crc32_2(frame + 4, 2, frame + 6, (int)length);
-    return crc == got ? 0 : -1;
+    return 0;
 }
 
 int walk_jni_len(size_t n) {

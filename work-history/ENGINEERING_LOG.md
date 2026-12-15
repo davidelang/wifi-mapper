@@ -1190,3 +1190,7 @@
 ## 2026-12-14 - reset to 99e88d54d done
 
 - Reset to merge-base with master; log kept; infra kept: 1 path(s).
+
+## 2026-12-14 - CRC-free walk format
+
+- The walk frame has no checksum. A scan is a fixed stride with a calculated slot, segment start has six entries, and venue north and the signed ranging settings are stored with that layout. The CRC sources are gone with the checksum.

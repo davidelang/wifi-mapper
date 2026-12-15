@@ -12,6 +12,7 @@ data class StepSample(
     val stepLengthM: Double,
     val x: Double,
     val y: Double,
+    val flags: Int = 0,
 ) {
     companion object
 }

@@ -487,6 +487,7 @@ private val SAVE = listOf(
     f("gps_pair_factor", "f64", "count"),
     f("direction_disagree_deg", "f64", "deg"),
     f("outlier_sigma", "f64", "count"),
+    f("unknown_z_m", "cmu", "m"),
     f("venue_max_m", "f64", "m"),
     f("rtt_max_stddev_m", "f64", "m"),
     f("rtt_min_successes", "i32", "count"),
@@ -500,6 +501,23 @@ private val SAVE = listOf(
     f("uwb_min_count", "i32", "count"),
     f("uwb_off_axis_deg", "f64", "deg"),
     f("uwb_angle_weight", "f64", "count"),
+    f("uwb_module_offset_m", "f64", "m"),
+    f("uwb_module_offset_sigma_m", "cmu", "m"),
+    f("uwb_phone_offset_m", "f64", "m"),
+    f("uwb_phone_offset_sigma_m", "cmu", "m"),
+    f("rtt_offset_m", "f64", "m"),
+    f("rtt_offset_sigma_m", "cmu", "m"),
+    f("phone_height_m", "cmu", "m"),
+    f("phone_height_sigma_m", "cmu", "m"),
+    f("tri_degen_err_m", "cmu", "m"),
+    f("uwb_angle_sigma_deg", "f64", "deg"),
+    f("rtt_noise_floor_m", "cmu", "m"),
+    f("uwb_phone_noise_floor_m", "cmu", "m"),
+    f("uwb_module_noise_floor_m", "cmu", "m"),
+    f("tri_drift_slope_sigma", "f64", "count"),
+    f("tri_3d_min_ranges", "i32", "count"),
+    f("tri_3d_min_z_spread_m", "cmu", "m"),
+    f("tri_mirror_motion_max_m", "cmu", "m"),
     f("rssi_min_aps", "i32", "count"),
     f("rssi_min_dbm", "i32", "dbm"),
     f("rssi_agree_db", "f64", "db"),
@@ -768,6 +786,7 @@ private fun stored(field: Field): Field {
         next.name == "venue_saved_ms" || next.name == "t0" -> Field(next.name, "ms", "ms", next.kids)
         next.name == "gps_corr_time_s" -> Field(next.name, "sec", "s", next.kids)
         next.type == "object" || next.type == "list" -> next
+        next.type == "cmu" || next.type == "cdegu" -> next
         next.unit == "text" || next.unit == "hex" -> Field(next.name, "text", "text")
         next.unit == "i64" && next.name.endsWith("_ms") -> Field(next.name, "dt", "ms")
         next.unit == "i64" -> Field(next.name, "ms", "ms")
@@ -805,10 +824,24 @@ private val GPS_FIX = listOf(
     f("time", "dt", "ms"),
 )
 
-private val DIR_SCAN = listOf(f("heading", "cdeg", "deg"), f("err", "cdegu", "deg"))
+private val SCAN_HEAD = listOf(
+    f("v", "u8", "count"),
+    f("seq", "i32", "count"),
+    f("t", "dt", "ms"),
+    f("segment_id", "i32", "count"),
+)
+
+private val CALC_SCAN = listOf(
+    f("x", "cm", "m"), f("y", "cm", "m"), f("z", "cm", "m"),
+    f("err_east", "cmu", "m"), f("err_north", "cmu", "m"), f("err_up", "cmu", "m"), f("err_horizontal", "cmu", "m"),
+)
+
+private val DIR_SCAN = listOf(
+    f("heading", "cdeg", "deg"), f("err", "cdegu", "deg"), f("source", "u8", "count"),
+)
 
 private val STEPS_SCAN = listOf(
-    f("x", "cm", "m"), f("y", "cm", "m"), f("heading", "cdeg", "deg"), f("err", "cmu", "m"), f("raw", "i32", "count"),
+    f("x", "cm", "m"), f("y", "cm", "m"), f("flags", "u16", "count"), f("err", "cmu", "m"), f("raw", "i32", "count"),
 )
 
 private val RTT_SLOT = listOf(
@@ -824,7 +857,7 @@ private val UWB_SLOT = listOf(
 
 private val BSSID_FILE = listOf(
     f("bssid", "mac", "mac"), f("rssi", "rssi", "dbm"), f("band", "u8", "count"), f("freq", "off", "mhz"),
-    f("ssid", "text", "text"), f("channel", "u8", "count"), f("width", "u8", "count"),
+    f("ssid", "ssid32", "text"), f("channel", "u8", "count"), f("width", "u8", "count"),
     obj("rtt", RTT_SLOT), obj("uwb", UWB_SLOT),
 )
 
@@ -833,10 +866,10 @@ private val REST_FILE = listOf(
     f("distance_m", "cmu", "m"), f("rssi", "rssi", "dbm"), f("adv", "text", "text"), f("t", "dt", "ms"),
 )
 
-private val SCAN_FILE = FILE_HEAD + listOf(
-    f("segment_id", "i32", "count"),
+private val SCAN_FILE = SCAN_HEAD + listOf(
     obj("pose", POSE_CM + f("cumulative_err", "cmu", "m")),
     obj("corrected", POSE_CM + f("err", "cmu", "m")),
+    obj("calculated", CALC_SCAN),
     obj("gps", GPS_FIX),
     obj("direction", DIR_SCAN),
     obj("steps", STEPS_SCAN),
@@ -897,6 +930,50 @@ private val STOP_OUT = listOf(
     f("seq", "i32", "count"), f("residual", "cmu", "m"), f("reason", "u8", "count"),
 )
 
+private val TRI_RTT_ITEM = listOf(
+    f("bssid", "mac", "mac"), f("t", "dt", "ms"), f("status", "u8", "count"),
+    f("distance_m", "cmu", "m"), f("distance_stddev_m", "cmu", "m"),
+    f("attempts", "u16u", "count"), f("successes", "u16u", "count"),
+)
+
+private val TRI_UWB_ITEM = listOf(
+    f("address", "b8", "hex"), f("t", "dt", "ms"),
+    f("distance_m", "cmu", "m"), f("accuracy_m", "cmu", "m"),
+    f("qx", "q", "count"), f("qy", "q", "count"), f("qz", "q", "count"), f("qw", "q", "count"),
+    f("azimuth", "cdeg", "deg"), f("elevation", "cdeg", "deg"),
+    f("azimuth_err", "cdegu", "deg"), f("elevation_err", "cdegu", "deg"),
+    f("heading", "cdeg", "deg"), f("field_ut", "ut", "ut"),
+)
+
+private val TRI_MODULE_ITEM = listOf(
+    f("address", "b2", "hex"), f("t", "dt", "ms"),
+    f("distance_m", "cmu", "m"), f("db", "i8", "dbm"), f("qual", "u8", "count"),
+    f("stale", "u8", "bool"), f("buffered", "u8", "bool"), f("raw", "text", "text"),
+)
+
+private val TRI_DROP_ITEM = listOf(
+    f("device", "text", "text"), f("kind", "u8", "count"),
+    f("reason", "text", "text"), f("count", "u32", "count"),
+)
+
+private val TRI_SOL_ITEM = listOf(
+    f("t", "dt", "ms"), f("scan_seq", "i32", "count"), f("solved", "u8", "bool"), f("dim", "u8", "count"),
+    f("x", "cm", "m"), f("y", "cm", "m"), f("z", "cm", "m"),
+    f("cov_xx", "f64", "m2"), f("cov_xy", "f64", "m2"), f("cov_xz", "f64", "m2"),
+    f("cov_yy", "f64", "m2"), f("cov_yz", "f64", "m2"), f("cov_zz", "f64", "m2"),
+    f("err_east", "cmu", "m"), f("err_north", "cmu", "m"), f("err_up", "cmu", "m"), f("err_horizontal", "cmu", "m"),
+    listObj("drops", TRI_DROP_ITEM),
+    f("mirror_present", "u8", "bool"),
+    f("mirror_a_x", "cm", "m"), f("mirror_a_y", "cm", "m"),
+    f("mirror_b_x", "cm", "m"), f("mirror_b_y", "cm", "m"),
+    f("mirror_winner", "u8", "count"), f("mirror_resolved_seq", "i32", "count"), f("mirror_note", "text", "text"),
+    f("north_explicit_deg", "cdeg", "deg"), f("north_explicit_sigma_deg", "cdegu", "deg"),
+    f("north_gps_deg", "cdeg", "deg"), f("north_gps_sigma_deg", "cdegu", "deg"),
+    f("north_winner", "u8", "count"),
+    f("gps_outcome", "u8", "count"), f("gps_mahalanobis", "f64", "count"),
+    f("gps_outlier_sigma", "f64", "count"), f("gps_fused", "u8", "bool"),
+)
+
 object Schema {
     const val PAGE = 65536
 
@@ -948,13 +1025,16 @@ sealed class TrackKind(val wire: String, val code: Int) {
     data object UwbRange : TrackKind("uwb_range", 7)
     data object UwbModule : TrackKind("uwb_module", 8)
     data object Stop : TrackKind("stop", 9)
+    data object TriInput : TrackKind("tri_input", 10)
+    data object TriSolution : TrackKind("tri_solution", 11)
 
     fun schemaFields(): List<Field> = when (this) {
         Position -> TRACK_HEAD + POSE_CM + listOf(
             f("uncertainty", "cmu", "m"), f("tracking", "u8", "count"), f("failure", "u8", "count"),
         )
         Steps -> TRACK_HEAD + listOf(
-            f("x", "cm", "m"), f("y", "cm", "m"), f("heading", "cdeg", "deg"), f("err", "cmu", "m"), f("raw", "i32", "count"),
+            f("x", "cm", "m"), f("y", "cm", "m"), f("heading", "cdeg", "deg"),
+            f("flags", "u16", "count"), f("err", "cmu", "m"), f("raw", "i32", "count"),
         )
         Heading -> TRACK_HEAD + listOf(
             f("heading", "cdeg", "deg"), f("err", "cdegu", "deg"), f("field", "ut", "ut"), f("declination", "cdeg", "deg"),
@@ -996,12 +1076,22 @@ sealed class TrackKind(val wire: String, val code: Int) {
             f("method", "u8", "count"), f("corr_time", "dt", "ms"), f("rho", "milli", "count"), f("n_eff", "centi", "count"),
             listObj("outliers", STOP_OUT),
         )
+        TriInput -> TRACK_HEAD + listOf(
+            f("scan_seq", "i32", "count"),
+            listObj("rtt", TRI_RTT_ITEM),
+            listObj("uwb", TRI_UWB_ITEM),
+            listObj("modules", TRI_MODULE_ITEM),
+        )
+        TriSolution -> TRACK_HEAD + listOf(
+            listObj("solutions", TRI_SOL_ITEM),
+        )
     }
 }
 
 fun trackKinds(): List<TrackKind> = listOf(
     TrackKind.Position, TrackKind.Steps, TrackKind.Heading, TrackKind.Baro, TrackKind.Gnss,
     TrackKind.Uwb, TrackKind.UwbRange, TrackKind.UwbModule, TrackKind.Stop,
+    TrackKind.TriInput, TrackKind.TriSolution,
 )
 
 fun encodeTrackKind(kind: TrackKind): List<Field> = kind.schemaFields()
@@ -1013,18 +1103,17 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("byte_order little-endian\n")
     body.append("endian little\n")
     body.append("length_counts payload_bytes\n")
-    body.append("frame u32le length, u16le type, payload[length], u32le crc32\n")
-    body.append("checksum crc32 of the type u16 and the payload; the length is not covered\n")
-    body.append("end_offset dual_slot u64le end, u32le crc32 of those 8 bytes, u32le generation; two slots; the higher valid generation wins\n")
+    body.append("frame u32le length, u16le type, payload[length]\n")
+    body.append("end_offset dual_slot u64le end, u32le generation; two 12-byte slots (24 bytes total); single-writer write order (end then generation); the higher non-zero generation wins\n")
     body.append("end_slots begin immediately after the header text\n")
     body.append("presence bitmap little-endian on an omit record; a fixed record stores every field and an unknown number is the sentinel\n")
     body.append("compact u8 u16 u32 u64 i8 i16 i32 i64 f32 f64\n")
     body.append("bytes u32le count then octets\n")
     body.append("list u32le count then items\n")
-    body.append("unknown_record skip by frame length when the checksum matches\n")
-    body.append("reserved_slot kind u16 link u32 cap u32; two banks; each bank u32le len, octets[cap], u32le crc32, u32le score, u32le generation; generation 0 is empty; the higher score with a valid crc is the best payload; a torn bank leaves the other\n")
+    body.append("unknown_record skip by frame length\n")
+    body.append("reserved_slot kind u16 link u32 cap u32; two banks; each bank u32le len, octets[cap], u32le score, u32le generation; generation 0 is empty; the higher valid generation and score is the best payload\n")
     body.append("bssid 6 octets\n")
-    body.append("ssid u8 length then octets; 255 means omitted\n")
+    body.append("ssid fixed ssid32: u8 length (0-32, 255 omitted) then 32 zero-padded UTF-8 bytes\n")
     body.append("rssi i8 dBm\n")
     body.append("channel u8\n")
     body.append("band 2 bits: 0=2.4 1=5 2=6; bit 2 marks a frequency escape\n")
@@ -1035,7 +1124,7 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("rtt on the bssid is inside the range blank when ranging is set\n")
     body.append("range_blank each heard bssid stores a 15 byte rtt slot and a 16 byte uwb slot; an unheard band has no bssid\n")
     body.append("rest variable list after the bssids; a phone entry names the hello hash, a module entry names the module, and ble and nan sit here when they belong to no heard bssid\n")
-    body.append("segment_block type 31, u32le segment id then nine entries of 60, 7, 18, 20 and five 32 byte venue slots, 269 bytes, updated in place; an unknown number is the sentinel and a stored 0 is a real zero; the bridge stays unknown\n")
+    body.append("segment_block type 31, u32le segment id then six entries of 60, 7, 18, 20, 32, 32 bytes (gps, direction, steps, bridge, anchor, calculated), 173 bytes, updated in place; an unknown number is the sentinel and a stored 0 is a real zero; the bridge stays unknown\n")
     body.append("bssid_tail presence bitmap of the bssid fields that are not in the compact prefix\n")
     for (rec in records) {
         body.append("record ").append(rec.name).append(' ').append(rec.code).append(' ').append(rec.layout)
@@ -1106,7 +1195,7 @@ fun parseHeader(text: String): Header {
             "page_used_type" -> if (tokens[1] != "u32") error("page_used_type")
             "pages_begin" -> pagesBegin = tokens[1].toInt()
             "frame", "bytes_len", "list_count", "presence",
-            "byte_order", "length_counts", "checksum", "end_offset", "end_slots",
+            "byte_order", "length_counts", "end_offset", "end_slots",
             "compact", "bytes", "list", "unknown_record", "bssid", "ssid", "rssi",
             "channel", "band", "width", "escape", "capabilities", "ies", "rtt", "bssid_tail",
             "reserved_slot", "range_blank", "rest", "segment_block",

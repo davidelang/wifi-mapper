@@ -65,6 +65,23 @@ data class PlaceSettings(
     val uwbMinCount: Int = WalkConstants.UWB_MIN_COUNT,
     val uwbOffAxisDeg: Double = WalkConstants.UWB_OFF_AXIS_DEG,
     val uwbAngleWeight: Double = WalkConstants.UWB_ANGLE_WEIGHT,
+    val uwbModuleOffsetM: Double = WalkConstants.UWB_MODULE_OFFSET_M,
+    val uwbModuleOffsetSigmaM: Double = WalkConstants.UWB_MODULE_OFFSET_SIGMA_M,
+    val uwbPhoneOffsetM: Double = WalkConstants.UWB_PHONE_OFFSET_M,
+    val uwbPhoneOffsetSigmaM: Double = WalkConstants.UWB_PHONE_OFFSET_SIGMA_M,
+    val rttOffsetM: Double = WalkConstants.RTT_OFFSET_M,
+    val rttOffsetSigmaM: Double = WalkConstants.RTT_OFFSET_SIGMA_M,
+    val phoneHeightM: Double = WalkConstants.PHONE_HEIGHT_M,
+    val phoneHeightSigmaM: Double = WalkConstants.PHONE_HEIGHT_SIGMA_M,
+    val triDegenErrM: Double = WalkConstants.TRI_DEGEN_ERR_M,
+    val uwbAngleSigmaDeg: Double = WalkConstants.UWB_ANGLE_SIGMA_DEG,
+    val rttNoiseFloorM: Double = WalkConstants.RTT_NOISE_FLOOR_M,
+    val uwbPhoneNoiseFloorM: Double = WalkConstants.UWB_PHONE_NOISE_FLOOR_M,
+    val uwbModuleNoiseFloorM: Double = WalkConstants.UWB_MODULE_NOISE_FLOOR_M,
+    val triDriftSlopeSigma: Double = WalkConstants.TRI_DRIFT_SLOPE_SIGMA,
+    val tri3dMinRanges: Int = WalkConstants.TRI_3D_MIN_RANGES,
+    val tri3dMinZSpreadM: Double = WalkConstants.TRI_3D_MIN_Z_SPREAD_M,
+    val triMirrorMotionMaxM: Double = WalkConstants.TRI_MIRROR_MOTION_MAX_M,
     val rssiMinAps: Int = WalkConstants.RSSI_MIN_APS,
     val rssiMinDbm: Int = WalkConstants.RSSI_MIN_DBM,
     val rssiAgreeDb: Double = WalkConstants.RSSI_AGREE_DB,
@@ -495,7 +512,7 @@ private fun placementsFromRecords(lines: List<RecordedLine>): Map<StretchRef, St
     return by
 }
 
-/** GPS, then walk, anchor, RTT, phone, module, composite. The bridge is the position only when nothing else is known. */
+/** GPS, then anchor, calculated, steps. The bridge stays unknown. */
 private fun placementsFromSegments(lines: List<RecordedLine>): Map<StretchRef, StretchPlacement> {
     val runBySeg = HashMap<Int, String>()
     val levelBySeg = HashMap<Int, String>()
@@ -506,7 +523,7 @@ private fun placementsFromSegments(lines: List<RecordedLine>): Map<StretchRef, S
         if (line.run.isNotEmpty() && id !in runBySeg) runBySeg[id] = line.run
         if (line.level.isNotEmpty() && id !in levelBySeg) levelBySeg[id] = line.level
     }
-    val order = intArrayOf(0, 4, 5, 6, 7, 8, 2)
+    val order = intArrayOf(0, 4, 5, 2)
     val out = LinkedHashMap<StretchRef, StretchPlacement>()
     for (line in lines) {
         if (line.type != "segment") continue
@@ -709,33 +726,29 @@ internal fun stillPair(a: RecordedLine, b: RecordedLine): Boolean {
     return evidence
 }
 
-/** A mapped radio, including an estimate when that is the only position. */
-internal fun rangedRadio(venue: VenueMap, bssid: String?): VenueRadio? {
+/** A mapped radio, ranked surveyed > measured > estimated across current entries and legacy radios. */
+internal fun rangedRadio(venue: VenueMap, bssid: String?, floorId: String? = null): VenueRadio? {
+    val pt = knownPointForBssid(venue, bssid, floorId) ?: return null
     val mac = realMac(bssid) ?: return null
-    var estimated: VenueRadio? = null
-    for (radio in venue.radios) {
-        if (!radio.placed || !radio.x.isFinite() || !radio.y.isFinite()) continue
-        val hit = realMac(radio.bssid) == mac || radio.members.any { realMac(it) == mac }
-        if (!hit) continue
-        if (!radio.estimate) return radio
-        if (estimated == null) estimated = radio
-    }
-    return estimated
+    return VenueRadio(
+        bssid = pt.bssid.ifEmpty { mac },
+        members = pt.members,
+        ssids = emptyList(),
+        x = pt.x,
+        y = pt.y,
+        radiusM = pt.sigmaH,
+        estimate = pt.kind == "estimated",
+        sourceRun = "",
+        placed = true,
+        otherFloor = pt.otherFloor,
+        kind = pt.kind,
+    )
 }
 
-/** A mapped UWB node from a radio or from an entry that has no BSSID. */
-internal fun rangedUwb(venue: VenueMap, address: String?): Pair<Double, Double>? {
-    val id = address?.trim().orEmpty()
-    if (id.isEmpty()) return null
-    val radio = venue.radios.firstOrNull { row ->
-        row.placed && row.x.isFinite() && row.y.isFinite() &&
-            (row.bssid.equals(id, true) || row.members.any { it.equals(id, true) })
-    }
-    if (radio != null) return radio.x to radio.y
-    val entry = venue.entries.firstOrNull { row ->
-        row.isCurrent() && row.kind != "planned" && row.uwb.equals(id, true) && row.x.isFinite() && row.y.isFinite()
-    } ?: return null
-    return entry.x to entry.y
+/** A mapped UWB node from current entries or legacy radios/anchors, ranked surveyed > measured > estimated. */
+internal fun rangedUwb(venue: VenueMap, address: String?, floorId: String? = null): Pair<Double, Double>? {
+    val pt = knownPointForUwb(venue, address, floorId) ?: return null
+    return pt.x to pt.y
 }
 
 internal fun surveyedRadio(venue: VenueMap, bssid: String?): VenueRadio? {
