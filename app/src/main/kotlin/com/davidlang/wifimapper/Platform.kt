@@ -1332,6 +1332,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
     }
 
     fun onUwbSighting(sighting: UwbSighting) {
+        recorder.noteStillness(posePolicy.stillNow())
         guardSensor {
             val orient = lastOrient
             val qx = orient?.x ?: sighting.orientQx
@@ -1453,6 +1454,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         val reader = EbyteReader(
             context,
             onRange = { range ->
+                recorder.noteStillness(posePolicy.stillNow())
                 if (guardSensor { recorder.addModuleRange(clocks(), range) }) {
                     onLine?.let { AppClock.post(main, it) }
                 }
@@ -1816,6 +1818,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
         poseFields[11] = gpsSourceState(running, gpsOn && provOn, gpsFix != null, snap.gpsUpdating != false, gpsAcc, recorder.gpsAnchorLimit()).ordinal.toDouble()
         poseFields[12] = arSourceState(running, arcoreOn, ar != null, snap.arcoreUpdating != false, ar?.tracking == "TRACKING", arPlace?.grade, arAcc, arLimit, arRej).ordinal.toDouble()
         poseFields[13] = stepsSourceState(running, stepsOn, snap.steps != null, snap.stepsUpdating != false, if (snap.steps != null && drift.isFinite()) drift else null, recorder.stepDriftLimitM).ordinal.toDouble()
+        recorder.noteStillness(posePolicy.stillNow())
         com.davidlang.walkformat.Engine.publishPosition(poseFields)
     }
 
@@ -3487,6 +3490,7 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
                 }
             }
             if (rangePeers.isEmpty()) return false
+            recorder.noteRttReserved(rangePeers.map { it.obs.bssid })
             val max = RangingRequest.getMaxPeers().coerceAtLeast(1)
             val groups = rangePeers.groupBy { it.obs.freqMhz }.values.flatMap { it.chunked(max) }
             synchronized(lock) {
@@ -3756,10 +3760,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     internal fun deliverAccel(timeNs: Long = AppClock.monoNs(), x: Double, y: Double, z: Double) {
         posePolicy.onAccel(timeNs, x, y, z)
+        recorder.noteStillness(posePolicy.stillNow())
     }
 
     internal fun deliverGyro(timeNs: Long = AppClock.monoNs(), x: Double, y: Double, z: Double) {
         posePolicy.onGyro(timeNs, x, y, z)
+        recorder.noteStillness(posePolicy.stillNow())
     }
 
     internal fun deliverHeading(heading: Double, accuracy: Double?, top: Double?, up: Double?) {

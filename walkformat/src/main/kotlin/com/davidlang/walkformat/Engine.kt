@@ -76,6 +76,25 @@ object Engine {
     @JvmStatic external fun offerAnchorPose(packed: DoubleArray)
 
     @JvmStatic external fun anchorOfferCount(): Int
+    @JvmStatic external fun triResetSegment()
+    @JvmStatic external fun triBeginWindow(settings: DoubleArray, ctx: DoubleArray)
+    @JvmStatic external fun triSetContext(settings: DoubleArray, ctx: DoubleArray)
+    @JvmStatic external fun triAddSample(deviceId: String, kind: Int, ints: IntArray, doubles: DoubleArray)
+    @JvmStatic external fun triGetRunning(): ByteArray?
+    @JvmStatic external fun triIsBusy(): Int
+    @JvmStatic external fun triCommit(
+        walkHandle: Long,
+        segmentId: Int,
+        scanSeq: Int,
+        tS: Double,
+        hadReservedRtt: Int,
+        extraRttIds: Array<String>?,
+        extraRttInts: IntArray?,
+        extraRttDoubles: DoubleArray?,
+        motion: DoubleArray?,
+        fillAccuracyM: Double,
+    ): ByteArray?
+    @JvmStatic external fun triStop()
     @JvmStatic external fun refilterOpen(count: Int): Long
     @JvmStatic external fun refilterStep(handle: Long, budgetMs: Int, out: IntArray): Int
     @JvmStatic external fun refilterClose(handle: Long)

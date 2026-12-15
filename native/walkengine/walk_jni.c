@@ -1,9 +1,12 @@
+#include "walk_bag.h"
 #include "walk_engine.h"
 #include "walk_place.h"
+#include "walk_tri.h"
 #include "wm_clock.h"
 
 #include <fcntl.h>
 #include <jni.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -695,4 +698,399 @@ JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_fastAdd(JNIEnv *env,
     (*env)->ReleaseStringUTFChars(env, key, ckey);
     if (rc == WALK_OK) (*env)->SetDoubleArrayRegion(env, out, 0, 10, got);
     return rc;
+}
+
+static void unpack_tri_settings(const jdouble *s, TriSettings *out) {
+    memset(out, 0, sizeof(*out));
+    out->outlier_sigma = s[0];
+    out->unknown_z_m = s[1];
+    out->rtt_max_stddev_m = s[2];
+    out->rtt_min_successes = (int)s[3];
+    out->rtt_max_m = s[4];
+    out->uwb_max_error_m = s[5];
+    out->uwb_min_count = (int)s[6];
+    out->uwb_off_axis_deg = s[7];
+    out->uwb_angle_weight = s[8];
+    out->uwb_module_offset_m = s[9];
+    out->uwb_module_offset_sigma_m = s[10];
+    out->uwb_phone_offset_m = s[11];
+    out->uwb_phone_offset_sigma_m = s[12];
+    out->rtt_offset_m = s[13];
+    out->rtt_offset_sigma_m = s[14];
+    out->phone_height_m = s[15];
+    out->phone_height_sigma_m = s[16];
+    out->tri_degen_err_m = s[17];
+    out->uwb_angle_sigma_deg = s[18];
+    out->rtt_noise_floor_m = s[19];
+    out->uwb_phone_noise_floor_m = s[20];
+    out->uwb_module_noise_floor_m = s[21];
+    out->tri_drift_slope_sigma = s[22];
+    out->tri_3d_min_ranges = (int)s[23];
+    out->tri_3d_min_z_spread_m = s[24];
+    out->tri_mirror_motion_max_m = s[25];
+    out->field_ut_min = s[26];
+    out->field_ut_max = s[27];
+}
+
+static void unpack_tri_ctx(const jdouble *c, TriContext *out) {
+    memset(out, 0, sizeof(*out));
+    out->has_venue_north = c[0] != 0.0;
+    out->venue_north_deg = c[1];
+    out->venue_north_sigma_deg = c[2];
+    out->has_declination = c[3] != 0.0;
+}
+
+static void unpack_tri_sample(
+    const char *id, int kind, const jint *iv, const jdouble *dv, TriSample *out) {
+    memset(out, 0, sizeof(*out));
+    if (id != NULL) strncpy(out->device_id, id, sizeof(out->device_id) - 1);
+    out->kind = kind;
+    out->moving = iv[0];
+    out->has_anchor = iv[1];
+    out->has_az = iv[2];
+    out->has_sigma_v = iv[3];
+    out->other_floor = iv[4];
+    out->rtt_status = iv[5];
+    out->rtt_attempts = iv[6];
+    out->rtt_successes = iv[7];
+    out->ebyte_qual = iv[8];
+    out->ebyte_stale = iv[9];
+    out->ebyte_buffered = iv[10];
+    out->orient_is_true = iv[11];
+    out->heading_is_true = iv[12];
+    out->att_source = iv[13];
+
+    out->t_s = dv[0];
+    out->ax = dv[1];
+    out->ay = dv[2];
+    out->az = dv[3];
+    out->sigma_h = dv[4];
+    out->sigma_v = dv[5];
+    out->distance_m = dv[6];
+    out->stddev_m = dv[7];
+
+    out->has_azimuth = isfinite(dv[8]);
+    out->azimuth_deg = dv[8];
+    out->has_azimuth_err = isfinite(dv[9]);
+    out->azimuth_err_deg = dv[9];
+    out->has_elevation = isfinite(dv[10]);
+    out->elevation_deg = dv[10];
+    out->has_elevation_err = isfinite(dv[11]);
+    out->elevation_err_deg = dv[11];
+
+    out->has_orient_q = isfinite(dv[12]) && isfinite(dv[13]) && isfinite(dv[14]) && isfinite(dv[15]);
+    out->qx = dv[12];
+    out->qy = dv[13];
+    out->qz = dv[14];
+    out->qw = dv[15];
+
+    out->has_heading = isfinite(dv[16]);
+    out->heading_rad = dv[16];
+    out->has_heading_err = isfinite(dv[17]);
+    out->heading_err_rad = dv[17];
+
+    out->has_field_ut = isfinite(dv[18]);
+    out->field_ut = dv[18];
+}
+
+static void unpack_tri_motion(const jdouble *m, TriMotionSnap *out) {
+    memset(out, 0, sizeof(*out));
+    out->has_ar = m[0] != 0.0;
+    out->ar_tx = m[1];
+    out->ar_ty = m[2];
+    out->ar_tz = m[3];
+    out->ar_cum_err = m[4];
+    out->has_seg_dir = m[5] != 0.0;
+    out->seg_dir_rad = m[6];
+    out->seg_dir_err_rad = m[7];
+    out->seg_dir_is_true = m[8] != 0.0;
+    out->has_steps = m[9] != 0.0;
+    out->steps_x = m[10];
+    out->steps_y = m[11];
+    out->steps_dx = m[12];
+    out->steps_dy = m[13];
+    out->steps_err = m[14];
+    out->steps_dist_since_open = m[15];
+    out->steps_is_true = m[16] != 0.0;
+}
+
+static Val *v_i32(int32_t x) {
+    Val *v = val_new(BAG_I32);
+    if (v != NULL) v->i = x;
+    return v;
+}
+
+static Val *v_f64(double x) {
+    Val *v = val_new(BAG_F64);
+    if (v != NULL) v->d = x;
+    return v;
+}
+
+static Val *v_bool(int b) {
+    Val *v = val_new(BAG_BOOL);
+    if (v != NULL) v->i = b ? 1 : 0;
+    return v;
+}
+
+static Val *v_str(const char *s) {
+    Val *v = val_new(BAG_STR);
+    if (v != NULL) {
+        size_t n = s != NULL ? strlen(s) : 0;
+        v->s = (char *)malloc(n + 1);
+        if (v->s != NULL) {
+            if (n > 0) memcpy(v->s, s, n);
+            v->s[n] = 0;
+        }
+    }
+    return v;
+}
+
+static int v_list_add(Val *list, Val *item) {
+    Val **next;
+    if (list == NULL || item == NULL) return -1;
+    next = (Val **)realloc(list->kids, (size_t)(list->nkids + 1) * sizeof(Val *));
+    if (next == NULL) return -1;
+    list->kids = next;
+    list->kids[list->nkids++] = item;
+    return 0;
+}
+
+static Val *pack_tri_solution_val(
+    const TriSolution *sol,
+    int busy,
+    const TriMirrorResolution *res,
+    const int *backfilled,
+    int n_res,
+    int seg_updated) {
+    Val *m = val_new(BAG_MAP);
+    Val *drops = val_new(BAG_LIST);
+    int i;
+    if (m == NULL || drops == NULL) {
+        val_free(m);
+        val_free(drops);
+        return NULL;
+    }
+    val_put(m, "solved", v_bool(sol->solved));
+    val_put(m, "dim", v_i32(sol->dim));
+    val_put(m, "used_direction", v_bool(sol->used_direction));
+    val_put(m, "status_code", v_i32(sol->status_code));
+    val_put(m, "busy", v_bool(busy));
+    val_put(m, "n_combined", v_i32(sol->n_combined_ranges));
+    val_put(m, "n_raw", v_i32(sol->n_raw_samples));
+    val_put(m, "n_moving", v_i32(sol->n_moving_samples));
+    val_put(m, "n_dropped", v_i32(sol->n_dropped_samples));
+    if (sol->solved) {
+        val_put(m, "x", v_f64(sol->x));
+        val_put(m, "y", v_f64(sol->y));
+        if (sol->has_z && isfinite(sol->z)) val_put(m, "z", v_f64(sol->z));
+        val_put(m, "cov_xx", v_f64(sol->cov[0]));
+        val_put(m, "cov_xy", v_f64(sol->cov[1]));
+        val_put(m, "cov_xz", v_f64(sol->cov[2]));
+        val_put(m, "cov_yy", v_f64(sol->cov[3]));
+        val_put(m, "cov_yz", v_f64(sol->cov[4]));
+        val_put(m, "cov_zz", v_f64(sol->cov[5]));
+        val_put(m, "err_east", v_f64(sol->err_east));
+        val_put(m, "err_north", v_f64(sol->err_north));
+        if (sol->has_err_up && isfinite(sol->err_up)) val_put(m, "err_up", v_f64(sol->err_up));
+        val_put(m, "err_horizontal", v_f64(sol->err_horizontal));
+    }
+    val_put(m, "mirror_present", v_bool(sol->mirror_present));
+    if (sol->mirror_present) {
+        val_put(m, "mirror_a_x", v_f64(sol->mirror_a_x));
+        val_put(m, "mirror_a_y", v_f64(sol->mirror_a_y));
+        val_put(m, "mirror_b_x", v_f64(sol->mirror_b_x));
+        val_put(m, "mirror_b_y", v_f64(sol->mirror_b_y));
+    }
+    for (i = 0; i < sol->n_drops; i++) {
+        Val *d = val_new(BAG_MAP);
+        if (d == NULL) continue;
+        val_put(d, "device", v_str(sol->drops[i].device));
+        val_put(d, "kind", v_i32(sol->drops[i].kind));
+        val_put(d, "reason", v_str(sol->drops[i].reason));
+        val_put(d, "count", v_i32((int32_t)sol->drops[i].count));
+        v_list_add(drops, d);
+    }
+    val_put(m, "drops", drops);
+
+    if (res != NULL && n_res > 0) {
+        Val *rlist = val_new(BAG_LIST);
+        if (rlist != NULL) {
+            for (i = 0; i < n_res; i++) {
+                Val *rm = val_new(BAG_MAP);
+                if (rm == NULL) continue;
+                val_put(rm, "scan_seq", v_i32(res[i].scan_seq));
+                val_put(rm, "winner", v_i32(res[i].winner));
+                val_put(rm, "x", v_f64(res[i].x));
+                val_put(rm, "y", v_f64(res[i].y));
+                val_put(rm, "cov_xx", v_f64(res[i].cov[0]));
+                val_put(rm, "cov_xy", v_f64(res[i].cov[1]));
+                val_put(rm, "cov_yy", v_f64(res[i].cov[2]));
+                val_put(rm, "err_east", v_f64(res[i].err_east));
+                val_put(rm, "err_north", v_f64(res[i].err_north));
+                val_put(rm, "err_horizontal", v_f64(res[i].err_horizontal));
+                val_put(rm, "note", v_str(res[i].note));
+                val_put(rm, "backfilled", v_bool(backfilled != NULL ? backfilled[i] : 0));
+                v_list_add(rlist, rm);
+            }
+            val_put(m, "resolutions", rlist);
+        }
+    }
+    val_put(m, "seg_updated", v_bool(seg_updated));
+    return m;
+}
+
+static jbyteArray val_to_jbytes(JNIEnv *env, Val *v) {
+    Buf b;
+    jbyteArray out;
+    if (v == NULL) return NULL;
+    buf_init(&b);
+    if (val_to_bag(v, &b) != 0) {
+        buf_free(&b);
+        val_free(v);
+        return NULL;
+    }
+    val_free(v);
+    out = bytes_of(env, b.p, b.n);
+    return out;
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_triResetSegment(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    walk_tri_worker_reset_segment();
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_triBeginWindow(
+    JNIEnv *env, jclass cls, jdoubleArray settings, jdoubleArray ctx) {
+    jdouble sb[28];
+    jdouble cb[4];
+    TriSettings ts;
+    TriContext tc;
+    (void)cls;
+    if (settings == NULL || ctx == NULL) return;
+    if ((*env)->GetArrayLength(env, settings) < 28 || (*env)->GetArrayLength(env, ctx) < 4) return;
+    (*env)->GetDoubleArrayRegion(env, settings, 0, 28, sb);
+    (*env)->GetDoubleArrayRegion(env, ctx, 0, 4, cb);
+    unpack_tri_settings(sb, &ts);
+    unpack_tri_ctx(cb, &tc);
+    walk_tri_worker_begin_window(&ts, &tc);
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_triSetContext(
+    JNIEnv *env, jclass cls, jdoubleArray settings, jdoubleArray ctx) {
+    jdouble sb[28];
+    jdouble cb[4];
+    TriSettings ts;
+    TriContext tc;
+    (void)cls;
+    if (settings == NULL || ctx == NULL) return;
+    if ((*env)->GetArrayLength(env, settings) < 28 || (*env)->GetArrayLength(env, ctx) < 4) return;
+    (*env)->GetDoubleArrayRegion(env, settings, 0, 28, sb);
+    (*env)->GetDoubleArrayRegion(env, ctx, 0, 4, cb);
+    unpack_tri_settings(sb, &ts);
+    unpack_tri_ctx(cb, &tc);
+    walk_tri_worker_set_context(&ts, &tc);
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_triAddSample(
+    JNIEnv *env, jclass cls, jstring device_id, jint kind, jintArray ints, jdoubleArray doubles) {
+    const char *cid;
+    jint iv[14];
+    jdouble dv[19];
+    TriSample sp;
+    (void)cls;
+    if (device_id == NULL || ints == NULL || doubles == NULL) return;
+    if ((*env)->GetArrayLength(env, ints) < 14 || (*env)->GetArrayLength(env, doubles) < 19) return;
+    cid = (*env)->GetStringUTFChars(env, device_id, NULL);
+    (*env)->GetIntArrayRegion(env, ints, 0, 14, iv);
+    (*env)->GetDoubleArrayRegion(env, doubles, 0, 19, dv);
+    unpack_tri_sample(cid, (int)kind, iv, dv, &sp);
+    (*env)->ReleaseStringUTFChars(env, device_id, cid);
+    walk_tri_worker_add_sample(&sp);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_triGetRunning(JNIEnv *env, jclass cls) {
+    TriSolution sol;
+    int has_running;
+    int busy;
+    Val *v;
+    (void)cls;
+    has_running = walk_tri_worker_get_running(&sol);
+    busy = walk_tri_worker_is_busy();
+    if (!has_running && !busy) return NULL;
+    v = pack_tri_solution_val(&sol, busy, NULL, NULL, 0, 0);
+    return val_to_jbytes(env, v);
+}
+
+JNIEXPORT jint JNICALL Java_com_davidlang_walkformat_Engine_triIsBusy(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    return walk_tri_worker_is_busy();
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_davidlang_walkformat_Engine_triCommit(
+    JNIEnv *env, jclass cls,
+    jlong walk_handle, jint segment_id, jint scan_seq, jdouble t_s,
+    jint had_reserved_rtt,
+    jobjectArray extra_rtt_ids, jintArray extra_rtt_ints, jdoubleArray extra_rtt_doubles,
+    jdoubleArray motion, jdouble fill_accuracy_m) {
+    Walk *w = walk_handle > 0 ? walk_handle_get((int)walk_handle) : NULL;
+    TriSample extra[TRI_MAX_SAMPLES];
+    int n_extra = 0;
+    TriMotionSnap ms;
+    TriMotionSnap *ms_ptr = NULL;
+    TriSolution final_sol;
+    TriMirrorResolution res[TRI_MAX_MIRRORS];
+    int backfilled[TRI_MAX_MIRRORS];
+    int n_res = 0;
+    int seg_updated = 0;
+    Val *v;
+    (void)cls;
+
+    if (motion != NULL && (*env)->GetArrayLength(env, motion) >= 17) {
+        jdouble mb[17];
+        (*env)->GetDoubleArrayRegion(env, motion, 0, 17, mb);
+        unpack_tri_motion(mb, &ms);
+        ms_ptr = &ms;
+    }
+
+    if (extra_rtt_ids != NULL && extra_rtt_ints != NULL && extra_rtt_doubles != NULL) {
+        int count = (int)(*env)->GetArrayLength(env, extra_rtt_ids);
+        int ni = (int)(*env)->GetArrayLength(env, extra_rtt_ints);
+        int nd = (int)(*env)->GetArrayLength(env, extra_rtt_doubles);
+        if (count > TRI_MAX_SAMPLES) count = TRI_MAX_SAMPLES;
+        if (count > 0 && ni >= count * 14 && nd >= count * 19) {
+            jint *all_i = (*env)->GetIntArrayElements(env, extra_rtt_ints, NULL);
+            jdouble *all_d = (*env)->GetDoubleArrayElements(env, extra_rtt_doubles, NULL);
+            int i;
+            if (all_i != NULL && all_d != NULL) {
+                for (i = 0; i < count; i++) {
+                    jstring js = (jstring)(*env)->GetObjectArrayElement(env, extra_rtt_ids, i);
+                    const char *cid = js != NULL ? (*env)->GetStringUTFChars(env, js, NULL) : "";
+                    unpack_tri_sample(cid, TRI_KIND_RTT, all_i + i * 14, all_d + i * 19, &extra[n_extra++]);
+                    if (js != NULL) {
+                        (*env)->ReleaseStringUTFChars(env, js, cid);
+                        (*env)->DeleteLocalRef(env, js);
+                    }
+                }
+            }
+            if (all_i != NULL) (*env)->ReleaseIntArrayElements(env, extra_rtt_ints, all_i, JNI_ABORT);
+            if (all_d != NULL) (*env)->ReleaseDoubleArrayElements(env, extra_rtt_doubles, all_d, JNI_ABORT);
+        }
+    }
+
+    walk_tri_worker_commit_walk(
+        w, extra, n_extra, (int)had_reserved_rtt,
+        (int32_t)scan_seq, (int32_t)segment_id, t_s,
+        ms_ptr, fill_accuracy_m,
+        &final_sol, res, backfilled, TRI_MAX_MIRRORS, &n_res, &seg_updated);
+
+    v = pack_tri_solution_val(&final_sol, 0, res, backfilled, n_res, seg_updated);
+    return val_to_jbytes(env, v);
+}
+
+JNIEXPORT void JNICALL Java_com_davidlang_walkformat_Engine_triStop(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    walk_tri_worker_stop();
 }

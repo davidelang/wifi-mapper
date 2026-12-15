@@ -412,6 +412,8 @@ class WalkWriter(
 
     fun isLive(): Boolean = synchronized(lock) { handle != 0L }
 
+    fun nativeHandle(): Long = synchronized(lock) { if (closed) 0L else handle }
+
     private fun ensureOpen() {
         if (handle != 0L) return
         val opened = if (openHandle != null) {

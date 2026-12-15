@@ -167,13 +167,20 @@ internal object FileShape {
     private fun rttFile(m: Map<String, Any?>): Map<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
         val status = m["status"]?.toString()
-        out["status"] = when (status) {
-            "1", "success", "distance" -> 1
-            "2", "fail", "none" -> 2
-            else -> intOf(m["status"]) ?: 0
+        val dist = doubleOf(m["distance_m"])
+        val hasValidDist = dist != null && dist >= 0.0
+        val code = when {
+            (status == "1" || status == "success" || status == "distance") && hasValidDist -> 1
+            status == "0" || status.isNullOrEmpty() -> 0
+            else -> 2
         }
-        m["distance_m"]?.let { out["distance_m"] = it }
-        m["distance_stddev_m"]?.let { out["distance_stddev_m"] = it }
+        out["status"] = code
+        if (code == 1) {
+            out["distance_m"] = dist
+            m["distance_stddev_m"]?.let { out["distance_stddev_m"] = it }
+        } else if (code == 2) {
+            out["distance_m"] = -1.0
+        }
         m["attempts"]?.let { out["attempts"] = it }
         m["successes"]?.let { out["successes"] = it }
         if (m["11mc"] == true) out["mc"] = 1

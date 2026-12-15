@@ -1198,3 +1198,7 @@
 ## 2026-12-14 - Heading, stillness, and a clean ARCore restart
 
 - Magnetic heading becomes true north at ingress. A new segment restarts ARCore. Wi-Fi signal strength no longer feeds a pose. Stillness is the 50 Hz IMU gate, and a GPS bearing uses the live ARCore pose.
+
+## 2026-12-14 - Joint RF triangulation
+
+- RTT, phone UWB, and module UWB solve together. Two ranges keep both mirrors until motion picks one, and that pick is written back into the scan. The fourth status mark follows the solution, and the host test covers the solver.

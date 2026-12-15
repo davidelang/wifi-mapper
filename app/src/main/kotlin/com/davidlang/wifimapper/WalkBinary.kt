@@ -72,6 +72,17 @@ class WalkSession(
 
     fun updateSegment(segmentId: Int, entry: Int, packed: DoubleArray) = official.updateSegment(segmentId, entry, packed)
 
+    fun officialHandle(): Long = official.nativeHandle()
+
+    fun relDtMs(monoUs: Long): Int {
+        val base = t0Mono ?: return 0
+        return ((monoUs - base) / 1000L).toInt()
+    }
+
+    fun appendTrackRaw(type: String, values: Map<String, Any?>) {
+        write(type, values)
+    }
+
     fun backfillScanCalculated(
         seq: Int,
         x: Double?,
