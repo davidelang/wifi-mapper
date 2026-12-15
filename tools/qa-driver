@@ -314,7 +314,7 @@ def run_live(
         run_adb(["push", str(vpath), f"{device_dir}/venue/{remote_name}"], serial=serial)
 
     run_adb(["shell", "am", "force-stop", QA_PACKAGE], serial=serial)
-    run_adb(["shell", "am", "start", "-n", QA_ACTIVITY], serial=serial)
+    run_adb(["shell", "am", "start", "-W", "-n", QA_ACTIVITY], serial=serial)
 
     port = pick_free_port()
     run_adb(["forward", f"tcp:{port}", f"localabstract:{QA_SOCKET_NAME}"], serial=serial)

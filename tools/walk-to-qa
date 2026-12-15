@@ -62,9 +62,6 @@ SETTING_KEYS = (
     "pause_ms",
     "ble_window_ms",
     "ble_extended",
-    "gps_off",
-    "arcore_off",
-    "steps_off",
     "uwb_ranging",
     "ble_record",
     "scan_throttle",
@@ -84,6 +81,12 @@ SETTING_KEYS = (
     "gps_corr_time_s",
     "stop_corr_min_fixes",
 )
+
+INVERTED_SETTING_KEYS = {
+    "gps_off": "gps",
+    "arcore_off": "arcore",
+    "steps_off": "steps",
+}
 
 
 def is_qa_secret(key: str) -> bool:
@@ -256,6 +259,9 @@ def convert_records(
         for key in SETTING_KEYS:
             if key in run_rec and run_rec[key] is not None and not is_qa_secret(key):
                 settings[key] = run_rec[key]
+        for src_key, dst_key in INVERTED_SETTING_KEYS.items():
+            if src_key in run_rec and run_rec[src_key] is not None:
+                settings[dst_key] = not as_bool(run_rec[src_key])
 
     # Collect (t_ms, priority, order_idx, kind, data)
     staged: list[tuple[int, int, int, str, dict[str, Any]]] = []
@@ -413,14 +419,13 @@ def convert_records(
                 if not isinstance(rest_item, dict):
                     continue
                 if rest_item.get("kind") == 3:
-                    ble_t = int(rest_item["t"]) if rest_item.get("t") is not None else t_ms
                     ble_data: dict[str, Any] = {
                         "address": str(rest_item.get("name", "")),
                         "rssi": int(rest_item.get("rssi", 0)),
                     }
                     if rest_item.get("adv") is not None:
                         ble_data["adv"] = str(rest_item["adv"])
-                    emit(ble_t, 32, "ble", ble_data)
+                    emit(t_ms, 32, "ble", ble_data)
 
             emit(t_ms, 35, "finish_scan", {})
 
@@ -642,7 +647,10 @@ def convert_records(
         elif rtype == "uwb_range":
             edata: dict[str, Any] = {}
             if rec.get("address") is not None:
-                edata["address"] = str(rec["address"])
+                addr = str(rec["address"])
+                if ":" not in addr and len(addr) == 4:
+                    addr = f"ebyte:{addr}"
+                edata["address"] = addr
             dist = rec.get("distance") if rec.get("distance") is not None else rec.get("distance_m")
             if dist is not None:
                 edata["distance_m"] = float(dist)
