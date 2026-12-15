@@ -1035,9 +1035,45 @@ class RecordingActivity : Activity() {
         refresh()
     }
 
+    private fun applyHarnessLevelAndVenue(body: org.json.JSONObject) {
+        val label = body.optStringOrNull("label")
+        if (label != null && ::levelLabel.isInitialized) levelLabel.setText(label)
+        val level = body.optStringOrNull("level")
+        var targetLevelId: String? = null
+        if (level != null) {
+            val entries = app.recorder.levels()
+            val matched = entries.firstOrNull { it.id == level }
+                ?: entries.firstOrNull { !it.label.isNullOrBlank() && it.label.equals(level, ignoreCase = true) }
+            targetLevelId = matched?.id ?: level
+            if (matched == null) app.recorder.registerLevel(targetLevelId, label)
+            if (::levels.isInitialized) reloadLevels(targetLevelId)
+        }
+        val venue = body.optStringOrNull("venue")
+        if (venue != null && ::venuePick.isInitialized) {
+            val levelForVenue = targetLevelId ?: selectedLevel(create = false) ?: app.recorder.levelId
+            reloadVenueSpinner(levelForVenue)
+            val idx = if (venue.equals("none", ignoreCase = true)) {
+                venueRows.indexOfFirst { it is VenueRow.None }
+            } else {
+                val byId = venueRows.indexOfFirst { it is VenueRow.File && it.doc.id == venue }
+                if (byId >= 0) byId
+                else venueRows.indexOfFirst { it is VenueRow.File && it.doc.name.equals(venue, ignoreCase = true) }
+            }
+            if (idx >= 0) {
+                venueBind = true
+                venuePick.setSelection(idx)
+                venueBind = false
+                if (::bleOn.isInitialized) applyBleBox(levelForVenue)
+            }
+        }
+    }
+
     internal fun runHarnessPress(control: String, body: org.json.JSONObject) {
         when (control) {
-            "start", "new" -> onStartClicked()
+            "start", "new" -> {
+                applyHarnessLevelAndVenue(body)
+                onStartClicked()
+            }
             "stop" -> {
                 notice = null
                 app.endRecording()
@@ -1051,8 +1087,7 @@ class RecordingActivity : Activity() {
                 mark()
             }
             "level" -> {
-                val label = body.optStringOrNull("label")
-                if (label != null && ::levelLabel.isInitialized) levelLabel.setText(label)
+                applyHarnessLevelAndVenue(body)
                 useLevel()
             }
             "pause" -> {

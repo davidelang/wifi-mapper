@@ -1,0 +1,814 @@
+#!/usr/bin/env python3
+"""Convert a Wi-Fi Mapper .wm walk file (and optional .track file) into a
+human-readable, hand-editable QA scenario JSONL file for tools/qa-driver.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+BAND_BASE = {0: 2400, 1: 4900, 2: 5925, 3: 56000}
+WIDTH_NAME = {1: "20", 2: "40", 4: "80", 5: "160", 7: "320"}
+CONSTELLATION_NAME = {
+    0: "gps",
+    1: "glonass",
+    2: "galileo",
+    3: "beidou",
+    4: "qzss",
+    5: "sbas",
+    6: "irnss",
+}
+TRACKING_NAME = {0: "LOST", 1: "TRACKING"}
+FAILURE_NAME = {
+    1: "INSUFFICIENT_LIGHT",
+    2: "EXCESSIVE_MOTION",
+    3: "INSUFFICIENT_FEATURES",
+}
+EBYTE_ROLE_NAME = {1: "base", 2: "tag"}
+EBYTE_QUAL_NAME = {1: "ok", 2: "zero", 3: "rejected", 4: "unparsed"}
+
+OMITTED_TYPES = {"segment_start", "stop", "tri_input", "tri_solution", "note"}
+
+DEFAULT_ORIGIN_MONO_MS = 1_000_000
+DEFAULT_ORIGIN_WALL_MS = 1_700_000_000_000
+
+CAP_KEYS = {
+    "wifi": "wifi",
+    "wifi_6ghz": "wifi6ghz",
+    "rtt": "rtt",
+    "uwb": "uwb",
+    "uwb_azimuth": "uwbAzimuth",
+    "uwb_elevation": "uwbElevation",
+    "ble_scan": "bleScan",
+    "gnss_measurements": "gnssMeasurements",
+    "barometer": "barometer",
+    "step_counter": "stepCounter",
+    "rotation_vector": "rotationVector",
+    "arcore": "arcore",
+    "location_services": "locationServices",
+    "device_label": "deviceLabel",
+}
+
+SETTING_KEYS = (
+    "scan_timeout_ms",
+    "rtt_timeout_ms",
+    "pause_ms",
+    "ble_window_ms",
+    "ble_extended",
+    "uwb_ranging",
+    "ble_record",
+    "scan_throttle",
+    "scan_throttle_toggle",
+    "at_ap_confirm",
+    "at_ap_ssid_filter",
+    "at_ap_bands",
+    "rtt_at_ap_m",
+    "at_ap_move_m",
+    "lldp_listen",
+    "lldp_timeout_ms",
+    "dwell_ms",
+    "rtt_retry_ms",
+    "uwb_timeout_ms",
+    "ble_active",
+    "stop_corr_source",
+    "gps_corr_time_s",
+    "stop_corr_min_fixes",
+)
+
+BOOL_SETTING_KEYS = {
+    "ble_extended",
+    "uwb_ranging",
+    "ble_record",
+    "scan_throttle",
+    "scan_throttle_toggle",
+    "at_ap_confirm",
+    "at_ap_ssid_filter",
+    "lldp_listen",
+    "ble_active",
+}
+
+INVERTED_SETTING_KEYS = {
+    "gps_off": "gps",
+    "arcore_off": "arcore",
+    "steps_off": "steps",
+}
+
+
+def is_qa_secret(key: str) -> bool:
+    name = key.lower()
+    if "password" in name or "credential" in name:
+        return True
+    if name in ("username", "ntrip_username", "ntrip_password"):
+        return True
+    if name.startswith("ntrip_acct_"):
+        return True
+    return False
+
+
+def as_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        return val.lower() in ("1", "true", "yes")
+    return False
+
+
+def default_walk_dump() -> Path:
+    repo_root = Path(__file__).resolve().parent.parent
+    return repo_root / "app" / "build" / "walkengine" / "walk_dump"
+
+
+def run_walk_dump(walk_dump: Path, paths: list[Path]) -> list[dict[str, Any]]:
+    if not walk_dump.is_file():
+        raise SystemExit(
+            f"error: walk_dump not found at {walk_dump} "
+            f"(build with ./native/walkengine/host-build.sh or pass --walk-dump)"
+        )
+    cmd = [str(walk_dump), *(str(p) for p in paths)]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        msg = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        raise SystemExit(f"error: walk_dump failed: {msg}")
+    return parse_jsonl_lines(proc.stdout.splitlines(), source="walk_dump")
+
+
+def parse_jsonl_lines(lines: list[str], source: str) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"error: {source}:{lineno}: invalid JSON: {exc}") from exc
+        if isinstance(obj, dict):
+            records.append(obj)
+    return records
+
+
+def freq_mhz_of(item: dict[str, Any]) -> int | None:
+    if "freq_mhz" in item and item["freq_mhz"] is not None:
+        return int(item["freq_mhz"])
+    if "freqMhz" in item and item["freqMhz"] is not None:
+        return int(item["freqMhz"])
+    band = item.get("band")
+    freq = item.get("freq")
+    if band in BAND_BASE and freq is not None:
+        return BAND_BASE[int(band)] + int(freq)
+    return None
+
+
+def channel_width_of(item: dict[str, Any]) -> str | None:
+    cw = item.get("channel_width") or item.get("channelWidth")
+    if isinstance(cw, str) and cw:
+        return cw
+    width = item.get("width")
+    if isinstance(width, int) and width in WIDTH_NAME:
+        return WIDTH_NAME[width]
+    return None
+
+
+def rtt_status_code(rtt: dict[str, Any]) -> int:
+    status = rtt.get("status")
+    if isinstance(status, int):
+        return status
+    if isinstance(status, str):
+        s = status.lower()
+        if s in ("1", "success", "distance"):
+            return 1
+        if s in ("0", ""):
+            return 0
+        return 2
+    return 0
+
+
+def venue_choice_from_record(rec: dict[str, Any], default_venue_id: str | None) -> str | None:
+    if rec.get("venue_none") is not None and as_bool(rec["venue_none"]):
+        return "none"
+    if rec.get("venue_id"):
+        return str(rec["venue_id"])
+    if rec.get("venue_name"):
+        return str(rec["venue_name"])
+    return default_venue_id
+
+
+def convert_records(
+    records: list[dict[str, Any]],
+    venue_file: Path | None = None,
+    origin_mono_ms: int = DEFAULT_ORIGIN_MONO_MS,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    venue_id: str | None = None
+    venue_name: str | None = None
+    venue_level: str | None = None
+    if venue_file is not None:
+        try:
+            vdoc = json.loads(venue_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"error: failed to read venue file {venue_file}: {exc}") from exc
+        if isinstance(vdoc, dict):
+            if vdoc.get("id"):
+                venue_id = str(vdoc["id"])
+            if vdoc.get("name"):
+                venue_name = str(vdoc["name"])
+            if vdoc.get("level_id"):
+                venue_level = str(vdoc["level_id"])
+            elif vdoc.get("level"):
+                venue_level = str(vdoc["level"])
+
+    run_rec = next((r for r in records if r.get("type") == "run"), None)
+
+    origin_wall_ms = DEFAULT_ORIGIN_WALL_MS
+    if run_rec is not None and run_rec.get("t0") is not None:
+        origin_wall_ms = int(run_rec["t0"])
+    else:
+        for r in records:
+            if r.get("utc_ms") is not None:
+                origin_wall_ms = int(r["utc_ms"])
+                break
+
+    first_mono_us: int | None = None
+    for r in records:
+        if r.get("mono_us") is not None:
+            m = int(r["mono_us"])
+            if first_mono_us is None or m < first_mono_us:
+                first_mono_us = m
+
+    def record_t_ms(rec: dict[str, Any]) -> int:
+        if rec.get("t") is not None:
+            return max(0, int(rec["t"]))
+        if rec.get("mono_us") is not None and first_mono_us is not None:
+            return max(0, (int(rec["mono_us"]) - first_mono_us) // 1000)
+        return 0
+
+    capabilities: dict[str, Any] = {}
+    settings: dict[str, Any] = {}
+    level_id: str | None = venue_level
+    level_label: str | None = None
+
+    if run_rec is not None:
+        if run_rec.get("level"):
+            level_id = str(run_rec["level"])
+        if run_rec.get("venue_id") and venue_id is None:
+            venue_id = str(run_rec["venue_id"])
+        if run_rec.get("venue_name") and venue_name is None:
+            venue_name = str(run_rec["venue_name"])
+        for src_key, dst_key in CAP_KEYS.items():
+            if src_key in run_rec and run_rec[src_key] is not None:
+                val = run_rec[src_key]
+                if src_key not in ("arcore", "device_label"):
+                    val = as_bool(val)
+                capabilities[dst_key] = val
+        for key in SETTING_KEYS:
+            if key in run_rec and run_rec[key] is not None and not is_qa_secret(key):
+                val = run_rec[key]
+                settings[key] = as_bool(val) if key in BOOL_SETTING_KEYS else val
+        for src_key, dst_key in INVERTED_SETTING_KEYS.items():
+            if src_key in run_rec and run_rec[src_key] is not None:
+                settings[dst_key] = not as_bool(run_rec[src_key])
+
+    # Collect (t_ms, priority, order_idx, kind, data)
+    staged: list[tuple[int, int, int, str, dict[str, Any]]] = []
+    order_idx = 0
+
+    def emit(t_ms: int, priority: int, kind: str, data: dict[str, Any]) -> None:
+        nonlocal order_idx
+        staged.append((max(0, int(t_ms)), priority, order_idx, kind, data))
+        order_idx += 1
+
+    if capabilities:
+        emit(0, 0, "capabilities", capabilities)
+
+    start_data: dict[str, Any] = {"control": "start"}
+    if level_id:
+        start_data["level"] = level_id
+    initial_venue = (
+        venue_choice_from_record(run_rec, venue_id) if run_rec is not None else venue_id
+    )
+    if initial_venue:
+        start_data["venue"] = initial_venue
+    emit(0, 1, "press", start_data)
+
+    # Track declination availability along heading records in timestamp order
+    decl_times: list[tuple[int, bool]] = []
+    for r in records:
+        if r.get("type") == "heading":
+            decl_times.append((record_t_ms(r), r.get("declination") is not None))
+    decl_times.sort(key=lambda x: x[0])
+
+    def declination_known_at(t_ms: int) -> bool:
+        known = False
+        for dt, has_decl in decl_times:
+            if dt <= t_ms:
+                known = has_decl
+            else:
+                break
+        return known
+
+    seen_initial_level = False
+
+    for rec in records:
+        rtype = rec.get("type")
+        if not rtype or rtype in OMITTED_TYPES or rtype == "run":
+            continue
+        t_ms = record_t_ms(rec)
+
+        if rtype == "level":
+            lv = str(rec["level"]) if rec.get("level") else None
+            lbl = str(rec["level_label"]) if rec.get("level_label") else None
+            if level_id is None and lv:
+                level_id = lv
+            if level_label is None and lbl:
+                level_label = lbl
+            ven = venue_choice_from_record(rec, venue_id)
+            if t_ms == 0 and not seen_initial_level and (lv is None or lv == level_id):
+                seen_initial_level = True
+                if lv and "level" not in start_data:
+                    start_data["level"] = lv
+                if lbl and "label" not in start_data:
+                    start_data["label"] = lbl
+                if ven and "venue" not in start_data:
+                    start_data["venue"] = ven
+                continue
+            seen_initial_level = True
+            data: dict[str, Any] = {"control": "level"}
+            if lv:
+                data["level"] = lv
+            if lbl:
+                data["label"] = lbl
+            if ven:
+                data["venue"] = ven
+            emit(t_ms, 50, "press", data)
+
+        elif rtype == "scan":
+            err = rec.get("error")
+            if err:
+                err_s = str(err)
+                outcome = "timeout" if "timeout" in err_s.lower() else "refused"
+                emit(t_ms, 30, "wifi", {"outcome": outcome, "error": err_s})
+                continue
+
+            bssids_out: list[dict[str, Any]] = []
+            rtt_reserved: list[str] = []
+            rtt_events: list[dict[str, Any]] = []
+
+            for b in rec.get("bssids") or []:
+                if not isinstance(b, dict) or not b.get("bssid"):
+                    continue
+                bssid = str(b["bssid"])
+                row: dict[str, Any] = {"bssid": bssid}
+                if b.get("rssi") is not None:
+                    row["rssi"] = int(b["rssi"])
+                mhz = freq_mhz_of(b)
+                if mhz is not None:
+                    row["freq_mhz"] = mhz
+                if b.get("ssid") is not None:
+                    row["ssid"] = str(b["ssid"])
+                cw = channel_width_of(b)
+                if cw is not None:
+                    row["channel_width"] = cw
+                for opt_k in (
+                    "center_freq0_mhz",
+                    "center_freq1_mhz",
+                    "standard",
+                    "capabilities",
+                    "mld",
+                    "ies",
+                    "vendor",
+                    "rnr",
+                    "mbssid",
+                    "ap_name",
+                    "ap_name_source",
+                ):
+                    if b.get(opt_k) is not None:
+                        row[opt_k] = b[opt_k]
+                bssids_out.append(row)
+
+                rtt = b.get("rtt")
+                if isinstance(rtt, dict):
+                    code = rtt_status_code(rtt)
+                    if code in (1, 2):
+                        rtt_reserved.append(bssid)
+                        ev: dict[str, Any] = {
+                            "bssid": bssid,
+                            "status": "success" if code == 1 else "failed",
+                        }
+                        if code == 1 and rtt.get("distance_m") is not None and float(rtt["distance_m"]) >= 0:
+                            ev["distance_m"] = float(rtt["distance_m"])
+                            if rtt.get("distance_stddev_m") is not None:
+                                ev["distance_stddev_m"] = float(rtt["distance_stddev_m"])
+                        if rtt.get("attempts") is not None and int(rtt["attempts"]) != 65535:
+                            ev["attempts"] = int(rtt["attempts"])
+                        if rtt.get("successes") is not None and int(rtt["successes"]) != 65535:
+                            ev["successes"] = int(rtt["successes"])
+                        mc_val = rtt.get("mc") if "mc" in rtt else rtt.get("11mc")
+                        if mc_val is not None:
+                            ev["mc"] = as_bool(mc_val)
+                        az_val = rtt.get("az") if "az" in rtt else rtt.get("11az")
+                        if az_val is not None:
+                            ev["az"] = as_bool(az_val)
+                        rtt_events.append(ev)
+
+            wifi_data: dict[str, Any] = {"bssids": bssids_out, "close": False}
+            if rtt_reserved:
+                wifi_data["rtt_reserved"] = rtt_reserved
+            for opt_k in ("cached", "results_updated", "dropped", "how"):
+                if rec.get(opt_k) is not None:
+                    wifi_data[opt_k] = rec[opt_k]
+            emit(t_ms, 30, "wifi", wifi_data)
+
+            for i, rtt_ev in enumerate(rtt_events):
+                rtt_ev["finish"] = i == len(rtt_events) - 1
+                emit(t_ms, 31, "rtt", rtt_ev)
+
+            for rest_item in rec.get("rest") or []:
+                if not isinstance(rest_item, dict):
+                    continue
+                if rest_item.get("kind") == 3:
+                    ble_data: dict[str, Any] = {
+                        "address": str(rest_item.get("name", "")),
+                        "rssi": int(rest_item.get("rssi", 0)),
+                    }
+                    if rest_item.get("adv") is not None:
+                        ble_data["adv"] = str(rest_item["adv"])
+                    emit(t_ms, 32, "ble", ble_data)
+
+            emit(t_ms, 35, "finish_scan", {})
+
+        elif rtype == "mark":
+            source = str(rec.get("mark_source") or "").lower()
+            label = rec.get("mark_label")
+            if source == "nfc":
+                uid = str(rec.get("nfc_uid") or "")
+                emit(t_ms, 45, "nfc", {"uid": uid, "label": str(label) if label else uid})
+            elif source == "qr":
+                emit(t_ms, 45, "qr", {"text": str(label or "")})
+            else:
+                mdata: dict[str, Any] = {"control": "mark"}
+                if label is not None:
+                    mdata["label"] = str(label)
+                emit(t_ms, 45, "press", mdata)
+
+        elif rtype == "association":
+            has_assoc = any(rec.get(k) is not None for k in ("associated", "ssid", "bssid", "rssi", "band", "freq", "freq_mhz"))
+            has_dhcp = any(rec.get(k) is not None for k in ("dhcp_outcome", "dhcp_hostname"))
+            has_lldp = any(rec.get(k) is not None for k in ("lldp_chassis", "lldp_port", "lldp_system"))
+            if has_assoc:
+                adata: dict[str, Any] = {"associated": as_bool(rec.get("associated", False))}
+                if rec.get("ssid") is not None:
+                    adata["ssid"] = str(rec["ssid"])
+                if rec.get("bssid") is not None:
+                    adata["bssid"] = str(rec["bssid"])
+                if rec.get("rssi") is not None:
+                    adata["rssi"] = int(rec["rssi"])
+                mhz = freq_mhz_of(rec)
+                if mhz is not None:
+                    adata["freqMhz"] = mhz
+                if rec.get("dhcp_outcome") is not None:
+                    adata["dhcpOutcome"] = str(rec["dhcp_outcome"])
+                if rec.get("dhcp_hostname") is not None:
+                    adata["dhcpHostname"] = str(rec["dhcp_hostname"])
+                emit(t_ms, 25, "association", adata)
+            elif has_dhcp:
+                ddata: dict[str, Any] = {}
+                if rec.get("dhcp_outcome") is not None:
+                    ddata["dhcpOutcome"] = str(rec["dhcp_outcome"])
+                if rec.get("dhcp_hostname") is not None:
+                    ddata["dhcpHostname"] = str(rec["dhcp_hostname"])
+                emit(t_ms, 25, "dhcp", ddata)
+            if has_lldp:
+                ldata: dict[str, Any] = {}
+                if rec.get("lldp_chassis") is not None:
+                    ldata["chassis"] = str(rec["lldp_chassis"])
+                if rec.get("lldp_port") is not None:
+                    ldata["port"] = str(rec["lldp_port"])
+                if rec.get("lldp_system") is not None:
+                    ldata["system"] = str(rec["lldp_system"])
+                emit(t_ms, 26, "lldp", ldata)
+
+        elif rtype == "ble_state":
+            reason = str(rec.get("reason") or "screen_on")
+            emit(t_ms, 25, "screen", {"reason": reason})
+
+        elif rtype == "uwb_state":
+            emit(t_ms, 25, "uwb_ranging", {"ranging": as_bool(rec.get("uwb_ranging", True))})
+
+        # --- .track records ---
+        elif rtype == "position":
+            tr_val = rec.get("tracking", 1)
+            if isinstance(tr_val, int):
+                tracking = TRACKING_NAME.get(tr_val, "TRACKING")
+            else:
+                tracking = str(tr_val).upper()
+            ar_data: dict[str, Any] = {
+                "tracking": tracking,
+                "generation": int(rec["segment_id"]) if rec.get("segment_id") is not None else 1,
+                "pose": {
+                    "tx": float(rec.get("tx", 0.0)),
+                    "ty": float(rec.get("ty", 0.0)),
+                    "tz": float(rec.get("tz", 0.0)),
+                    "qx": float(rec.get("qx", 0.0)),
+                    "qy": float(rec.get("qy", 0.0)),
+                    "qz": float(rec.get("qz", 0.0)),
+                    "qw": float(rec.get("qw", 1.0)),
+                },
+            }
+            fail_val = rec.get("failure")
+            if isinstance(fail_val, int) and fail_val in FAILURE_NAME:
+                ar_data["trackingFailure"] = FAILURE_NAME[fail_val]
+            elif isinstance(fail_val, str) and fail_val and fail_val.lower() != "none":
+                ar_data["trackingFailure"] = fail_val.upper()
+            emit(t_ms, 10, "arcore", ar_data)
+
+        elif rtype == "steps":
+            if rec.get("raw") is not None:
+                emit(t_ms, 12, "steps", {"raw": int(rec["raw"])})
+
+        elif rtype == "heading":
+            if rec.get("heading") is not None:
+                hdg_deg = float(rec["heading"])
+                decl_deg = float(rec["declination"]) if rec.get("declination") is not None else None
+                mag_deg = hdg_deg - decl_deg if decl_deg is not None else hdg_deg
+                hdata: dict[str, Any] = {"heading": round(math.radians(mag_deg), 8)}
+                if rec.get("err") is not None:
+                    hdata["accuracy"] = round(math.radians(float(rec["err"])), 8)
+                emit(t_ms, 14, "heading", hdata)
+            if rec.get("field") is not None:
+                emit(t_ms, 13, "magnetic", {"ut": float(rec["field"])})
+
+        elif rtype == "baro":
+            pressure = rec.get("pressure") if rec.get("pressure") is not None else rec.get("pressure_hpa")
+            if pressure is not None:
+                emit(t_ms, 15, "barometer", {"tSeconds": round(t_ms / 1000.0, 6), "hpa": float(pressure)})
+
+        elif rtype == "gnss":
+            fix = rec.get("fix")
+            if isinstance(fix, dict) and fix.get("lat") is not None and fix.get("lon") is not None:
+                src_code = fix.get("source")
+                is_diff = src_code == 2 or str(src_code).lower() == "differential"
+                fdata: dict[str, Any] = {
+                    "lat": float(fix["lat"]),
+                    "lon": float(fix["lon"]),
+                    "source": "differential" if is_diff else "provider",
+                }
+                if fix.get("alt") is not None:
+                    fdata["altitude_m"] = float(fix["alt"])
+                if fix.get("err_horizontal") is not None:
+                    fdata["accuracy_m"] = float(fix["err_horizontal"])
+                if fix.get("err_up") is not None:
+                    fdata["vertical_accuracy_m"] = float(fix["err_up"])
+                if fix.get("bearing") is not None:
+                    fdata["bearing_deg"] = float(fix["bearing"])
+                if fix.get("bearing_err") is not None:
+                    fdata["bearing_accuracy_deg"] = float(fix["bearing_err"])
+                if fix.get("speed") is not None:
+                    fdata["speed_mps"] = float(fix["speed"])
+                if fix.get("speed_err") is not None:
+                    fdata["speed_accuracy_mps"] = float(fix["speed_err"])
+                if fix.get("mock") is not None:
+                    fdata["mock"] = as_bool(fix["mock"])
+                if fix.get("time") is not None:
+                    fdata["time_ms"] = origin_wall_ms + int(fix["time"])
+                if fix.get("shift_east") is not None:
+                    fdata["rtcm_shift_east_m"] = float(fix["shift_east"])
+                if fix.get("shift_north") is not None:
+                    fdata["rtcm_shift_north_m"] = float(fix["shift_north"])
+                if fix.get("shift_up") is not None:
+                    fdata["rtcm_shift_up_m"] = float(fix["shift_up"])
+                emit(t_ms, 16, "correction" if is_diff else "gps", fdata)
+
+            sats_in = rec.get("sats")
+            if (isinstance(sats_in, list) and sats_in) or rec.get("time_nanos") is not None:
+                sats_out: list[dict[str, Any]] = []
+                for sat in sats_in or []:
+                    if not isinstance(sat, dict):
+                        continue
+                    c_val = sat.get("constellation", 0)
+                    c_name = CONSTELLATION_NAME.get(int(c_val), "gps") if isinstance(c_val, int) else str(c_val).lower()
+                    srow: dict[str, Any] = {"constellation": c_name}
+                    if sat.get("svid") is not None:
+                        srow["svid"] = int(sat["svid"])
+                    if sat.get("cn0") is not None:
+                        srow["signal_dbhz"] = float(sat["cn0"])
+                    if sat.get("pseudorange") is not None:
+                        srow["pseudorange_m"] = float(sat["pseudorange"])
+                    if sat.get("rate") is not None:
+                        srow["pseudorange_rate_mps"] = float(sat["rate"])
+                    if sat.get("received_sv_time") is not None:
+                        srow["received_sv_time_ns"] = int(sat["received_sv_time"])
+                    if sat.get("received_sv_time_unc") is not None:
+                        srow["received_sv_time_uncertainty_ns"] = int(sat["received_sv_time_unc"])
+                    if sat.get("state") is not None:
+                        srow["state"] = int(sat["state"])
+                    if sat.get("time_offset") is not None:
+                        srow["time_offset_ns"] = float(sat["time_offset"]) / 1000.0
+                    used_val = sat.get("used")
+                    if isinstance(used_val, bool):
+                        srow["used"] = used_val
+                    elif isinstance(used_val, int) and used_val in (0, 1):
+                        srow["used"] = used_val == 1
+                    if sat.get("adr") is not None:
+                        srow["adr_m"] = float(sat["adr"])
+                    if sat.get("adr_unc") is not None:
+                        srow["adr_uncertainty_m"] = float(sat["adr_unc"])
+                    if sat.get("carrier") is not None:
+                        srow["carrier_hz"] = float(sat["carrier"])
+                    if sat.get("azimuth") is not None:
+                        srow["azimuth_deg"] = float(sat["azimuth"])
+                    if sat.get("elevation") is not None:
+                        srow["elevation_deg"] = float(sat["elevation"])
+                    sats_out.append(srow)
+                gdata: dict[str, Any] = {"sats": sats_out}
+                if rec.get("time_nanos") is not None:
+                    gdata["timeNanos"] = int(rec["time_nanos"])
+                if rec.get("full_bias_nanos") is not None:
+                    gdata["fullBiasNanos"] = int(rec["full_bias_nanos"])
+                if rec.get("bias") is not None:
+                    gdata["biasNanos"] = float(rec["bias"]) / 1000.0
+                emit(t_ms, 17, "gnss", gdata)
+
+        elif rtype == "uwb":
+            udata: dict[str, Any] = {"address": str(rec.get("address") or "")}
+            dist = rec.get("distance") if rec.get("distance") is not None else rec.get("distance_m")
+            if dist is not None:
+                udata["distance_m"] = float(dist)
+            az = rec.get("azimuth") if rec.get("azimuth") is not None else rec.get("azimuth_deg")
+            if az is not None:
+                udata["azimuth_deg"] = float(az)
+            el = rec.get("elevation") if rec.get("elevation") is not None else rec.get("elevation_deg")
+            if el is not None:
+                udata["elevation_deg"] = float(el)
+            if rec.get("rssi") is not None:
+                udata["rssi"] = int(rec["rssi"])
+            if rec.get("heading") is not None:
+                udata["heading"] = round(math.radians(float(rec["heading"])), 8)
+            if all(rec.get(k) is not None for k in ("qx", "qy", "qz", "qw")):
+                udata["qx"] = float(rec["qx"])
+                udata["qy"] = float(rec["qy"])
+                udata["qz"] = float(rec["qz"])
+                udata["qw"] = float(rec["qw"])
+                udata["orient_frame"] = "true" if declination_known_at(t_ms) else "magnetic"
+            emit(t_ms, 20, "uwb", udata)
+
+        elif rtype == "uwb_range":
+            edata: dict[str, Any] = {}
+            if rec.get("address") is not None:
+                addr = str(rec["address"])
+                if ":" not in addr and len(addr) == 4:
+                    addr = f"ebyte:{addr}"
+                edata["address"] = addr
+            dist = rec.get("distance") if rec.get("distance") is not None else rec.get("distance_m")
+            if dist is not None:
+                edata["distance_m"] = float(dist)
+            if rec.get("db") is not None:
+                edata["db"] = int(rec["db"])
+            role = rec.get("role")
+            if isinstance(role, int) and role in EBYTE_ROLE_NAME:
+                edata["role"] = EBYTE_ROLE_NAME[role]
+            elif isinstance(role, str) and role:
+                edata["role"] = role
+            slot = rec.get("slot")
+            if slot is not None and int(slot) != 255:
+                edata["slot"] = int(slot)
+            qual = rec.get("qual")
+            if isinstance(qual, int):
+                edata["qual"] = EBYTE_QUAL_NAME.get(qual, "unparsed")
+            elif isinstance(qual, str) and qual:
+                edata["qual"] = qual
+            else:
+                edata["qual"] = "ok"
+            if rec.get("buffered") is not None and as_bool(rec["buffered"]):
+                edata["buffered"] = True
+            if rec.get("stale") is not None and as_bool(rec["stale"]):
+                edata["stale"] = True
+            if rec.get("set_id") is not None:
+                edata["set_id"] = str(rec["set_id"])
+            if rec.get("raw") is not None:
+                edata["raw"] = str(rec["raw"])
+            emit(t_ms, 21, "ebyte", edata)
+
+        elif rtype == "uwb_module":
+            mdata = {}
+            for k in (
+                "phase",
+                "result",
+                "serial",
+                "version",
+                "fields_read",
+                "fields_written",
+                "read_back",
+                "read_back_reason",
+                "set_id",
+            ):
+                if rec.get(k) is not None:
+                    mdata[k] = str(rec[k])
+            if rec.get("profile_saved") is not None:
+                mdata["profile_saved"] = as_bool(rec["profile_saved"])
+            if rec.get("needs_restore") is not None:
+                mdata["needs_restore"] = as_bool(rec["needs_restore"])
+            emit(t_ms, 22, "module", mdata)
+
+    staged.sort(key=lambda item: (item[0], item[1], item[2]))
+    events = [{"t_ms": t, "kind": kind, "data": data} for t, _, _, kind, data in staged]
+
+    meta: dict[str, Any] = {
+        "kind": "meta",
+        "origin_mono_ms": origin_mono_ms,
+        "origin_wall_ms": origin_wall_ms,
+        "settings": settings,
+        "capabilities": capabilities,
+        "venue_file": str(venue_file) if venue_file is not None else None,
+        "venue_id": venue_id,
+        "level": level_id,
+    }
+    if level_label:
+        meta["level_label"] = level_label
+    if venue_name:
+        meta["venue_name"] = venue_name
+    return meta, events
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Convert .wm and optional .track files into a QA scenario JSONL file."
+    )
+    parser.add_argument("walk", nargs="?", type=Path, help="Input .wm walk file")
+    parser.add_argument("track", nargs="?", type=Path, help="Optional input .track file")
+    parser.add_argument("--track", dest="track_opt", type=Path, help="Optional input .track file")
+    parser.add_argument(
+        "--jsonl",
+        action="append",
+        type=Path,
+        default=[],
+        help="Pre-dumped JSONL file (may be repeated; skips walk_dump)",
+    )
+    parser.add_argument(
+        "--walk-dump",
+        type=Path,
+        default=default_walk_dump(),
+        help="Path to walk_dump binary (default: app/build/walkengine/walk_dump)",
+    )
+    parser.add_argument("--venue", type=Path, help="Optional venue JSON file to associate with scenario")
+    parser.add_argument(
+        "--origin-mono-ms",
+        type=int,
+        default=DEFAULT_ORIGIN_MONO_MS,
+        help=f"Fake monotonic clock origin in ms (default: {DEFAULT_ORIGIN_MONO_MS})",
+    )
+    parser.add_argument("-o", "--output", type=Path, help="Output scenario JSONL path (default: stdout)")
+    args = parser.parse_args(argv)
+
+    records: list[dict[str, Any]] = []
+    if args.jsonl:
+        for jp in args.jsonl:
+            try:
+                text = jp.read_text(encoding="utf-8")
+            except OSError as exc:
+                raise SystemExit(f"error: failed to read {jp}: {exc}") from exc
+            records.extend(parse_jsonl_lines(text.splitlines(), source=str(jp)))
+
+    binary_inputs: list[Path] = []
+    if args.walk is not None:
+        binary_inputs.append(args.walk)
+    track_path = args.track_opt or args.track
+    if track_path is not None:
+        binary_inputs.append(track_path)
+    if binary_inputs:
+        for bp in binary_inputs:
+            if not bp.is_file():
+                raise SystemExit(f"error: input file not found: {bp}")
+        records.extend(run_walk_dump(args.walk_dump, binary_inputs))
+
+    if not records:
+        parser.error("provide a .wm walk file and/or --jsonl input")
+
+    meta, events = convert_records(
+        records,
+        venue_file=args.venue,
+        origin_mono_ms=args.origin_mono_ms,
+    )
+
+    lines = [json.dumps(meta, ensure_ascii=False, separators=(",", ":"))]
+    for ev in events:
+        lines.append(json.dumps(ev, ensure_ascii=False, separators=(",", ":")))
+    payload = "\n".join(lines) + "\n"
+
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(payload, encoding="utf-8")
+    else:
+        sys.stdout.write(payload)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

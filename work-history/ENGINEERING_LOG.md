@@ -1206,3 +1206,7 @@
 ## 2026-12-14 - GPS tie fusion
 
 - After an RF solution, the venue GPS tie is fused by inverse variance. The tie uncertainty always includes the distance from the tie center times the north sigma. A Mahalanobis check past the outlier limit keeps the RF position. A scan with no RF solution stays unknown.
+
+## 2026-12-14 - QA walk harness
+
+- A walk file becomes a scenario the qa build can replay. The converter and the driver cover accel, gyro, scan commit, reserved RTT, level and venue, and a true-north orientation. The two harness items are done.
