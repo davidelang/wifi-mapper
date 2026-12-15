@@ -1210,3 +1210,7 @@
 ## 2026-12-14 - QA walk harness
 
 - A walk file becomes a scenario the qa build can replay. The converter and the driver cover accel, gyro, scan commit, reserved RTT, level and venue, and a true-north orientation. The two harness items are done.
+
+## 2026-12-14 - Play version base
+
+- The Play versionCode base is 11.
