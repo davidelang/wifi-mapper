@@ -1247,3 +1247,8 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 - Re-solve recomputes placement in memory; save keeps that draw without writing the walk.
 - Segment GPS placement uses each level's stored origin.
 - Native file solve inflates on-disk scan pose, clocks, GPS, and integer RTT status.
+
+## 2026-12-23 - review placement fix
+
+- Re-solve opens via readWalk and nativeSolvePlacements instead of nativeSolveFileFull with a null track.
+- finishOpened only uses the legacy gps/position fallback when drawing stored placement.
