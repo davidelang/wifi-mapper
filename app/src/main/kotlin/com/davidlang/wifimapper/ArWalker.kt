@@ -59,6 +59,7 @@ class ArWalker(
             pendingTargetGen = null
             AppClock.post(created) {
                 if (!egl.start()) {
+                    egl.release()
                     publish(null)
                     synchronized(life) {
                         started = false
@@ -364,7 +365,10 @@ class ArWalker(
             if (found == null || found == EGL14.EGL_NO_DISPLAY) return false
             display = found
             val version = IntArray(2)
-            if (!EGL14.eglInitialize(display, version, 0, version, 1)) return false
+            if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
+                release()
+                return false
+            }
             val attribs = intArrayOf(
                 EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
                 EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
@@ -377,18 +381,34 @@ class ArWalker(
             )
             val configs = arrayOfNulls<EGLConfig>(1)
             val count = IntArray(1)
-            if (!EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0)) return false
-            val config = configs[0] ?: return false
-            if (count[0] <= 0) return false
+            if (!EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0)) {
+                release()
+                return false
+            }
+            val config = configs[0]
+            if (config == null || count[0] <= 0) {
+                release()
+                return false
+            }
             val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
             val created = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
-            if (created == null || created == EGL14.EGL_NO_CONTEXT) return false
+            if (created == null || created == EGL14.EGL_NO_CONTEXT) {
+                release()
+                return false
+            }
             context = created
             val surfaceAttribs = intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE)
             val buffer = EGL14.eglCreatePbufferSurface(display, config, surfaceAttribs, 0)
-            if (buffer == null || buffer == EGL14.EGL_NO_SURFACE) return false
+            if (buffer == null || buffer == EGL14.EGL_NO_SURFACE) {
+                release()
+                return false
+            }
             surface = buffer
-            return EGL14.eglMakeCurrent(display, surface, surface, context)
+            if (!EGL14.eglMakeCurrent(display, surface, surface, context)) {
+                release()
+                return false
+            }
+            return true
         }
 
         fun release() {

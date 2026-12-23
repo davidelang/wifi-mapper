@@ -196,6 +196,7 @@ class UwbRanger(
     private val onPeerGone: (String) -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val random = SecureRandom()
     /** 16-bit carrier. A 128-bit service-data UUID plus the 20-byte blob is 38 bytes, and legacy advertising rejects a packet over 31. */
     private val serviceData = ParcelUuid(UUID.fromString("00006f0e-0000-1000-8000-00805f9b34fb"))
@@ -324,8 +325,14 @@ class UwbRanger(
             }
         }
         if (closeGen != null) {
+            val gen = closeGen
             try {
-                runBlocking { endSession(closeGen, "abandoned") }
+                AppClock.launch(closeScope) {
+                    try {
+                        endSession(gen, "abandoned")
+                    } catch (_: Throwable) {
+                    }
+                }
             } catch (_: Throwable) {
             }
         }
@@ -456,12 +463,20 @@ class UwbRanger(
             phase = CONTROLLER
         }
         var abandonGen: Int? = null
+        var cancelSession: androidx.core.uwb.UwbControllerSessionScope? = null
+        var cancelChannel: UwbComplexChannel? = null
+        var cancelSid = 0
+        var cancelKey = ByteArray(8)
         val payload = try {
             val session = UwbManager.createInstance(context).controllerSessionScope()
             val sid = random.nextInt(Int.MAX_VALUE - 1) + 1
             val key = ByteArray(8)
             random.nextBytes(key)
             val channel = session.uwbComplexChannel
+            cancelSession = session
+            cancelChannel = channel
+            cancelSid = sid
+            cancelKey = key
             synchronized(sessionLock) {
                 if (stopped || !probing || phase != CONTROLLER) {
                     sessionId = sid
@@ -483,6 +498,14 @@ class UwbRanger(
                 }
             }
         } catch (t: Throwable) {
+            val open = cancelSession
+            val openChannel = cancelChannel
+            if (open != null && openChannel != null) {
+                try {
+                    closeOpenSession(open, openChannel, cancelSid, cancelKey, emptyList())
+                } catch (_: Throwable) {
+                }
+            }
             failOpen(t.javaClass.simpleName)
             if (t is CancellationException) throw t
             return
@@ -556,9 +579,19 @@ class UwbRanger(
         val channel: UwbComplexChannel
         val payload: ByteArray
         var abandonGen: Int? = null
+        var cancelSession: androidx.core.uwb.UwbControleeSessionScope? = null
+        var cancelChannel: UwbComplexChannel? = null
+        var cancelSid = 0
+        var cancelKey = ByteArray(8)
         try {
             val opened = UwbManager.createInstance(context).controleeSessionScope()
             val openedChannel = UwbComplexChannel(parsed.channel, parsed.preamble)
+            cancelSession = opened
+            cancelChannel = openedChannel
+            synchronized(sessionLock) {
+                cancelSid = sessionId
+                cancelKey = sessionKey.copyOf()
+            }
             val openedPayload = synchronized(sessionLock) {
                 if (stopped || phase != CONTROLEE) {
                     controleeSession = opened
@@ -581,6 +614,14 @@ class UwbRanger(
             channel = openedChannel
             payload = openedPayload
         } catch (t: Throwable) {
+            val open = cancelSession
+            val openChannel = cancelChannel
+            if (open != null && openChannel != null) {
+                try {
+                    closeOpenSession(open, openChannel, cancelSid, cancelKey, listOf(parsed.address))
+                } catch (_: Throwable) {
+                }
+            }
             failOpen(t.javaClass.simpleName)
             if (t is CancellationException) throw t
             return
@@ -639,11 +680,17 @@ class UwbRanger(
         channel: UwbComplexChannel,
         controller: Boolean,
     ) {
+        val rangingSid: Int
+        val rangingKey: ByteArray
+        synchronized(sessionLock) {
+            rangingSid = sessionId
+            rangingKey = sessionKey.copyOf()
+        }
         val params = RangingParameters(
             RangingParameters.CONFIG_MULTICAST_DS_TWR,
-            sessionId,
+            rangingSid,
             0,
-            sessionKey,
+            rangingKey,
             null,
             if (controller) channel else channel,
             peers.map { UwbDevice.createForAddress(it) },
@@ -664,14 +711,10 @@ class UwbRanger(
             sessionGen
         } ?: run {
             if (stopped) {
-                val sid: Int
-                val key: ByteArray
-                synchronized(sessionLock) {
-                    sid = sessionId
-                    key = sessionKey.copyOf()
-                }
                 try {
-                    AppClock.launch(scope) { closeOpenSession(session, channel, sid, key, peers) }
+                    AppClock.launch(closeScope) {
+                        closeOpenSession(session, channel, rangingSid, rangingKey, peers)
+                    }
                 } catch (_: Throwable) {
                 }
             }
@@ -771,7 +814,6 @@ class UwbRanger(
         key: ByteArray,
         peers: List<ByteArray>,
     ) {
-        if (sid == 0) return
         val params = RangingParameters(
             RangingParameters.CONFIG_MULTICAST_DS_TWR,
             sid,
@@ -785,9 +827,16 @@ class UwbRanger(
         try {
             coroutineScope {
                 val job = launch {
-                    session.prepareSession(params).collect { }
+                    try {
+                        session.prepareSession(params).collect { result ->
+                            if (result is RangingResult.RangingResultInitialized) {
+                                coroutineContext[Job]?.cancel()
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    }
                 }
-                job.cancel()
                 AppClock.join(job)
             }
         } catch (t: CancellationException) {
