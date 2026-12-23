@@ -1279,3 +1279,6 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 
 - SourceHub.stop releases GNSS when start registered callbacks but hub never ran.
 - SafFolder and FileFolder writeText move the old file aside before promoting .tmp.
+
+## 2026-12-23 - Walk start venue review fix
+- SafFolder writeText verifies temp bytes before promoting; read/exists fall back to .save when the live doc is missing.
