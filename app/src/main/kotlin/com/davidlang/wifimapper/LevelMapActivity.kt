@@ -782,6 +782,12 @@ class LevelMapActivity : Activity() {
         return otherWalk(filters) to Similarity.IDENTITY
     }
 
+    private fun mapHandleFor(source: List<RecordedLine>): Long = when {
+        source === lines && mapHandle != 0L -> mapHandle
+        source === movingLines && movingHandle != 0L -> movingHandle
+        else -> 0L
+    }
+
     private fun presentWalk(
         source: List<RecordedLine>,
         levelId: String,
@@ -792,7 +798,8 @@ class LevelMapActivity : Activity() {
         useStoredMap: Boolean,
         stored: PlacementIndex? = null,
     ): LevelDrawing {
-        val drawn = drawLevel(source, levelId, filters, useStoredMap, stored, poseBlobsOnly = true)
+        val poseBlobsOnly = mapHandleFor(source) != 0L
+        val drawn = drawLevel(source, levelId, filters, useStoredMap, stored, poseBlobsOnly = poseBlobsOnly)
         val placed = drawn.copy(
             estimates = radioEstimates(
                 source,
@@ -833,11 +840,8 @@ class LevelMapActivity : Activity() {
         marginDb: Int = CONTENTION_MARGIN_DB,
         focus: Set<String> = emptySet(),
     ): LevelDrawing {
-        val handle = when {
-            source === lines && mapHandle != 0L -> mapHandle
-            source === movingLines && movingHandle != 0L -> movingHandle
-            else -> return drawn
-        }
+        val handle = mapHandleFor(source)
+        if (handle == 0L) return drawn
         val limit = if (handle == mapHandle) scanGeneration else Int.MAX_VALUE
         val index = if (useStoredMap) stored ?: openedIndex else null
         val extra = mappedSamples(handle, levelId, filters, limit, index, source, contention, floorDbm, marginDb, focus)

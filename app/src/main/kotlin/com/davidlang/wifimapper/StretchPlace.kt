@@ -178,11 +178,13 @@ class PlacementIndex(
 
 /** Earliest placeable stretch in the file (matching PlaceBook.opening). */
 internal fun openingRefs(lines: List<RecordedLine>): Set<StretchRef> {
+    val hasPosition = lines.any { it.type == "position" }
     var bestSeq: Int? = null
     var best: StretchRef? = null
     for (line in lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "uwb_module" || line.type == "ble" || line.type == "scan" || line.type == "placement" || line.type == "heading") continue
-        val placed = placeSample(line) ?: continue
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "uwb_module" || line.type == "ble" || line.type == "placement" || line.type == "heading") continue
+        if (line.type == "scan" && hasPosition) continue
+        val placed = placeSample(line, lines) ?: continue
         if (bestSeq != null && line.seq >= bestSeq) continue
         bestSeq = line.seq
         best = StretchRef(sourceRunOf(line), line.level, placed.key)

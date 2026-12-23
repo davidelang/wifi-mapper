@@ -319,7 +319,7 @@ fun radioEstimates(
         val utc = line.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        val scanPlace = if (useStoredMap) drawPlace(line, index) else placeSample(line)
+        val scanPlace = if (useStoredMap) drawPlace(line, index, lines) else placeSample(line, lines)
         if (scanPlace == null) continue
         val passing = line.bssids.orEmpty().filter { passes(it, query) }
         if (passing.isEmpty()) continue
@@ -376,7 +376,7 @@ fun radioEstimates(
         val utc = line.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        val placed = rttStation(line, useStoredMap, index) ?: continue
+        val placed = rttStation(line, lines, useStoredMap, index) ?: continue
         val mac = realMac(line.rttBssid) ?: continue
         val key = radios.keyOf(mac)
         if (key in pinned) continue
@@ -993,11 +993,16 @@ private fun filledRttDistance(fix: RttFix?): Double? {
     return distance
 }
 
-private fun rttStation(line: RecordedLine, useStoredMap: Boolean, index: PlacementIndex?): Placed? {
+private fun rttStation(
+    line: RecordedLine,
+    lines: List<RecordedLine>,
+    useStoredMap: Boolean,
+    index: PlacementIndex?,
+): Placed? {
     if (line.type != "rtt") return null
     if (filledRttDistance(line.rtt) == null) return null
     if (realMac(line.rttBssid) == null) return null
-    return if (useStoredMap) drawPlace(line, index) else placeSample(line)
+    return if (useStoredMap) drawPlace(line, index, lines) else placeSample(line, lines)
 }
 
 private fun rangesByScan(
@@ -1010,7 +1015,7 @@ private fun rangesByScan(
     val separate = lines.any { it.type == "rtt" }
     for (line in lines) {
         if (line.type != "rtt") continue
-        if (rttStation(line, useStoredMap, index) != null) continue
+        if (rttStation(line, lines, useStoredMap, index) != null) continue
         val scanSeq = line.scanSeq ?: continue
         val distance = filledRttDistance(line.rtt) ?: continue
         val mac = realMac(line.rttBssid) ?: continue
