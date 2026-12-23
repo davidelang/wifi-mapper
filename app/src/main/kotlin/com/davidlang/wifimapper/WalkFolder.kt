@@ -235,23 +235,53 @@ interface FolderIo {
     fun openReadFd(name: String): Int = -1
 }
 
+internal fun File.saveSiblingName(live: String): String = "$live.save"
+
+/** Renames [live].save to [live] when the live name is missing. */
+internal fun File.recoverSavedLive(live: String): Boolean {
+    val dest = File(this, live)
+    if (dest.isFile) return true
+    val save = File(this, saveSiblingName(live))
+    if (!save.isFile) return false
+    return save.renameTo(dest)
+}
+
 class FileFolder(val dir: File) : FolderIo {
     override fun live(): Boolean = true
 
     override fun file(name: String): File = File(dir, name)
 
-    override fun exists(name: String): Boolean = File(dir, name).isFile
+    override fun exists(name: String): Boolean {
+        if (File(dir, name).isFile) return true
+        return File(dir, saveSiblingName(name)).isFile
+    }
 
     override fun list(suffix: String): List<String> {
         val found = dir.listFiles() ?: return emptyList()
-        return found.filter { it.isFile && (suffix.isEmpty() || it.name.lowercase().endsWith(suffix.lowercase())) }
-            .map { it.name }
-            .sorted()
+        val out = LinkedHashSet<String>()
+        for (file in found) {
+            if (!file.isFile) continue
+            val n = file.name
+            if (n.endsWith(".tmp")) continue
+            if (n.endsWith(".save")) {
+                val live = n.removeSuffix(".save")
+                if (suffix.isEmpty() || live.lowercase().endsWith(suffix.lowercase())) {
+                    dir.recoverSavedLive(live)
+                    out.add(live)
+                }
+                continue
+            }
+            if (suffix.isEmpty() || n.lowercase().endsWith(suffix.lowercase())) out.add(n)
+        }
+        return out.sorted()
     }
 
     override fun readBytes(name: String): ByteArray {
+        dir.recoverSavedLive(name)
         val file = File(dir, name)
-        return if (file.isFile) file.readBytes() else ByteArray(0)
+        if (file.isFile) return file.readBytes()
+        val save = File(dir, saveSiblingName(name))
+        return if (save.isFile) save.readBytes() else ByteArray(0)
     }
 
     override fun writeBytes(name: String, bytes: ByteArray) {
@@ -260,10 +290,14 @@ class FileFolder(val dir: File) : FolderIo {
     }
 
     override fun readText(name: String): String? {
+        dir.recoverSavedLive(name)
         val file = File(dir, name)
-        if (!file.isFile) return null
+        val source = when {
+            file.isFile -> file
+            else -> File(dir, saveSiblingName(name)).takeIf { it.isFile } ?: return null
+        }
         return try {
-            file.readText(Charsets.UTF_8)
+            source.readText(Charsets.UTF_8)
         } catch (_: Exception) {
             null
         }
@@ -273,11 +307,19 @@ class FileFolder(val dir: File) : FolderIo {
         dir.mkdirs()
         val dest = File(dir, name)
         val tmp = File(dir, "$name.tmp")
-        val save = File(dir, "$name.save")
+        val save = File(dir, saveSiblingName(name))
         tmp.writeText(text, Charsets.UTF_8)
-        if (tmp.renameTo(dest)) return
+        if (tmp.renameTo(dest)) {
+            if (save.isFile) save.delete()
+            return
+        }
         if (!dest.isFile) {
-            tmp.delete()
+            if (save.isFile) {
+                if (tmp.renameTo(dest)) save.delete()
+                else tmp.delete()
+            } else {
+                tmp.delete()
+            }
             return
         }
         save.delete()

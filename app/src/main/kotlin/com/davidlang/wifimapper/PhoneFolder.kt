@@ -131,15 +131,24 @@ class SafFolder(
 
     override fun list(suffix: String): List<String> {
         val loaded = snapshot(reload = true).children
-        val out = ArrayList<String>()
+        val out = LinkedHashSet<String>()
         for ((name, child) in loaded) {
-            if (child.directory || name.endsWith(".tmp") || name.endsWith(".save")) continue
+            if (child.directory || name.endsWith(".tmp")) continue
+            if (name.endsWith(".save")) {
+                val live = name.removeSuffix(".save")
+                if (suffix.isEmpty() || live.lowercase().endsWith(suffix.lowercase())) {
+                    if (!docExists(live)) recoverSave(live)
+                    out.add(live)
+                }
+                continue
+            }
             if (suffix.isEmpty() || name.lowercase().endsWith(suffix.lowercase())) out.add(name)
         }
         return out.sorted()
     }
 
     override fun readBytes(name: String): ByteArray {
+        if (!docExists(name) && docExists("$name.save")) recoverSave(name)
         childUri(name)?.let { uri ->
             return resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
         }
@@ -170,9 +179,17 @@ class SafFolder(
             delete(tmp)
             return
         }
-        if (rename(tmp, name)) return
-        if (!exists(name)) {
-            delete(tmp)
+        if (rename(tmp, name)) {
+            if (docExists(save)) delete(save)
+            return
+        }
+        if (!docExists(name)) {
+            if (docExists(save)) {
+                if (rename(tmp, name)) delete(save)
+                else delete(tmp)
+            } else {
+                delete(tmp)
+            }
             return
         }
         delete(save)
@@ -268,6 +285,12 @@ class SafFolder(
         val child = snap.children[name] ?: return false
         if (snap.fresh) return true
         return nameStillThere(name, child.uri)
+    }
+
+    private fun recoverSave(live: String) {
+        val save = "$live.save"
+        if (docExists(live) || !docExists(save)) return
+        rename(save, live)
     }
 
     private fun writeBytesChecked(name: String, bytes: ByteArray): Boolean {

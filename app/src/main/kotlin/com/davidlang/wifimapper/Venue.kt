@@ -593,13 +593,22 @@ interface NamedDir {
 class FileNamedDir(val dir: File) : NamedDir {
     override fun list(): List<String> {
         val files = dir.listFiles() ?: return emptyList()
-        return files.filter { it.isFile && it.name.endsWith(".json") }.map { it.name }
+        val out = LinkedHashSet<String>()
+        for (file in files) {
+            if (!file.isFile) continue
+            when {
+                file.name.endsWith(".json.save") -> {
+                    val live = file.name.removeSuffix(".save")
+                    dir.recoverSavedLive(live)
+                    out.add(live)
+                }
+                file.name.endsWith(".json") -> out.add(file.name)
+            }
+        }
+        return out.sorted()
     }
 
-    override fun read(name: String): String? {
-        val file = File(dir, name)
-        return if (file.isFile) file.readText(Charsets.UTF_8) else null
-    }
+    override fun read(name: String): String? = readVenueFileText(dir, name)
 
     override fun write(name: String, text: String) {
         dir.mkdirs()
@@ -610,7 +619,25 @@ class FileNamedDir(val dir: File) : NamedDir {
         File(dir, name).delete()
     }
 
-    override fun exists(name: String): Boolean = File(dir, name).isFile
+    override fun exists(name: String): Boolean {
+        if (File(dir, name).isFile) return true
+        return File(dir, saveSiblingName(name)).isFile
+    }
+}
+
+private fun readVenueFileText(dir: File, name: String): String? {
+    dir.recoverSavedLive(name)
+    val live = File(dir, name)
+    val file = when {
+        live.isFile -> live
+        File(dir, saveSiblingName(name)).isFile -> File(dir, saveSiblingName(name))
+        else -> return null
+    }
+    return try {
+        file.readText(Charsets.UTF_8)
+    } catch (_: Exception) {
+        null
+    }
 }
 
 class FolderNamedDir(private val folder: FolderIo) : NamedDir {
@@ -677,14 +704,17 @@ object VenueFiles {
 
     private fun readAll(dir: File): List<VenueDoc> {
         val files = dir.listFiles() ?: return emptyList()
-        val out = ArrayList<VenueDoc>()
+        val names = LinkedHashSet<String>()
         for (file in files) {
-            if (!file.isFile || !file.name.endsWith(".json")) continue
-            val text = try {
-                file.readText(Charsets.UTF_8)
-            } catch (_: Exception) {
-                continue
+            if (!file.isFile) continue
+            when {
+                file.name.endsWith(".json.save") -> names.add(file.name.removeSuffix(".save"))
+                file.name.endsWith(".json") -> names.add(file.name)
             }
+        }
+        val out = ArrayList<VenueDoc>()
+        for (name in names) {
+            val text = readVenueFileText(dir, name) ?: continue
             val root = try {
                 JSONObject(text)
             } catch (_: Exception) {
