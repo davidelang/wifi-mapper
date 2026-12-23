@@ -235,7 +235,7 @@ interface FolderIo {
     fun openReadFd(name: String): Int = -1
 }
 
-internal fun File.saveSiblingName(live: String): String = "$live.save"
+internal fun saveSiblingName(live: String): String = "$live.save"
 
 /** Renames [live].save to [live] when the live name is missing. */
 internal fun File.recoverSavedLive(live: String): Boolean {
