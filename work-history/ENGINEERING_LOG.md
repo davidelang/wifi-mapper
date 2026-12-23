@@ -1226,3 +1226,7 @@
 ## 2026-12-23 - Walk file fields
 
 Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generation on reload via FileShape, Store segment GPS, and BSSID gen in the walk schema.
+
+## 2026-12-23 - review walk scans
+
+- Map index includes scan records; poses carry width/gen; GPS-only scans place from lat/lon; review filters, combine, held walk, venue compare, and combined seq grouping per plan.
