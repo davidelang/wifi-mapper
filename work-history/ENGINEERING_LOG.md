@@ -1230,3 +1230,8 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 ## 2026-12-23 - review walk scans
 
 - Map index includes scan records; poses carry width/gen; GPS-only scans place from lat/lon; review filters, combine, held walk, venue compare, and combined seq grouping per plan.
+
+## 2026-12-23 - Review walk scans fix round
+
+- pose_xy: read GPS lat/lon from scan gps, not only location
+- placeSample: place GPS-only scans from lat/lon and level origin; Review poseBlobsOnly skips duplicate scan blobs
