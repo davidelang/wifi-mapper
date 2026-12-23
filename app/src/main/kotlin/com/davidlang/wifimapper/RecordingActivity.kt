@@ -657,8 +657,11 @@ class RecordingActivity : Activity() {
             if (pendingStart) {
                 pendingStart = false
                 val fineIdx = permissions.indexOf(Manifest.permission.ACCESS_FINE_LOCATION)
-                val fineOk = fineIdx >= 0 &&
-                    grantResults.getOrNull(fineIdx) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                val fineOk = if (fineIdx >= 0) {
+                    grantResults[fineIdx] == android.content.pm.PackageManager.PERMISSION_GRANTED
+                } else {
+                    granted(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                }
                 if (!fineOk) {
                     refresh()
                     return
@@ -829,7 +832,6 @@ class RecordingActivity : Activity() {
             val uwbAngles = if (qa) null else uwbAngleSupport(appContext)
             val identity = if (qa) WifiMacRead(wifiMacUnavailable = true) else readWifiIdentity(appContext)
             val caps = base.copy(
-            gnssMeasurements = base.gnssMeasurements,
             ntripHost = ntrip.host.takeIf { it.isNotBlank() },
             ntripMount = ntrip.mount.takeIf { it.isNotBlank() },
             ntripIntervalMs = ntrip.intervalMs,
@@ -984,6 +986,13 @@ class RecordingActivity : Activity() {
         caps: RunInfo,
         extraNotice: String?,
     ) {
+        val gnssRegistered = if (qa) caps.gnssMeasurements else hub.ensureGnss()
+        if (!app.recorder.sealStartRun(gnssRegistered)) {
+            app.endRecording()
+            notice = S("Could not write that file.")
+            refresh()
+            return
+        }
         notice = extraNotice
         pendingNewWalk = false
         app.shownRunId = app.recorder.openRunId

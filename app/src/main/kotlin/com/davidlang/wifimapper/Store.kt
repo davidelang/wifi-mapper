@@ -519,6 +519,8 @@ class WalkRecorder(
     private var seq = 0
     /** Clocks of the run line, so a later title sorts with that line and seq decides. */
     private var runClocks: Clocks? = null
+    private var pendingRunAssociation: Association? = null
+    private var runHeadPending = false
     private var session: WalkSession? = null
     private var attemptsWriter: com.davidlang.walkformat.WalkWriter? = null
     private var recordAttempts: Boolean = false
@@ -852,6 +854,24 @@ class WalkRecorder(
             attempts.parentFile?.mkdirs()
             attemptsWriter = com.davidlang.walkformat.WalkWriter(attempts, com.davidlang.walkformat.Schema.official())
         }
+        pendingRunAssociation = association
+        runHeadPending = true
+        return true
+    }
+
+    /**
+     * Writes the run and level lines after GNSS registration is known. [start] leaves the session
+     * open until this runs.
+     */
+    @Synchronized
+    fun sealStartRun(gnssMeasurements: Boolean?): Boolean {
+        if (!runHeadPending) return true
+        val clocks = runClocks ?: return false
+        val association = pendingRunAssociation
+        val stamped = runInfo?.copy(gnssMeasurements = gnssMeasurements) ?: return false
+        runInfo = stamped
+        pendingRunAssociation = null
+        runHeadPending = false
         return guardWrite {
             append("run", clocks, runInfo = stamped, association = association)
             writeLevel(clocks)
@@ -2337,6 +2357,7 @@ class WalkRecorder(
             emptyList()
         }
         val closing = synchronized(this) {
+            if (runHeadPending) sealStartRun(null)
             val open = session ?: return@synchronized null
             val run = openRunId
             if (!run.isNullOrEmpty()) heldWalk = run to drawn
