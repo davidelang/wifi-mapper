@@ -125,24 +125,26 @@ class SafFolder(
     override fun file(name: String): File = File(display, name)
 
     override fun exists(name: String): Boolean {
-        val snap = snapshot(reload = false)
-        val child = snap.children[name] ?: return false
-        if (snap.fresh) return true
-        return nameStillThere(name, child.uri)
+        if (docExists(name)) return true
+        return docExists("$name.save")
     }
 
     override fun list(suffix: String): List<String> {
         val loaded = snapshot(reload = true).children
         val out = ArrayList<String>()
         for ((name, child) in loaded) {
-            if (child.directory || name.endsWith(".tmp")) continue
+            if (child.directory || name.endsWith(".tmp") || name.endsWith(".save")) continue
             if (suffix.isEmpty() || name.lowercase().endsWith(suffix.lowercase())) out.add(name)
         }
         return out.sorted()
     }
 
     override fun readBytes(name: String): ByteArray {
-        val uri = childUri(name) ?: return ByteArray(0)
+        childUri(name)?.let { uri ->
+            return resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+        }
+        val save = "$name.save"
+        val uri = childUri(save) ?: return ByteArray(0)
         return resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
     }
 
@@ -164,7 +166,10 @@ class SafFolder(
         val bytes = text.toByteArray(Charsets.UTF_8)
         val tmp = "$name.tmp"
         val save = "$name.save"
-        writeBytes(tmp, bytes)
+        if (!writeBytesChecked(tmp, bytes)) {
+            delete(tmp)
+            return
+        }
         if (rename(tmp, name)) return
         if (!exists(name)) {
             delete(tmp)
@@ -257,6 +262,18 @@ class SafFolder(
     }
 
     private fun childUri(name: String): Uri? = snapshot(reload = false).children[name]?.uri
+
+    private fun docExists(name: String): Boolean {
+        val snap = snapshot(reload = false)
+        val child = snap.children[name] ?: return false
+        if (snap.fresh) return true
+        return nameStillThere(name, child.uri)
+    }
+
+    private fun writeBytesChecked(name: String, bytes: ByteArray): Boolean {
+        writeBytes(name, bytes)
+        return readBytes(name).contentEquals(bytes)
+    }
 
     private fun nameStillThere(name: String, uri: Uri): Boolean {
         val found = try {
