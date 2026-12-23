@@ -1302,3 +1302,10 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 ## 2026-12-23 - Device recovery review fix
 
 - endSession closes abandoned UWB scopes while stopped via prepareSession; stop and startRanging close held scopes the same way.
+
+## 2026-12-23 - UWB EGL close
+
+- closeOpenSession waits for RangingResultInitialized before cancel so prepareSession close runs; removed sid==0 bail
+- stop and startRanging after stop launch abandoned close on closeScope (no runBlocking on main thread)
+- becomeController and becomeControlee close scopes opened before CancellationException
+- ArWalker releases OffscreenEgl when EGL setup fails; partial start steps call release
