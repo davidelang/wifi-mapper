@@ -1298,3 +1298,7 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 - Tip reconciler runs at app start; stale PENDING tips expire like STARTED; About reconnects billing when not ready, cancel clears only STARTED, launchBillingFlow failures surface.
 - UWB abandons half-open scopes via endSession; stop clears held sessions.
 - Module range lines drop non-parsing integers; AR walker resets after EGL failure; QA poll returns queue items during the wait.
+
+## 2026-12-23 - Device recovery review fix
+
+- endSession closes abandoned UWB scopes while stopped via prepareSession; stop and startRanging close held scopes the same way.
