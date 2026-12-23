@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -304,15 +305,35 @@ class UwbRanger(
     fun stop() {
         stopped = true
         phoneIds.clear()
-        synchronized(sessionLock) {
+        val closeGen = synchronized(sessionLock) {
+            val hadRanging = rangingJob != null
             rangingJob?.cancel()
             noRangeJob?.cancel()
             rangingJob = null
             noRangeJob = null
+            phase = UNDECIDED
+            if (!hadRanging && (controllerSession != null || controleeSession != null)) {
+                sessionGen += 1
+                sessionGen
+            } else {
+                controllerSession = null
+                controleeSession = null
+                controllerChannel = null
+                controleeChannel = null
+                null
+            }
+        }
+        if (closeGen != null) {
+            try {
+                runBlocking { endSession(closeGen, "abandoned") }
+            } catch (_: Throwable) {
+            }
+        }
+        synchronized(sessionLock) {
             controllerSession = null
             controleeSession = null
             controllerChannel = null
-            phase = UNDECIDED
+            controleeChannel = null
         }
         scope.cancel()
         stopBle()
@@ -443,7 +464,10 @@ class UwbRanger(
             val channel = session.uwbComplexChannel
             synchronized(sessionLock) {
                 if (stopped || !probing || phase != CONTROLLER) {
+                    sessionId = sid
+                    sessionKey = key
                     controllerSession = session
+                    controllerChannel = channel
                     sessionGen += 1
                     abandonGen = sessionGen
                     null
@@ -482,6 +506,7 @@ class UwbRanger(
     private var controllerSession: androidx.core.uwb.UwbControllerSessionScope? = null
     private var controleeSession: androidx.core.uwb.UwbControleeSessionScope? = null
     private var controllerChannel: UwbComplexChannel? = null
+    private var controleeChannel: UwbComplexChannel? = null
 
     private suspend fun addPeer(address: ByteArray) {
         val hex = androidx.core.uwb.UwbAddress(address).toString()
@@ -537,11 +562,13 @@ class UwbRanger(
             val openedPayload = synchronized(sessionLock) {
                 if (stopped || phase != CONTROLEE) {
                     controleeSession = opened
+                    controleeChannel = openedChannel
                     sessionGen += 1
                     abandonGen = sessionGen
                     null
                 } else {
                     controleeSession = opened
+                    controleeChannel = openedChannel
                     controleePayload(opened.localAddress.address)
                 }
             }
@@ -573,6 +600,7 @@ class UwbRanger(
             controllerSession = null
             controleeSession = null
             controllerChannel = null
+            controleeChannel = null
             sessionId = 0
             sessionKey = ByteArray(8)
             if (!stopped) errorCloseMs = AppClock.monoMs()
@@ -626,13 +654,29 @@ class UwbRanger(
             if (controller) {
                 if (phase != CONTROLLER) return@synchronized null
                 controllerSession = session as androidx.core.uwb.UwbControllerSessionScope
+                controllerChannel = channel
             } else {
                 if (phase != CONTROLEE) return@synchronized null
                 controleeSession = session as androidx.core.uwb.UwbControleeSessionScope
+                controleeChannel = channel
             }
             sessionGen += 1
             sessionGen
-        } ?: return
+        } ?: run {
+            if (stopped) {
+                val sid: Int
+                val key: ByteArray
+                synchronized(sessionLock) {
+                    sid = sessionId
+                    key = sessionKey.copyOf()
+                }
+                try {
+                    AppClock.launch(scope) { closeOpenSession(session, channel, sid, key, peers) }
+                } catch (_: Throwable) {
+                }
+            }
+            return
+        }
         val role = if (controller) "controller" else "controlee"
         Log.i(
             "WifiMapper",
@@ -719,17 +763,59 @@ class UwbRanger(
      * closing, and this advert then replaces that session's advert. Advertising keeps
      * running; scanning was never stopped.
      */
+    /** Ends ranging through [prepareSession]'s close path when no ranging job is running yet. */
+    private suspend fun closeOpenSession(
+        session: androidx.core.uwb.UwbClientSessionScope,
+        channel: UwbComplexChannel,
+        sid: Int,
+        key: ByteArray,
+        peers: List<ByteArray>,
+    ) {
+        if (sid == 0) return
+        val params = RangingParameters(
+            RangingParameters.CONFIG_MULTICAST_DS_TWR,
+            sid,
+            0,
+            key,
+            null,
+            channel,
+            peers.map { UwbDevice.createForAddress(it) },
+            RangingParameters.RANGING_UPDATE_RATE_AUTOMATIC,
+        )
+        try {
+            coroutineScope {
+                val job = launch {
+                    session.prepareSession(params).collect { }
+                }
+                job.cancel()
+                job.join()
+            }
+        } catch (t: CancellationException) {
+            throw t
+        } catch (_: Throwable) {
+        }
+    }
+
     private suspend fun endSession(gen: Int, reason: String) {
         var job: Job? = null
         var watch: Job? = null
         var cleared = false
+        var orphan: androidx.core.uwb.UwbClientSessionScope? = null
+        var orphanChannel: UwbComplexChannel? = null
+        var orphanSid = 0
+        var orphanKey = ByteArray(8)
         synchronized(sessionLock) {
-            if (stopped || sessionGen != gen) return@synchronized
+            if (sessionGen != gen) return@synchronized
+            orphan = controllerSession ?: controleeSession
+            orphanChannel = if (controllerSession != null) controllerChannel else controleeChannel
+            orphanSid = sessionId
+            orphanKey = sessionKey.copyOf()
             sessionGen += 1
             phase = CLOSING
             controllerSession = null
             controleeSession = null
             controllerChannel = null
+            controleeChannel = null
             sessionId = 0
             sessionKey = ByteArray(8)
             job = rangingJob
@@ -754,7 +840,12 @@ class UwbRanger(
             try {
                 AppClock.join(ranging)
             } catch (_: CancellationException) {
-                if (stopped) return
+            }
+        } else {
+            val open = orphan
+            val openChannel = orphanChannel
+            if (open != null && openChannel != null) {
+                closeOpenSession(open, openChannel, orphanSid, orphanKey, emptyList())
             }
         }
         if (stopped) return
