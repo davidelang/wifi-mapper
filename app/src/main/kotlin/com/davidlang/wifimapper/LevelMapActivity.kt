@@ -792,7 +792,7 @@ class LevelMapActivity : Activity() {
         useStoredMap: Boolean,
         stored: PlacementIndex? = null,
     ): LevelDrawing {
-        val drawn = drawLevel(source, levelId, filters, useStoredMap, stored)
+        val drawn = drawLevel(source, levelId, filters, useStoredMap, stored, poseBlobsOnly = true)
         val placed = drawn.copy(
             estimates = radioEstimates(
                 source,

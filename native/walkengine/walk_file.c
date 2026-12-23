@@ -512,25 +512,41 @@ static void note_level_first_fix(WalkRead *r, const char *level, double lat, dou
 }
 
 static int scan_gps_latlon(const Val *scan, double *lat, double *lon) {
-    const Val *loc = val_map_get(scan, "location");
+    const Val *gps = val_map_get(scan, "gps");
     const Val *la;
     const Val *lo;
-    if (loc == NULL || loc->tag != BAG_MAP) return 0;
-    la = val_map_get(loc, "latitude");
-    lo = val_map_get(loc, "longitude");
-    if (la == NULL || lo == NULL) {
-        const Val *gps = val_map_get(loc, "gps");
-        if (gps == NULL || gps->tag != BAG_MAP) return 0;
+    if (gps != NULL && gps->tag == BAG_MAP) {
         la = val_map_get(gps, "lat");
         lo = val_map_get(gps, "lon");
-        if (la == NULL) la = val_map_get(gps, "latitude");
-        if (lo == NULL) lo = val_map_get(gps, "longitude");
+        if (la == NULL || lo == NULL) {
+            la = val_map_get(gps, "latitude");
+            lo = val_map_get(gps, "longitude");
+        }
+        if (la != NULL && lo != NULL) {
+            *lat = vf64(la);
+            *lon = vf64(lo);
+            if (*lat == *lat && *lon == *lon) return 1;
+        }
     }
-    if (la == NULL || lo == NULL) return 0;
-    *lat = vf64(la);
-    *lon = vf64(lo);
-    if (*lat != *lat || *lon != *lon) return 0;
-    return 1;
+    {
+        const Val *loc = val_map_get(scan, "location");
+        if (loc == NULL || loc->tag != BAG_MAP) return 0;
+        la = val_map_get(loc, "latitude");
+        lo = val_map_get(loc, "longitude");
+        if (la == NULL || lo == NULL) {
+            gps = val_map_get(loc, "gps");
+            if (gps == NULL || gps->tag != BAG_MAP) return 0;
+            la = val_map_get(gps, "lat");
+            lo = val_map_get(gps, "lon");
+            if (la == NULL) la = val_map_get(gps, "latitude");
+            if (lo == NULL) lo = val_map_get(gps, "longitude");
+        }
+        if (la == NULL || lo == NULL) return 0;
+        *lat = vf64(la);
+        *lon = vf64(lo);
+        if (*lat != *lat || *lon != *lon) return 0;
+        return 1;
+    }
 }
 
 static int pose_xy(const Val *scan, WalkRead *r, double *x, double *y, char *frame, int cap) {

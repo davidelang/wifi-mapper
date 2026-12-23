@@ -354,17 +354,20 @@ fun drawLevel(
     query: MapQuery,
     useStoredMap: Boolean = true,
     stored: PlacementIndex? = null,
+    /** When true, scan blobs come from mapped pose rows instead of scan records. */
+    poseBlobsOnly: Boolean = false,
 ): LevelDrawing {
     val index = if (!useStoredMap) null else stored ?: placementIndexOf(lines)
     val blobs = ArrayList<MapSample>()
     for (line in lines) {
         if (line.level != levelId) continue
         if (line.type != "scan" && line.type != "mark") continue
+        if (line.type == "scan" && poseBlobsOnly) continue
         if (line.unplaced == true) continue
         val utc = line.clocks.utcMs
         if (query.fromUtcMs != null && utc < query.fromUtcMs) continue
         if (query.toUtcMs != null && utc > query.toUtcMs) continue
-        val placed = (if (useStoredMap) drawPlace(line, index) else placeSample(line)) ?: continue
+        val placed = (if (useStoredMap) drawPlace(line, index, lines) else placeSample(line, lines)) ?: continue
         blobs += mapSample(line, placed, query, pathOnly = false)
     }
     return LevelDrawing(blobs, emptyList(), filterPinsBySamples(apPins(lines, levelId, query, index), lines, levelId, query))
@@ -537,10 +540,14 @@ internal data class Placed(
  * Both stored map coordinates, or else [placeSample] through the latest placement.
  * The recorded pose is not changed. An unplaced stretch is not drawn once any placement exists.
  */
-internal fun drawPlace(line: RecordedLine, index: PlacementIndex? = null): Placed? {
+internal fun drawPlace(
+    line: RecordedLine,
+    index: PlacementIndex? = null,
+    lines: List<RecordedLine>? = null,
+): Placed? {
     val x = line.mapX
     val y = line.mapY
-    val raw = placeSample(line)
+    val raw = placeSample(line, lines)
     if (x != null && y != null) {
         val dashed = weakPlacement(line, raw?.key, index)
         val unanchored = stretchUnanchored(line, raw?.key, index)
@@ -645,13 +652,17 @@ internal fun positionFrameKey(line: RecordedLine): String? {
             "ar:" + ar.generation
         }
         "steps" -> if (loc.steps != null) "steps" else null
-        "gps" -> if (loc.gpsEastM != null && loc.gpsNorthM != null) "gps" else null
+        "gps" -> when {
+            loc.gpsEastM != null && loc.gpsNorthM != null -> "gps"
+            loc.gps != null && loc.gps.lat.isFinite() && loc.gps.lon.isFinite() -> "gps"
+            else -> null
+        }
         else -> null
     }
 }
 
 /** good_source picks the coordinates. A stored map point is not used. No good source returns null. */
-internal fun placeSample(line: RecordedLine): Placed? {
+internal fun placeSample(line: RecordedLine, lines: List<RecordedLine>? = null): Placed? {
     val key = positionFrameKey(line) ?: return null
     val loc = line.location ?: return null
     if (key.startsWith("ar:")) {
@@ -659,9 +670,13 @@ internal fun placeSample(line: RecordedLine): Placed? {
         return Placed(ar.pose.tx, -ar.pose.tz, PlaceFrame.CAMERA, key)
     }
     if (key == "gps") {
-        val east = loc.gpsEastM ?: return null
-        val north = loc.gpsNorthM ?: return null
-        return Placed(east, north, PlaceFrame.GPS, key)
+        val east = loc.gpsEastM
+        val north = loc.gpsNorthM
+        if (east != null && north != null) return Placed(east, north, PlaceFrame.GPS, key)
+        val fix = loc.gps ?: return null
+        val origin = lines?.let { walkGpsOrigin(it, line.level) } ?: return null
+        val (e, n) = localMeters(fix.lat, fix.lon, origin.first, origin.second)
+        return Placed(e, n, PlaceFrame.GPS, key)
     }
     val steps = loc.steps ?: return null
     return Placed(steps.x, steps.y, PlaceFrame.STEPS, key)
