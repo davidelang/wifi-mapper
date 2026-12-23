@@ -788,7 +788,7 @@ class UwbRanger(
                     session.prepareSession(params).collect { }
                 }
                 job.cancel()
-                job.join()
+                AppClock.join(job)
             }
         } catch (t: CancellationException) {
             throw t
