@@ -1287,3 +1287,8 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 
 - List and read venue documents under the live .json name when only a .save copy remains; restore the live name when safe
 - A replace no longer deletes .save when the live document is missing (SafFolder, FileFolder, FileNamedDir)
+
+## 2026-12-23 - NTRIP loop schedule and header timeout
+
+- ntripLoop keeps one NtripSchedule across fetches; rebuild only when interval or minimum changes
+- readNtripHeader catches SocketTimeoutException so partial headers parse and connected reflects hasBytes
