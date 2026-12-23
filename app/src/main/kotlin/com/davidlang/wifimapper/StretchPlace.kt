@@ -363,19 +363,20 @@ private fun finishOpened(
     solve: () -> List<SolvedStretch>,
 ): OpenedWalk? {
     val fromSegments = placementsFromSegments(official)
-    if (fromSegments.isNotEmpty()) {
-        if (!drawStored) return null
+    if (fromSegments.isNotEmpty() && drawStored) {
         val index = placementIndexOf(official) ?: return null
         return OpenedWalk(index, fromSegments)
     }
-    val hasGps = official.any { it.type == "gps" }
-    val hasPosition = official.any { it.type == "position" }
-    if (!hasGps || !hasPosition) {
-        if (!drawStored) return null
-        val placed = filePlacements(official)
-        if (placed.isEmpty()) return null
-        val index = placementIndexOf(official) ?: return null
-        return OpenedWalk(index, placed)
+    if (fromSegments.isEmpty()) {
+        val hasGps = official.any { it.type == "gps" }
+        val hasPosition = official.any { it.type == "position" }
+        if (!hasGps || !hasPosition) {
+            if (!drawStored) return null
+            val placed = filePlacements(official)
+            if (placed.isEmpty()) return null
+            val index = placementIndexOf(official) ?: return null
+            return OpenedWalk(index, placed)
+        }
     }
     val solved = solve()
     if (solved.isEmpty()) return null
@@ -550,10 +551,9 @@ private fun placementsFromSegments(lines: List<RecordedLine>): Map<StretchRef, S
             0 -> GRADE_SOLID
             else -> GRADE_WEAK
         }
-        val originLat = lines.firstOrNull { it.gpsOriginLat != null }?.gpsOriginLat
-        val originLon = lines.firstOrNull { it.gpsOriginLon != null }?.gpsOriginLon
-        val local = if (entry.kind == "gps" && entry.lat != null && entry.lon != null && originLat != null && originLon != null) {
-            localMeters(entry.lat, entry.lon, originLat, originLon)
+        val origin = walkGpsOrigin(lines, level)
+        val local = if (entry.kind == "gps" && entry.lat != null && entry.lon != null && origin != null) {
+            localMeters(entry.lat, entry.lon, origin.first, origin.second)
         } else {
             null
         }

@@ -343,12 +343,26 @@ static string source_run(const Line &line) {
     return line.run;
 }
 
+static string rtt_status_of(const Val *m) {
+    const Val *v = m == NULL ? NULL : getm(m, "status");
+    if (v == NULL) return "";
+    bool ok = false;
+    if (v->tag == BAG_STR) return gets(m, "status", &ok);
+    if (is_num(v)) {
+        int code = (int)as_f(v, &ok);
+        if (!ok) return "";
+        if (code == 1) return "1";
+        if (code == 2) return "2";
+        return std::to_string(code);
+    }
+    return "";
+}
+
 static Rtt load_rtt(const Val *m) {
     Rtt r;
     if (m == NULL || m->tag != BAG_MAP) return r;
     r.ok = true;
-    bool ok = false;
-    r.status = gets(m, "status", &ok);
+    r.status = rtt_status_of(m);
     r.dist = getd(m, "distance_m");
     r.stddev = getd(m, "distance_stddev_m");
     bool hk = false;
@@ -413,8 +427,18 @@ static Line line_from_val(const Val *m, const char *type_override) {
     line.run = gets(m, "run", &ok);
     line.level = gets(m, "level", &ok);
     line.source_run = gets(m, "source_run", &ok);
-    line.utc = geti(m, "utc_ms", &hk);
-    line.mono = geti(m, "mono_us", &hk);
+    bool have_utc = false;
+    bool have_mono = false;
+    line.utc = geti(m, "utc_ms", &have_utc);
+    line.mono = geti(m, "mono_us", &have_mono);
+    if (!have_utc && !have_mono) {
+        int64_t dt = geti(m, "t", &hk);
+        if (hk) line.mono = dt * 1000LL;
+    }
+    if (line.type == "run") {
+        int64_t t0 = geti(m, "t0", &hk);
+        if (hk) line.utc = t0;
+    }
     line.mark_label = gets(m, "mark_label", &ok);
     line.has_mark_label = ok && !line.mark_label.empty();
     line.mark_bssid = gets(m, "mark_bssid", &ok);
@@ -473,8 +497,6 @@ static Line line_from_val(const Val *m, const char *type_override) {
             if (u.ok) line.uwb.push_back(u);
         }
     }
-    line.has_loc = line.gps.ok || line.ar.ok || line.steps.ok || !line.uwb.empty() ||
-        line.heading.ok || line.step_drift.ok || line.east.ok || line.north.ok || !line.good_source.empty();
     if (line.type == "uwb") line.uwb_result = load_uwb(m);
     const Val *bs = getm(m, "bssids");
     if (bs != NULL && bs->tag == BAG_LIST) {
@@ -518,7 +540,62 @@ static Line line_from_val(const Val *m, const char *type_override) {
             (!is_finite(line.compass_uncertainty.v) || line.compass_uncertainty.v < 0)) {
             line.compass_uncertainty = D::no();
         }
+        if (!line.ar.ok) {
+            const Val *pose = getm(m, "pose");
+            if (pose != NULL && pose->tag == BAG_MAP && getm(pose, "tx") != NULL) {
+                bool has_id = false;
+                int seg = (int)geti(m, "segment_id", &has_id);
+                line.ar.ok = true;
+                line.ar.tx = as_f(getm(pose, "tx"), &ok);
+                line.ar.ty = as_f(getm(pose, "ty"), &ok);
+                line.ar.tz = as_f(getm(pose, "tz"), &ok);
+                int tracking = (int)geti(pose, "tracking", &hk);
+                if (!hk) tracking = 1;
+                line.ar.tracking = tracking == 2 ? "PAUSED" : tracking == 3 ? "STOPPED" : "TRACKING";
+                line.ar.generation = (int)geti(pose, "generation", &hk);
+                if (!hk) line.ar.generation = has_id ? seg : 0;
+            }
+        }
+        if (!line.steps.ok) {
+            const Val *st = getm(m, "steps");
+            if (st != NULL && st->tag == BAG_MAP &&
+                (getm(st, "x") != NULL || getm(st, "y") != NULL || getm(st, "raw") != NULL)) {
+                line.steps.ok = true;
+                line.steps.raw = geti(st, "raw", &hk);
+                line.steps.heading = getd(st, "heading");
+                line.steps.x = as_f(getm(st, "x"), &ok);
+                line.steps.y = as_f(getm(st, "y"), &ok);
+            }
+        }
+        if (line.good_source.empty()) {
+            if (line.ar.ok) line.good_source = "arcore";
+            else if (line.steps.ok) line.good_source = "steps";
+            else if (line.gps.ok) line.good_source = "gps";
+        }
     }
+    if (line.type == "position" && !line.ar.ok && getm(m, "tx") != NULL) {
+        line.ar.ok = true;
+        line.ar.tx = as_f(getm(m, "tx"), &ok);
+        line.ar.ty = as_f(getm(m, "ty"), &ok);
+        line.ar.tz = as_f(getm(m, "tz"), &ok);
+        int tracking = (int)geti(m, "tracking", &hk);
+        if (!hk) tracking = 1;
+        line.ar.tracking = tracking == 0 ? "STOPPED" : "TRACKING";
+        line.ar.generation = (int)geti(m, "segment_id", &hk);
+        if (!hk) line.ar.generation = 0;
+        if (line.good_source.empty()) line.good_source = "arcore";
+    }
+    if (line.type == "level") {
+        D ola = getd(m, "gps_origin_lat");
+        D olo = getd(m, "gps_origin_lon");
+        if (ola.ok && olo.ok && is_finite(ola.v) && is_finite(olo.v)) {
+            line.east = ola;
+            line.north = olo;
+        }
+    }
+    line.has_loc = line.gps.ok || line.ar.ok || line.steps.ok || !line.uwb.empty() ||
+        line.heading.ok || line.step_drift.ok || line.east.ok || line.north.ok || !line.good_source.empty();
+    if (line.type == "level") line.has_loc = false;
     return line;
 }
 
@@ -1684,6 +1761,50 @@ static std::map<Ref, Place> solve_full(const vector<Line> &solving, const std::m
         if (!changed) break;
     }
     return joint_placements(solving, venues, settings, order, groups, known, NULL, {});
+}
+
+static void inflate_file_times(vector<Line> &lines) {
+    int64_t t0 = 0;
+    for (const Line &line : lines) {
+        if (line.type == "run" && line.utc > 0) {
+            t0 = line.utc;
+            break;
+        }
+    }
+    for (Line &line : lines) {
+        if (line.type == "run" || line.type == "level") continue;
+        if (line.utc != 0) continue;
+        if (line.mono == 0) continue;
+        line.utc = t0 + line.mono / 1000;
+    }
+}
+
+static void inflate_file_gps(vector<Line> &lines) {
+    std::map<string, std::pair<double, double>> origins;
+    for (const Line &line : lines) {
+        if (line.type != "level" || !line.east.ok || !line.north.ok || line.level.empty()) continue;
+        origins[line.level] = {line.east.v, line.north.v};
+    }
+    for (Line &line : lines) {
+        if (line.type != "scan" && line.type != "scan_fill" && line.type != "position") continue;
+        if (line.east.ok && line.north.ok) continue;
+        if (!line.gps.ok || !is_finite(line.gps.lat) || !is_finite(line.gps.lon)) continue;
+        double lat0 = line.gps.lat;
+        double lon0 = line.gps.lon;
+        auto it = origins.find(line.level);
+        if (it != origins.end()) {
+            lat0 = it->second.first;
+            lon0 = it->second.second;
+        }
+        auto en = local_meters(line.gps.lat, line.gps.lon, lat0, lon0);
+        line.east = D::yes(en.first);
+        line.north = D::yes(en.second);
+    }
+}
+
+static void inflate_file_lines(vector<Line> &lines) {
+    inflate_file_times(lines);
+    inflate_file_gps(lines);
 }
 
 #include "walk_place_fit.inc"

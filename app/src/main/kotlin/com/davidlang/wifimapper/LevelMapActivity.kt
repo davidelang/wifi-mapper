@@ -1589,7 +1589,7 @@ class LevelMapActivity : Activity() {
         val key = intent.getStringExtra(EXTRA_KEY)
         io.execute {
             val result = try {
-                solveOpened(key, snapshot, settings)
+                recomputeOpened(key, snapshot, settings)
             } catch (_: Exception) {
                 null
             }
@@ -1607,12 +1607,22 @@ class LevelMapActivity : Activity() {
         }
     }
 
-    /** The segment-start block is the placement. Saving does not append a placement record. */
+    /** Keeps the in-memory placement. Nothing is written to the walk file. */
     private fun saveOpenedPlacement() {
         if (!openedReady || openJob || lines.isEmpty()) return
-        openedIndex = placementIndexOf(lines)
-        openedDrawn = filePlacements(lines)
         render()
+    }
+
+    private fun recomputeOpened(key: String?, snapshot: List<RecordedLine>, settings: PlaceSettings): OpenedWalk? {
+        val library = WalkLibrary(this)
+        val item = if (key.isNullOrEmpty()) null else library.list().firstOrNull { it.key == key }
+        val file = item?.appFile
+        val venues = venuesFor(snapshot)
+        if (file != null && file.isFile && file.canRead()) {
+            return recomputePose(file, trackFileFor(file), snapshot, venues, settings)
+        }
+        if (snapshot.isEmpty()) return null
+        return openWalkLines(snapshot, snapshot, venues, settings, drawStored = false)
     }
 
     private fun ensureVenue(level: String) {

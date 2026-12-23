@@ -480,6 +480,7 @@ static vector<Line> lines_from_records(const uint8_t *p, int n) {
         off += (int)bag_len;
     }
     inherit_context(out);
+    inflate_file_lines(out);
     return merge_scan_fills(out);
 }
 
