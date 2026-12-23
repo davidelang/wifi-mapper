@@ -63,6 +63,7 @@ class RecordingActivity : Activity() {
     private lateinit var bleOn: CheckBox
     private lateinit var stepsOn: CheckBox
     private lateinit var arcoreOn: CheckBox
+    private lateinit var uwbOn: CheckBox
     private lateinit var nfcLocations: CheckBox
     private var nfcReaderModeActive = false
     private var isResumedActivity = false
@@ -79,6 +80,7 @@ class RecordingActivity : Activity() {
     private var arWalker: ArWalker? = null
     private var notice: String? = null
     private var pendingStart = false
+    @Volatile private var startingWalk = false
     private var pendingAr = false
     private var cameraChecks = 0
     private val cameraDefaultRetry = Runnable { settleCameraDefault() }
@@ -240,9 +242,10 @@ class RecordingActivity : Activity() {
         startStop.setOnClickListener {
             when {
                 app.recorder.openRunId != null -> {
+                    if (app.stoppingRecording) return@setOnClickListener
                     notice = null
-                    app.endRecording()
                     refresh()
+                    app.endRecording()
                     armScanClock()
                     syncNfcReaderMode()
                 }
@@ -302,12 +305,10 @@ class RecordingActivity : Activity() {
         bleOn.text = S("Record Bluetooth devices we hear")
         stepsOn.text = S("Steps")
         arcoreOn.text = S("Camera tracking")
-        val uwbOn = findViewById<CheckBox>(R.id.uwb_on)
+        uwbOn = findViewById(R.id.uwb_on)
         val sendPosition = findViewById<CheckBox>(R.id.send_position)
-        val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
-        val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
         uwbOn.text = S("UWB ranging")
-        uwbOn.visibility = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31) View.VISIBLE else View.GONE
+        refreshUwbCheckboxVisibility()
         uwbOn.isChecked = WalkSettings.uwbRanging(this)
         uwbOn.setOnCheckedChangeListener { _, checked ->
             WalkSettings.setUwbRanging(this, checked)
@@ -544,6 +545,7 @@ class RecordingActivity : Activity() {
         if (::venuePick.isInitialized) reloadVenueSpinner(selectedLevel(create = false))
         if (arInstallRequested) requestArcoreInstall()
         refreshStartupChecks()
+        refreshUwbCheckboxVisibility()
         applyScreen()
         refresh()
         armScanClock()
@@ -620,6 +622,7 @@ class RecordingActivity : Activity() {
     }
 
     private fun onStartClicked() {
+        if (startingWalk || app.stoppingRecording) return
         if (app.recorder.openRunId != null) {
             notice = S("A run is already open.")
             refresh()
@@ -649,9 +652,25 @@ class RecordingActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_PERMISSIONS && pendingStart) {
-            pendingStart = false
-            beginRecording()
+        if (requestCode == REQ_PERMISSIONS) {
+            refreshUwbCheckboxVisibility()
+            if (pendingStart) {
+                pendingStart = false
+                val fineIdx = permissions.indexOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                val fineOk = fineIdx >= 0 &&
+                    grantResults.getOrNull(fineIdx) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (!fineOk) {
+                    refresh()
+                    return
+                }
+                val denied = ArrayList<String>()
+                for (i in permissions.indices) {
+                    if (grantResults[i] == android.content.pm.PackageManager.PERMISSION_GRANTED) continue
+                    permissionDeniedNotice(permissions[i])?.let { denied.add(it) }
+                }
+                val extra = denied.joinToString(" ").takeIf { it.isNotEmpty() }
+                beginRecording(extra)
+            }
         }
         if (requestCode == REQ_CAMERA && pendingAr) {
             pendingAr = false
@@ -740,7 +759,8 @@ class RecordingActivity : Activity() {
         dialog.show()
     }
 
-    private fun beginRecording() {
+    private fun beginRecording(extraNotice: String? = null) {
+        if (startingWalk) return
         notice = null
         if (!needRecordingFolder(this)) {
             refresh()
@@ -777,8 +797,6 @@ class RecordingActivity : Activity() {
                 associationAtStart(Association(associated = false))
             }
         }
-        val uwbAngles = if (qa) null else uwbAngleSupport(this)
-        val identity = if (qa) WifiMacRead(wifiMacUnavailable = true) else readWifiIdentity(this)
         val sdkNow = Build.VERSION.SDK_INT
         val base = if (qa) (QaBridge.hooks?.capabilities() ?: readCapabilities(this)) else readCapabilities(this)
         val ntrip = if (qa) NtripConfig("", 0, "", "", "", 0L, 0L) else WalkSettings.ntrip(this)
@@ -789,43 +807,64 @@ class RecordingActivity : Activity() {
             WalkSettings.channelPlanDfs(this),
             WalkSettings.channelPlanNonstandard(this),
         )
-        val caps = base.copy(
-            gnssMeasurements = if (qa) base.gnssMeasurements else hub.ensureGnss(),
+        val appContext = applicationContext
+        val gpsChecked = gpsOn.isChecked
+        val stepsChecked = stepsOn.isChecked
+        val arcoreChecked = arcoreOn.isChecked
+        val startupChecks = startupChecksOf(
+            readStartupCheckInput(
+                this,
+                cameraOn = arcoreOn.isChecked,
+                cameraUnset = !WalkSettings.arcoreStored(this),
+                bluetoothRecordOn = bleOnNow,
+            ),
+        )
+        val scanThrottle = if (sdkNow >= 30) throttleOn(getSystemService(WifiManager::class.java)) else null
+        val nameFormat = WalkSettings.walkNameFormat(this)
+        val fsyncOn = WalkSettings.fsyncOn(this)
+        val recordAttempts = WalkSettings.recordAttempts(this)
+        startingWalk = true
+        refresh()
+        io.execute {
+            val uwbAngles = if (qa) null else uwbAngleSupport(appContext)
+            val identity = if (qa) WifiMacRead(wifiMacUnavailable = true) else readWifiIdentity(appContext)
+            val caps = base.copy(
+            gnssMeasurements = base.gnssMeasurements,
             ntripHost = ntrip.host.takeIf { it.isNotBlank() },
             ntripMount = ntrip.mount.takeIf { it.isNotBlank() },
             ntripIntervalMs = ntrip.intervalMs,
             ntripMinIntervalMs = ntrip.minIntervalMs,
-            versionName = versionNameOf(this),
-            automaticTime = automaticTimeOn(this),
-            scanTimeoutMs = WalkSettings.scanTimeoutMs(this),
-            rttTimeoutMs = WalkSettings.rttTimeoutMs(this),
-            pauseMs = WalkSettings.pauseMs(this),
-            bleWindowMs = WalkSettings.bleWindowMs(this),
-            bleExtended = if (qa) base.bleExtended else leExtendedAdvertising(this),
+            versionName = versionNameOf(appContext),
+            automaticTime = automaticTimeOn(appContext),
+            scanTimeoutMs = WalkSettings.scanTimeoutMs(appContext),
+            rttTimeoutMs = WalkSettings.rttTimeoutMs(appContext),
+            pauseMs = WalkSettings.pauseMs(appContext),
+            bleWindowMs = WalkSettings.bleWindowMs(appContext),
+            bleExtended = if (qa) base.bleExtended else leExtendedAdvertising(appContext),
             bleRecord = bleOnNow,
             bleAllow = if (bleOnNow) bleAllow else null,
             bleReason = bleNoListReason(bleOnNow, bleAllow),
-            stepDriftM = WalkSettings.stepDriftM(this),
-            moveNoticeM = WalkSettings.moveNoticeM(this),
-            arcoreScaleMin = WalkSettings.arcoreScaleMin(this),
-            arcoreScaleMax = WalkSettings.arcoreScaleMax(this),
-            gpsPairFactor = WalkSettings.gpsPairFactor(this),
-            directionDisagreeDeg = WalkSettings.directionDisagreeDeg(this),
-            outlierSigma = WalkSettings.outlierSigma(this),
-            unknownZM = WalkSettings.unknownZM(this),
-            venueMaxM = WalkSettings.venueMaxM(this),
-            rttMaxStddevM = WalkSettings.rttMaxStddevM(this),
-            rttMinSuccesses = WalkSettings.rttMinSuccesses(this),
-            rttMaxM = WalkSettings.rttMaxM(this),
-            fitStrongM = WalkSettings.fitStrongM(this),
-            fitWeakM = WalkSettings.fitWeakM(this),
-            residualSolidM = WalkSettings.residualSolidM(this),
-            residualStrongM = WalkSettings.residualStrongM(this),
-            residualWeakM = WalkSettings.residualWeakM(this),
-            gpsResidualRms = WalkSettings.gpsResidualRms(this),
-            stopCorrSource = WalkSettings.stopCorrSource(this),
-            gpsCorrTimeS = WalkSettings.gpsCorrTimeS(this),
-            stopCorrMinFixes = WalkSettings.stopCorrMinFixes(this),
+            stepDriftM = WalkSettings.stepDriftM(appContext),
+            moveNoticeM = WalkSettings.moveNoticeM(appContext),
+            arcoreScaleMin = WalkSettings.arcoreScaleMin(appContext),
+            arcoreScaleMax = WalkSettings.arcoreScaleMax(appContext),
+            gpsPairFactor = WalkSettings.gpsPairFactor(appContext),
+            directionDisagreeDeg = WalkSettings.directionDisagreeDeg(appContext),
+            outlierSigma = WalkSettings.outlierSigma(appContext),
+            unknownZM = WalkSettings.unknownZM(appContext),
+            venueMaxM = WalkSettings.venueMaxM(appContext),
+            rttMaxStddevM = WalkSettings.rttMaxStddevM(appContext),
+            rttMinSuccesses = WalkSettings.rttMinSuccesses(appContext),
+            rttMaxM = WalkSettings.rttMaxM(appContext),
+            fitStrongM = WalkSettings.fitStrongM(appContext),
+            fitWeakM = WalkSettings.fitWeakM(appContext),
+            residualSolidM = WalkSettings.residualSolidM(appContext),
+            residualStrongM = WalkSettings.residualStrongM(appContext),
+            residualWeakM = WalkSettings.residualWeakM(appContext),
+            gpsResidualRms = WalkSettings.gpsResidualRms(appContext),
+            stopCorrSource = WalkSettings.stopCorrSource(appContext),
+            gpsCorrTimeS = WalkSettings.gpsCorrTimeS(appContext),
+            stopCorrMinFixes = WalkSettings.stopCorrMinFixes(appContext),
             channelPlan = frozenPlan.mode,
             channelPlanCountry = frozenPlan.country,
             channelPlanDfs = frozenPlan.dfs,
@@ -836,40 +875,40 @@ class RecordingActivity : Activity() {
             channelPlanCountryIeCount = frozenPlan.countryIeCount,
             channelPlanAllowed = frozenPlan.allowedText,
             channelPlanLocale = frozenPlan.localeIso,
-            dwellMs = WalkSettings.dwellMs(this),
-            rttRetryMs = WalkSettings.rttRetryMs(this),
-            uwbTimeoutMs = WalkSettings.uwbTimeoutMs(this),
+            dwellMs = WalkSettings.dwellMs(appContext),
+            rttRetryMs = WalkSettings.rttRetryMs(appContext),
+            uwbTimeoutMs = WalkSettings.uwbTimeoutMs(appContext),
             regdbVersion = Regdb.VERSION,
             bleActive = !bleScanPassive(
                 Build.VERSION.SDK_INT,
                 if (Build.VERSION.SDK_INT >= 36) Build.VERSION.SDK_INT_FULL else 0,
             ),
-            uwbMaxErrorM = WalkSettings.uwbMaxErrorM(this),
-            uwbMinCount = WalkSettings.uwbMinCount(this),
-            uwbOffAxisDeg = WalkSettings.uwbOffAxisDeg(this),
-            uwbAngleWeight = WalkSettings.uwbAngleWeight(this),
-            uwbModuleOffsetM = WalkSettings.uwbModuleOffsetM(this),
-            uwbModuleOffsetSigmaM = WalkSettings.uwbModuleOffsetSigmaM(this),
-            uwbPhoneOffsetM = WalkSettings.uwbPhoneOffsetM(this),
-            uwbPhoneOffsetSigmaM = WalkSettings.uwbPhoneOffsetSigmaM(this),
-            rttOffsetM = WalkSettings.rttOffsetM(this),
-            rttOffsetSigmaM = WalkSettings.rttOffsetSigmaM(this),
-            phoneHeightM = WalkSettings.phoneHeightM(this),
-            phoneHeightSigmaM = WalkSettings.phoneHeightSigmaM(this),
-            triDegenErrM = WalkSettings.triDegenErrM(this),
-            uwbAngleSigmaDeg = WalkSettings.uwbAngleSigmaDeg(this),
-            rttNoiseFloorM = WalkSettings.rttNoiseFloorM(this),
-            uwbPhoneNoiseFloorM = WalkSettings.uwbPhoneNoiseFloorM(this),
-            uwbModuleNoiseFloorM = WalkSettings.uwbModuleNoiseFloorM(this),
-            triDriftSlopeSigma = WalkSettings.triDriftSlopeSigma(this),
-            tri3dMinRanges = WalkSettings.tri3dMinRanges(this),
-            tri3dMinZSpreadM = WalkSettings.tri3dMinZSpreadM(this),
-            triMirrorMotionMaxM = WalkSettings.triMirrorMotionMaxM(this),
-            rssiMinAps = WalkSettings.rssiMinAps(this),
-            rssiMinDbm = WalkSettings.rssiMinDbm(this),
-            rssiAgreeDb = WalkSettings.rssiAgreeDb(this),
-            fieldUtMin = WalkSettings.fieldUtMin(this),
-            fieldUtMax = WalkSettings.fieldUtMax(this),
+            uwbMaxErrorM = WalkSettings.uwbMaxErrorM(appContext),
+            uwbMinCount = WalkSettings.uwbMinCount(appContext),
+            uwbOffAxisDeg = WalkSettings.uwbOffAxisDeg(appContext),
+            uwbAngleWeight = WalkSettings.uwbAngleWeight(appContext),
+            uwbModuleOffsetM = WalkSettings.uwbModuleOffsetM(appContext),
+            uwbModuleOffsetSigmaM = WalkSettings.uwbModuleOffsetSigmaM(appContext),
+            uwbPhoneOffsetM = WalkSettings.uwbPhoneOffsetM(appContext),
+            uwbPhoneOffsetSigmaM = WalkSettings.uwbPhoneOffsetSigmaM(appContext),
+            rttOffsetM = WalkSettings.rttOffsetM(appContext),
+            rttOffsetSigmaM = WalkSettings.rttOffsetSigmaM(appContext),
+            phoneHeightM = WalkSettings.phoneHeightM(appContext),
+            phoneHeightSigmaM = WalkSettings.phoneHeightSigmaM(appContext),
+            triDegenErrM = WalkSettings.triDegenErrM(appContext),
+            uwbAngleSigmaDeg = WalkSettings.uwbAngleSigmaDeg(appContext),
+            rttNoiseFloorM = WalkSettings.rttNoiseFloorM(appContext),
+            uwbPhoneNoiseFloorM = WalkSettings.uwbPhoneNoiseFloorM(appContext),
+            uwbModuleNoiseFloorM = WalkSettings.uwbModuleNoiseFloorM(appContext),
+            triDriftSlopeSigma = WalkSettings.triDriftSlopeSigma(appContext),
+            tri3dMinRanges = WalkSettings.tri3dMinRanges(appContext),
+            tri3dMinZSpreadM = WalkSettings.tri3dMinZSpreadM(appContext),
+            triMirrorMotionMaxM = WalkSettings.triMirrorMotionMaxM(appContext),
+            rssiMinAps = WalkSettings.rssiMinAps(appContext),
+            rssiMinDbm = WalkSettings.rssiMinDbm(appContext),
+            rssiAgreeDb = WalkSettings.rssiAgreeDb(appContext),
+            fieldUtMin = WalkSettings.fieldUtMin(appContext),
+            fieldUtMax = WalkSettings.fieldUtMax(appContext),
             wifiIface = identity.iface,
             wifiMac = identity.wifiMac,
             wifiMacSource = identity.wifiMacSource,
@@ -878,57 +917,74 @@ class RecordingActivity : Activity() {
             dhcpHostname = association.dhcpHostname,
             dhcpHostnameUnavailable = association.dhcpHostnameUnavailable,
             netHostname = identity.netHostname,
-            scanThrottle = if (sdkNow >= 30) throttleOn(getSystemService(WifiManager::class.java)) else null,
-            checks = startupChecksOf(
-                readStartupCheckInput(
-                    this,
-                    cameraOn = arcoreOn.isChecked,
-                    cameraUnset = !WalkSettings.arcoreStored(this),
-                    bluetoothRecordOn = bleOnNow,
-                ),
-            ),
+            scanThrottle = scanThrottle,
+            checks = startupChecks,
             scanThrottleToggle = if (sdkNow >= 30) null else false,
-            atApConfirm = WalkSettings.atApConfirm(this),
-            atApSsidFilter = WalkSettings.atApSsidFilter(this),
-            atApBands = WalkSettings.atApBands(this),
-            rttAtApM = WalkSettings.rttAtApM(this),
-            atApMoveM = WalkSettings.atApMoveM(this),
-            lldpListen = WalkSettings.lldpListen(this),
-            lldpTimeoutMs = WalkSettings.lldpTimeoutMs(this),
+            atApConfirm = WalkSettings.atApConfirm(appContext),
+            atApSsidFilter = WalkSettings.atApSsidFilter(appContext),
+            atApBands = WalkSettings.atApBands(appContext),
+            rttAtApM = WalkSettings.rttAtApM(appContext),
+            atApMoveM = WalkSettings.atApMoveM(appContext),
+            lldpListen = WalkSettings.lldpListen(appContext),
+            lldpTimeoutMs = WalkSettings.lldpTimeoutMs(appContext),
             venueId = if (choice.first.none) null else choice.first.id,
             venueName = if (choice.first.none) null else choice.first.name,
             venueSavedMs = if (choice.first.none) null else choice.first.savedMs,
             venueSource = if (choice.first.none) null else choice.first.source,
             venueNone = if (choice.first.none) true else null,
-            gpsOff = if (gpsOn.isChecked) null else true,
-            stepsOff = if (stepsOn.isChecked) null else true,
-            arcoreOff = if (arcoreOn.isChecked) null else true,
-            uwbRanging = if (qa) base.uwb else if (uwbReady(this)) null else false,
+            gpsOff = if (gpsChecked) null else true,
+            stepsOff = if (stepsChecked) null else true,
+            arcoreOff = if (arcoreChecked) null else true,
+            uwbRanging = if (qa) base.uwb else if (uwbReady(appContext)) null else false,
             uwbAzimuth = if (qa) base.uwbAzimuth else uwbAngles?.first,
             uwbElevation = if (qa) base.uwbElevation else uwbAngles?.second,
-        )
-        val started = try {
-            app.recorder.nameFormat = WalkSettings.walkNameFormat(this)
-            app.recorder.start(
-                id,
-                caps,
-                nowClocks(null),
-                association,
-                choice.second,
-                WalkSettings.fsyncOn(this),
-                WalkSettings.recordAttempts(this),
             )
-        } catch (_: IllegalStateException) {
-            notice = S("A run is already open.")
-            refresh()
-            return
+            val started = try {
+                app.recorder.nameFormat = nameFormat
+                app.recorder.start(
+                    id,
+                    caps,
+                    nowClocks(null),
+                    association,
+                    choice.second,
+                    fsyncOn,
+                    recordAttempts,
+                )
+            } catch (_: IllegalStateException) {
+                false
+            }
+            runOnUiThread {
+                startingWalk = false
+                if (isDestroyed) {
+                    if (started) app.endRecording()
+                    return@runOnUiThread
+                }
+                if (!started) {
+                    if (app.recorder.openRunId != null) {
+                        notice = S("A run is already open.")
+                    }
+                    pendingNewWalk = false
+                    if (app.recorder.walkFull) app.endRecording()
+                    refresh()
+                    return@runOnUiThread
+                }
+                finishOpenWalk(hub, id, association, bleOnNow, bleAllow, qa, base, caps, extraNotice)
+            }
         }
-        if (!started) {
-            pendingNewWalk = false
-            if (app.recorder.walkFull) app.endRecording()
-            refresh()
-            return
-        }
+    }
+
+    private fun finishOpenWalk(
+        hub: SourceHub,
+        id: String,
+        association: Association,
+        bleOnNow: Boolean,
+        bleAllow: List<String>,
+        qa: Boolean,
+        base: RunInfo,
+        caps: RunInfo,
+        extraNotice: String?,
+    ) {
+        notice = extraNotice
         pendingNewWalk = false
         app.shownRunId = app.recorder.openRunId
         app.shownFileName = app.runs.sessionFileName
@@ -1628,7 +1684,11 @@ class RecordingActivity : Activity() {
         val recording = app.recorder.openRunId != null
         val paused = recording && app.hub?.walkPaused == true
         val finished = !recording && app.shownRunId != null
+        val busy = startingWalk || app.stoppingRecording
+        startStop.isEnabled = !busy
         startStop.text = when {
+            app.stoppingRecording -> S("Stopping…")
+            startingWalk -> S("Starting…")
             recording -> S("Stop")
             finished -> S("Continue")
             else -> S("Start")
@@ -2484,6 +2544,23 @@ class RecordingActivity : Activity() {
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
+    }
+
+    private fun refreshUwbCheckboxVisibility() {
+        if (!::uwbOn.isInitialized) return
+        val uwbHardware = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_UWB)
+        val uwbPerm = Build.VERSION.SDK_INT < 31 || granted(this, Manifest.permission.UWB_RANGING)
+        uwbOn.visibility = if (uwbHardware && uwbPerm && Build.VERSION.SDK_INT >= 31) View.VISIBLE else View.GONE
+    }
+
+    private fun permissionDeniedNotice(permission: String): String? = when (permission) {
+        Manifest.permission.NEARBY_WIFI_DEVICES -> startupRowText(StartupRowKind.NEARBY_WIFI)
+        Manifest.permission.BLUETOOTH_SCAN -> startupRowText(StartupRowKind.BLUETOOTH_PERMISSION)
+        Manifest.permission.ACTIVITY_RECOGNITION -> startupRowText(StartupRowKind.ACTIVITY_RECOGNITION)
+        Manifest.permission.UWB_RANGING -> S("UWB ranging is not allowed.")
+        Manifest.permission.BLUETOOTH_ADVERTISE -> S("Bluetooth advertising is not allowed.")
+        Manifest.permission.POST_NOTIFICATIONS -> S("Notifications are not allowed.")
+        else -> null
     }
 
     private fun wantedPermissions(): List<String> {

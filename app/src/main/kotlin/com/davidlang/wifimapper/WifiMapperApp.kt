@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import java.io.File
+import java.util.concurrent.ExecutorService
 
 class WifiMapperApp : Application() {
     lateinit var recorder: WalkRecorder
@@ -21,6 +22,9 @@ class WifiMapperApp : Application() {
     var ui: (() -> Unit)? = null
     var stopAr: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
+    private val lifecycleIo: ExecutorService = AppClock.singleThread()
+    @Volatile var stoppingRecording = false
+        private set
     private val radioLock = Any()
     private var foreground = 0
     /** The one ranger for this process. A walk does not replace it. Leaving the foreground stops it. */
@@ -97,6 +101,24 @@ class WifiMapperApp : Application() {
 
     /** Stop flushes, closes, and ends the one open run. The screen turning off does not. */
     fun endRecording() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (stoppingRecording) return
+            stoppingRecording = true
+            ui?.let { AppClock.post(main, it) }
+            lifecycleIo.execute {
+                try {
+                    endRecordingWork()
+                } finally {
+                    stoppingRecording = false
+                    ui?.let { AppClock.post(main, it) }
+                }
+            }
+            return
+        }
+        endRecordingWork()
+    }
+
+    private fun endRecordingWork() {
         val id = recorder.openRunId
         if (id != null) shownRunId = id
         stopAr?.invoke()
@@ -110,7 +132,5 @@ class WifiMapperApp : Application() {
             stopService(Intent(this, RecordingService::class.java))
         } catch (_: Throwable) {
         }
-        val refresh = ui
-        if (refresh != null) AppClock.post(main, refresh)
     }
 }

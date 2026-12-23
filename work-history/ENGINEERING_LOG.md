@@ -1260,3 +1260,11 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 ## 2026-12-23 - Review re-solve scans fix round
 
 - earlier_stretch counts placeable scans when the walk has no position trail, matching group_stretches.
+
+## 2026-12-23 - Walk record lifecycle
+
+- Start and Stop heavy work off the UI thread; Starting/Stopping button states.
+- GNSS registration only after walk file opens; service onDestroy restarts while walk stays open.
+- Permission prompt rechecks grants and names denied sources; UWB checkbox refreshes on Prepare.
+- RTT retry merge keeps later success; levels.json and SAF venue replace write via temp then rename.
+- Manual: UWB ranging control named on Prepare.

@@ -20,10 +20,13 @@ class LevelCatalog(private val file: File) {
 
     init {
         if (file.isFile) {
-            val arr = JSONArray(file.readText(Charsets.UTF_8))
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                levels[o.getString("id")] = o.optStringOrNull("label")
+            try {
+                val arr = JSONArray(file.readText(Charsets.UTF_8))
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    levels[o.getString("id")] = o.optStringOrNull("label")
+                }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -53,7 +56,13 @@ class LevelCatalog(private val file: File) {
             o.putValue("label", label)
             arr.put(o)
         }
-        file.writeText(arr.toString(), Charsets.UTF_8)
+        val text = arr.toString()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
     }
 }
 
@@ -3715,19 +3724,30 @@ private fun headingChangeRad(from: Double, to: Double): Double {
 
 private fun headingRecordRad(): Double = Math.toRadians(WalkConstants.HEADING_RECORD_DEG)
 
+private fun rttMergeSuccess(fix: RttFix): Boolean {
+    val validDist = fix.distanceM != null && fix.distanceM.isFinite() && fix.distanceM >= 0.0
+    return (fix.status == "success" || fix.status == "1" || fix.status == "distance") && validDist
+}
+
 private fun mergeRtt(prev: RttFix?, next: RttFix): RttFix {
     val attempts = (prev?.attempts ?: 0) + (next.attempts ?: 1)
     val successes = (prev?.successes ?: 0) + if (next.status == "success") next.successes ?: 1 else 0
+    val prevOk = prev != null && rttMergeSuccess(prev)
+    val nextOk = rttMergeSuccess(next)
     val held = prev
     val body = when {
+        nextOk -> next
+        prevOk -> prev!!
         next.status == "success" || (next.successes ?: 0) > 0 -> next
         held != null && (held.status == "success" || (held.successes ?: 0) > 0) -> held
         else -> next
     }
-    val status = when {
+    val status = if (nextOk || prevOk) {
+        "success"
+    } else when {
         next.status != "success" -> next.status
         prev != null && prev.status != "success" -> prev.status
-        else -> "success"
+        else -> next.status
     }
     return body.copy(status = status, attempts = attempts, successes = successes)
 }

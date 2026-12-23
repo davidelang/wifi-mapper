@@ -42,7 +42,12 @@ class RecordingService : Service() {
             if (instance === this) instance = null
         }
         val app = application as WifiMapperApp
-        if (app.recorder.openRunId != null) app.endRecording()
+        if (app.recorder.openRunId != null) {
+            try {
+                start(applicationContext)
+            } catch (_: Throwable) {
+            }
+        }
         super.onDestroy()
     }
 

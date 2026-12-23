@@ -164,7 +164,6 @@ class SafFolder(
         val bytes = text.toByteArray(Charsets.UTF_8)
         val tmp = "$name.tmp"
         writeBytes(tmp, bytes)
-        delete(name)
         if (!rename(tmp, name)) {
             writeBytes(name, bytes)
             delete(tmp)
