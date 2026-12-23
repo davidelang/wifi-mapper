@@ -1252,3 +1252,7 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 
 - Re-solve opens via readWalk and nativeSolvePlacements instead of nativeSolveFileFull with a null track.
 - finishOpened only uses the legacy gps/position fallback when drawing stored placement.
+
+## 2026-12-23 - Review re-solve scans
+
+- Native placer groups placeable scan poses when the solved walk has no position trail; packed solve inflates GPS east/north and run-start UTC including mono 0.
