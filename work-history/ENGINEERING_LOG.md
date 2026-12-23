@@ -1282,3 +1282,8 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 
 ## 2026-12-23 - Walk start venue review fix
 - SafFolder writeText verifies temp bytes before promoting; read/exists fall back to .save when the live doc is missing.
+
+## 2026-12-23 - venue save recover after interrupted replace
+
+- List and read venue documents under the live .json name when only a .save copy remains; restore the live name when safe
+- A replace no longer deletes .save when the live document is missing (SafFolder, FileFolder, FileNamedDir)
