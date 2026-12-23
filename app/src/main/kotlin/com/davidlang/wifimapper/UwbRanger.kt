@@ -335,12 +335,13 @@ class UwbRanger(
                 }
             } catch (_: Throwable) {
             }
-        }
-        synchronized(sessionLock) {
-            controllerSession = null
-            controleeSession = null
-            controllerChannel = null
-            controleeChannel = null
+        } else {
+            synchronized(sessionLock) {
+                controllerSession = null
+                controleeSession = null
+                controllerChannel = null
+                controleeChannel = null
+            }
         }
         scope.cancel()
         stopBle()
@@ -501,17 +502,14 @@ class UwbRanger(
             val open = cancelSession
             val openChannel = cancelChannel
             if (open != null && openChannel != null) {
-                try {
-                    closeOpenSession(open, openChannel, cancelSid, cancelKey, emptyList())
-                } catch (_: Throwable) {
-                }
+                launchCloseOpenSession(open, openChannel, cancelSid, cancelKey, emptyList())
             }
             failOpen(t.javaClass.simpleName)
             if (t is CancellationException) throw t
             return
         }
         if (abandonGen != null) {
-            endSession(abandonGen!!, "abandoned")
+            launchAbandonedClose(abandonGen!!)
             return
         }
         if (payload == null && !probing) dropControllerRole()
@@ -606,7 +604,7 @@ class UwbRanger(
                 }
             }
             if (abandonGen != null) {
-                endSession(abandonGen!!, "abandoned")
+                launchAbandonedClose(abandonGen!!)
                 return
             }
             if (openedPayload == null) return
@@ -617,10 +615,7 @@ class UwbRanger(
             val open = cancelSession
             val openChannel = cancelChannel
             if (open != null && openChannel != null) {
-                try {
-                    closeOpenSession(open, openChannel, cancelSid, cancelKey, listOf(parsed.address))
-                } catch (_: Throwable) {
-                }
+                launchCloseOpenSession(open, openChannel, cancelSid, cancelKey, listOf(parsed.address))
             }
             failOpen(t.javaClass.simpleName)
             if (t is CancellationException) throw t
@@ -806,6 +801,36 @@ class UwbRanger(
      * closing, and this advert then replaces that session's advert. Advertising keeps
      * running; scanning was never stopped.
      */
+    private fun launchAbandonedClose(gen: Int) {
+        try {
+            AppClock.launch(closeScope) {
+                try {
+                    endSession(gen, "abandoned")
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun launchCloseOpenSession(
+        session: androidx.core.uwb.UwbClientSessionScope,
+        channel: UwbComplexChannel,
+        sid: Int,
+        key: ByteArray,
+        peers: List<ByteArray>,
+    ) {
+        try {
+            AppClock.launch(closeScope) {
+                try {
+                    closeOpenSession(session, channel, sid, key, peers)
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     /** Ends ranging through [prepareSession]'s close path when no ranging job is running yet. */
     private suspend fun closeOpenSession(
         session: androidx.core.uwb.UwbClientSessionScope,
@@ -829,8 +854,11 @@ class UwbRanger(
                 val job = launch {
                     try {
                         session.prepareSession(params).collect { result ->
-                            if (result is RangingResult.RangingResultInitialized) {
-                                coroutineContext[Job]?.cancel()
+                            when (result) {
+                                is RangingResult.RangingResultInitialized,
+                                is RangingResult.RangingResultFailure,
+                                -> coroutineContext[Job]?.cancel()
+                                else -> Unit
                             }
                         }
                     } catch (e: CancellationException) {
