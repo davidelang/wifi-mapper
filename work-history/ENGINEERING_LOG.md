@@ -1309,3 +1309,9 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 - stop and startRanging after stop launch abandoned close on closeScope (no runBlocking on main thread)
 - becomeController and becomeControlee close scopes opened before CancellationException
 - ArWalker releases OffscreenEgl when EGL setup fails; partial start steps call release
+
+## 2026-12-23 - UWB EGL close review-1 fix
+
+- stop leaves controller/controlee session refs when closeScope runs endSession for abandoned scope
+- abandon and cancel-open closes run on closeScope via launchAbandonedClose and launchCloseOpenSession
+- closeOpenSession cancels prepareSession collect after Initialized or Failure
