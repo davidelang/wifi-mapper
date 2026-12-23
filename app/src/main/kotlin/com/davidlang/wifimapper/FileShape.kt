@@ -10,6 +10,8 @@ import org.json.JSONObject
 internal object FileShape {
     private val BAND_BASE = intArrayOf(2400, 4900, 5925, 56000)
     private val CONSTELLATION = listOf("gps", "glonass", "galileo", "beidou", "qzss", "sbas", "irnss")
+    /** `dt` spans ±24 days; values above this in a BLE rest `t` are legacy boot-time microseconds. */
+    private const val BLE_REST_MAX_DT_MS = 2_073_600_000
 
     fun shape(type: String, values: Map<String, Any?>, t0Utc: Long?, t0Mono: Long?): Map<String, Any?> {
         val src = LinkedHashMap<String, Any?>()
@@ -21,7 +23,7 @@ internal object FileShape {
         if (type == "run" && utc != null) src["t0"] = utc
         textFlags(src)
         return when (type) {
-            "scan" -> shapeScan(src, t0Utc)
+            "scan" -> shapeScan(src, t0Utc, t0Mono)
             "position" -> shapePosition(src)
             "steps" -> shapeSteps(src)
             "heading" -> shapeHeading(src)
@@ -106,7 +108,7 @@ internal object FileShape {
         }
     }
 
-    private fun shapeScan(src: MutableMap<String, Any?>, t0Utc: Long?): Map<String, Any?> {
+    private fun shapeScan(src: MutableMap<String, Any?>, t0Utc: Long?, t0Mono: Long?): Map<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
         for (key in listOf("v", "seq", "t", "segment_id")) src[key]?.let { out[key] = it }
         mapOfAr(src["arcore"])?.let { pose ->
@@ -140,7 +142,7 @@ internal object FileShape {
         }
         doubleOf(src["baro_hpa"])?.let { out["pressure_hpa"] = it }
         (src["bssids"] as? List<*>)?.let { out["bssids"] = it.mapNotNull { shapeBssid(it) } }
-        (src["rest"] as? List<*>)?.let { out["rest"] = it.mapNotNull { shapeRest(it) } }
+        (src["rest"] as? List<*>)?.let { out["rest"] = it.mapNotNull { shapeRest(it, t0Mono) } }
         src["error"]?.let { out["error"] = it }
         return out
     }
@@ -159,6 +161,7 @@ internal object FileShape {
         m["ssid"]?.let { out["ssid"] = it }
         intOf(m["channel"])?.let { out["channel"] = it }
         out["width"] = widthCode(m["channel_width"]?.toString())
+        genCode(m["standard"]?.toString())?.let { out["gen"] = it }
         asMap(m["rtt"])?.let { out["rtt"] = rttFile(it) }
         asMap(m["range_uwb"])?.let { out["uwb"] = uwbFile(it) }
         return out
@@ -199,7 +202,7 @@ internal object FileShape {
         return out
     }
 
-    private fun shapeRest(item: Any?): Map<String, Any?>? {
+    private fun shapeRest(item: Any?, t0Mono: Long?): Map<String, Any?>? {
         val m = asMap(item) ?: return null
         val kind = when (m["kind"]?.toString()) {
             "phone" -> 1
@@ -219,7 +222,9 @@ internal object FileShape {
         if (kind == 3) {
             m["rssi"]?.let { out["rssi"] = it }
             m["adv"]?.let { out["adv"] = it }
-            longOf(m["mono_us"])?.let { out["t"] = it }
+            longOf(m["mono_us"])?.let { mono ->
+                out["t"] = if (t0Mono != null) ((mono - t0Mono) / 1000L).toInt() else 0
+            }
         }
         return out
     }
@@ -545,11 +550,13 @@ internal object FileShape {
         }
         when (intOf(m["width"])) {
             1 -> out["channel_width"] = "20"
-            2 -> out["channel_width"] = "40"
+            2, 3 -> out["channel_width"] = "40"
             4 -> out["channel_width"] = "80"
             5 -> out["channel_width"] = "160"
-            7 -> out["channel_width"] = "320"
+            6 -> out["channel_width"] = "80+80"
+            7, 8 -> out["channel_width"] = "320"
         }
+        standardOf(intOf(m["gen"]))?.let { out["standard"] = it }
         asMap(m["uwb"])?.let { slot ->
             if (slot["distance_m"] != null || slot["azimuth"] != null || slot["elevation"] != null) out["range_uwb"] = slot
         }
@@ -571,7 +578,12 @@ internal object FileShape {
             slot["azimuth"]?.let { out["azimuth_deg"] = it }
             slot["elevation"]?.let { out["elevation_deg"] = it }
         }
-        if (out["kind"] == "ble") longOf(m["t"])?.let { out["mono_us"] = it }
+        if (out["kind"] == "ble") {
+            val t = intOf(m["t"])
+            if (t != null && t != Int.MIN_VALUE) {
+                out["mono_us"] = if (t in 0..BLE_REST_MAX_DT_MS) t.toLong() * 1000L else t.toLong()
+            }
+        }
         return out
     }
 
@@ -797,9 +809,30 @@ internal object FileShape {
         "20" -> 1
         "40" -> 2
         "80" -> 4
+        "80+80" -> 6
         "160" -> 5
         "320" -> 7
         else -> 0
+    }
+
+    private fun genCode(text: String?): Int? = when (text) {
+        "legacy" -> 1
+        "11n" -> 2
+        "11ac" -> 3
+        "11ax" -> 4
+        "11ad" -> 5
+        "11be" -> 6
+        else -> null
+    }
+
+    private fun standardOf(code: Int?): String? = when (code) {
+        1 -> "legacy"
+        2 -> "11n"
+        3 -> "11ac"
+        4 -> "11ax"
+        5 -> "11ad"
+        6 -> "11be"
+        else -> null
     }
 
     private fun wrap180(deg: Double): Double {

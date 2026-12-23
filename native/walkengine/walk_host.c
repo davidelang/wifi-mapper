@@ -609,7 +609,7 @@ static void expect_plan2_format_and_backfill(const char *dir) {
         "direction object (heading cdeg deg err cdegu deg source u8 count) "
         "steps object (x cm m y cm m flags u16 count err cmu m raw i32 count) "
         "pressure_hpa hpa hpa "
-        "bssids list object (bssid mac mac rssi rssi dbm band u8 count freq off mhz ssid ssid32 text channel u8 count width u8 count "
+        "bssids list object (bssid mac mac rssi rssi dbm band u8 count freq off mhz ssid ssid32 text channel u8 count width u8 count gen u8 count "
         "rtt object (status u8 count distance_m cmu m distance_stddev_m cmu m attempts u16u count successes u16u count mc u8 count az u8 count) "
         "uwb object (distance_m cmu m accuracy_m cmu m azimuth cdeg deg elevation cdeg deg azimuth_err cdegu deg elevation_err cdegu deg)) "
         "rest list object (kind u8 count name text text uwb object (distance_m cmu m accuracy_m cmu m azimuth cdeg deg elevation cdeg deg azimuth_err cdegu deg elevation_err cdegu deg) distance_m cmu m rssi rssi dbm adv text text t dt ms) "

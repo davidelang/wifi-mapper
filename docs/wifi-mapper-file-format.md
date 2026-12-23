@@ -189,13 +189,13 @@ Steps, 18 bytes. `x` and `y` are `cm` offsets. `flags` is `u16` (replaces `headi
 
 Barometer: `pressure_hpa` `hpa`.
 
-BSSID section, fixed stride. Identity and signal are written once: `mac`, `rssi`, `band` `u8`, `freq` `off`, `ssid` `ssid32` (`ssid_len` `u8` 0–32 or 255 omitted + 32 zero-padded UTF-8 bytes clamped to 32 bytes), `channel` `u8`, `width` `u8`. `band` 0 is 2.4 GHz, 1 is 5, 2 is 6, 3 is 60 GHz. It is not an unknown. `freq` is megahertz above that band's base. Lookups use `band` and add the base when they need the absolute center. Readers walk the fixed header then `count × stride`. The range slots follow immediately in the fixed stride:
+BSSID section, fixed stride. Identity and signal are written once: `mac`, `rssi`, `band` `u8`, `freq` `off`, `ssid` `ssid32` (`ssid_len` `u8` 0–32 or 255 omitted + 32 zero-padded UTF-8 bytes clamped to 32 bytes), `channel` `u8`, `width` `u8`, `gen` `u8`. `band` 0 is 2.4 GHz, 1 is 5, 2 is 6, 3 is 60 GHz. It is not an unknown. `freq` is megahertz above that band's base. Lookups use `band` and add the base when they need the absolute center. `gen` is the Wi‑Fi generation code: 0 unknown, 1 legacy, 2 11n, 3 11ac, 4 11ax, 5 11ad, 6 11be; a file whose header omits this field still opens and treats generation as unknown. Readers walk the fixed header then `count × stride`. The range slots follow immediately in the fixed stride:
 
 RTT, 15 bytes. `status` `u8` (0 unknown, 1 distance known, 2 tried with no distance). `distance_m` and `distance_stddev_m` are `cmu` (a reserved slot with no distance stores `-1` and `status = 2`). `attempts` and `successes` are `u16`, and 65535 is unknown. `mc` and `az` are `u8`.
 
 UWB, 16 bytes. `distance_m` and `accuracy_m` are `cmu`. `azimuth` and `elevation` are `cdeg` in the ±180° form, phone-relative. `azimuth_err` and `elevation_err` are `cdeg` as sizes. A module leaves the angle fields unknown.
 
-Rest entry, at the tail after the BSSID array, for a range or advertisement with no BSSID. `kind` `u8` (1 phone, 2 module, 3 ble, 4 nan). `name` `text` (hello hash, module address, BLE address, or NAN address). A phone or module range uses the UWB slot above. A NAN entry is `distance` `cmu` and `rssi`. A BLE entry is `rssi`, `adv` `text`, `t` `dt`.
+Rest entry, at the tail after the BSSID array, for a range or advertisement with no BSSID. `kind` `u8` (1 phone, 2 module, 3 ble, 4 nan). `name` `text` (hello hash, module address, BLE address, or NAN address). A phone or module range uses the UWB slot above. A NAN entry is `distance` `cmu` and `rssi`. A BLE entry is `rssi`, `adv` `text`, `t` `dt` (milliseconds after the run start, the same clock as a scan `t`; reload restores that advertisement's `mono_us` from the offset; a stored boot-time microsecond value is not treated as that offset).
 
 Error text, only on a failed scan or failed ranging try, at the tail after `rest`: `text`. Variable length. It is not a patched slot.
 

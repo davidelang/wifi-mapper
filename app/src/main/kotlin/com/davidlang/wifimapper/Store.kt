@@ -3270,7 +3270,7 @@ class WalkRecorder(
         gpsSlotTime = fix.timeMs
         gpsSlotTotal = total
         gpsSlotFilled = filled
-        val t0 = openRunUtc()
+        val t0 = runClocks?.utcMs
         val dt = if (fix.timeMs != null && t0 != null) (fix.timeMs - t0).toDouble() else Double.NaN
         updateSegmentEntry(
             SEG_GPS,

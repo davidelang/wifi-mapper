@@ -857,7 +857,7 @@ private val UWB_SLOT = listOf(
 
 private val BSSID_FILE = listOf(
     f("bssid", "mac", "mac"), f("rssi", "rssi", "dbm"), f("band", "u8", "count"), f("freq", "off", "mhz"),
-    f("ssid", "ssid32", "text"), f("channel", "u8", "count"), f("width", "u8", "count"),
+    f("ssid", "ssid32", "text"), f("channel", "u8", "count"), f("width", "u8", "count"), f("gen", "u8", "count"),
     obj("rtt", RTT_SLOT), obj("uwb", UWB_SLOT),
 )
 
@@ -1118,6 +1118,7 @@ fun header(pageSize: Int, records: List<RecordDef>): Header {
     body.append("channel u8\n")
     body.append("band 2 bits: 0=2.4 1=5 2=6; bit 2 marks a frequency escape\n")
     body.append("width u8 code: 0=unknown 1=20 2=40+ 3=40- 4=80 5=160 6=80+80 7=320-1 8=320-2 9=5 10=10 11-15=1,2,4,8,16 16-21=60 GHz widths 22-254=reserved 255=u32le width_khz; code 6 then seg2 u8\n")
+    body.append("gen u8 code: 0=unknown 1=legacy 2=11n 3=11ac 4=11ax 5=11ad 6=11be\n")
     body.append("escape three u32le kHz values freq, centre0, centre1; 0 means none; 5935 is 6 GHz channel 2; 5960 and 60 GHz escape\n")
     body.append("capabilities u16 length then octets; 65535 means omitted; stored in full\n")
     body.append("ies u32 count then id u16, body length u16, body octets; 4294967295 means omitted; stored in full\n")
