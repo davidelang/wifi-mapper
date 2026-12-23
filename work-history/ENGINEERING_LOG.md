@@ -1241,3 +1241,9 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 - radioEstimates and rttStation pass walk lines into drawPlace and placeSample for GPS-only scans
 - Review draws scan blobs from records when the map mmap handle is missing; pose rows when it is open
 - openingRefs picks the opening stretch from scans when the opened walk has no position trail
+
+## 2026-12-23 - review placement
+
+- Re-solve recomputes placement in memory; save keeps that draw without writing the walk.
+- Segment GPS placement uses each level's stored origin.
+- Native file solve inflates on-disk scan pose, clocks, GPS, and integer RTT status.
