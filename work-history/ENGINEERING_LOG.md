@@ -1235,3 +1235,9 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 
 - pose_xy: read GPS lat/lon from scan gps, not only location
 - placeSample: place GPS-only scans from lat/lon and level origin; Review poseBlobsOnly skips duplicate scan blobs
+
+## 2026-12-23 - Review scan draw
+
+- radioEstimates and rttStation pass walk lines into drawPlace and placeSample for GPS-only scans
+- Review draws scan blobs from records when the map mmap handle is missing; pose rows when it is open
+- openingRefs picks the opening stretch from scans when the opened walk has no position trail
