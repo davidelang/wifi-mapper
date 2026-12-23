@@ -96,21 +96,23 @@ internal fun parseModuleLine(text: String): ModuleRange? {
     ) return null
     val base = BASE_LINE.matchEntire(line)
     if (base != null) {
-        val cm = base.groupValues[3].toInt()
+        val slot = base.groupValues[1].toIntOrNull() ?: return null
+        val cm = base.groupValues[3].toIntOrNull() ?: return null
+        val db = base.groupValues[4].toIntOrNull() ?: return null
         return ModuleRange(
             raw = line,
             qual = if (cm == 0) "zero" else "ok",
             address = moduleAddress(base.groupValues[2]),
             distanceCm = cm,
             distanceM = cm / 100.0,
-            db = base.groupValues[4].toInt(),
-            slot = base.groupValues[1].toInt(),
+            db = db,
+            slot = slot,
             role = "base",
         )
     }
     val tag = TAG_LINE.matchEntire(line)
     if (tag != null) {
-        val cm = tag.groupValues[2].toInt()
+        val cm = tag.groupValues[2].toIntOrNull() ?: return null
         return ModuleRange(
             raw = line,
             qual = if (cm == 0) "zero" else "ok",

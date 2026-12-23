@@ -338,25 +338,32 @@ class QaHarness : QaHooks {
     }
 
     override fun <T> poll(queue: BlockingQueue<T>, timeoutMs: Long): T? {
-        val ready = queue.poll()
-        if (ready != null || timeoutMs <= 0L) return ready
+        queue.poll()?.let { return it }
+        if (timeoutMs <= 0L) return null
+        val deadline = mono + timeoutMs
         val poke = Object()
-        val item = schedule(mono + timeoutMs, Runnable { signalWake(poke) }, false)
+        val timer = schedule(deadline, Runnable { signalWake(poke) }, false)
         parkExecutor()
         try {
             synchronized(poke) {
-                while (!takeWake(poke)) {
+                while (true) {
+                    queue.poll()?.let { return it }
+                    if (mono >= deadline) return null
+                    if (takeWake(poke)) {
+                        queue.poll()?.let { return it }
+                        if (mono >= deadline) return null
+                        continue
+                    }
                     try {
-                        poke.wait()
+                        poke.wait(50L)
                     } catch (_: InterruptedException) {
                     }
                 }
             }
         } finally {
             unparkExecutor()
+            synchronized(gate) { work.remove(timer) }
         }
-        synchronized(gate) { work.remove(item) }
-        return queue.poll()
     }
 
     /** A wake that arrives before [lock]'s waiter is counted under that same lock. */

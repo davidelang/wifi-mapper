@@ -41,6 +41,7 @@ class WifiMapperApp : Application() {
         restoreFreshAtStartup(this, claimPort = false)
         hub = SourceHub(this, recorder)
         hub?.ensureModule()
+        if (TipRules.needsCheck(TipStore.get(this))) TipReconciler.run(this)
         registerActivityLifecycleCallbacks(foregroundCallbacks)
     }
 

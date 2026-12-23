@@ -304,7 +304,16 @@ class UwbRanger(
     fun stop() {
         stopped = true
         phoneIds.clear()
-        rangingJob?.cancel()
+        synchronized(sessionLock) {
+            rangingJob?.cancel()
+            noRangeJob?.cancel()
+            rangingJob = null
+            noRangeJob = null
+            controllerSession = null
+            controleeSession = null
+            controllerChannel = null
+            phase = UNDECIDED
+        }
         scope.cancel()
         stopBle()
     }
@@ -425,6 +434,7 @@ class UwbRanger(
             if (!probing || phase != UNDECIDED || stopped || errorCloseHeld(AppClock.monoMs())) return
             phase = CONTROLLER
         }
+        var abandonGen: Int? = null
         val payload = try {
             val session = UwbManager.createInstance(context).controllerSessionScope()
             val sid = random.nextInt(Int.MAX_VALUE - 1) + 1
@@ -433,6 +443,9 @@ class UwbRanger(
             val channel = session.uwbComplexChannel
             synchronized(sessionLock) {
                 if (stopped || !probing || phase != CONTROLLER) {
+                    controllerSession = session
+                    sessionGen += 1
+                    abandonGen = sessionGen
                     null
                 } else {
                     sessionId = sid
@@ -448,6 +461,10 @@ class UwbRanger(
         } catch (t: Throwable) {
             failOpen(t.javaClass.simpleName)
             if (t is CancellationException) throw t
+            return
+        }
+        if (abandonGen != null) {
+            endSession(abandonGen!!, "abandoned")
             return
         }
         if (payload == null && !probing) dropControllerRole()
@@ -513,16 +530,24 @@ class UwbRanger(
         val session: androidx.core.uwb.UwbControleeSessionScope
         val channel: UwbComplexChannel
         val payload: ByteArray
+        var abandonGen: Int? = null
         try {
             val opened = UwbManager.createInstance(context).controleeSessionScope()
             val openedChannel = UwbComplexChannel(parsed.channel, parsed.preamble)
             val openedPayload = synchronized(sessionLock) {
                 if (stopped || phase != CONTROLEE) {
+                    controleeSession = opened
+                    sessionGen += 1
+                    abandonGen = sessionGen
                     null
                 } else {
                     controleeSession = opened
                     controleePayload(opened.localAddress.address)
                 }
+            }
+            if (abandonGen != null) {
+                endSession(abandonGen!!, "abandoned")
+                return
             }
             if (openedPayload == null) return
             session = opened
@@ -712,7 +737,7 @@ class UwbRanger(
             watch = noRangeJob
             noRangeJob = null
             synchronized(peers) { peers.clear() }
-            if (reason != "flow ended" && reason != "no range" && reason != "answer only") {
+            if (reason != "flow ended" && reason != "no range" && reason != "answer only" && reason != "abandoned") {
                 errorCloseMs = AppClock.monoMs()
             }
             cleared = true

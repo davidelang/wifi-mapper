@@ -60,6 +60,13 @@ class ArWalker(
             AppClock.post(created) {
                 if (!egl.start()) {
                     publish(null)
+                    synchronized(life) {
+                        started = false
+                        resumed = false
+                        handler = null
+                        pumpThread?.quitSafely()
+                        pumpThread = null
+                    }
                     return@post
                 }
                 bindCameraTexture()

@@ -46,7 +46,7 @@ internal object TipRules {
                 when {
                     anyPending -> Action.KEEP to null
                     r.state == State.STARTED && nowMs - r.tMs < ABANDON_MS -> Action.KEEP to null
-                    r.state == State.PENDING -> Action.KEEP to null
+                    r.state == State.PENDING && nowMs - r.tMs < ABANDON_MS -> Action.KEEP to null
                     else -> Action.CLEAR to null
                 },
             )

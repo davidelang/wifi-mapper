@@ -54,8 +54,6 @@ class AboutActivity : Activity() {
                 )
             }
         }
-        // No product query on an ordinary open. Connect only to finish a tip already recorded.
-        TipReconciler.run(this)
     }
 
     override fun onDestroy() {
@@ -70,7 +68,12 @@ class AboutActivity : Activity() {
             connectBilling()
             return
         }
-        if (!client.isReady) return
+        if (!client.isReady) {
+            billing?.endConnection()
+            billing = null
+            connectBilling()
+            return
+        }
         queryTips(client)
     }
 
@@ -82,7 +85,9 @@ class AboutActivity : Activity() {
                         TipStore.note(this, it)
                         finishTip(it)
                     }
-                    BillingClient.BillingResponseCode.USER_CANCELED -> TipStore.clear(this)
+                    BillingClient.BillingResponseCode.USER_CANCELED -> {
+                        if (TipStore.get(this)?.state == TipRules.State.STARTED) TipStore.clear(this)
+                    }
                     else -> Unit
                 }
             }
@@ -173,7 +178,11 @@ class AboutActivity : Activity() {
             .setProductDetailsParamsList(listOf(productBuilder.build()))
             .build()
         TipStore.put(this, TipRules.Record(TipRules.State.STARTED, AppClock.wallMs()))
-        client.launchBillingFlow(this, flow)
+        val result = client.launchBillingFlow(this, flow)
+        if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+            if (TipStore.get(this)?.state == TipRules.State.STARTED) TipStore.clear(this)
+            runOnUiThread { showTipsUnavailable() }
+        }
     }
 
     private fun finishTip(purchase: Purchase) {
