@@ -163,11 +163,24 @@ class SafFolder(
     override fun writeText(name: String, text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
         val tmp = "$name.tmp"
+        val save = "$name.save"
         writeBytes(tmp, bytes)
-        if (!rename(tmp, name)) {
-            writeBytes(name, bytes)
+        if (rename(tmp, name)) return
+        if (!exists(name)) {
             delete(tmp)
+            return
         }
+        delete(save)
+        if (!rename(name, save)) {
+            delete(tmp)
+            return
+        }
+        if (rename(tmp, name)) {
+            delete(save)
+            return
+        }
+        rename(save, name)
+        delete(tmp)
     }
 
     override fun delete(name: String) {

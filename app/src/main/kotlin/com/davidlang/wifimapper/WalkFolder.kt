@@ -271,13 +271,26 @@ class FileFolder(val dir: File) : FolderIo {
 
     override fun writeText(name: String, text: String) {
         dir.mkdirs()
-        val tmp = File(dir, "$name.tmp")
-        tmp.writeText(text, Charsets.UTF_8)
         val dest = File(dir, name)
-        if (!tmp.renameTo(dest)) {
-            dest.writeText(text, Charsets.UTF_8)
+        val tmp = File(dir, "$name.tmp")
+        val save = File(dir, "$name.save")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (tmp.renameTo(dest)) return
+        if (!dest.isFile) {
             tmp.delete()
+            return
         }
+        save.delete()
+        if (!dest.renameTo(save)) {
+            tmp.delete()
+            return
+        }
+        if (tmp.renameTo(dest)) {
+            save.delete()
+            return
+        }
+        save.renameTo(dest)
+        tmp.delete()
     }
 
     override fun delete(name: String) {

@@ -1245,6 +1245,8 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             if (!running) {
                 ranging.abandonAll()
                 recorder.wakeLldp()
+                flushGnss()
+                stopGnss()
                 return
             }
             running = false
