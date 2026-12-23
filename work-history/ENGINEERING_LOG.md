@@ -1268,3 +1268,9 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 - Permission prompt rechecks grants and names denied sources; UWB checkbox refreshes on Prepare.
 - RTT retry merge keeps later success; levels.json and SAF venue replace write via temp then rename.
 - Manual: UWB ranging control named on Prepare.
+
+## 2026-12-23 - Walk record lifecycle review fix
+
+- Fine location already granted counts as OK when the prompt only covered other permissions.
+- Run line `gnss_measurements` is written after `ensureGnss` via `sealStartRun`.
+- Recording service restart after destroy posts on the main thread and retries through AppClock.
