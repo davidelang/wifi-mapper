@@ -1149,8 +1149,15 @@ static bool kept_aside(const Line &line) {
         line.type == "breadcrumb";
 }
 
-static void group_append_line(Groups &groups, vector<Line> &side, const Line &line) {
-    if (kept_aside(line)) {
+static bool walk_has_position_trail(const vector<Line> &lines) {
+    for (const Line &line : lines) {
+        if (line.type == "position") return true;
+    }
+    return false;
+}
+
+static void group_append_line(Groups &groups, vector<Line> &side, const Line &line, bool scan_as_sample = false) {
+    if (kept_aside(line) && !(scan_as_sample && line.type == "scan")) {
         side.push_back(line);
         return;
     }
@@ -1168,9 +1175,20 @@ static void group_append_line(Groups &groups, vector<Line> &side, const Line &li
 Groups group_stretches(const vector<Line> &lines) {
     Groups groups;
     vector<Line> ignored;
+    const bool scan_as_sample = !walk_has_position_trail(lines);
     for (const Line &line : lines) {
+        if (scan_as_sample) {
+            if (line.type == "scan") {
+                if (!place_sample(line)) continue;
+                group_append_line(groups, ignored, line, true);
+            } else if (!kept_aside(line)) {
+                if (!place_sample(line)) continue;
+                group_append_line(groups, ignored, line, true);
+            }
+            continue;
+        }
         if (kept_aside(line) || !place_sample(line)) continue;
-        group_append_line(groups, ignored, line);
+        group_append_line(groups, ignored, line, false);
     }
     return groups;
 }
@@ -1199,10 +1217,12 @@ vector<Ref> order_groups(const Groups &groups) {
 }
 
 std::map<Ref, bool> opening_set(const vector<Line> &lines) {
+    const bool has_position = walk_has_position_trail(lines);
     std::map<string, int> best_seq;
     std::map<string, Ref> best;
     for (const Line &line : lines) {
-        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "ble" || line.type == "scan" || line.type == "placement") continue;
+        if (line.type == "rtt" || line.type == "uwb" || line.type == "uwb_range" || line.type == "ble" || line.type == "placement") continue;
+        if (line.type == "scan" && has_position) continue;
         auto placed = place_sample(line);
         if (!placed) continue;
         string run = source_run(line);

@@ -533,7 +533,10 @@ static vector<Line> lines_for_path(const string &path) {
 
 static vector<Line> prepare_lines(vector<Line> lines, const vector<Line> *raw) {
     lines = splice_raw(lines, raw);
-    return carried(lines);
+    lines = carried(lines);
+    inflate_file_times(lines);
+    inflate_file_gps(lines);
+    return lines;
 }
 
 static int solve_prepared(const vector<Line> &lines, const std::map<string, Venue> &venues, const Settings &settings, const Val *root, uint8_t **out, int *out_len) {

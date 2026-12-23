@@ -1774,7 +1774,7 @@ static void inflate_file_times(vector<Line> &lines) {
     for (Line &line : lines) {
         if (line.type == "run" || line.type == "level") continue;
         if (line.utc != 0) continue;
-        if (line.mono == 0) continue;
+        if (t0 == 0) continue;
         line.utc = t0 + line.mono / 1000;
     }
 }
