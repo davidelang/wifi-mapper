@@ -148,21 +148,27 @@ class RecordingService : Service() {
         fun restartIfWalkOpen(context: Context, attempt: Int = 0) {
             val app = context.applicationContext as? WifiMapperApp ?: return
             if (app.recorder.openRunId == null) return
+            val ctx = context.applicationContext
             val retry = Runnable {
-                val live = context.applicationContext as? WifiMapperApp ?: return@Runnable
+                val live = ctx.applicationContext as? WifiMapperApp ?: return@Runnable
                 if (live.recorder.openRunId == null) return@Runnable
                 try {
-                    start(context.applicationContext)
+                    start(ctx)
                 } catch (_: Throwable) {
                     if (attempt < 4) {
-                        main.postDelayed({ restartIfWalkOpen(context.applicationContext, attempt + 1) }, 500L * (attempt + 1))
+                        val next = attempt + 1
+                        AppClock.postDelayed(restartHandler, Runnable { restartIfWalkOpen(ctx, next) }, 500L * next)
                     }
                 }
             }
-            if (Looper.myLooper() == Looper.getMainLooper()) retry.run() else main.post(retry)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                retry.run()
+            } else {
+                AppClock.post(restartHandler, retry)
+            }
         }
 
-        private val main = Handler(Looper.getMainLooper())
+        private val restartHandler = Handler(Looper.getMainLooper())
 
         /** Drops a previous walk's reasons before this walk starts the service. */
         fun prepareWalk() {
