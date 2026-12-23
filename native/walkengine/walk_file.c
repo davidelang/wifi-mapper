@@ -162,6 +162,8 @@ struct MapPose {
     double y;
     int rssi;
     int freq;
+    unsigned char width;
+    unsigned char gen;
     int unplaced;
     char frame[32];
     char level[128];
@@ -169,6 +171,16 @@ struct MapPose {
     char bssid[32];
     char ssid[128];
 };
+
+typedef struct {
+    char level[128];
+    double origin_lat;
+    double origin_lon;
+    unsigned char have_origin;
+    double first_lat;
+    double first_lon;
+    unsigned char have_first;
+} LevelGpsOrig;
 
 struct PoseChunk {
     MapPose row[POSE_SLOTS];
@@ -194,6 +206,9 @@ struct WalkRead {
     char cur_run[128];
     char cur_level[128];
     int64_t t0_ms;
+    LevelGpsOrig *gps_lvls;
+    int ngps_lvls;
+    int cgps_lvls;
 };
 
 static uint32_t ru32(const uint8_t *p) {
@@ -447,7 +462,77 @@ static int add_pose(WalkRead *r, const MapPose *row) {
     return 0;
 }
 
-static int pose_xy(const Val *scan, double *x, double *y, char *frame, int cap) {
+static void local_meters(double lat, double lon, double lat0, double lon0, double *east, double *north) {
+    const double r = 6378137.0;
+    const double rad = 3.141592653589793 / 180.0;
+    *north = (lat - lat0) * rad * r;
+    *east = (lon - lon0) * rad * r * cos(lat0 * rad);
+}
+
+static LevelGpsOrig *gps_lvl(WalkRead *r, const char *level) {
+    int i;
+    if (r == NULL || level == NULL || level[0] == 0) return NULL;
+    for (i = 0; i < r->ngps_lvls; i++) {
+        if (strcmp(r->gps_lvls[i].level, level) == 0) return &r->gps_lvls[i];
+    }
+    if (r->ngps_lvls >= r->cgps_lvls) {
+        int cap = r->cgps_lvls == 0 ? 8 : r->cgps_lvls * 2;
+        LevelGpsOrig *next = (LevelGpsOrig *)realloc(r->gps_lvls, (size_t)cap * sizeof(LevelGpsOrig));
+        if (next == NULL) return NULL;
+        r->gps_lvls = next;
+        r->cgps_lvls = cap;
+    }
+    memset(&r->gps_lvls[r->ngps_lvls], 0, sizeof(LevelGpsOrig));
+    copy_cap(r->gps_lvls[r->ngps_lvls].level, (int)sizeof(r->gps_lvls[r->ngps_lvls].level), level);
+    r->ngps_lvls++;
+    return &r->gps_lvls[r->ngps_lvls - 1];
+}
+
+static void note_level_gps_origin(WalkRead *r, const char *level, double lat, double lon) {
+    LevelGpsOrig *g;
+    if (r == NULL || level == NULL || level[0] == 0) return;
+    if (lat != lat || lon != lon) return;
+    g = gps_lvl(r, level);
+    if (g == NULL) return;
+    g->origin_lat = lat;
+    g->origin_lon = lon;
+    g->have_origin = 1;
+}
+
+static void note_level_first_fix(WalkRead *r, const char *level, double lat, double lon) {
+    LevelGpsOrig *g;
+    if (r == NULL || level == NULL || level[0] == 0) return;
+    if (lat != lat || lon != lon) return;
+    g = gps_lvl(r, level);
+    if (g == NULL || g->have_first) return;
+    g->first_lat = lat;
+    g->first_lon = lon;
+    g->have_first = 1;
+}
+
+static int scan_gps_latlon(const Val *scan, double *lat, double *lon) {
+    const Val *loc = val_map_get(scan, "location");
+    const Val *la;
+    const Val *lo;
+    if (loc == NULL || loc->tag != BAG_MAP) return 0;
+    la = val_map_get(loc, "latitude");
+    lo = val_map_get(loc, "longitude");
+    if (la == NULL || lo == NULL) {
+        const Val *gps = val_map_get(loc, "gps");
+        if (gps == NULL || gps->tag != BAG_MAP) return 0;
+        la = val_map_get(gps, "lat");
+        lo = val_map_get(gps, "lon");
+        if (la == NULL) la = val_map_get(gps, "latitude");
+        if (lo == NULL) lo = val_map_get(gps, "longitude");
+    }
+    if (la == NULL || lo == NULL) return 0;
+    *lat = vf64(la);
+    *lon = vf64(lo);
+    if (*lat != *lat || *lon != *lon) return 0;
+    return 1;
+}
+
+static int pose_xy(const Val *scan, WalkRead *r, double *x, double *y, char *frame, int cap) {
     const Val *mx = val_map_get(scan, "map_x");
     const Val *my = val_map_get(scan, "map_y");
     const char *good;
@@ -504,6 +589,36 @@ static int pose_xy(const Val *scan, double *x, double *y, char *frame, int cap) 
             return 1;
         }
     }
+    {
+        double lat = 0;
+        double lon = 0;
+        const char *level;
+        LevelGpsOrig *g;
+        double lat0;
+        double lon0;
+        if (scan_gps_latlon(scan, &lat, &lon)) {
+            level = vstr(val_map_get(scan, "level"));
+            if (level[0] == 0 && r != NULL) level = r->cur_level;
+            if (level[0] != 0) note_level_first_fix(r, level, lat, lon);
+            g = gps_lvl(r, level);
+            if (g != NULL) {
+                if (g->have_origin) {
+                    lat0 = g->origin_lat;
+                    lon0 = g->origin_lon;
+                } else if (g->have_first) {
+                    lat0 = g->first_lat;
+                    lon0 = g->first_lon;
+                } else {
+                    g = NULL;
+                }
+                if (g != NULL) {
+                    local_meters(lat, lon, lat0, lon0, x, y);
+                    copy_cap(frame, cap, "gps");
+                    return 1;
+                }
+            }
+        }
+    }
     return 0;
 }
 
@@ -533,7 +648,7 @@ static int capture_scan(WalkRead *r, const Val *scan) {
     const char *level;
     const char *run;
     frame[0] = 0;
-    placed = pose_xy(scan, &x, &y, frame, (int)sizeof(frame));
+    placed = pose_xy(scan, r, &x, &y, frame, (int)sizeof(frame));
     memset(&row, 0, sizeof(row));
     row.seq = vint(val_map_get(scan, "seq"), 0);
     row.scan_i = scan_i;
@@ -564,6 +679,8 @@ static int capture_scan(WalkRead *r, const Val *scan) {
             one.freq = freq_from_obs(obs);
             copy_cap(one.bssid, (int)sizeof(one.bssid), vstr(val_map_get(obs, "bssid")));
             copy_cap(one.ssid, (int)sizeof(one.ssid), vstr(val_map_get(obs, "ssid")));
+            one.width = (unsigned char)vint(val_map_get(obs, "width"), 0);
+            one.gen = (unsigned char)vint(val_map_get(obs, "gen"), 0);
             if (add_pose(r, &one) != 0) return -1;
         }
         return 0;
@@ -618,7 +735,7 @@ static void refresh_live_scan(Walk *w, const Val *val) {
     int left;
     PoseChunk *chunk;
     frame[0] = 0;
-    if (!pose_xy(val, &x, &y, frame, (int)sizeof(frame))) return;
+    if (!pose_xy(val, NULL, &x, &y, frame, (int)sizeof(frame))) return;
     seq = vint(val_map_get(val, "seq"), 0);
     left = w->nposes_pub;
     chunk = w->live_head;
@@ -1549,6 +1666,32 @@ static void update_ctx(char *dev, int dcap, char *run, int rcap, char *lvl, int 
     }
 }
 
+static void update_gps_ctx(WalkRead *into, const char *rec_name, const Val *val, const char *cur_level) {
+    const char *level;
+    double lat;
+    double lon;
+    const Val *ola;
+    const Val *olo;
+    if (into == NULL || val == NULL) return;
+    if (strcmp(rec_name, "level") == 0) {
+        level = vstr(val_map_get(val, "level"));
+        if (level[0] == 0) level = cur_level;
+        ola = val_map_get(val, "gps_origin_lat");
+        olo = val_map_get(val, "gps_origin_lon");
+        if (level[0] != 0 && ola != NULL && olo != NULL) {
+            note_level_gps_origin(into, level, vf64(ola), vf64(olo));
+        }
+        return;
+    }
+    if (strcmp(rec_name, "gps") == 0 || strcmp(rec_name, "position") == 0 || strcmp(rec_name, "scan") == 0) {
+        level = vstr(val_map_get(val, "level"));
+        if (level[0] == 0) level = cur_level;
+        if (level[0] == 0) return;
+        if (!scan_gps_latlon(val, &lat, &lon)) return;
+        note_level_first_fix(into, level, lat, lon);
+    }
+}
+
 static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_t limit, uint64_t *good_end, Buf *bags, WalkRead *into, Walk *track_scans) {
     uint64_t cursor = records_begin(schema);
     int count = 0;
@@ -1622,10 +1765,8 @@ static int walk_records_until(const Schema *schema, const uint8_t *base, uint64_
                     if (own) buf_free(&local);
                     return WALK_IO;
                 }
-                val_free(val);
-                cursor += frame;
-                continue;
             }
+            update_gps_ctx(into, rec->name, val, into->cur_level);
         }
         buf_init(&bag);
         if (val_to_bag(val, &bag) != 0) {
@@ -2041,6 +2182,7 @@ void walk_read_close(WalkRead *r) {
     if (r->fd >= 0) close(r->fd);
     schema_free(r->schema);
     free(r->poses);
+    free(r->gps_lvls);
     free(r->index_blob);
     free(r);
 }
@@ -2104,6 +2246,7 @@ int walk_map_poses(WalkRead *r, int limit, uint8_t **out, int *out_len) {
         if (buf_u32(&bags, (uint32_t)row->seq) != 0 || buf_u32(&bags, (uint32_t)row->scan_i) != 0 ||
             buf_i64(&bags, row->utc_ms) != 0 || buf_f64(&bags, row->x) != 0 || buf_f64(&bags, row->y) != 0 ||
             buf_u32(&bags, (uint32_t)row->rssi) != 0 || buf_u32(&bags, (uint32_t)row->freq) != 0 ||
+            buf_u8(&bags, row->width) != 0 || buf_u8(&bags, row->gen) != 0 ||
             buf_u8(&bags, (unsigned)row->unplaced) != 0 ||
             put_zstr(&bags, row->frame) != 0 || put_zstr(&bags, row->level) != 0 || put_zstr(&bags, row->run) != 0 ||
             put_zstr(&bags, row->bssid) != 0 || put_zstr(&bags, row->ssid) != 0) {
@@ -2120,6 +2263,7 @@ static int write_pose(Buf *bags, const MapPose *row) {
     if (buf_u32(bags, (uint32_t)row->seq) != 0 || buf_u32(bags, (uint32_t)row->scan_i) != 0 ||
         buf_i64(bags, row->utc_ms) != 0 || buf_f64(bags, row->x) != 0 || buf_f64(bags, row->y) != 0 ||
         buf_u32(bags, (uint32_t)row->rssi) != 0 || buf_u32(bags, (uint32_t)row->freq) != 0 ||
+        buf_u8(bags, row->width) != 0 || buf_u8(bags, row->gen) != 0 ||
         buf_u8(bags, (unsigned)row->unplaced) != 0 ||
         put_zstr(bags, row->frame) != 0 || put_zstr(bags, row->level) != 0 || put_zstr(bags, row->run) != 0 ||
         put_zstr(bags, row->bssid) != 0 || put_zstr(bags, row->ssid) != 0) {

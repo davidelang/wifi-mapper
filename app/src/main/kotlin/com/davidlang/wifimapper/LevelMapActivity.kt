@@ -766,7 +766,14 @@ class LevelMapActivity : Activity() {
         val floorDbm = WalkSettings.contentionFloor(this)
         val marginDb = WalkSettings.contentionMargin(this)
         val raw = presentWalk(movingLines, movingLevel, filters, contention, floorDbm, marginDb, useStoredMap = false)
-        return raw.inNorthFrame(movingLines, movingLevel).underFrames(fitsOnLevel(liveMovingFits(), movingLevel))
+        var drawing = raw.inNorthFrame(movingLines, movingLevel).underFrames(fitsOnLevel(liveMovingFits(), movingLevel))
+        val openLevel = selectedLevel()
+        val venueSim = if (openLevel != null) venueSimByLevel[openLevel] else null
+        val venue = if (openLevel != null) venueByLevel[openLevel] else null
+        if (venueSim != null && venue != null && venue.hasPlaces()) {
+            drawing = drawing.under(venueSim)
+        }
+        return drawing
     }
 
     /** Each stretch is already in the shared frame. The overlay similarity stays identity. */
@@ -851,17 +858,18 @@ class LevelMapActivity : Activity() {
         focus: Set<String> = emptySet(),
     ): List<MapSample> {
         val bytes = com.davidlang.walkformat.Engine.mapPoses(handle, limit) ?: return emptyList()
-        val grouped = LinkedHashMap<Int, MutableList<MappedPose>>()
+        val grouped = LinkedHashMap<Pair<String, Int>, MutableList<MappedPose>>()
         for (row in decodeMappedPoses(bytes)) {
             if (row.level != levelId || row.unplaced) continue
             if (query.fromUtcMs != null && row.utcMs < query.fromUtcMs) continue
             if (query.toUtcMs != null && row.utcMs > query.toUtcMs) continue
-            grouped.getOrPut(row.seq) { ArrayList() }.add(row)
+            grouped.getOrPut(row.run to row.seq) { ArrayList() }.add(row)
         }
         val radios = if (contention && focus.isNotEmpty()) radioIndex(source) else null
         val out = ArrayList<MapSample>()
-        for ((seq, group) in grouped) {
+        for ((_, group) in grouped) {
             val head = group[0]
+            val seq = head.seq
             val observations = group.filter { it.bssid.isNotEmpty() }.map { row ->
                 BssidObs(
                     row.bssid,
@@ -869,6 +877,8 @@ class LevelMapActivity : Activity() {
                     row.freq,
                     0L,
                     ssid = row.ssid.ifEmpty { null },
+                    channelWidth = channelWidthOfCode(row.widthCode),
+                    standard = standardOfCode(row.genCode),
                 )
             }
             val blob = loudest(observations, query) ?: continue
@@ -916,7 +926,14 @@ class LevelMapActivity : Activity() {
                 association = null,
                 colorName = mark,
                 contenders = contenders,
-                dashed = placement?.grade == GRADE_WEAK,
+                dashed = mappedSampleDashed(
+                    source.firstOrNull { line ->
+                        line.type == "scan" && line.seq == seq && sourceRunOf(line) == head.run
+                    },
+                    frame,
+                    index,
+                    placement,
+                ),
                 sourceRun = head.run,
                 unanchored = unanchored,
             )
@@ -1297,7 +1314,7 @@ class LevelMapActivity : Activity() {
                 }
                 movingItem = item
                 movingText = "open"
-                movingLines = stripScanPayload(parsed)
+                movingLines = parsed
                 movingLevels = levelsOf(parsed)
                 movingFits.clear()
                 rememberedFits[item.key]?.let { movingFits.putAll(it) }
@@ -2222,15 +2239,11 @@ class LevelMapActivity : Activity() {
             }
             parts += CombinePart("", FrameRole.FIRST, openCopy, openRecords)
             for (item in chosen) {
-                val records = if (item.key == movingKey && movingLines.isNotEmpty()) {
-                    movingLines
-                } else {
-                    try {
-                        val bytes = library.readBytes(item)
-                        if (bytes == null) null else readWalkBytes(bytes, null)
-                    } catch (_: Exception) {
-                        null
-                    }
+                val records = try {
+                    val bytes = library.readBytes(item)
+                    if (bytes == null) null else readWalkBytes(bytes, null)
+                } catch (_: Exception) {
+                    null
                 }
                 if (records.isNullOrEmpty()) {
                     runOnUiThread {

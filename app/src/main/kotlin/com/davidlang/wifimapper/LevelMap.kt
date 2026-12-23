@@ -590,6 +590,18 @@ private fun stretchUnanchored(line: RecordedLine, frame: String?, index: Placeme
     return (placement.into ?: INTO_WALK) != INTO_VENUE
 }
 
+/** A weak mapped sample is dashed unless [line] is the walk opening stretch. */
+internal fun mappedSampleDashed(
+    line: RecordedLine?,
+    frame: String,
+    index: PlacementIndex?,
+    placement: StretchPlacement?,
+): Boolean {
+    if (placement?.grade != GRADE_WEAK) return false
+    if (line == null || index == null) return true
+    return !index.isOpening(line, frame)
+}
+
 /** A weak placement is dashed, except the walk's opening stretch. Strong and solid stay solid. */
 private fun weakDashed(
     line: RecordedLine,
@@ -822,12 +834,12 @@ internal fun passes(obs: BssidObs, query: MapQuery): Boolean {
         if (channel !in query.channels) return false
     }
     if (query.widths.isNotEmpty()) {
-        val width = obs.channelWidth ?: return false
-        if (width !in query.widths) return false
+        val width = obs.channelWidth
+        if (width != null && width !in query.widths) return false
     }
     if (query.generations.isNotEmpty()) {
-        val generation = obs.standard ?: return false
-        if (generation !in query.generations) return false
+        val generation = obs.standard
+        if (generation != null && generation !in query.generations) return false
     }
     if (query.rssiMin != null && obs.rssi < query.rssiMin) return false
     if (query.rssiMax != null && obs.rssi > query.rssiMax) return false

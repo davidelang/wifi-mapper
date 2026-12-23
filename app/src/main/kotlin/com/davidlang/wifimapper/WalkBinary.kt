@@ -267,6 +267,8 @@ internal class MappedPose(
     val y: Double,
     val rssi: Int,
     val freq: Int,
+    val widthCode: Int,
+    val genCode: Int,
     val unplaced: Boolean,
     val frame: String,
     val level: String,
@@ -274,6 +276,26 @@ internal class MappedPose(
     val bssid: String,
     val ssid: String,
 )
+
+internal fun channelWidthOfCode(code: Int): String? = when (code) {
+    1 -> "20"
+    2, 3 -> "40"
+    4 -> "80"
+    5 -> "160"
+    6 -> "80+80"
+    7, 8 -> "320"
+    else -> null
+}
+
+internal fun standardOfCode(code: Int): String? = when (code) {
+    1 -> "legacy"
+    2 -> "11n"
+    3 -> "11ac"
+    4 -> "11ax"
+    5 -> "11ad"
+    6 -> "11be"
+    else -> null
+}
 
 internal fun decodeMappedPoses(bytes: ByteArray): List<MappedPose> {
     if (bytes.size < 4) return emptyList()
@@ -289,13 +311,19 @@ internal fun decodeMappedPoses(bytes: ByteArray): List<MappedPose> {
         val y = buf.double
         val rssi = buf.int
         val freq = buf.int
-        val unplaced = buf.get().toInt() != 0
+        val (widthCode, genCode, unplaced) = if (buf.remaining() >= 3) {
+            Triple(buf.get().toInt() and 0xff, buf.get().toInt() and 0xff, buf.get().toInt() != 0)
+        } else if (buf.remaining() >= 1) {
+            Triple(0, 0, buf.get().toInt() != 0)
+        } else {
+            Triple(0, 0, false)
+        }
         val frame = readZ(buf)
         val level = readZ(buf)
         val run = readZ(buf)
         val bssid = readZ(buf)
         val ssid = readZ(buf)
-        rows += MappedPose(seq, scanIndex, utc, x, y, rssi, freq, unplaced, frame, level, run, bssid, ssid)
+        rows += MappedPose(seq, scanIndex, utc, x, y, rssi, freq, widthCode, genCode, unplaced, frame, level, run, bssid, ssid)
     }
     return rows
 }
@@ -323,6 +351,8 @@ internal fun heardFromPoses(rows: List<MappedPose>, hiddenSsids: Set<String>, hi
             row.freq,
             0L,
             ssid = row.ssid.ifEmpty { null },
+            channelWidth = channelWidthOfCode(row.widthCode),
+            standard = standardOfCode(row.genCode),
         )
         if (hiddenObs(obs, hiddenSsids, hiddenBssids)) continue
         if (!obs.ssid.isNullOrEmpty()) ssids += obs.ssid
