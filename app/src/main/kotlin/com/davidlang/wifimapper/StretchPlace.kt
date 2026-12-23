@@ -312,7 +312,7 @@ fun openWalkFile(
     return openedFromWalk(wm, indexLines, venues, settings, drawStored = true)
 }
 
-/** Explicit recompute. The `.track` is not read. A walk without both `gps` and `position` is left as stored. */
+/** Explicit recompute from inflated walk lines. The file is not rewritten. */
 @Suppress("UNUSED_PARAMETER")
 fun recomputePose(
     wm: java.io.File,
@@ -337,7 +337,7 @@ private fun openedFromWalk(
         return null
     }
     return finishOpened(official, indexLines, venues, settings, drawStored) {
-        nativeSolveFileFull(wm.absolutePath, null, venues, settings)
+        nativeSolvePlacements(official, venues, settings, null)
     }
 }
 
@@ -367,11 +367,10 @@ private fun finishOpened(
         val index = placementIndexOf(official) ?: return null
         return OpenedWalk(index, fromSegments)
     }
-    if (fromSegments.isEmpty()) {
+    if (drawStored && fromSegments.isEmpty()) {
         val hasGps = official.any { it.type == "gps" }
         val hasPosition = official.any { it.type == "position" }
         if (!hasGps || !hasPosition) {
-            if (!drawStored) return null
             val placed = filePlacements(official)
             if (placed.isEmpty()) return null
             val index = placementIndexOf(official) ?: return null
