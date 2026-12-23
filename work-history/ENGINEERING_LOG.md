@@ -1222,3 +1222,7 @@
 ## 2026-12-14 - Local PR
 
 - Prepared the local PR at sandbox/PRs/PR-trianguation-positon-antigravity.md. The original tip remains backup-trianguation-positon-antigravity.
+
+## 2026-12-23 - Walk file fields
+
+Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generation on reload via FileShape, Store segment GPS, and BSSID gen in the walk schema.
