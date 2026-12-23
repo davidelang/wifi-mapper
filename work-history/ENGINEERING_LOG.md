@@ -1256,3 +1256,7 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 ## 2026-12-23 - Review re-solve scans
 
 - Native placer groups placeable scan poses when the solved walk has no position trail; packed solve inflates GPS east/north and run-start UTC including mono 0.
+
+## 2026-12-23 - Review re-solve scans fix round
+
+- earlier_stretch counts placeable scans when the walk has no position trail, matching group_stretches.
