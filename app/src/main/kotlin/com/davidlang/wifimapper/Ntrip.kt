@@ -280,7 +280,12 @@ internal data class NtripHeader(
 internal fun readNtripHeader(input: InputStream): NtripHeader {
     val buf = ByteArrayOutputStream()
     while (buf.size() < 4096) {
-        val b = input.read()
+        val b =
+            try {
+                input.read()
+            } catch (_: SocketTimeoutException) {
+                break
+            }
         if (b < 0) break
         buf.write(b)
         val all = buf.toByteArray()

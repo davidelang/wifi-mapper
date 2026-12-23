@@ -2727,7 +2727,9 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
 
     private fun ntripLoop() {
         var cfg = WalkSettings.ntrip(context)
-        var schedule = NtripSchedule(cfg.intervalMs, cfg.minIntervalMs)
+        var scheduleIntervalMs = cfg.intervalMs
+        var scheduleMinMs = cfg.minIntervalMs
+        var schedule = NtripSchedule(scheduleIntervalMs, scheduleMinMs)
         val choice = NtripGgaChoice()
         var choiceKey = ""
         ntripIntervalMs = schedule.waitMs
@@ -2744,8 +2746,12 @@ class SourceHub(private val context: Context, private val recorder: WalkRecorder
             ensureNtripMount(context, fix.lat, fix.lon)
             if (!running) return
             cfg = WalkSettings.ntrip(context)
-            schedule = NtripSchedule(cfg.intervalMs, cfg.minIntervalMs)
-            ntripIntervalMs = schedule.waitMs
+            if (cfg.intervalMs != scheduleIntervalMs || cfg.minIntervalMs != scheduleMinMs) {
+                scheduleIntervalMs = cfg.intervalMs
+                scheduleMinMs = cfg.minIntervalMs
+                schedule = NtripSchedule(scheduleIntervalMs, scheduleMinMs)
+                ntripIntervalMs = schedule.waitMs
+            }
             if (cfg.host.isBlank() || cfg.mount.isBlank()) {
                 val wait = cfg.minIntervalMs.coerceAtLeast(WalkConstants.NTRIP_MIN_INTERVAL_MS)
                 if (!waitMs(wait)) return
