@@ -1274,3 +1274,8 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 - Fine location already granted counts as OK when the prompt only covered other permissions.
 - Run line `gnss_measurements` is written after `ensureGnss` via `sealStartRun`.
 - Recording service restart after destroy posts on the main thread and retries through AppClock.
+
+## 2026-12-23 - Walk start venue GNSS and SAF replace
+
+- SourceHub.stop releases GNSS when start registered callbacks but hub never ran.
+- SafFolder and FileFolder writeText move the old file aside before promoting .tmp.
