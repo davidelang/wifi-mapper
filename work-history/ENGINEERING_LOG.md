@@ -1292,3 +1292,9 @@ Persist BLE advertisement time, segment GPS time, 80+80 width, and Wi-Fi generat
 
 - ntripLoop keeps one NtripSchedule across fetches; rebuild only when interval or minimum changes
 - readNtripHeader catches SocketTimeoutException so partial headers parse and connected reflects hasBytes
+
+## 2026-12-23 - Device recovery
+
+- Tip reconciler runs at app start; stale PENDING tips expire like STARTED; About reconnects billing when not ready, cancel clears only STARTED, launchBillingFlow failures surface.
+- UWB abandons half-open scopes via endSession; stop clears held sessions.
+- Module range lines drop non-parsing integers; AR walker resets after EGL failure; QA poll returns queue items during the wait.
